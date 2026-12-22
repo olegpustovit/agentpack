@@ -110,18 +110,26 @@ pub fn press<K: Into<Key>>(ui: &mut Ui, key: K, name: &str, node: Node, options:
 
 /// A button of `level`: 28 px high, 16 px padding, 14/600. `min_w` is a dialog footer's 80, else 0.
 pub fn button_sized<K: Into<Key>>(ui: &mut Ui, key: K, text: &str, level: Level, min_w: f32, disabled: bool) -> Response {
-    let (looks, color, pad) = match level {
-        Level::Primary => (&PRIMARY, BG, 16.0),
-        Level::Edge => (&EDGE, TEXT, 18.0),
-        Level::Ghost => (&WASH, TEXT, 16.0),
-        Level::Destructive => (&RED_EDGE, DANGER, 18.0),
-        Level::Danger => (&RED, BG, 18.0),
+    draw_button(ui, key.into(), text, level, FIT.h_px(*CTL).min_w(min_w).pad_x(16.0), *BODY, disabled)
+}
+
+/// The web's `size="sm"` button: 24 px high, 8 px padding, 12/600.
+pub fn button_small<K: Into<Key>>(ui: &mut Ui, key: K, text: &str, level: Level) -> Response {
+    draw_button(ui, key.into(), text, level, FIT.h_px(if phone() { *CTL } else { 24.0 }).pad_x(8.0), *META, false)
+}
+
+fn draw_button(ui: &mut Ui, key: Key, text: &str, level: Level, mut node: Node, label: Label, disabled: bool) -> Response {
+    let (looks, color, edge) = match level {
+        Level::Primary => (&PRIMARY, BG, 0.0),
+        Level::Edge => (&EDGE, TEXT, 2.0),
+        Level::Ghost => (&WASH, TEXT, 0.0),
+        Level::Destructive => (&RED_EDGE, DANGER, 2.0),
+        Level::Danger => (&RED, BG, 2.0),
     };
-    let node = FIT.h_px(*CTL).min_w(min_w).pad_x(pad).align(Align::Center).justify(Justify::Center);
-    let press = press(ui, key, text, node, &Pressable::DEFAULT.look(looks).disabled(disabled), |ui, _| {
-        ui.label(text, BODY.weight(600).color(color));
-    });
-    press
+    (node.padding.l, node.padding.r) = (node.padding.l + edge, node.padding.r + edge);
+    press(ui, key, text, node.align(Align::Center).justify(Justify::Center), &Pressable::DEFAULT.look(looks).disabled(disabled), |ui, _| {
+        ui.label(text, label.weight(600).color(color));
+    })
 }
 
 pub fn button<K: Into<Key>>(ui: &mut Ui, key: K, text: &str, level: Level) -> Response { button_sized(ui, key, text, level, 0.0, false) }
@@ -237,6 +245,8 @@ pub struct Field<'a> {
     pub invalid: bool,
     /// Takes the keyboard this frame.
     pub grab: bool,
+    /// Its height in place of a control's: an edit in a line of text.
+    pub h: Option<f32>,
 }
 
 /// What `field` reports: the new text, when it changed, and whether it holds the keyboard.
@@ -264,7 +274,7 @@ pub fn field<K: Into<Key>>(ui: &mut Ui, key: K, value: &str, field: &Field<'_>) 
     if field.grab { options = options.grab(false); }
     let mut out = None;
     let key = key.into();
-    let handle = ui.stack(Node::stack().w(Size::Grow).h_px(*CTL), |ui| {
+    let handle = ui.stack(Node::stack().w(Size::Grow).h_px(field.h.unwrap_or(*CTL)), |ui| {
         let mut result = {
             let text = ui.text_field(key, value, &options);
             FieldResponse { changed: text.changed.map(str::to_owned), focused: text.response.focused, handle: text.response.handle }
@@ -282,7 +292,10 @@ pub fn field<K: Into<Key>>(ui: &mut Ui, key: K, value: &str, field: &Field<'_>) 
     out.expect("a stack runs its content")
 }
 
-const FIELD_TEXT: Look = PLAIN.text(ink(TEXT)).font(Font::BODY).selection(ink(SIGNAL)).caret(ink(TEXT));
+static FIELD_TEXT: Fit<Look> = {
+    const LOOK: Look = PLAIN.text(ink(TEXT)).selection(ink(SIGNAL)).caret(ink(TEXT));
+    Fit(LOOK.font(Font::BODY), LOOK.font(Font::BODY.size(17.0)))
+};
 const FILLED: States = States::of(PLAIN.fill(ink(SURFACE))).focus(PLAIN.fill(ink(SURFACE)).border(ink(TEXT), 2.0));
 const REFUSED: States = States::of(PLAIN.fill(ink(SURFACE)).border(ink(DANGER), 2.0)).focus(PLAIN.fill(ink(SURFACE)).border(ink(TEXT), 2.0));
 const RULED: States = States::of(PLAIN.border(ink(TEXT), 2.0).sides(pxui::draw::flags::rect::BOTTOM));
@@ -294,10 +307,10 @@ const EDIT_LIFT: f32 = 4.0;
 fn editor(ui: &mut Ui, row: &Handle, variant: u16, state: State) -> Handle {
     let ruled = variant == 1;
     let pad = if ruled { 0.0 } else { S[4] };
-    ui.set_node_layout(row, &Node::row().w(Size::Grow).h_px(*CTL).padding(Edges::xy(pad, 0.0)));
+    ui.set_node_layout(row, &Node::row().w(Size::Grow).h(Size::Grow).padding(Edges::xy(pad, 0.0)));
     ui.style(row, match variant { 0 => &FILLED, 1 => &RULED, _ => &REFUSED }, State::default().focused(state.focused));
     let margin = if ruled { Edges::ZERO.l(-2.0).b(EDIT_LIFT + 2.0) } else { Edges::ZERO.b(EDIT_LIFT) };
-    ui.part(Part::EDITOR, Node::DEFAULT.w(Size::Grow).h(Size::Grow).margin(margin).inset(Edges::ZERO.l(2.0)).look(FIELD_TEXT))
+    ui.part(Part::EDITOR, Node::DEFAULT.w(Size::Grow).h(Size::Grow).margin(margin).inset(Edges::ZERO.l(2.0)).look(*FIELD_TEXT))
 }
 
 fn text_field_body(ui: &mut Ui, config: &TextFieldConfig) {
@@ -323,8 +336,8 @@ fn menu_row_body(ui: &mut Ui, config: &MenuRowConfig) {
     ui.style(&config.row, &States::of(look), State::default());
     let row = config.row;
     ui.within(&row, &mut |ui| {
-        ui.label(config.text_of(&config.text), BODY.color(if lit { BG } else if danger { DANGER } else { TEXT }).grow().ellipsis());
-        if config.has_shortcut != 0 {
+        ui.label(config.text_of(&config.text), BODY.weight(if state.checked { 700 } else { 400 }).color(if lit { BG } else if danger { DANGER } else { TEXT }).grow().ellipsis());
+        if config.has_shortcut != 0 && !phone() {
             ui.row(FIT.padding(Edges::ZERO.l(S[5])), |ui| {
                 ui.label(config.text_of(&config.shortcut), META.color(if lit { BG } else { TEXT2 }));
             });
@@ -408,33 +421,42 @@ pub fn menu_width(ui: &mut Ui, items: &[MenuItem<'_>]) -> f32 {
     let mut text = ui.text_service();
     items.iter().fold(192.0f32, |w, item| {
         let label = text.width(item.text, *BODY, None).unwrap_or(0.0);
-        let key = if item.shortcut.is_empty() { 0.0 } else { text.width(item.shortcut, *META, None).unwrap_or(0.0) + S[3] + S[5] };
+        let key = if item.shortcut.is_empty() || phone() { 0.0 } else { text.width(item.shortcut, *META, None).unwrap_or(0.0) + S[3] + S[5] };
         w.max((label + key + 28.0).ceil())
     }).min(512.0)
 }
 
 /// A menu with its top left at `at`, kept in the window; an item with empty text is the 4 px gap between groups. Arrows, Home, End,
-/// Enter and Escape work; build it every frame until it reports `chosen` or `dismissed`.
-pub fn menu<K: Into<Key>>(ui: &mut Ui, key: K, at: Point, name: &str, items: &[MenuItem<'_>]) -> Chosen {
-    let (key, w) = (key.into(), menu_width(ui, items));
+/// Enter and Escape work; build it every frame until it reports `chosen` or `dismissed`. As a context menu it starts on its first
+/// item, except under a finger.
+pub fn menu<K: Into<Key>>(ui: &mut Ui, key: K, at: Point, name: &str, items: &[MenuItem<'_>]) -> Chosen { menu_at(ui, key.into(), at, name, items, !phone()) }
+
+fn menu_at(ui: &mut Ui, key: Key, at: Point, name: &str, items: &[MenuItem<'_>], by_key: bool) -> Chosen {
+    let w = menu_width(ui, items);
     let opening = ui.box_of_key(key).is_none();
     // The press that opened it is still in this frame's events.
-    let context = MenuContext { group_gap: S[1], margin: 5.0, clearance: 5.0, input_from: if opening { usize::MAX } else { 0 }, ..MenuContext::DEFAULT };
+    let context = MenuContext { group_gap: S[1], margin: 5.0, clearance: 5.0, input_from: if opening { usize::MAX } else { 0 }, by_key, ..MenuContext::DEFAULT };
     ui.menu(key, at, items, &Menu::DEFAULT.name(name).w_px(w).row_h(*CTL).padding(2.0).context(context))
 }
 
 /// A menu 4 px under `anchor`, starting at its left edge or, with `end`, ending at its right.
 pub fn menu_under<K: Into<Key>>(ui: &mut Ui, key: K, anchor: Rect, end: bool, name: &str, items: &[MenuItem<'_>]) -> Chosen {
     let x = if end { anchor.x + anchor.w - menu_width(ui, items) } else { anchor.x };
-    menu(ui, key, Point::new(x, anchor.y + anchor.h + 4.0), name, items)
+    menu_at(ui, key.into(), Point::new(x, anchor.y + anchor.h + 4.0), name, items, false)
 }
 
-/// A dialog 12 % from the top over the scrim, 24 px padded, its parts 16 px apart. Returns whether it is still open.
+/// A dialog 12 % from the top over the scrim, on a phone a sheet on the bottom edge; 24 px padded, its parts 16 px apart. Returns
+/// whether it is still open.
 pub fn sheet<K: Into<Key>>(ui: &mut Ui, key: K, name: &str, w: f32, mut f: impl FnMut(&mut Ui)) -> bool {
     let view = ui.content_rect();
-    let overlay = Overlay::DEFAULT.name(name).w_px(w.min(view.w - 32.0)).max_h_px(view.h * 0.76).at(Point::new(0.0, (view.h * 0.12).round())).present(Presentation::Top);
+    let overlay = Overlay::DEFAULT.name(name);
+    let overlay = if phone() {
+        overlay.w_px(view.w).max_h_px(view.h - 8.0).present(Presentation::Bottom)
+    } else {
+        overlay.w_px(w.min(view.w - 48.0)).max_h_px(view.h * 0.76).at(Point::new(0.0, (view.h * 0.12).round())).present(Presentation::Top)
+    };
     ui.modal(key, &overlay, |ui| {
-        ui.column(Node::column().w(Size::Grow).pad(*MARGIN - 1.0).gap(S[5]), |ui| f(ui));
+        ui.column(Node::column().w(Size::Grow).pad(S[7] - 1.0).gap(S[5]), |ui| f(ui));
     }).open
 }
 
@@ -446,7 +468,7 @@ pub enum Answer {
     Confirmed,
 }
 
-/// The centred alert of an irreversible action: 384 px, title, sentence, Cancel, then the action.
+/// The centred alert of an irreversible action: title, sentence, Cancel, then the action.
 pub fn confirm<K: Into<Key>>(ui: &mut Ui, key: K, title: &str, body: &str, action: &str, danger: bool) -> Answer {
     confirm_with(ui, key, title, body, action, danger, |_| {})
 }
@@ -454,10 +476,11 @@ pub fn confirm<K: Into<Key>>(ui: &mut Ui, key: K, title: &str, body: &str, actio
 /// `confirm` with `detail` under its sentence, such as what will stop.
 pub fn confirm_with<K: Into<Key>>(ui: &mut Ui, key: K, title: &str, body: &str, action: &str, danger: bool, mut detail: impl FnMut(&mut Ui)) -> Answer {
     let mut answer = Answer::Open;
-    let w = 384.0f32.min(ui.content_rect().w - 32.0);
+    let w = if phone() { 320.0 } else { 384.0 };
     let open = ui.modal(key, &Overlay::DEFAULT.name(title).w_px(w), |ui| {
-        let body = ui.column(Node::column().w(Size::Grow).pad(*MARGIN - 1.0).gap(S[2]), |ui| {
-            ui.label(title, TITLE.grow().wrap().lines(2).ellipsis().role(pxui::Role::Heading));
+        let body = ui.column(Node::column().w(Size::Grow).pad(S[7] - 1.0).gap(S[2]), |ui| {
+            let title = whole_words(ui, title, *TITLE, w - 2.0 * S[7], 2);
+            ui.label(&title, TITLE.grow().wrap().role(pxui::Role::Heading));
             ui.label(body, BODY.color(TEXT2).grow().wrap());
             detail(ui);
             ui.row(Node::row().w(Size::Grow).justify(Justify::End).gap(S[4]).padding(Edges::ZERO.t(S[4])), |ui| {
@@ -484,7 +507,7 @@ pub fn scroll<K: Into<Key>>(ui: &mut Ui, key: K, mut node: Node, f: impl FnMut(&
 
 /// A page: one scrolling pane with the centred 760 px column every work screen shares, 24 px from the top.
 pub fn page<K: Into<Key>>(ui: &mut Ui, key: K, mut f: impl FnMut(&mut Ui)) -> Handle {
-    scroll(ui, key, Node::column().w(Size::Grow).h(Size::Grow).align(Align::Center), |ui| {
+    scroll(ui, key, Node::column().w(Size::Grow).h(Size::Grow).align(Align::Center).flags(Flags::OVER_THUMB), |ui| {
         ui.column(Node::column().w(Size::Grow).max_w(*MEASURE + 2.0 * *ORIGIN).padding(Edges::new(*ORIGIN, S[7], *ORIGIN, S[8])), |ui| f(ui));
     })
 }
