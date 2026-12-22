@@ -250,7 +250,8 @@ fn crew_dispatch_source_links_back_to_the_exact_chat() {
 #[cfg(test)]
 #[test]
 fn crew_dispatch_frame_opens_the_builds_source_thread() {
-    use pxui::{doc, testing, ui::Role};
+    use crate::doc;
+    use pxui::{testing, ui::Role};
     let store = app_core::fixtures::store();
     let session = store
         .sessions

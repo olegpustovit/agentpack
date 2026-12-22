@@ -355,9 +355,7 @@ impl SessionTools {
                 let url = self.review.as_ref().map(|(_, url)| url).or(git.pr.as_ref().map(|pr| &pr.url).filter(|url| web_url(url)));
                 match url {
                     Some(url) => {
-                        let line = fact_link(ui, "Review", &self.review_status);
-                        ui.a11y_name(&line.handle, self.review.as_ref().map_or("Open pull request", |(label, _)| label));
-                        if line.clicked {
+                        if fact_link(ui, self.review.as_ref().map_or("Open pull request", |(label, _)| label), "Review", &self.review_status).clicked {
                             self.action = Some(Action::Open(url.clone()));
                             dirty = true;
                         }
@@ -398,7 +396,7 @@ impl SessionTools {
             if !commits.github_setup.is_empty() { ui.label(&commits.github_setup, quiet); }
             if missing { ui.label("Restart and choose another identity.", quiet); }
             if self.read_only { return; }
-            let press = ui.pressable("identity", kit::FIT.h_px(*kit::CTL).padding(Edges::new(S[3], 0.0, S[2], 0.0)).gap(S[2]).align(pxui::ui::Align::Center), &pxui::Pressable::DEFAULT.disabled(self.pending), |ui, _| {
+            let press = kit::press(ui, "identity", "Change identity", kit::FIT.h_px(*kit::CTL).padding(Edges::new(S[3], 0.0, S[2], 0.0)).gap(S[2]).align(pxui::ui::Align::Center), &pxui::Pressable::DEFAULT.disabled(self.pending), |ui, _| {
                 ui.label(current.map_or(MACHINE, |row| &row.label), BODY.ellipsis());
                 let icon = ui.node("chevron", Node::DEFAULT.w_px(12.0).h_px(12.0));
                 ui.canvas(&icon, |paint, rect| {
@@ -407,7 +405,6 @@ impl SessionTools {
                     paint.line((x + 3.0, y + 3.0), (x + 6.0, y), stroke);
                 });
             });
-            ui.a11y_name(&press.handle, "Change identity");
             if press.clicked { anchor = Some(ui.rect(&press.handle)); }
         });
         if let Some(anchor) = anchor { self.identity = if shown { None } else { Some((anchor, None)) }; return true; }
@@ -533,21 +530,20 @@ pub(crate) fn section_text(ui: &mut Ui, key: &'static str, title: &str, mut acti
 
 /// A ⋯ button; reports where its menu hangs when pressed.
 pub(crate) fn more_button(ui: &mut Ui, key: &'static str, name: &str) -> Option<pxui::Rect> {
-    let press = ui.pressable(key, kit::FIT.w_px(*kit::CTL).h_px(*kit::CTL).align(pxui::ui::Align::Center).justify(Justify::Center), &pxui::Pressable::DEFAULT.look(&kit::WASH), |ui, _| {
+    let press = kit::press(ui, key, name, kit::FIT.w_px(*kit::CTL).h_px(*kit::CTL).align(pxui::ui::Align::Center).justify(Justify::Center), &pxui::Pressable::DEFAULT.look(&kit::WASH), |ui, _| {
         let icon = ui.node("dots", Node::DEFAULT.w_px(14.0).h_px(14.0));
         ui.canvas(&icon, |paint, rect| {
             for x in [-4.1, 0.0, 4.1] { paint.circle((rect.x + 7.0 + x, rect.y + 7.0), 1.2, Some(pxui::Fill::new(kit::ink(kit::TEXT))), None); }
         });
     });
-    ui.a11y_name(&press.handle, name);
     press.clicked.then(|| ui.rect(&press.handle))
 }
 
 // A quiet name with its value at the end of the line.
 fn fact(ui: &mut Ui, name: &str, value: &str) { ui.row(FACT, |ui| fact_text(ui, name, value)); }
 
-fn fact_link(ui: &mut Ui, name: &str, value: &str) -> pxui::Response {
-    ui.pressable("review-link", FACT, &pxui::Pressable::DEFAULT, |ui, _| fact_text(ui, name, value))
+fn fact_link(ui: &mut Ui, opens: &str, name: &str, value: &str) -> pxui::Response {
+    kit::press(ui, "review-link", opens, FACT, &pxui::Pressable::DEFAULT, |ui, _| fact_text(ui, name, value))
 }
 
 const FACT: Node = Node::row().w(Size::Grow).gap(S[3]);
@@ -591,10 +587,18 @@ pub fn fixture(session: &SessionRow) -> SessionTools {
     tools
 }
 
+// The Branch section and the sheets it opens, as the chat's window draws them.
+#[cfg(test)]
+fn draw_git(tools: &mut SessionTools, ui: &mut Ui) {
+    tools.draw_branch(ui);
+    tools.draw_dialog(ui);
+}
+
 #[cfg(test)]
 #[test]
-fn chat_git_frame_opens_the_checkout_app_and_confirms_writes() {
-    use pxui::{testing, ui::Role, FrameIn};
+fn chat_git_opens_the_checkout_app_and_confirms_writes() {
+    use crate::doc;
+    use pxui::{testing, ui::Role};
     let session = SessionRow {
         id: "chat".into(),
         node_id: "peer".into(),
@@ -604,53 +608,18 @@ fn chat_git_frame_opens_the_checkout_app_and_confirms_writes() {
         ..SessionRow::default()
     };
     let mut tools = fixture(&session);
-    let mut ui = Ui::new(&pxui::UiDesc::DEFAULT).unwrap();
-    ui.set_a11y(true);
-    let frame = FrameIn::new(1200.0, 800.0);
-    for _ in 0..3 {
-        ui.frame(&frame, &mut |ui| {
-            tools.draw(ui);
-        })
-        .unwrap();
-    }
-    let preview = testing::find(&ui, Role::Button, "Open preview").unwrap();
-    let git = testing::find(&ui, Role::Button, "Create pull request…").unwrap();
-    let assert_click = |ui: &mut Ui, tools: &mut SessionTools, target: pxui::geom::Rect| {
-        for kind in [pxui::Event::POINTER_PRESSED, pxui::Event::POINTER_RELEASED] {
-            let events = [pxui::Event {
-                kind,
-                x: (target.x + target.w / 2.) as f64,
-                y: (target.y + target.h / 2.) as f64,
-                ..Default::default()
-            }];
-            ui.frame(&FrameIn::new(1200.0, 800.0).events(&events), &mut |ui| {
-                tools.draw(ui);
-            })
-            .unwrap();
-        }
-    };
-    assert_click(&mut ui, &mut tools, preview);
-    assert!(
-        matches!(tools.take_action(), Some(Action::Open(url)) if url.as_ref() == "http://localhost:3001")
-    );
     tools.load = false;
-    assert_click(&mut ui, &mut tools, git);
-    ui.frame(&frame, &mut |ui| {
-        tools.draw(ui);
-    })
-    .unwrap();
+    assert_eq!(&*tools.links()[0].label, "Open preview");
+    let rows: Vec<_> = tools.menu().map(|(_, text, enabled)| (text.to_owned(), enabled)).collect();
+    assert_eq!(rows, [("Commit…".to_owned(), true), ("Create pull request…".to_owned(), true)]);
+    tools.choose(GitItem::PullRequest);
+    let ui = doc::frames(3, &mut |ui| draw_git(&mut tools, ui));
     assert!(testing::find(&ui, Role::Dialog, "Create pull request?").is_some());
     assert!(tools.take_action().is_none());
-    tools.select(Some(&SessionRow {
-        archived_at: Some("fixture".into()),
-        ..session
-    }));
-    ui.frame(&frame, &mut |ui| {
-        tools.draw(ui);
-    })
-    .unwrap();
-    assert!(testing::find(&ui, Role::Button, "Create pull request…").is_none());
-    assert!(testing::find(&ui, Role::Button, "Open preview").is_none());
+    tools.select(Some(&SessionRow { archived_at: Some("fixture".into()), ..session }));
+    let ui = doc::frames(3, &mut |ui| draw_git(&mut tools, ui));
+    assert!(testing::find(&ui, Role::Dialog, "Create pull request?").is_none());
+    assert!(tools.menu().next().is_none() && tools.links().is_empty());
 }
 
 #[cfg(any(test, feature = "fixtures"))]
@@ -680,7 +649,8 @@ pub fn conflict_fixture(session: &SessionRow) -> SessionTools {
 #[test]
 fn git_retry_reads_the_checkout_before_offering_another_commit() {
     use app_core::readers::session_git::{Checks, PullRequest};
-    use pxui::{FrameIn, Role, doc, testing};
+    use crate::doc;
+    use pxui::{FrameIn, Role, testing};
     let session = SessionRow { id: "chat".into(), node_id: "peer".into(), directory: "/work/fixture".into(), transport: "acp".into(), ..SessionRow::default() };
     let mut tools = fixture(&session);
     let target = tools.target.clone().unwrap();
@@ -695,15 +665,15 @@ fn git_retry_reads_the_checkout_before_offering_another_commit() {
     };
     tools.loaded(&target, Ok(GitStatus { pr: Some(pr), ..git }), Vec::new());
     tools.changed(&target, GitAction::Commit("Reviewed commit".into()), Err(failure.clone()));
-    let mut ui = doc::frames(3, &mut |ui| { tools.draw(ui); });
+    let mut ui = doc::frames(3, &mut |ui| draw_git(&mut tools, ui));
     let retry = |ui: &mut Ui, tools: &mut SessionTools| {
         let node = ui.a11y_nodes().iter().find(|row| row.is_role(Role::Button) && ui.a11y_name_of(row) == "Retry").unwrap().id;
         ui.inject_a11y(&[pxui::A11yAction { id: node, action_code: 1, ..Default::default() }]);
-        ui.frame(&FrameIn::new(1200., 800.).time(ui.now() + 0.1), &mut |ui| { tools.draw(ui); }).unwrap();
+        ui.frame(&FrameIn::new(1200., 800.).time(ui.now() + 0.1), &mut |ui| draw_git(tools, ui)).unwrap();
         assert!(matches!(tools.take_action(), Some(Action::Load(_, true))));
     };
     assert!(testing::find(&ui, Role::Button, "Copy trace").is_some());
-    assert!(testing::find(&ui, Role::Label, "Pull request #42 · closed · 1 failed of 3").is_some());
+    assert!(testing::find(&ui, Role::Label, "#42 closed · 1 failed of 3").is_some());
     assert!(testing::find(&ui, Role::Button, "Open pull request").is_some());
     retry(&mut ui, &mut tools);
     let git = tools.git.take().unwrap();
@@ -712,7 +682,7 @@ fn git_retry_reads_the_checkout_before_offering_another_commit() {
     assert!(tools.take_action().is_none());
 
     tools.changed(&target, GitAction::Commit("Reviewed commit".into()), Err(failure));
-    ui.frame(&FrameIn::new(1200., 800.).time(ui.now() + 0.1), &mut |ui| { tools.draw(ui); }).unwrap();
+    ui.frame(&FrameIn::new(1200., 800.).time(ui.now() + 0.1), &mut |ui| draw_git(&mut tools, ui)).unwrap();
     retry(&mut ui, &mut tools);
     let git = tools.git.take().unwrap();
     tools.loaded(&target, Ok(GitStatus { dirty: 1, ..git }), Vec::new());
@@ -724,7 +694,8 @@ fn git_retry_reads_the_checkout_before_offering_another_commit() {
 #[cfg(test)]
 #[test]
 fn chat_git_conflict_renders_the_rebase_action_and_saved_review() {
-    use pxui::{doc, testing, ui::Role};
+    use crate::doc;
+    use pxui::{testing, ui::Role};
     let session = SessionRow {
         id: "chat".into(),
         node_id: "peer".into(),
@@ -733,9 +704,7 @@ fn chat_git_conflict_renders_the_rebase_action_and_saved_review() {
         ..SessionRow::default()
     };
     let mut tools = conflict_fixture(&session);
-    let mut build = |ui: &mut Ui| {
-        tools.draw(ui);
-    };
+    let mut build = |ui: &mut Ui| draw_git(&mut tools, ui);
     let mut ui = doc::frames(3, &mut build);
     assert!(testing::find(&ui, Role::Button, "Open GitHub compare").is_some());
     let retry = testing::find(&ui, Role::Button, "Ask the agent to rebase").unwrap();

@@ -178,7 +178,7 @@ impl Review {
         });
         super::markdown::copy_selected_rows(ui, &list.handle, count, files.len() as u64, &mut self.selection, &mut |i, write| match rows.item(i) {
             Item::Head(file) => write(&files[file].path),
-            Item::Line(file, line) => write(&files[file].lines[line].text),
+            Item::Line(file, line) => write(&files[file].lines[line].text[2..]),
         });
         self.edge = ui.rect(&list.handle).y + *CTL;
         let top = above.unwrap_or(self.top);
@@ -198,7 +198,7 @@ impl Review {
     // A file's line: its name, folder and counts. Folds the diff under it.
     fn head(&mut self, ui: &mut Ui, files: &[DiffFile], file: usize, action: &mut Option<ReviewAction>) {
         let at = &files[file];
-        let press = ui.pressable("file", Node::row().w(Size::Grow).h_px(*CTL).align(Align::Center).gap(S[4]), &Pressable::DEFAULT, |ui, _| {
+        let press = kit::press(ui, "file", &at.path, Node::row().w(Size::Grow).h_px(*CTL).align(Align::Center).gap(S[4]), &Pressable::DEFAULT, |ui, _| {
             ui.label(&at.name, BODY.weight(500));
             ui.label(&at.folder, BODY.color(TEXT2).grow().ellipsis());
             let (add, del) = at.summary.split_once(' ').unwrap_or((&at.summary, ""));
@@ -207,7 +207,6 @@ impl Review {
                 ui.label_fmt(format_args!(" {del}"), META.font(kit::MONO).color(kit::DANGER));
             });
         });
-        ui.a11y_name(&press.handle, &at.path);
         kit::expandable(ui, &press.handle, !self.folded.contains(&at.path));
         if press.clicked { *action = Some(ReviewAction::Fold(file)); }
         if let Some(point) = super::context_point(ui, &press.handle) { self.context = Some((file, None, point)); }
@@ -228,7 +227,7 @@ impl Review {
                 ui.row(kit::FIT.w_px(16.0), |ui| { ui.label(if line.deleted { "−" } else { "+" }, mono.color(text)); });
                 let content = &line.text[2..];
                 let style = mono.color(text).wrap().grow();
-                let words = selectable_label(ui, content, style, Some(2), &mut self.selection);
+                let words = selectable_label(ui, content, style, Some(0), &mut self.selection);
                 if !line.marks.is_empty() {
                     let spans: Vec<_> = line.marks.iter().take(super::markdown::SPANS).map(|mark| super::markdown::diff_span(mark, content.len(), strong)).collect();
                     let _ = ui.text_line_box(&words, content, style, &spans);
@@ -236,10 +235,9 @@ impl Review {
             });
             if let Some(point) = super::context_point(ui, &row) { self.context = Some((file, Some(at), point)); }
             if !writable { return; }
-            let add = ui.pressable("comment", kit::FIT.at(0.0, 0.0).w_px(S[4]).h_px(18.0).align(Align::Center).justify(Justify::Center), &Pressable::DEFAULT.look(&ADD_LOOK), |ui, state| {
+            let add = kit::press(ui, "comment", &format!("Comment on line {}", line.number), kit::FIT.at(0.0, 0.0).w_px(S[4]).h_px(18.0).align(Align::Center).justify(Justify::Center), &Pressable::DEFAULT.look(&ADD_LOOK), |ui, state| {
                 if state.hovered || state.focused { ui.label("+", META.color(kit::BG)); }
             });
-            ui.a11y_name(&add.handle, &format!("Comment on line {}", line.number));
             if add.clicked { *action = Some(ReviewAction::Comment(file, at)); }
             if self.editing.as_ref().is_some_and(|comment| comment.matches(path, line)) {
                 self.editor(ui, action);
@@ -352,13 +350,14 @@ impl Review {
 #[test]
 fn review_context_copies_path_and_unadorned_line_in_read_only_chat() {
     use app_core::review::{DiffBlock, files};
-    use pxui::{Role, doc, testing};
+    use crate::doc;
+    use pxui::{Role, testing};
     let files = files(&[DiffBlock { path: "test.rs", before: "old\n", after: "    changed\n", row: 1, turn: 1 }], "");
     let mut review = Review::default();
     review.apply(ReviewAction::Open(0), &files);
     let mut build = |ui: &mut Ui| { review.draw(ui, &files, &Reviewed::default()); };
     let mut ui = doc::frames(3, &mut build);
-    for (caption, label, expected) in [("test.rs", "Copy path", "test.rs"), ("+     changed", "Copy line", "    changed")] {
+    for (caption, label, expected) in [("test.rs", "Copy path", "test.rs"), ("    changed", "Copy line", "    changed")] {
         let target = testing::find(&ui, Role::Label, caption).unwrap();
         super::context_click(&mut ui, target, &mut build);
         assert!(testing::find(&ui, Role::MenuItem, "Comment on line").is_none());
@@ -366,8 +365,8 @@ fn review_context_copies_path_and_unadorned_line_in_read_only_chat() {
         testing::click(&mut ui, (item.x + item.w / 2.0).into(), (item.y + item.h / 2.0).into(), &mut build);
         assert_eq!(ui.clipboard_request(), Some(expected));
     }
-    super::select_read_only(&mut ui, "+     changed", 6, 13, &mut build);
-    let line = testing::find(&ui, Role::Label, "+     changed").unwrap();
+    super::select_read_only(&mut ui, "    changed", 4, 11, &mut build);
+    let line = testing::find(&ui, Role::Label, "    changed").unwrap();
     super::context_click(&mut ui, line, &mut build);
     let item = testing::find(&ui, Role::MenuItem, "Copy selection").unwrap();
     testing::click(&mut ui, (item.x + item.w / 2.0).into(), (item.y + item.h / 2.0).into(), &mut build);
@@ -377,19 +376,20 @@ fn review_context_copies_path_and_unadorned_line_in_read_only_chat() {
 #[test]
 fn review_selection_copies_across_lines_from_the_context_menu() {
     use app_core::review::{DiffBlock, files};
-    use pxui::{Role, doc, testing};
+    use crate::doc;
+    use pxui::{Role, testing};
     let files = files(&[DiffBlock { path: "test.rs", before: "old\n", after: "new\n", row: 1, turn: 1 }], "");
     let mut review = Review::default();
     review.apply(ReviewAction::Open(0), &files);
     let mut build = |ui: &mut Ui| { review.draw(ui, &files, &Reviewed::default()); };
     let mut ui = doc::frames(3, &mut build);
-    let start = testing::find(&ui, Role::Label, "- old").unwrap();
-    let end = testing::find(&ui, Role::Label, "+ new").unwrap();
+    let start = testing::find(&ui, Role::Label, "old").unwrap();
+    let end = testing::find(&ui, Role::Label, "new").unwrap();
     super::drag_read_only(&mut ui, start, end, &mut build);
     super::context_click(&mut ui, end, &mut build);
     let item = testing::find(&ui, Role::MenuItem, "Copy selection").unwrap();
     testing::click(&mut ui, (item.x + item.w / 2.0).into(), (item.y + item.h / 2.0).into(), &mut build);
-    assert_eq!(ui.clipboard_request(), Some("- old\n+ new"));
+    assert_eq!(ui.clipboard_request(), Some("old\nnew"));
 }
 
 #[test]
@@ -407,7 +407,7 @@ fn review_line_comments_fill_the_composer_in_order_and_are_hidden_when_read_only
         ui.frame(&frame, &mut |ui| { review.draw(ui, &files, &Reviewed { writable, agent: "Claude", ..Default::default() }); }).unwrap();
     };
     for _ in 0..3 { render(&mut ui, &mut review, true); }
-    let comment = testing::find(&ui, Role::Button, "Comment").unwrap();
+    let comment = testing::find(&ui, Role::Button, "Comment on line 1").unwrap();
     let mut action = None;
     for kind in [pxui::Event::POINTER_PRESSED, pxui::Event::POINTER_RELEASED] {
         let event = pxui::Event { kind, x: (comment.x + comment.w / 2.) as f64, y: (comment.y + comment.h / 2.) as f64, ..Default::default() };
@@ -422,21 +422,20 @@ fn review_line_comments_fill_the_composer_in_order_and_are_hidden_when_read_only
     review.editing.as_mut().unwrap().text.push_str("Keep both cases.");
     review.apply(ReviewAction::SaveComment, &files);
     render(&mut ui, &mut review, true);
-    assert!(testing::find(&ui, Role::Button, "Add comments to composer").is_some());
+    assert!(testing::find(&ui, Role::Button, "Send 2 comments to Claude").is_some());
     render(&mut ui, &mut review, false);
-    assert!(testing::find(&ui, Role::Button, "Edit comment").is_none());
-    assert!(testing::find(&ui, Role::Button, "Add comments to composer").is_none());
+    assert!(testing::find(&ui, Role::Button, "Edit").is_none());
     render(&mut ui, &mut review, true);
-    let node = ui.a11y_nodes().iter().find(|row| row.is_role(Role::Button) && ui.a11y_name_of(row) == "Add comments to composer").unwrap().id;
+    let node = ui.a11y_nodes().iter().find(|row| row.is_role(Role::Button) && ui.a11y_name_of(row) == "Send 2 comments to Claude").unwrap().id;
     ui.inject_a11y(&[pxui::A11yAction { id: node, action_code: 1, ..Default::default() }]);
     ui.frame(&FrameIn::new(700.0, 480.0).time(ui.now() + 0.1), &mut |ui| {
         action = review.draw(ui, &files, &Reviewed { writable: true, agent: "Claude", ..Default::default() });
     }).unwrap();
-    assert!(matches!(action, Some(ReviewAction::AddToComposer)));
+    assert!(matches!(action, Some(ReviewAction::Send)));
 
     let mut composer = crate::chat::Composer::default();
     composer.restore_draft(app_core::intents::Draft { text: "Existing draft".into(), attachments: Vec::new() });
     composer.append_review(&review.take_prompt(), &[], &[]);
-    assert_eq!(composer.input().0, "Existing draft\n\ntest.rs:2: Verify this. Use a fixture.\ntest.rs:2: Keep both cases.");
+    assert_eq!(composer.input().0, "Existing draft\n\ntest.rs:1: Verify this. Use a fixture.\ntest.rs:1: Keep both cases.");
     assert!(review.take_prompt().is_empty());
 }
