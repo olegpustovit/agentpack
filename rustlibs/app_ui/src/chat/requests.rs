@@ -69,13 +69,18 @@ const QUIET: States = States::of(Look::NONE).hover(Look::NONE.fill(ink(kit::SLAB
 const EDGE: States = States::of(Look::NONE.border(ink(ON_SIGNAL), 2.0)).hover(Look::NONE.fill(ink(kit::SLAB_PRESS)).border(ink(ON_SIGNAL), 2.0)).disabled(Look::NONE.border(ink(ON_SIGNAL), 2.0).opacity(0.4));
 const INKED: States = States::of(Look::NONE.fill(ink(ON_SIGNAL))).hover(Look::NONE.fill(ink(ON_SIGNAL)).opacity(0.85)).disabled(Look::NONE.fill(ink(ON_SIGNAL)).opacity(0.4));
 
+/// How wide a button is: its words, a share of its row, or a full row where its words wrap.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Wide { Hug, Share, Row }
+
 /// A button on the lime: inked when "on", else a 2 px edge. "small" is 24 px high.
-fn choice(ui: &mut Ui, key: impl Into<pxui::Key>, text: &str, detail: &str, on: bool, small: bool, stacked: bool, off: bool, label: Label) -> Response {
+fn choice(ui: &mut Ui, key: impl Into<pxui::Key>, text: &str, detail: &str, on: bool, small: bool, wide: Wide, label: Label) -> Response {
+    let stacked = wide == Wide::Row;
     let color = if on { SIGNAL } else { ON_SIGNAL };
     let pad = if small { S[3] } else { S[5] } + if on { 0.0 } else { 2.0 };
     let h = if small && !kit::phone() { 24.0 } else { *CTL };
-    let node = if stacked { Node::column().w(Size::Grow).min_h(h).pad_x(pad).pad_y(S[1] + if on { 0.0 } else { 2.0 }) } else { kit::FIT.h_px(h).pad_x(pad).align(Align::Center).justify(Justify::Center) };
-    kit::press(ui, key, text, node, &Pressable::DEFAULT.look(if on { &INKED } else { &EDGE }).disabled(off), |ui, _| {
+    let node = if stacked { Node::column().w(Size::Grow).pad_x(pad).pad_y(S[1] + if on { 0.0 } else { 2.0 }) } else { kit::FIT.w(if wide == Wide::Share { Size::Grow } else { Size::Fit }).h_px(h).pad_x(pad).align(Align::Center).justify(Justify::Center) };
+    kit::press(ui, key, text, node, &Pressable::DEFAULT.look(if on { &INKED } else { &EDGE }), |ui, _| {
         ui.label(text, if stacked { label.color(color).wrap().grow() } else { label.color(color) });
         if !detail.is_empty() { ui.label(detail, META.weight(600).color(color).wrap().grow()); }
     })
@@ -83,7 +88,7 @@ fn choice(ui: &mut Ui, key: impl Into<pxui::Key>, text: &str, detail: &str, on: 
 
 // Answers beside each other, or one under the other.
 fn flow(ui: &mut Ui, stacked: bool, f: impl FnMut(&mut Ui)) {
-    if stacked { ui.column(Node::column().w(Size::Grow).gap(S[1]), f); } else { ui.row(kit::FIT.wrap().w(Size::Grow).gap(S[1]), f); }
+    if stacked { ui.column(Node::column().w(Size::Grow).gap(S[1]), f); } else { ui.row(kit::FIT.wrap().w(Size::Grow).gap(S[1]).row_gap(S[1]), f); }
 }
 
 // "run this command" for a tool the agent named, or its own sentence.
@@ -132,7 +137,7 @@ impl Dock {
         let mut body = |ui: &mut Ui| {
             let head = |ui: &mut Ui| {
                 ui.row(Node::row().w(Size::Grow).gap(S[3]), |ui| {
-                    ui.label(&title, ink_word(kit::HEAD.line_height(if kit::phone() { 25.0 } else { 20.0 })).wrap().grow());
+                    ui.label(&title, ink_word(kit::HEAD.line_height(if kit::phone() { 25.0 } else { 20.0 })).wrap());
                     if asker.count > 1 { ui.label_fmt(format_args!("1 of {}", asker.count), ink_word(SMALL.line_height(20.0))); }
                 });
             };
@@ -142,6 +147,7 @@ impl Dock {
                 let known = deny.is_some() || allow.is_some();
                 let rest = || request.options.iter().enumerate().filter(move |(i, _)| Some(*i) != deny && Some(*i) != allow);
                 let wide = !kit::phone();
+                let share = if wide { Wide::Hug } else { Wide::Share };
                 let buttons = |ui: &mut Ui, action: &mut Option<RequestAction>, more: &mut bool| {
                     ui.row(Node::row().w(if wide { Size::Fit } else { Size::Grow }).gap(S[3]).align(Align::Center).justify(Justify::End), |ui| {
                         if known && rest().next().is_some() {
@@ -150,12 +156,12 @@ impl Dock {
                         }
                         for (i, on) in [(deny, false), (allow, true)] {
                             if let Some(i) = i {
-                                if choice(ui, i as u64, &request.options[i].label, "", on, false, false, false, SMALL.weight(700)).clicked { *action = Some(RequestAction::Choice(i)); }
+                                if choice(ui, i as u64, &request.options[i].label, "", on, false, share, SMALL.weight(700)).clicked { *action = Some(RequestAction::Choice(i)); }
                             }
                         }
                         if !known {
                             for (i, option) in rest() {
-                                if choice(ui, i as u64, &option.label, "", false, false, false, false, SMALL.weight(700)).clicked { *action = Some(RequestAction::Choice(i)); }
+                                if choice(ui, i as u64, &option.label, "", false, false, share, SMALL.weight(700)).clicked { *action = Some(RequestAction::Choice(i)); }
                             }
                         }
                     });
@@ -184,10 +190,10 @@ impl Dock {
                 }
                 if more { action = Some(RequestAction::More); }
                 if self.more && known {
-                    ui.row(Node::row().w(Size::Grow).margin(Edges::ZERO.t(S[3])).gap(S[4]).justify(Justify::End).wrap(), |ui| {
+                    ui.row(Node::row().w(Size::Grow).margin(Edges::ZERO.t(S[3])).gap(S[4]).row_gap(S[4]).justify(Justify::End).wrap(), |ui| {
                         for (i, option) in rest() {
                             ui.column(Node::column().w(Size::Fit).gap(4.0), |ui| {
-                                if choice(ui, i as u64, &option.label, "", false, false, false, false, SMALL.weight(700)).clicked { action = Some(RequestAction::Choice(i)); }
+                                if choice(ui, i as u64, &option.label, "", false, false, Wide::Hug, SMALL.weight(700)).clicked { action = Some(RequestAction::Choice(i)); }
                                 if option.remembered { ui.label("The CLI remembers this choice", ink_word(*META)); }
                             });
                         }
@@ -201,12 +207,12 @@ impl Dock {
             head(ui);
             if let Some(detail) = request.detail.as_ref() { ui.label(detail, ink_word(*META).wrap().grow()); }
             if request.kind == RequestKind::SignIn {
-                ui.row(kit::FIT.margin(Edges::ZERO.t(S[2])).gap(S[1]).wrap(), |ui| {
+                ui.row(kit::FIT.margin(Edges::ZERO.t(S[2])).gap(S[1]).row_gap(S[1]).wrap(), |ui| {
                     if self.more && request.options.len() > 1 {
                         for (i, option) in request.options.iter().enumerate() {
-                            if choice(ui, i as u64, &option.label, "", false, false, false, false, BODY.weight(600)).clicked { action = Some(RequestAction::Choice(i)); }
+                            if choice(ui, i as u64, &option.label, "", false, false, Wide::Hug, BODY.weight(600)).clicked { action = Some(RequestAction::Choice(i)); }
                         }
-                    } else if choice(ui, "sign-in", "Sign in", "", true, false, false, false, BODY.weight(600)).clicked {
+                    } else if choice(ui, "sign-in", "Sign in", "", true, false, Wide::Hug, BODY.weight(600)).clicked {
                         action = Some(if request.options.len() > 1 { RequestAction::More } else { RequestAction::SignIn });
                     }
                 });
@@ -217,13 +223,13 @@ impl Dock {
                 return;
             }
             if let Some(link) = &request.link {
-                ui.row(kit::FIT.margin(Edges::ZERO.t(S[2])).gap(S[1]).wrap(), |ui| {
+                ui.row(kit::FIT.margin(Edges::ZERO.t(S[2])).gap(S[1]).row_gap(S[1]).wrap(), |ui| {
                     let small = META.weight(600);
                     if let Some(host) = host(link) {
-                        if choice(ui, "open", &format!("Open {host}"), "", true, true, false, false, small).clicked { action = Some(RequestAction::Open); }
+                        if choice(ui, "open", &format!("Open {host}"), "", true, true, Wide::Hug, small).clicked { action = Some(RequestAction::Open); }
                     }
-                    if choice(ui, "done", "Done", "", false, true, false, false, small).clicked { action = Some(RequestAction::Reply("done")); }
-                    if choice(ui, "decline", "Decline", "", false, true, false, false, small).clicked { action = Some(RequestAction::Reply("decline")); }
+                    if choice(ui, "done", "Done", "", false, true, Wide::Hug, small).clicked { action = Some(RequestAction::Reply("done")); }
+                    if choice(ui, "decline", "Decline", "", false, true, Wide::Hug, small).clicked { action = Some(RequestAction::Reply("decline")); }
                 });
                 return;
             }
@@ -232,14 +238,15 @@ impl Dock {
             ui.row(Node::row().w(Size::Grow).margin(Edges::ZERO.t(S[2])), |ui| flow(ui, stacked, |ui| {
                 for (i, option) in request.options.iter().enumerate() {
                     let on = self.marked.contains(&i);
-                    if choice(ui, i as u64, &option.label, "", on, false, stacked, false, BODY.weight(600)).clicked {
+                    if choice(ui, i as u64, &option.label, "", on, false, if stacked { Wide::Row } else { Wide::Hug }, BODY.weight(600)).clicked {
                         action = Some(if request.multiple { RequestAction::Mark(i) } else { RequestAction::Choice(i) });
                     }
                 }
                 if request.multiple && submit(ui, false, self.marked.is_empty()) { action = Some(RequestAction::Submit); }
             }));
         };
-        super::column(ui, Edges::ZERO, |ui| slab(ui, &mut body));
+        // The slab runs from edge to edge on a phone.
+        if kit::phone() { slab(ui, &mut body); } else { super::column(ui, Edges::ZERO, |ui| slab(ui, &mut body)); }
         action
     }
 
@@ -257,12 +264,12 @@ impl Dock {
                             let stacked = options.iter().any(|option| option.label.chars().count() > 40 || !option.text.is_empty());
                             flow(ui, stacked, |ui| {
                                 for (at, option) in options.iter().enumerate() {
-                                    if choice(ui, at as u64, &option.label, &option.text, input.picked.contains(&at), true, stacked, false, META.weight(600)).clicked { *action = Some(RequestAction::Pick(i, at)); }
+                                    if choice(ui, at as u64, &option.label, &option.text, input.picked.contains(&at), true, if stacked { Wide::Row } else { Wide::Hug }, META.weight(600)).clicked { *action = Some(RequestAction::Pick(i, at)); }
                                 }
                             });
                         }
                         RequestFieldKind::Boolean => {
-                            if choice(ui, "value", if input.checked { "Yes" } else { "No" }, "", input.checked, true, false, false, META.weight(600)).clicked { input.checked = !input.checked; }
+                            if choice(ui, "value", if input.checked { "Yes" } else { "No" }, "", input.checked, true, Wide::Hug, META.weight(600)).clicked { input.checked = !input.checked; }
                         }
                         RequestFieldKind::Text | RequestFieldKind::Number => {
                             if let Some(text) = answer_field(ui, &field.label, &input.text) { input.text = text; }
@@ -372,14 +379,17 @@ fn host(link: &str) -> Option<&str> {
 }
 
 fn submit(ui: &mut Ui, primary: bool, off: bool) -> bool {
-    let keys = if ui.platform() == pxui::Platform::Apple { "⌘↵" } else { "Ctrl+↵" };
+    // A phone has no keys to name.
+    let keys = if kit::phone() { "" } else if ui.platform() == pxui::Platform::Apple { "⌘↵" } else { "Ctrl+↵" };
     let color = if primary { SIGNAL } else { ON_SIGNAL };
     let pad = S[3] + if primary { 0.0 } else { 2.0 };
     let node = kit::FIT.h_px(if kit::phone() { *CTL } else { 24.0 }).pad_x(pad).gap(S[2]).align(Align::Center);
     let press = kit::press(ui, "submit", "Submit", node, &Pressable::DEFAULT.look(if primary { &INKED } else { &EDGE }).disabled(off), |ui, _| {
         ui.label("Submit", META.weight(600).color(color));
-        let keys = ui.label(keys, META.weight(600).font(kit::MONO).color(color));
-        super::fade(ui, &keys, color, 0.7);
+        if !keys.is_empty() {
+            let keys = ui.label(keys, META.weight(600).font(kit::MONO).color(color));
+            super::fade(ui, &keys, color, 0.7);
+        }
     });
     press.clicked && !off
 }

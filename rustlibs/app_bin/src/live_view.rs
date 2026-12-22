@@ -513,6 +513,11 @@ impl LiveView {
     pub fn sync_head(&mut self, store: &Store, live: &mut Runtime, route: &Route, head: &mut ChatHead) -> bool {
         let was = (head.working, self.details_open, head.helpers);
         self.details_open = head.details;
+        if std::mem::take(&mut head.retry) { live.retry_events(); }
+        head.unsaved = writable(store, live) && live.controls().is_some_and(|controls| controls.unsaved);
+        let seen = session(store, live).filter(|row| !row.reachable).and_then(|row| row.last_sync.as_deref().or(row.last_used.as_deref())).and_then(app_core::time::utc_time_ms);
+        let seen: Box<str> = seen.map_or_else(Box::default, |at| crate::system_data::relative_time((at / 1000) as i64, (app_core::time::now_ms() / 1000) as i64).into());
+        let moved = std::mem::replace(&mut head.last_seen, seen) != head.last_seen;
         if std::mem::take(&mut head.stop) && writable(store, live) { live.send(Operation::Stop); }
         let stopping = live.sends.iter().any(|send| Some(&send.key) == live.selected.as_ref()
             && send.state == SendState::Pending && matches!(send.operation(), Some(Operation::Stop)));
@@ -541,7 +546,7 @@ impl LiveView {
             head.subagent = title.into();
             return true;
         }
-        was != (head.working, self.details_open, head.helpers)
+        moved || was != (head.working, self.details_open, head.helpers)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -646,7 +651,8 @@ impl LiveView {
         let mut action = None;
         let session = session(store, live);
         let editable = writable(store, live);
-        if !composable(store, live) { return None; }
+        // An offline machine's chat is only its saved history.
+        if !composable(store, live) || session.is_some_and(|row| !row.reachable) { return None; }
         let composer = &mut self.drafts[self.draft?].composer;
         let requests = live.controls().map_or(0, |controls| controls.requests.len());
         let request = active_request(live).filter(|_| editable);

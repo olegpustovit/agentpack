@@ -1640,7 +1640,7 @@ fn basename(path: &str) -> &str {
 }
 
 /// "2 hours ago", "yesterday": the largest unit that fits, rounded.
-fn relative_time(at: i64, now: i64) -> String {
+pub(crate) fn relative_time(at: i64, now: i64) -> String {
     const UNITS: [(&str, i64); 7] = [
         ("year", 365 * 86_400), ("month", 30 * 86_400), ("week", 7 * 86_400), ("day", 86_400), ("hour", 3_600), ("minute", 60), ("second", 1),
     ];

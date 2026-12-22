@@ -304,7 +304,7 @@ impl Composer {
             field = Some(line);
             if self.asked && !ready { ui.row(kit::FIT.padding(Edges::ZERO.t(S[1])), |ui| { ui.label("Write a message first.", *META); }); }
             });
-            ui.row(Node::row().w(Size::Grow).min_h(*CTL).margin(Edges::ZERO.t(S[1])).align(Align::Center).gap(S[6]), |ui| {
+            ui.row(Node::row().w(Size::Grow).min_h(*CTL).margin(Edges::ZERO.t(if kit::phone() { S[2] } else { S[1] })).align(Align::Center).gap(S[6]), |ui| {
                 if ask.attachments {
                     let attach = kit::quiet(ui, "attach", "Attach");
                     ui.a11y_name(&attach.handle, "Attach files");
@@ -390,8 +390,11 @@ impl Composer {
                     }
                     if row.images > 0 {
                         let word = if row.images == 1 { "image" } else { "images" };
-                        let images = ui.label_fmt(format_args!("{}{} {word}", if row.text.is_empty() { "" } else { " · " }, row.images), *META);
-                        super::fade(ui, &images, TEXT2, 0.6);
+                        // A narrow row cuts the count before the words.
+                        ui.row(kit::FIT.shrink(1000.0), |ui| {
+                            let images = ui.label_fmt(format_args!("{}{} {word}", if row.text.is_empty() { "" } else { " · " }, row.images), META.ellipsis());
+                            super::fade(ui, &images, TEXT2, 0.6);
+                        });
                     }
                 });
                 if !row.editable { return; }
