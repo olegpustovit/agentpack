@@ -11,11 +11,12 @@ name = "agentpack-app"
 path = "src/main.rs"
 
 [features]
-counting = ["mem_sys/counting", "app_ui/fixtures"]
+counting = ["mem_sys/counting", "fixtures"]
+fixtures = ["app_ui/fixtures"]
 sparkle = []
 
 [dependencies]
-app_core = { path = "../app_core", features = ["fixtures"] }
+app_core = { path = "../app_core" }
 app_ui = { path = "../app_ui" }
 input = { path = "../../pxui/crates/open/input" }
 mem_sys = { path = "../../pxui/crates/open/mem_sys", optional = true }

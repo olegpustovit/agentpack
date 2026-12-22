@@ -64,7 +64,8 @@ codegen-units = 256
 
 [profile.app]
 inherits = "release"
-lto = "thin"
-codegen-units = 16
+# Whole-program LTO lets the shipping app fold repeated code across crate boundaries.
+lto = "fat"
+codegen-units = 1
 strip = true
 panic = "abort"

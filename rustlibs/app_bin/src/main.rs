@@ -32,13 +32,21 @@ mod system_data;
 #[cfg(target_os = "macos")]
 fn run() -> Result<(), String> {
     let mut smoke = false;
+    #[cfg(feature = "fixtures")]
     let mut fixtures = false;
+    #[cfg(not(feature = "fixtures"))]
+    let fixtures = false;
     #[cfg(feature = "counting")]
     let mut performance = None;
     for arg in std::env::args_os().skip(1) {
         match arg.to_str() {
             Some("--smoke") => smoke = true,
+            #[cfg(feature = "fixtures")]
             Some("--fixtures") => fixtures = true,
+            #[cfg(not(feature = "fixtures"))]
+            Some("--fixtures") => {
+                return Err("Fixtures require a development build: run make app-build APP_FEATURES=fixtures".into());
+            }
             Some(flag) if flag.starts_with("--performance-") => {
                 #[cfg(feature = "counting")]
                 {
@@ -103,11 +111,14 @@ fn run() -> Result<(), String> {
             _ => {}
         }
     }
+    #[cfg(feature = "fixtures")]
     let (store, setup) = if fixtures {
         (app_core::fixtures::store(), None)
     } else {
         startup::restore()
     };
+    #[cfg(not(feature = "fixtures"))]
+    let (store, setup) = startup::restore();
     #[cfg(feature = "counting")]
     if let Some(scenario) = performance {
         return perf::run(scenario, store);
