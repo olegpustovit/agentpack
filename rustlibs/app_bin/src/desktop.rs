@@ -15,7 +15,7 @@ use app_core::terminal::{GridSize, TermDamage, Terminal};
 use app_ui::chat::ChatView;
 use app_ui::terminal::PanelIntent;
 use app_ui::{AppUi, Route, Theme};
-use pxui::{FrameIn, Ui};
+use pxui::{Appearance, FrameIn, Ui};
 #[cfg(target_os = "macos")]
 use pxui_host::MetalWarmup;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -35,7 +35,6 @@ pub(super) struct App {
     pub(super) store: Store,
     pub(super) app: AppUi,
     theme: Theme,
-    theme_dark: bool,
     theme_preference: ThemePreference,
     theme_config: Option<std::path::PathBuf>,
     runtime: Option<Runtime>,
@@ -74,8 +73,8 @@ pub(super) struct Frame {
 impl App {
     pub(super) fn open(window: &mut Window, store: Store, theme_config: Option<std::path::PathBuf>) -> Result<Self, String> {
         let theme_preference = theme_config.as_deref().map_or_else(ThemePreference::default, ThemePreference::load);
-        let theme_dark = theme_preference == ThemePreference::Dark;
-        let theme = Theme::open(theme_dark)?;
+        let platform = Platform::new(window);
+        let theme = Theme::open(dark_theme(theme_preference, platform.appearance()))?;
         let mut ui = Ui::new(&Theme::ui_desc()).map_err(|error| error.to_string())?;
         theme.apply(&mut ui).map_err(|e| e)?;
         let graphics = Graphics::open(window, &mut ui).map_err(|error| error.to_string())?;
@@ -88,7 +87,7 @@ impl App {
             ui,
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             accessibility,
-            platform: Platform::default(),
+            platform,
             #[cfg(target_os = "macos")]
             menu: None,
             events: Vec::with_capacity(input::EVENT_RESERVE),
@@ -96,7 +95,6 @@ impl App {
             store,
             app,
             theme,
-            theme_dark,
             theme_preference,
             theme_config,
             runtime: None,
@@ -339,18 +337,7 @@ impl App {
     }
 
     fn refresh_theme(&mut self) -> Result<(), String> {
-        let dark = match self.theme_preference {
-            ThemePreference::System => self.ui.system_appearance() == pxui::Appearance::Dark,
-            ThemePreference::Light => false,
-            ThemePreference::Dark => true,
-        };
-        if dark != self.theme_dark {
-            let theme = Theme::open(dark)?;
-            theme.apply(&mut self.ui)?;
-            self.theme = theme;
-            self.theme_dark = dark;
-            self.redraw = true;
-        }
+        self.redraw |= apply_theme_preference(&mut self.theme, &mut self.ui, self.theme_preference, self.platform.appearance())?;
         Ok(())
     }
 
@@ -468,12 +455,10 @@ impl App {
     ) -> Result<Option<Frame>, String> {
         let (width, height) = window.size();
         let events = self.wire.encode(&self.events);
-        let input = FrameIn::new(width as f32, height as f32)
+        let input = self.platform.frame_input(FrameIn::new(width as f32, height as f32)
             .time(now)
             .scale(window.scale() as f32)
-            .environment(self.platform.environment())
-            .keyboard(self.platform.keyboard())
-            .events(events);
+            .events(events));
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         self.accessibility.frame(&mut self.ui, input.wire.surface);
         if !(force
@@ -617,6 +602,7 @@ impl App {
         if !open {
             return Ok(false);
         }
+        self.refresh_theme()?;
         // UIKit supplies the authoritative pause/resume state on the iOS callback.
         #[cfg(target_os = "ios")]
         self.events.retain(|event| !matches!(event, input::Event::VisibilityChanged(_)));
@@ -988,12 +974,10 @@ impl App {
         self.prepare_chat()?;
         let (width, height) = window.size();
         let events = self.wire.encode(&self.events);
-        let input = FrameIn::new(width as f32, height as f32)
+        let input = self.platform.frame_input(FrameIn::new(width as f32, height as f32)
             .time(now)
             .scale(window.scale() as f32)
-            .environment(self.platform.environment())
-            .keyboard(self.platform.keyboard())
-            .events(events);
+            .events(events));
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         self.accessibility.frame(&mut self.ui, input.wire.surface);
         if !(force
@@ -1385,6 +1369,45 @@ fn notification_deep_link_selects_a_valid_session() {
     assert_eq!(deep_link("agentpack://sessions/desk/.."), None);
     assert_eq!(deep_link("agentpack:///"), None);
     assert_eq!(deep_link("https://example.com/sessions/desk/one"), None);
+}
+
+fn dark_theme(preference: ThemePreference, appearance: Appearance) -> bool {
+    match (preference, appearance) {
+        (ThemePreference::Dark, _) | (ThemePreference::System, Appearance::Dark) => true,
+        (ThemePreference::Light, _) | (ThemePreference::System, Appearance::Light | Appearance::Unknown) => false,
+    }
+}
+
+fn apply_theme_preference(theme: &mut Theme, ui: &mut Ui, preference: ThemePreference, appearance: Appearance) -> Result<bool, String> {
+    let dark = dark_theme(preference, appearance);
+    if dark == ui.theme().tokens.is_dark() {
+        return Ok(false);
+    }
+    let next = Theme::open(dark)?;
+    next.apply(ui)?;
+    *theme = next;
+    Ok(true)
+}
+
+#[test]
+fn system_theme_matches_appearance_in_the_frame_that_reports_it() {
+    let mut ui = Ui::new(&Theme::ui_desc()).unwrap();
+    let mut theme = Theme::open(false).unwrap();
+    theme.apply(&mut ui).unwrap();
+    for (preference, appearance, dark, changed) in [
+        (ThemePreference::System, Appearance::Unknown, false, false),
+        (ThemePreference::System, Appearance::Dark, true, true),
+        (ThemePreference::System, Appearance::Light, false, true),
+        (ThemePreference::Light, Appearance::Dark, false, false),
+        (ThemePreference::Dark, Appearance::Light, true, true),
+        (ThemePreference::System, Appearance::Unknown, false, true),
+    ] {
+        assert_eq!(apply_theme_preference(&mut theme, &mut ui, preference, appearance).unwrap(), changed);
+        ui.frame(&FrameIn::new(320., 240.).appearance(appearance), &mut |ui| {
+            assert_eq!(ui.system_appearance(), appearance);
+            assert_eq!(ui.theme().tokens.is_dark(), dark);
+        }).unwrap();
+    }
 }
 
 #[cfg(all(target_os = "macos", feature = "counting"))]
