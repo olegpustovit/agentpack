@@ -599,22 +599,22 @@ Accept: the release workflow green on all four release targets with no Go toolch
 
 The owner-only `rust-release` dispatch builds and qualifies one archive on each target runner.
 Supply the eleven published `lib/…/v…` tags in `rust_library_tags`. It consumes their SHA-256
-manifests and the pinned standalone UI, then uploads a single candidate set with both installers
-and `checksums.txt`. On macOS, `sign_snapshot` signs `ap` with the same Developer ID team as the
+manifests, then uploads a candidate set with the host archives, Linux app assets,
+both installers and `checksums.txt`. On macOS, `sign_snapshot` signs `ap` with the same Developer ID team as the
 independently signed dylibs. Qualification verifies the signature, hardened runtime and timestamp
 of each installed native binary. The lane produces workflow artifacts for review.
 
-To build locally, supply the verified `ui.current` and `ui/<sha256>/` in the UI root. The library
-input root has one directory per library with its independent release manifest and artifacts.
+To build locally, supply a library input root with one directory per library containing its
+independent release manifest and artifacts.
 Code Mode also carries the published notices for each target.
 
 ```sh
-make rust-release VERSION=0.0.0-dev.candidate RUST_RELEASE_ARGS='--target darwin/arm64 --ui /tmp/ui --libraries /tmp/libs --output /tmp/rust-candidate'
+make rust-release VERSION=0.0.0-dev.candidate RUST_RELEASE_ARGS='--target darwin/arm64 --libraries /tmp/libs --output /tmp/rust-candidate'
 python3 scripts/qualify-rust-host.py --candidate /tmp/rust-candidate --version 0.0.0-dev.candidate
 ```
 
 Repeat on the native runners and use `python3 scripts/rust-release.py assemble --version VERSION OUTPUT`
-with all five archives in one directory. For a signed macOS candidate, pass `--sign-macos` to the
+with all four host archives and both Linux app/library pairs in one directory. For a signed macOS candidate, pass `--sign-macos` to the
 builder and `--signed` to the qualifier, using the release signing identity and team configuration.
 
 ##### Historical Go recorder
@@ -669,10 +669,11 @@ local peer recordings on both sides of mixed-host exchanges. Run `recorded_gatew
 the log-forwarding case in the unit-test executable. For the linked-pack idle reload set
 `AGENTPACK_RUST_{AGY,CLAUDE,CODEX,CURSOR,GROK,OMP,OPENCODE}` to the seven harness libraries. The
 checkout cases need Git on `PATH`, and the Move LFS recorder and replay also need Git LFS.
-For the rolling-upgrade proof, pin DB and PM and run
-`scripts/record-host-parity.sh '^TestRustRollingUpgradeGoParity$' ./internal/gateway`. Replay
-with `recorded_gateway_rolling_upgrade` and run `bun run test src/lib/api.test.ts` from `ui/`
-for the recorded older-peer 404. The Crew Tools recorder and replay need Python 3 and the
+The historical Go checkout recorded the rolling-upgrade fixture with
+`scripts/record-host-parity.sh '^TestRustRollingUpgradeGoParity$' ./internal/gateway`.
+In the current checkout, run `cd rustlibs && cargo t -p ap-host recorded_gateway_rolling_upgrade`
+for the host replay. From the repository root, `make app-test` includes the native
+`older_helpers_keep_supported_settings_and_machine_reads` case. The Crew Tools recorder and replay need Python 3 and the
 pinned DB, PM, Secrets, Claude and executable Code Mode libraries. Record them with
 `scripts/record-host-parity.sh '^TestRustCrewToolsGoParity$'`, then run `recorded_crew_tools_`.
 
