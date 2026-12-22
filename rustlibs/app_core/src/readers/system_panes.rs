@@ -25,6 +25,10 @@ pub struct Peer {
 pub struct Contact {
     pub schema_version: Option<u32>,
     pub lag: Option<u64>,
+    pub at: Option<Box<str>>,
+    pub last_sync: Option<Box<str>>,
+    pub error: Option<Box<str>>,
+    pub needs_trust: bool,
     pub needs_update: bool,
     pub reachable: Option<bool>,
 }

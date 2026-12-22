@@ -1053,16 +1053,19 @@ impl Runtime {
                 }
             }
         }
-        if let Some(action) = shell.system.machines.take_action() {
-            let (node, update) = match &action {
-                app_ui::system::MachineAction::Update(node) => (node.clone(), true),
-                app_ui::system::MachineAction::Worktrees(node, _) => (node.clone(), false),
+        while let Some(action) = shell.system.machines.take_action() {
+            use app_ui::system::MachineAction;
+
+            let target = match &action {
+                MachineAction::Update(node) => Some((node.clone(), true)),
+                MachineAction::Worktrees(node, _) => Some((node.clone(), false)),
+                _ => None,
             };
             if !self.net.command(Command::System(SystemRequest::Machine(action))) {
-                if update {
-                    shell.system.machines.update_started(&node, None);
-                } else {
-                    shell.system.machines.worktree_done(&node);
+                match target {
+                    Some((node, true)) => shell.system.machines.update_started(&node, None),
+                    Some((node, false)) => shell.system.machines.worktree_done(&node),
+                    None => (),
                 }
                 self.show_error(ErrorKind::Unreachable.into(), "Couldn't send the machine request");
             }
@@ -1322,6 +1325,10 @@ impl Runtime {
         retry: &mut Option<Box<SystemRequest>>,
     ) {
         match update {
+            SystemData::Done(message) => {
+                self.next_hud = self.next_hud.wrapping_add(1);
+                shell.alerts.hud_success(message, self.next_hud);
+            }
             SystemData::MovePreview(preview) => shell.receive_session_move_preview(preview),
             SystemData::Project(_, Err(error), _) if error.kind == ErrorKind::SignedOut => {
                 self.sign_out(store, shell)
