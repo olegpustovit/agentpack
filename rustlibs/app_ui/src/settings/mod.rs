@@ -15,7 +15,7 @@ use std::fmt;
 
 mod defaults;
 mod git;
-mod ledger;
+pub(crate) mod ledger;
 mod login;
 mod omp;
 mod panes;
@@ -263,8 +263,7 @@ impl Settings {
         self.reset_views(anchor);
         let mut next = None;
         let mut target = None;
-        let width = ui.content_rect().w;
-        let ledger = Ledger { wide: ui.box_of_key("ledger").map_or(width >= crate::shell::COMPACT_WIDTH, |b| ui.rect(&b).w >= 600.0) };
+        let ledger = Ledger { wide: ui.box_of_key("ledger").map_or(!kit::phone(), |b| ui.rect(&b).w >= 600.0) };
         ui.label("Settings", HERO.role(pxui::Role::Heading));
         let column = ui.node("ledger", Node::column().w(pxui::ui::Size::Grow));
         ui.within(&column, &mut |ui| {

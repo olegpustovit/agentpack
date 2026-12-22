@@ -455,7 +455,7 @@ impl TerminalPane {
             // The text is sized to a stage that was measured in the frame before.
             dirty |= stage.is_none() || view.font != font;
             view.prepare(ui, font);
-            let root = view.draw_for(ui, !self.unread);
+            let root = view.draw_lines(ui, !self.unread);
             if std::mem::take(&mut self.focus) { ui.focus_box(&root); dirty = true; }
             self.root = Some(root);
         });

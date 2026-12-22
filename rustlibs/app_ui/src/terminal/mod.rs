@@ -345,10 +345,10 @@ impl TerminalView {
     fn inks(&self) -> (Rgba, Rgba) { let palette = Palette::of(self.dark); (hex(palette.ink), hex(palette.paper)) }
 
     /// The screen in the space its parent leaves.
-    pub fn draw(&self, ui: &mut Ui) -> Handle { self.draw_for(ui, true) }
+    pub fn draw(&self, ui: &mut Ui) -> Handle { self.draw_lines(ui, true) }
 
-    // `read`: a screen reader gets the lines.
-    fn draw_for(&self, ui: &mut Ui, read: bool) -> Handle {
+    // `read` is off when its lines stay out of a screen reader's way.
+    fn draw_lines(&self, ui: &mut Ui, read: bool) -> Handle {
         let (w, h) = self.cell;
         let (ink, paper) = self.inks();
         let label = mono(self.font).line_height(h);

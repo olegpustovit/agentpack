@@ -3,7 +3,7 @@ use crate::network::ChatKey;
 use crate::runtime::{Runtime, SendState, Sending};
 use app_core::auth::Auth;
 use app_core::chat_controls::{GoalChange, Operation, QueuedPrompt};
-use app_core::conversation::Row;
+use app_core::conversation::{Extra, Kind, Row};
 use app_core::store::{LaunchStep, Request, SessionRow, Store};
 use app_ui::{
     chat::{
@@ -489,8 +489,8 @@ impl LiveView {
     }
 
     /// Fills in what the chat's header shows, and does what was asked there.
-    pub fn sync_head(&mut self, store: &Store, live: &mut Runtime, head: &mut ChatHead) -> bool {
-        let was = (head.working, self.details_open);
+    pub fn sync_head(&mut self, store: &Store, live: &mut Runtime, route: &Route, head: &mut ChatHead) -> bool {
+        let was = (head.working, self.details_open, head.helpers);
         self.details_open = head.details;
         if std::mem::take(&mut head.stop) && writable(store, live) { live.send(Operation::Stop); }
         let stopping = live.sends.iter().any(|send| Some(&send.key) == live.selected.as_ref()
@@ -506,7 +506,21 @@ impl LiveView {
             head.changed = if count == 0 { "".into() } else { format!("{count} {} changed", if count == 1 { "file" } else { "files" }).into() };
             return true;
         }
-        was != (head.working, self.details_open)
+        if std::mem::take(&mut head.show_helpers) { self.rows.show_helpers(); }
+        let sub = match route { Route::Session { filters, .. } => filters.sub.as_deref(), _ => None };
+        let mut title = "Subagent";
+        head.helpers = (0, 0);
+        for row in earlier_rows(live, rows).iter().chain(rows).filter(|row| row.kind == Kind::Subagent) {
+            if sub == Some(&row.target) { title = app_ui::chat::helper_title(row); }
+            if !row.subagent.is_empty() { continue; }
+            head.helpers.0 += u16::from(matches!(row.extra.as_deref(), Some(Extra::Helper(helper)) if !helper.idle));
+            head.helpers.1 += 1;
+        }
+        if sub.is_some() && *head.subagent != *title {
+            head.subagent = title.into();
+            return true;
+        }
+        was != (head.working, self.details_open, head.helpers)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -623,7 +637,7 @@ impl LiveView {
             }); });
         }
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |time| time.as_millis() as i64);
-        let goal = session.and_then(|row| row.goal.as_ref());
+        let goal = goal(store, live);
         let plan = live.controls().map_or(&[][..], |controls| &controls.plan);
         if let Some(change) = self.goal.line(ui, goal, plan, editable, now) { action = Some(Action::Goal(change)); }
         if let Some(row) = session.filter(|row| &*row.conversation_state == "idle" && !row.waiting.is_empty()) {
@@ -764,7 +778,7 @@ impl LiveView {
             Action::Changes(_) => {}
             Action::Goal(GoalAction::Edit) if writable(store, runtime) => {
                 self.goal
-                    .begin(session(store, runtime).and_then(|row| row.goal.as_ref()));
+                    .begin(goal(store, runtime));
                 self.goal_open = true;
             }
             Action::Goal(GoalAction::Done) => self.goal_open = false,
@@ -806,7 +820,7 @@ impl LiveView {
                     if !writable(store, runtime) { return; }
                     let accepted = match slash {
                         GatewayCommand::GoalSheet => {
-                            self.goal.begin(session.and_then(|row| row.goal.as_ref()));
+                            self.goal.begin(goal(store, runtime));
                             self.goal_open = true;
                             true
                         }
@@ -883,6 +897,10 @@ impl LiveView {
             Action::Compose(edit) => {
                 if let Some(i) = self.draft {
                     let slot = &mut self.drafts[i];
+                    slot.composer.fork = session(store, runtime).is_some_and(|row| app_core::readers::session_actions::SessionChange::Fork.allowed(row));
+                    if matches!(edit, ComposerAction::Changed) && slot.composer.mentions() {
+                        slot.composer.references = app_ui::shell::session_head::references(store, &shell.crew);
+                    }
                     slot.composer.edit(edit, runtime.commands().1, runtime.file_hints());
                     // These take no argument, so picking one runs it.
                     if matches!(edit, ComposerAction::Hint(_)) && matches!(slot.composer.input().0, "/fork" | "/terminal") {
@@ -906,6 +924,7 @@ impl LiveView {
                 let Some(request) = active_request(runtime) else {
                     return;
                 };
+                if let (RequestAction::Open, Some(link)) = (action, &request.link) { shell.session_tools.open(link.clone()); }
                 self.dock.apply(action, std::slice::from_ref(request));
                 if let Some(answer) = self.dock.answers.pop() {
                     let operation = match answer {
@@ -1099,6 +1118,16 @@ pub(super) fn can_compact(store: &Store, live: &Runtime) -> bool {
     writable(store, live)
         && session(store, live).is_some_and(|row| row.running && row.ended_at.is_none())
         && live.commands().1.iter().any(|command| &*command.name == "/compact")
+}
+
+// The loaded history's last word on the goal; the session row only stands in while it has none.
+fn goal<'a>(store: &'a Store, live: &'a Runtime) -> Option<&'a app_core::conversation::Goal> {
+    let rows = selected_rows(store, live);
+    let told = rows.iter().rev().chain(earlier_rows(live, rows).iter().rev()).find_map(|row| match row.extra.as_deref() {
+        Some(Extra::Goal(goal)) => Some(goal),
+        _ => None,
+    });
+    told.or_else(|| session(store, live)?.goal.as_ref())
 }
 
 fn earlier_rows<'a>(live: &'a Runtime, rows: &[Row]) -> &'a [Row] {

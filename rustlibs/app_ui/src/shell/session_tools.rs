@@ -3,9 +3,12 @@ use super::copy_trace;
 use app_core::client::{Error, ErrorKind};
 use app_core::readers::session_git::{web_url, AppLink, GitAction, GitResult, GitStatus};
 use app_core::store::SessionRow;
-use crate::kit::{self, Level, BODY, META, S, SMALL, TEXT2};
-use pxui::ui::{Justify, MenuItem, Node, Size};
+use crate::kit::{self, Level, BODY, META, S, TEXT2};
+use crate::chat::popover::{menu, Picked, Row};
+use pxui::ui::{Edges, Justify, MenuItem, Node, Size};
 use pxui::{Rect, Ui};
+
+const MACHINE: &str = "Machine's git settings";
 
 /// What a worktree chat's More menu and Branch section can do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,6 +51,8 @@ pub struct SessionTools {
     place_line: Box<str>,
     merge_line: Box<str>,
     menu: Option<Rect>,
+    /// The identity menu's anchor and its lit row.
+    identity: Option<(Rect, Option<usize>)>,
     inspected: bool,
     dialog: Option<Confirmation>,
     message: String,
@@ -59,6 +64,7 @@ enum Confirmation {
     Commit,
     PullRequest,
     Merge,
+    Identity(usize),
 }
 
 impl SessionTools {
@@ -256,6 +262,7 @@ impl SessionTools {
                 self.previous = None;
                 self.error = None;
                 self.load = true;
+                if matches!(action, GitAction::Identity(_)) { return None; }
                 if !result.url.is_empty() {
                     self.review_status = review_label(result.created).into();
                     self.review = Some((review_label(result.created).into(), result.url));
@@ -264,7 +271,7 @@ impl SessionTools {
                     GitAction::Commit(_) => "Committed",
                     GitAction::PullRequest(_) if result.created => "Pull request created",
                     GitAction::PullRequest(_) => "Branch pushed",
-                    GitAction::Merge => "Merged into the main folder",
+                    _ => "Merged into the main folder",
                 })
             }
             Err(error) => {
@@ -282,7 +289,7 @@ impl SessionTools {
         if self.git.as_ref().is_some_and(|git| git.available || git.removed) { &self.branch_line } else { "" }
     }
 
-    pub(super) fn open(&mut self, url: Box<str>) { self.action = Some(Action::Open(url)); }
+    pub fn open(&mut self, url: Box<str>) { self.action = Some(Action::Open(url)); }
 
     fn worktree(&self) -> Option<&GitStatus> { self.git.as_ref().filter(|git| git.writable_worktree() && !self.read_only) }
 
@@ -334,13 +341,13 @@ impl SessionTools {
             if live { menu = more_button(ui, "branch-actions", "Branch actions"); }
         }, |ui| {
             if git.removed {
-                ui.label("Worktree removed. The chat stays readable.", SMALL.color(TEXT2).wrap().grow());
+                ui.label("Worktree removed. The chat stays readable.", META.wrap().grow());
                 return;
             }
             fact(ui, if git.worktree { "Worktree" } else { "Branch" }, &self.place_line);
             fact(ui, "State", &self.git_line);
             if git.parked {
-                ui.label("Restored when you send.", SMALL.color(TEXT2));
+                ui.label("Restored when you send.", *META);
             } else if !git.branch.is_empty() {
                 let url = self.review.as_ref().map(|(_, url)| url).or(git.pr.as_ref().map(|pr| &pr.url).filter(|url| web_url(url)));
                 match url {
@@ -372,6 +379,48 @@ impl SessionTools {
         dirty | self.draw_error(ui)
     }
 
+    /// The details panel's last section: who the chat's commits are by.
+    pub(super) fn draw_commits(&mut self, ui: &mut Ui) -> bool {
+        let Some(commits) = self.git.as_ref().and_then(|git| git.commits.as_ref()) else { return false };
+        let current = commits.current();
+        let missing = current.is_none() && !commits.identity.is_empty();
+        let shown = self.identity.is_some();
+        let mut anchor = None;
+        section(ui, "Commits as", |_| {}, |ui| {
+            let quiet = META.wrap().grow();
+            ui.label(current.map_or(if missing { "Deleted identity" } else { MACHINE }, |row| &row.label), META.weight(500).color(kit::TEXT).wrap().grow());
+            if let Some(row) = current { ui.label_fmt(format_args!("{} <{}>", row.name, row.email), quiet); }
+            ui.label(&commits.reason(), quiet);
+            if let Some(key) = current.and_then(|row| row.key.as_ref()) { ui.label(&key.fingerprint, META.font(kit::MONO).wrap().grow()); }
+            if !commits.github_setup.is_empty() { ui.label(&commits.github_setup, quiet); }
+            if missing { ui.label("Restart and choose another identity.", quiet); }
+            if self.read_only { return; }
+            let press = ui.pressable("identity", kit::FIT.h_px(*kit::CTL).padding(Edges::new(S[3], 0.0, S[2], 0.0)).gap(S[2]).align(pxui::ui::Align::Center), &pxui::Pressable::DEFAULT.disabled(self.pending), |ui, _| {
+                ui.label(current.map_or(MACHINE, |row| &row.label), BODY.ellipsis());
+                let icon = ui.node("chevron", Node::DEFAULT.w_px(12.0).h_px(12.0));
+                ui.canvas(&icon, |paint, rect| {
+                    let (x, y, stroke) = (rect.x + 3.0, rect.y + 4.5, pxui::Stroke::new(kit::ink(TEXT2)));
+                    paint.line((x, y), (x + 3.0, y + 3.0), stroke);
+                    paint.line((x + 3.0, y + 3.0), (x + 6.0, y), stroke);
+                });
+            });
+            ui.a11y_name(&press.handle, "Change identity");
+            if press.clicked { anchor = Some(ui.rect(&press.handle)); }
+        });
+        if let Some(anchor) = anchor { self.identity = if shown { None } else { Some((anchor, None)) }; return true; }
+        let Some((anchor, lit)) = &mut self.identity else { return false };
+        let own = commits.identities.iter().position(|row| row.id == commits.identity).unwrap_or(commits.identities.len());
+        let name = |at: usize, label: &str| if at == own { label.to_owned() } else { format!("Restart with {label}") };
+        let names: Vec<_> = commits.identities.iter().map(|row| &*row.label).chain([MACHINE]).enumerate().map(|(at, label)| name(at, label)).collect();
+        let mut rows: Vec<_> = names.iter().enumerate().map(|(at, text)| Row::Item { text, note: commits.identities.get(at).map_or("", |row| &row.email), keys: "", danger: false, off: false, action: at }).collect();
+        rows.insert(names.len() - 1, Row::head("No identity"));
+        let picked = menu(ui, "identity-menu", "Change identity", pxui::Point::new(anchor.x, anchor.y - S[1]), 0.0, anchor.w, false, &rows, lit);
+        if matches!(picked, Picked::Nothing) { return false; }
+        if let Picked::Row(at) = picked { if at != own { self.dialog = Some(Confirmation::Identity(at)); } }
+        self.identity = None;
+        true
+    }
+
     /// A failed Git step, with what can be done about it.
     fn draw_error(&mut self, ui: &mut Ui) -> bool {
         let (Some(error), Some(target)) = (&self.error, &self.target) else { return false };
@@ -381,13 +430,14 @@ impl SessionTools {
                 Some(GitAction::Commit(_)) => "Couldn't commit.",
                 Some(GitAction::PullRequest(_)) => "Couldn't create the pull request.",
                 Some(GitAction::Merge) => "Couldn't merge.",
+                Some(GitAction::Identity(_)) => "Couldn't restart the chat.",
                 _ => "Couldn't load Git status.",
             }
         };
         let mut dirty = false;
         let mut retry = false;
         ui.column(Node::column().w(Size::Grow).pad_x(S[5]).gap(S[1]), |ui| {
-            ui.label(message, SMALL.color(kit::DANGER).wrap().grow());
+            ui.label(message, META.color(kit::DANGER).wrap().grow());
             copy_trace(ui, error.trace.as_deref());
             if error.kind == ErrorKind::GitMergeConflict && !self.read_only {
                 if let Some(git) = &self.git {
@@ -417,23 +467,19 @@ impl SessionTools {
         let mut accepted = None;
         let open = match dialog {
             Confirmation::Commit => {
-                let mut text = None;
+                let (mut text, mut answer) = (None, kit::Answer::Open);
                 let open = kit::sheet(ui, "git-commit", "Commit", 520.0, |ui| {
                     let changed = git.dirty + git.untracked;
                     ui.column(Node::column().w(Size::Grow).gap(S[1]), |ui| {
                         ui.label_fmt(format_args!("Commit {changed} {}", if changed == 1 { "file" } else { "files" }), kit::TITLE.role(pxui::Role::Heading));
                         ui.label_fmt(format_args!("Stages every change in the worktree and commits it on {}.", git.branch), META.wrap().grow());
                     });
-                    text = crate::chat::area(ui, "commit-message", "Commit message", "", &self.message, 94.0, false);
-                    ui.row(Node::row().w(Size::Grow).justify(Justify::End), |ui| {
-                        let ready = !self.message.trim().is_empty();
-                        if kit::button_sized(ui, "commit", "Commit", Level::Primary, 80.0, !ready).clicked {
-                            accepted = Some(GitAction::Commit(self.message.trim().into()));
-                        }
-                    });
+                    text = crate::chat::area(ui, "commit-message", "Commit message", "", &self.message, 91.0, false);
+                    answer = kit::sheet_actions(ui, "Commit", self.message.trim().is_empty());
                 });
+                if answer == kit::Answer::Confirmed { accepted = Some(GitAction::Commit(self.message.trim().into())); }
                 if let Some(text) = text { self.message = text; }
-                open
+                open && answer != kit::Answer::Cancelled
             }
             Confirmation::PullRequest => {
                 let body = format!("Pushes branch {} to origin. Once pushed, you can open the pull request or finish creating it on GitHub.", git.branch);
@@ -449,6 +495,13 @@ impl SessionTools {
                 if answer == kit::Answer::Confirmed { accepted = Some(GitAction::Merge); }
                 answer == kit::Answer::Open
             }
+            Confirmation::Identity(at) => {
+                let row = git.commits.as_ref().and_then(|commits| commits.identities.get(at));
+                let title = row.map_or("Restart with the machine's git settings?".to_owned(), |row| format!("Restart with “{}”?", row.label));
+                let answer = kit::confirm(ui, "git-identity", &title, "The agent restarts and keeps the conversation. Its next commits use the new identity.", "Restart", false);
+                if answer == kit::Answer::Confirmed { accepted = Some(GitAction::Identity(row.map_or_else(Box::default, |row| row.id.clone()))); }
+                answer == kit::Answer::Open
+            }
         };
         let done = accepted.is_some();
         if let Some(action) = accepted {
@@ -460,14 +513,14 @@ impl SessionTools {
     }
 }
 
-/// A titled block of the details panel, 16 px in, with its action at the end of the title.
+/// A titled block of the details panel, 12 px in, with its action at the end of the title.
 pub(crate) fn section(ui: &mut Ui, title: &'static str, action: impl FnMut(&mut Ui), body: impl FnMut(&mut Ui)) { section_text(ui, title, title, action, body) }
 
 pub(crate) fn section_text(ui: &mut Ui, key: &'static str, title: &str, mut action: impl FnMut(&mut Ui), mut body: impl FnMut(&mut Ui)) {
     ui.id(key, |ui| {
-        ui.column(Node::column().w(Size::Grow).pad_x(S[5]).pad_y(S[5]), |ui| {
-            ui.row(Node::row().w(Size::Grow).min_h(24.0).align(pxui::ui::Align::Center).gap(S[2]), |ui| {
-                ui.label(title, kit::HEAD.grow().ellipsis().role(pxui::Role::Heading));
+        ui.column(Node::column().w(Size::Grow).pad_x(S[4]).pad_y(S[4]), |ui| {
+            ui.row(Node::row().w(Size::Grow).align(pxui::ui::Align::Center).gap(S[2]), |ui| {
+                ui.label(title, kit::TITLE.grow().ellipsis().role(pxui::Role::Heading));
                 action(ui);
             });
             ui.column(Node::column().w(Size::Grow).padding(pxui::ui::Edges::ZERO.t(S[2])).gap(S[1]), |ui| body(ui));
@@ -478,7 +531,10 @@ pub(crate) fn section_text(ui: &mut Ui, key: &'static str, title: &str, mut acti
 /// A ⋯ button; reports where its menu hangs when pressed.
 pub(crate) fn more_button(ui: &mut Ui, key: &'static str, name: &str) -> Option<pxui::Rect> {
     let press = ui.pressable(key, kit::FIT.w_px(*kit::CTL).h_px(*kit::CTL).align(pxui::ui::Align::Center).justify(Justify::Center), &pxui::Pressable::DEFAULT.look(&kit::WASH), |ui, _| {
-        ui.label("⋯", BODY.weight(700));
+        let icon = ui.node("dots", Node::DEFAULT.w_px(14.0).h_px(14.0));
+        ui.canvas(&icon, |paint, rect| {
+            for x in [-4.1, 0.0, 4.1] { paint.circle((rect.x + 7.0 + x, rect.y + 7.0), 1.2, Some(pxui::Fill::new(kit::ink(kit::TEXT))), None); }
+        });
     });
     ui.a11y_name(&press.handle, name);
     press.clicked.then(|| ui.rect(&press.handle))
@@ -494,8 +550,8 @@ fn fact_link(ui: &mut Ui, name: &str, value: &str) -> pxui::Response {
 const FACT: Node = Node::row().w(Size::Grow).gap(S[3]);
 
 fn fact_text(ui: &mut Ui, name: &str, value: &str) {
-    ui.label(name, SMALL.color(TEXT2));
-    ui.row(Node::row().w(Size::Grow).justify(Justify::End), |ui| { ui.label(value, SMALL.ellipsis()); });
+    ui.label(name, *META);
+    ui.row(Node::row().w(Size::Grow).justify(Justify::End), |ui| { ui.label(value, META.color(kit::TEXT).ellipsis()); });
 }
 
 fn review_label(created: bool) -> &'static str {

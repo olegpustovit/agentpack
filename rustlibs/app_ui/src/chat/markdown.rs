@@ -465,6 +465,12 @@ pub(super) fn mark_span(mark: &Mark, start: usize, end: usize) -> TextSpan {
     span
 }
 
+/// The mark of a changed line of "len" bytes; the words that changed stand on "strong".
+pub(super) fn diff_span(mark: &Mark, len: usize, strong: pxui::theme::ColorToken) -> TextSpan {
+    let span = mark_span(mark, 0, len);
+    if mark.style & app_core::conversation::body::CHANGED != 0 { span.background(ink(strong)) } else { span }
+}
+
 /// One paragraph as one label, so its links wrap with it. Each link's lines get a pressable laid over them.
 fn inline(ui: &mut Ui, view: View<'_>, spans: &[Span], style: Label, links: &mut Links) {
     let Some(first) = spans.first().map(|span| span.range.start) else { return };

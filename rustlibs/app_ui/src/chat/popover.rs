@@ -73,8 +73,10 @@ pub(crate) fn menu<A: Copy>(ui: &mut Ui, key: &'static str, name: &str, at: Poin
                 Row::Item { text, note, keys, danger, off, action } => {
                     let press = menu_row(ui, i, *lit == Some(i), *danger, *off, |ui, color| {
                         let quiet = if color == TEXT { TEXT2 } else { color };
-                        ui.label(text, BODY.color(color).ellipsis());
-                        if !note.is_empty() { ui.label(note, BODY.color(quiet)); }
+                        ui.row(kit::FIT.gap(3.0), |ui| {
+                            ui.label(text, BODY.color(color).ellipsis());
+                            if !note.is_empty() { ui.label(note, BODY.color(quiet)); }
+                        });
                         if !keys.is_empty() {
                             ui.row(Node::row().w(Size::Grow).justify(Justify::End), |ui| { ui.label(keys, META.color(quiet)); });
                         }

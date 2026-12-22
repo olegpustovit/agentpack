@@ -936,7 +936,7 @@ mod frame_tests {
         ] {
             let mut shell = Shell::new(Route::Agents);
             shell.crew.unavailable();
-            shell.navigate(if width < COMPACT_WIDTH { Route::Sessions { filters: SessionQuery::default() } } else { palette::session_route(&store.sessions[0]) });
+            shell.navigate(if width <= 760.0 { Route::Sessions { filters: SessionQuery::default() } } else { palette::session_route(&store.sessions[0]) });
             let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
             crate::Theme::open(false).unwrap().apply(&mut ui).unwrap();
             ui.set_a11y(true);
@@ -954,7 +954,7 @@ mod frame_tests {
                 assert_eq!((open.h, open.x + open.w), (row_h, list_right));
                 // A phone opens the menu with a long press.
                 let more = testing::find(&ui, Role::Button, &format!("More actions for {title}"));
-                assert_eq!(more.map(|more| (more.w, more.h)), (width > COMPACT_WIDTH).then_some((28.0, 28.0)));
+                assert_eq!(more.map(|more| (more.w, more.h)), (width > 760.0).then_some((28.0, 28.0)));
             }
             let bars = ui.layers().flat_map(|layer| layer.instances.iter()).filter(|instance| instance.color == [198, 244, 50, 255]);
             // Once in "Needs you" and once in its project.

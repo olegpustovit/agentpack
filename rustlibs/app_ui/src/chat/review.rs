@@ -4,7 +4,7 @@ use super::markdown::{CopyMenu, selectable_label};
 use crate::kit::{self, ink, BODY, CTL, META, S, TEXT, TEXT2};
 use app_core::review::{DiffFile, DiffLine};
 use pxui::ui::{Align, Edges, Justify, Look, Menu, MenuContext, MenuItem, Node, SectionList, SectionPart, Size, States};
-use pxui::{Handle, KeyCode, Mods, Point, Pressable, TextSpan, Ui};
+use pxui::{Handle, KeyCode, Mods, Point, Pressable, Ui};
 use std::fmt::Write;
 
 pub(super) const LINE_HEIGHT: f32 = 20.0;
@@ -230,14 +230,14 @@ impl Review {
                 let style = mono.color(text).wrap().grow();
                 let words = selectable_label(ui, content, style, Some(2), &mut self.selection);
                 if !line.marks.is_empty() {
-                    let spans: Vec<_> = line.marks.iter().take(256).map(|&(start, end)| TextSpan::new(start, end).background(ink(strong))).collect();
+                    let spans: Vec<_> = line.marks.iter().take(super::markdown::SPANS).map(|mark| super::markdown::diff_span(mark, content.len(), strong)).collect();
                     let _ = ui.text_line_box(&words, content, style, &spans);
                 }
             });
             if let Some(point) = super::context_point(ui, &row) { self.context = Some((file, Some(at), point)); }
             if !writable { return; }
             let add = ui.pressable("comment", kit::FIT.at(0.0, 0.0).w_px(S[4]).h_px(18.0).align(Align::Center).justify(Justify::Center), &Pressable::DEFAULT.look(&ADD_LOOK), |ui, state| {
-                ui.label("+", META.color(if state.hovered || state.focused { kit::BG } else { fill }));
+                if state.hovered || state.focused { ui.label("+", META.color(kit::BG)); }
             });
             ui.a11y_name(&add.handle, &format!("Comment on line {}", line.number));
             if add.clicked { *action = Some(ReviewAction::Comment(file, at)); }
@@ -256,9 +256,11 @@ impl Review {
     fn editor(&mut self, ui: &mut Ui, action: &mut Option<ReviewAction>) {
         let command = if ui.platform() == pxui::Platform::Apple { Mods::META } else { Mods::CTRL };
         let Some(editor) = &mut self.editing else { return };
-        ui.column(Node::column().w(Size::Grow).margin(Edges::all(S[1])).pad(S[2]).gap(S[1]), |ui| {
+        ui.column(Node::column().w(Size::Grow).margin(Edges::all(S[1])).pad(S[2] + 1.0).gap(S[1]), |ui| {
             let name = format!("Comment on {}:{}", editor.path, editor.number);
-            if let Some(text) = super::area(ui, "comment", &name, "", &editor.text, 44.0, std::mem::take(&mut self.grab)) { editor.text = text; }
+            let options = pxui::ProseArea { body: META.color(TEXT), name: &name, focus: std::mem::take(&mut self.grab).then_some(true), ..pxui::ProseArea::DEFAULT };
+            let node = Node::column().w(Size::Grow).h_px(45.0).pad_x(S[2] + 1.0).pad_y(S[1] + 1.0);
+            if let Some(text) = super::ringed_area(ui, "comment", &editor.text, node, &options, ink(kit::RING).with_alpha(128), 3.0) { editor.text = text; }
             let ready = !editor.text.trim().is_empty();
             ui.row(Node::row().w(Size::Grow).justify(Justify::End).gap(S[1]), |ui| {
                 if small_edge(ui, "cancel-comment", "Cancel").clicked { *action = Some(ReviewAction::CancelComment); }

@@ -17,7 +17,7 @@ pub struct Earlier {
     pub before: Option<u64>,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(default)]
 pub struct Goal {
     pub objective: Box<str>,
@@ -31,7 +31,7 @@ pub struct Goal {
     pub resumed_at: i64,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(default)]
 pub struct GoalLimits {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -64,7 +64,10 @@ impl Client {
             if before.is_some() {
                 // Older pages contribute turn boundaries and diffs. The latest page supplies inspector context.
                 events.retain_mut(|event| {
-                    if parent_prompt(event) {
+                    if event["kind"] == "user_message_chunk" {
+                        *event = serde_json::json!({"kind":"user_message_chunk"});
+                        true
+                    } else if parent_prompt(event) {
                         *event = serde_json::json!({"kind":"prompt"});
                         true
                     } else if let Some(content) = event["payload"]["content"].as_array_mut() {
@@ -194,13 +197,17 @@ fn details(events: &[Value], project: &str) -> Details {
     let mut diffs = Vec::new();
     let mut repeated = HashSet::new();
     let mut turn = 0;
+    let mut echo = false;
     for event in events {
         let payload = &event["payload"];
+        // Turns count as the worker's revert counts them: an agent's echo of a prompt starts none.
+        let kind = event["kind"].as_str().unwrap_or_default();
+        if kind == "prompt" || kind == "user_message_chunk" && !echo { turn += 1; }
+        echo = matches!(kind, "prompt" | "user_message_chunk");
         if !payload["_subagent"].is_null() {
             continue;
         }
-        match event["kind"].as_str().unwrap_or_default() {
-            "prompt" if payload["steered"] != true => turn += 1,
+        match kind {
             "usage_update" => {
                 if let Some((_, amount, _)) = crate::context::usage(payload) { used = Some(amount); }
             }

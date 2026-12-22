@@ -399,7 +399,7 @@ pub(super) fn form_line(ui: &mut Ui, ledger: Ledger, mut words: impl FnMut(&mut 
 }
 
 /// The browser's `<summary>`: a triangle, then its word.
-pub(super) fn disclosure(ui: &mut Ui, key: &'static str, text: &str, open: bool) -> bool {
+pub(crate) fn disclosure(ui: &mut Ui, key: &'static str, text: &str, open: bool) -> bool {
     let press = ui.pressable(key, FIT.h_px(17.4).gap(S[2]).align(Align::Center), &Pressable::DEFAULT, |ui, _| {
         let mark = ui.node("mark", Node::DEFAULT.w_px(7.0).h_px(8.0));
         ui.canvas(&mark, move |paint, at| {

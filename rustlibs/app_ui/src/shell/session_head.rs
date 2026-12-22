@@ -1,6 +1,8 @@
 //! The line over an open session: its name and place on the left, its actions on the right (web `StickyHead`, `ChatActionsMenu`).
 pub use super::build_list::{harness_name, machine_name, session_label};
 use super::{palette::session_route, session_tools::GitItem, visibility, ListSwitch, Shell};
+use super::build_list::Glyph;
+use crate::chat::Reference;
 use crate::kit::{self, quiet, text_button, word, BODY, CTL, META, S, SMALL, TEXT};
 use crate::{Route, SessionQuery};
 use app_core::readers::session_actions::SessionChange;
@@ -17,6 +19,12 @@ pub struct ChatHead {
     /// A turn is running and can be stopped.
     pub working: bool,
     pub details: bool,
+    /// Helpers at work, and all of them.
+    pub helpers: (u16, u16),
+    /// The person asked where the helpers are.
+    pub show_helpers: bool,
+    /// The title of the open subagent.
+    pub subagent: Box<str>,
     /// The person pressed Stop.
     pub stop: bool,
     subject: Box<str>,
@@ -58,10 +66,14 @@ impl Shell {
         let bar = ui.row(Node::row().w(Size::Grow), |ui| {
             kit::sticky_head(ui, "session-head", "", |ui| {
                 ui.row(Node::row().w(Size::Grow).h(Size::Grow).align(pxui::ui::Align::Center).gap(S[3]), |ui| {
-                    if subagent && quiet(ui, "parent", "‹ Back").clicked {
-                        next = Some(route(row, SessionQuery { sub: None, ..query(&self.route) }));
+                    let title = session_label(row);
+                    if subagent {
+                        let text = if kit::phone() { "‹".into() } else { format!("‹ {title}") };
+                        let back = quiet(ui, "parent", &text);
+                        ui.a11y_name(&back.handle, "Back to the conversation");
+                        if back.clicked { next = Some(route(row, SessionQuery { sub: None, ..query(&self.route) })); }
                     }
-                    ui.label(&session_label(row), BODY.weight(650).ellipsis().role(pxui::Role::Heading));
+                    ui.label(if subagent { &head.subagent } else { &title }, BODY.weight(650).ellipsis().role(pxui::Role::Heading));
                     ui.label(&head.place, META.grow().ellipsis());
                     if let Some((thread, origin)) = self.crew.build_origin(&row.id) {
                         if text_button(ui, "source-crew-thread", &origin.label, META.weight(700).color(TEXT), TEXT, *CTL, true).clicked {
@@ -79,6 +91,12 @@ impl Shell {
                 if head.working && !subagent && word(ui, "stop", "Stop").clicked { head.stop = true; }
                 if !subagent {
                     if !head.changed.is_empty() && word(ui, "changed", &head.changed).clicked { review = true; }
+                    let (working, all) = head.helpers;
+                    if all > 0 {
+                        let count = if working > 0 { working } else { all };
+                        let text = format!("{count} helper{}{}", if count == 1 { "" } else { "s" }, if working > 0 && !kit::phone() { " working" } else { "" });
+                        if word(ui, "helpers", &text).clicked { head.show_helpers = true; }
+                    }
                     for (index, link) in self.session_tools.links().iter().enumerate() {
                         if word(ui, pxui::ui::int_key(index as i64, 1), &link.label).clicked { open = Some(link.url.clone()); }
                     }
@@ -119,7 +137,7 @@ impl Shell {
                 None => {}
             }
         }
-        let dirty = head.stop || toggle || open.is_some() || reopen || context.is_some() || review || next.is_some() || shown != (head.menu.is_some(), head.details);
+        let dirty = head.stop || head.show_helpers || toggle || open.is_some() || reopen || context.is_some() || review || next.is_some() || shown != (head.menu.is_some(), head.details);
         if toggle { self.terminal.command(false); }
         if let Some(url) = open { self.session_tools.open(url); }
         if reopen { self.visibility.queue(visibility::Change::from_row(row, false)); }
@@ -137,9 +155,9 @@ impl Shell {
     /// The details panel: changed files, then the branch.
     pub(super) fn session_details(&mut self, ui: &mut Ui, chat: &mut Option<&mut dyn FnMut(&mut Ui, &Route, super::ChatPart)>) -> bool {
         let mut dirty = false;
-        let node = Node::column().w_px(kit::LIST_W).h(Size::Grow).look(pxui::ui::Look::NONE.fill(kit::ink(kit::SURFACE))).flags(Flags::SCROLL.or(Flags::CLIP));
+        let node = Node::column().w_px(kit::LIST_W).h(Size::Grow).look(pxui::ui::Look::NONE.fill(kit::ink(kit::SURFACE))).flags(Flags::SCROLL.or(Flags::CLIP).or(Flags::OVER_THUMB));
         ui.id("details", |ui| { ui.column(node, |ui| {
-            ui.row(Node::row().w(Size::Grow).pad_x(S[4]).justify(pxui::ui::Justify::End), |ui| {
+            ui.row(Node::row().w(Size::Grow).padding(pxui::ui::Edges::new(S[4], 0.0, S[4], S[1])).justify(pxui::ui::Justify::End), |ui| {
                 if word(ui, "hide-details", "Hide details").clicked {
                     self.head.details = false;
                     dirty = true;
@@ -147,6 +165,7 @@ impl Shell {
             });
             if let Some(draw) = chat.as_mut() { draw(ui, &self.route, super::ChatPart::Changes); }
             dirty |= self.session_tools.draw_branch(ui);
+            dirty |= self.session_tools.draw_commits(ui);
         }); });
         dirty
     }
@@ -159,6 +178,28 @@ pub(super) fn place(store: &Store, row: &SessionRow) -> String {
         Some(peer) => format!("{project} · {}", peer.name),
         None => project.into(),
     }
+}
+
+/// What @ offers in a chat: the agents, then the listed sessions, those that need the person or work first and the newest of each.
+pub fn references(store: &Store, crew: &crate::crew::Crew) -> Vec<Reference> {
+    let now = app_core::time::now_ms();
+    let mut sessions: Vec<_> = store.sessions.iter().filter(|row| row.closed_at.is_none() && row.archived_at.is_none()).map(|row| {
+        let (rank, word) = match super::build_list::glyph(store, row, now) { Glyph::NeedsYou => (0, "needs you · "), Glyph::Running => (1, "working · "), _ => (2, "") };
+        let at = row.last_event_at.as_deref().or(row.last_used.as_deref()).or(row.started_at.as_deref()).unwrap_or_default();
+        (rank, std::cmp::Reverse(at), row, word)
+    }).collect();
+    sessions.sort_by_key(|&(rank, at, row, _)| (rank, at, &row.id));
+    let agents = crew.agents.iter().map(|agent| Reference { value: format!("@{}", agent.name).into(), label: format!("@{}", agent.name).into(), detail: "".into() });
+    agents.chain(sessions.into_iter().map(|(_, _, row, word)| {
+        let label = session_label(row);
+        let words = label.split(|c: char| "[]@".contains(c) || c.is_whitespace()).filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ");
+        let project = app_core::readers::session_actions::basename(row.worktree_of.as_deref().unwrap_or(&row.directory));
+        Reference {
+            value: format!("[{}](/sessions/{}/{})", if words.is_empty() { &row.id } else { words.as_str() }, row.node_id, row.id).into(),
+            detail: format!("{word}{project} · {}", machine_name(store, row)).into(),
+            label: label.into(),
+        }
+    })).collect()
 }
 
 fn query(route: &Route) -> SessionQuery {

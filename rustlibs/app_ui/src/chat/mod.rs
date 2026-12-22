@@ -7,7 +7,7 @@ pub use fixture_view::{Action, ChatView};
 mod live_rows;
 mod markdown;
 pub use markdown::{markdown_labels, MarkdownLabel};
-pub use live_rows::{helper_foot, helper_of, sent_message, Around, LiveRows, MessageAction};
+pub use live_rows::{helper_foot, helper_of, helper_title, sent_message, Around, LiveRows, MessageAction};
 mod panels;
 pub(crate) mod popover;
 mod requests;
@@ -18,7 +18,7 @@ mod work;
 pub use state::working;
 pub(crate) use state::working_detail;
 
-pub use composer::{Ask, Composer, Edit as ComposerAction, QueueEdit, Queued};
+pub use composer::{Ask, Composer, Edit as ComposerAction, QueueEdit, Queued, Reference};
 pub use config::{Config as ChatConfig, ConfigAction, ConfigView, Context};
 pub use panels::{Changes, ChangesAction, Goal, GoalAction, Panel};
 use crate::kit;
@@ -34,10 +34,24 @@ pub fn column(ui: &mut Ui, pad: pxui::ui::Edges, mut f: impl FnMut(&mut Ui)) {
 /// A filled multi-line field "h" high; returns the new text when it changed.
 pub(crate) fn area(ui: &mut Ui, key: &'static str, name: &str, placeholder: &str, value: &str, h: f32, focus: bool) -> Option<String> {
     let options = pxui::ProseArea { body: *kit::BODY, name, placeholder, placeholder_ink: kit::ink(kit::TEXT2), focus: focus.then_some(true), ..pxui::ProseArea::DEFAULT };
-    let node = pxui::ui::Node::column().w(pxui::Size::Grow).h_px(h).pad_x(kit::S[4]).pad_y(kit::S[2]).look(pxui::ui::Look::NONE.fill(kit::ink(kit::SURFACE)));
-    let area = ui.text_area_prose(key, value, node, &options).expect("the field is laid out");
-    let (changed, focused, handle) = (area.changed.map(str::to_owned), area.response.focused, area.response.handle);
-    if focused { ui.canvas_over(&handle, |paint, rect| paint.stroke(rect, pxui::Stroke::new(kit::ink(kit::TEXT)).width(2.0))); }
+    let node = pxui::ui::Node::column().w(pxui::Size::Grow).h_px(h).pad_x(kit::S[2] + 1.0).pad_y(kit::S[1] + 1.0).look(pxui::ui::Look::NONE.fill(kit::ink(kit::SURFACE)));
+    ringed_area(ui, key, value, node, &options, kit::ink(kit::PRESS), 2.0)
+}
+
+// A multi-line field that wears a ring outside its edge while it has the keyboard.
+fn ringed_area(ui: &mut Ui, key: &'static str, value: &str, node: pxui::Node, options: &pxui::ProseArea<'_>, color: pxui::geom::Rgba, w: f32) -> Option<String> {
+    let (mut changed, mut focused) = (None, false);
+    // The field clips what it draws, so the ring belongs to the box around it.
+    let edge = ui.column(pxui::ui::Node::column().w(pxui::Size::Grow), |ui| {
+        let area = ui.text_area_prose(key, value, node, options).expect("the field is laid out");
+        (changed, focused) = (area.changed.map(str::to_owned), area.response.focused);
+    });
+    if focused {
+        ui.canvas_over(&edge, move |paint, rect| {
+            let out = w / 2.0;
+            paint.stroke(pxui::Rect::new(rect.x - out, rect.y - out, rect.w + w, rect.h + w), pxui::Stroke::new(color).width(w));
+        });
+    }
     changed
 }
 
