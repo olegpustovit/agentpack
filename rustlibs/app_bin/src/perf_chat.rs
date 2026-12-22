@@ -27,6 +27,27 @@ pub(super) fn scroll(app: &mut App, index: usize) {
 }
 
 #[cfg(target_os = "ios")]
+fn resident_size() -> Option<i64> {
+    let mut info = std::mem::MaybeUninit::<libc::mach_task_basic_info>::uninit();
+    let mut count = libc::MACH_TASK_BASIC_INFO_COUNT;
+    // Mach initializes the buffer when it returns the requested number of words.
+    #[allow(deprecated)]
+    let status = unsafe {
+        libc::task_info(
+            libc::mach_task_self(),
+            libc::MACH_TASK_BASIC_INFO,
+            info.as_mut_ptr().cast(),
+            &mut count,
+        )
+    };
+    if status != libc::KERN_SUCCESS || count != libc::MACH_TASK_BASIC_INFO_COUNT {
+        return None;
+    }
+    let bytes = unsafe { info.assume_init() }.resident_size;
+    i64::try_from(bytes).ok().filter(|bytes| *bytes > 0)
+}
+
+#[cfg(target_os = "ios")]
 pub(super) fn run_ios() -> Result<(), String> {
     use mem_sys::profile::thread_cpu_time_ns;
     use pxui_sdl::ios::{Schedule, Signal};
@@ -83,7 +104,7 @@ pub(super) fn run_ios() -> Result<(), String> {
         cpu.sort_unstable();
         wall.sort_unstable();
         let (build, cpu, wall) = (build[98], cpu[98], wall[98]);
-        let rss = mem_sys::resident_size().ok_or("RSS is unavailable")?;
+        let rss = resident_size().ok_or("RSS is unavailable")?;
         let rss_mib = rss as f64 / (1 << 20) as f64;
         println!("PERF long-chat frames={frames} allocs={allocations} build_p99_ms={:.3} frame_p99_ms={:.3} frame_wall_p99_ms={:.3} rss_mib={rss_mib:.1}", build as f64 / 1e6, cpu as f64 / 1e6, wall as f64 / 1e6);
         if !app.app.shell().chat.as_ref().is_some_and(|chat| chat.reaches_last_row()) {
