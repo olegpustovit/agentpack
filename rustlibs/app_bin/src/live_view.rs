@@ -22,6 +22,7 @@ pub(super) struct LiveView {
     draft: Option<usize>,
     dock: Dock,
     shown_request: Option<Box<str>>,
+    crew_ask_submitted: bool,
     pub rows: LiveRows,
     loading: app_ui::LoadingRows,
     earlier_loading: app_ui::LoadingRows,
@@ -60,6 +61,7 @@ pub(super) enum Action {
     Compose(ComposerAction),
     Queue(usize, bool),
     Answer(RequestAction),
+    RetryCrewAnswer,
     Retry(u64),
     Navigate(Route),
     Inspector(bool),
@@ -143,9 +145,17 @@ impl LiveView {
         sends: &[Sending],
         thread: Option<&str>,
         can_send: bool,
+        request: Option<(&Request, bool)>,
         images: &Images,
     ) -> Option<Action> {
         let mut action = None;
+        let request = request.filter(|_| can_send);
+        let id = request.map(|(request, _)| request.id.as_ref());
+        if self.shown_request.as_deref() != id || (id.is_some() && self.crew_ask_submitted) {
+            self.shown_request = id.map(Box::from);
+            self.crew_ask_submitted = false;
+            self.dock.reset(request.map_or(&[], |(request, _)| std::slice::from_ref(request)));
+        }
         ui.column(Node::column().w(Size::Grow).h(Size::Grow).gap(8.0), |ui| {
             action = self
                 .rows
@@ -168,6 +178,14 @@ impl LiveView {
                         }
                     });
                 });
+            }
+            if let Some((request, failed)) = request {
+                if let Some(answer) = self.dock.draw(ui, std::slice::from_ref(request)) {
+                    action = Some(Action::Answer(answer));
+                }
+                if failed && ui.button("retry-crew-answer", "Retry answer", &Button::DEFAULT).clicked {
+                    action = Some(Action::RetryCrewAnswer);
+                }
             }
             if can_send {
                 if let Some(i) = self.draft {
@@ -214,6 +232,26 @@ impl LiveView {
                         runtime.draft_failed();
                     }
                 }
+            }
+            Action::Answer(action) => {
+                let Some(thread) = thread else { return };
+                let Some(request) = runtime.crew_ask(thread) else { return };
+                let Ok(seq) = request.id.parse::<u64>() else { return };
+                self.dock.apply(action, std::slice::from_ref(request));
+                let value = match self.dock.answers.pop() {
+                    Some(Answer::Permission { option_id, .. }) => Some(option_id),
+                    Some(Answer::Elicitation { values, .. }) => values.into_iter().find_map(|(_, value)| {
+                        if let app_core::chat_controls::Input::Text(text) = value { Some(text.into_boxed_str()) } else { None }
+                    }),
+                    _ => None,
+                };
+                if let Some(value) = value {
+                    self.crew_ask_submitted = true;
+                    runtime.answer_crew(thread, seq, value);
+                }
+            }
+            Action::RetryCrewAnswer => {
+                if let Some(thread) = thread { runtime.retry_crew_answer(thread); }
             }
             Action::Retry(tag) => runtime.retry(tag),
             _ => {}
@@ -765,7 +803,7 @@ impl LiveView {
                 }
             }
             Action::Retry(tag) => runtime.retry(tag),
-            Action::Navigate(_) => unreachable!("handled by the shell"),
+            Action::Navigate(_) | Action::RetryCrewAnswer => unreachable!("handled by the shell"),
         }
     }
 }
@@ -883,7 +921,7 @@ fn crew_timeline_draws_build_wake_handoff_and_saved_skill() {
     let image = Images::default();
     for i in 0..3 {
         ui.frame(&FrameIn::new(740.0, 960.0).time(f64::from(i + 1)), &mut |ui| {
-            view.draw_crew(ui, &rows, &[], None, false, &image);
+            view.draw_crew(ui, &rows, &[], None, false, None, &image);
         }).unwrap();
         view.rows.finish(&ui);
     }
@@ -891,4 +929,32 @@ fn crew_timeline_draws_build_wake_handoff_and_saved_skill() {
         assert!(ui.a11y_nodes().iter().any(|node| ui.a11y_name_of(node).contains(text)), "{text}");
     }
     assert!(testing::find(&ui, Role::Button, "Check tests").is_some());
+}
+
+#[cfg(test)]
+#[test]
+fn crew_asks_hide_answered_questions_and_submit_the_open_build_request() {
+    use pxui::{Event, FrameIn, Role, testing};
+
+    let asks = crate::system_data::crew_ask_fixture();
+    assert_eq!(asks.len(), 1);
+    assert_eq!(&*asks[0].id, "6");
+    let mut view = LiveView::default();
+    let mut ui = Ui::new(&app_ui::Theme::ui_desc()).unwrap();
+    ui.set_a11y(true);
+    let images = Images::default();
+    let mut action = None;
+    let mut draw = |ui: &mut Ui| {
+        action = view.draw_crew(ui, &[], &[], Some("crew"), true, Some((&asks[0], false)), &images).or(action.take());
+    };
+    ui.frame(&FrameIn::new(740.0, 960.0), &mut draw).unwrap();
+    assert!(testing::find(&ui, Role::Label, "Needs you").is_some());
+    let start = testing::find(&ui, Role::Button, "Start").unwrap();
+    for kind in [Event::POINTER_PRESSED, Event::POINTER_RELEASED] {
+        let events = [Event::pointer(kind, 0, f64::from(start.x + start.w / 2.0), f64::from(start.y + start.h / 2.0))];
+        ui.frame(&FrameIn::new(740.0, 960.0).events(&events), &mut draw).unwrap();
+    }
+    let Some(Action::Answer(choice)) = action else { panic!("expected a Crew approval") };
+    view.dock.apply(choice, &asks);
+    assert!(matches!(view.dock.answers.pop(), Some(Answer::Permission { request_id, option_id }) if &*request_id == "6" && &*option_id == "start"));
 }

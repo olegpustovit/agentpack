@@ -418,7 +418,8 @@ pub(super) struct Runtime {
     next_hud: i64,
     system_route: Option<Route>,
     crew_requested: bool,
-    pub crew_items: Option<(Box<str>, Vec<Row>)>,
+    pub crew_items: Option<(Box<str>, crate::system_data::CrewFeed)>,
+    crew_answer: Option<(app_core::readers::threads::ThreadAnswer, bool)>,
     login_due: Option<Instant>,
     connection_login: Option<ConnectionLogin>,
     notifications_enabled: bool,
@@ -497,6 +498,7 @@ impl Runtime {
             system_route: None,
             crew_requested: false,
             crew_items: None,
+            crew_answer: None,
             login_due: None,
             connection_login: None,
             notifications_enabled: notification_preference.exists() == cfg!(target_os = "ios"),
@@ -1045,6 +1047,44 @@ impl Runtime {
         }
     }
 
+    pub fn crew_ask(&self, thread: &str) -> Option<&app_core::store::Request> {
+        let (id, feed) = self.crew_items.as_ref()?;
+        if id.as_ref() != thread || self.crew_answer.as_ref().is_some_and(|(answer, waiting)| *waiting && answer.thread.as_ref() == thread) {
+            return None;
+        }
+        feed.asks.first()
+    }
+
+    pub fn crew_ask_failed(&self, thread: &str) -> bool {
+        self.crew_answer.as_ref().is_some_and(|(answer, waiting)| {
+            !waiting && answer.thread.as_ref() == thread && self.crew_ask(thread)
+                .is_some_and(|request| request.id.parse::<u64>() == Ok(answer.seq))
+        })
+    }
+
+    pub fn retry_crew_answer(&mut self, thread: &str) {
+        if self.crew_ask_failed(thread) {
+            let (answer, _) = self.crew_answer.as_ref().unwrap();
+            self.answer_crew(thread, answer.seq, answer.value.clone());
+        }
+    }
+
+    pub fn answer_crew(&mut self, thread: &str, seq: u64, value: Box<str>) {
+        use app_core::readers::threads::ThreadAnswer;
+        if self.crew_answer.as_ref().is_some_and(|(_, waiting)| *waiting) {
+            return;
+        }
+        let answer = match self.crew_answer.take() {
+            Some((prior, _)) if prior.thread.as_ref() == thread && prior.seq == seq && prior.value == value => prior,
+            _ => ThreadAnswer::new(thread.into(), seq, value),
+        };
+        let queued = self.net.command(Command::System(SystemRequest::AnswerThread(answer.clone())));
+        self.crew_answer = Some((answer, queued));
+        if !queued {
+            self.show_error(ErrorKind::Unreachable.into(), "Couldn't answer the Crew request");
+        }
+    }
+
     pub fn reload_system(&mut self) {
         self.system_route = None;
     }
@@ -1185,6 +1225,24 @@ impl Runtime {
                     row.context = context;
                 }
                 self.crew_items = Some((id, items));
+            }
+            SystemData::ThreadAnswered(answer, result) => {
+                if result.is_ok() {
+                    self.crew_answer = None;
+                    if let Some((id, feed)) = &mut self.crew_items {
+                        if *id == answer.thread {
+                            feed.asks.retain(|ask| ask.id.parse::<u64>() != Ok(answer.seq));
+                        }
+                    }
+                    self.reload_system();
+                } else if let Err(error) = result {
+                    if error.kind == ErrorKind::SignedOut {
+                        self.sign_out(store, shell);
+                    } else {
+                        self.crew_answer = Some((answer, false));
+                        self.show_error(error, "Couldn't answer the Crew request");
+                    }
+                }
             }
             SystemData::ThreadError(id, error) => {
                 if error.kind == ErrorKind::SignedOut {
@@ -2189,6 +2247,7 @@ impl Runtime {
         self.system_route = None;
         self.crew_requested = false;
         self.crew_items = None;
+        self.crew_answer = None;
         self.login_due = None;
         self.connection_login = None;
         shell.crew.unavailable();

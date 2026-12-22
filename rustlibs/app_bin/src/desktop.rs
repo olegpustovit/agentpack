@@ -49,6 +49,8 @@ pub(super) struct App {
     #[cfg(all(target_os = "macos", feature = "counting"))]
     crew_fixture_rows: Vec<app_core::conversation::Row>,
     #[cfg(all(target_os = "macos", feature = "counting"))]
+    pub(super) crew_fixture_asks: Vec<app_core::store::Request>,
+    #[cfg(all(target_os = "macos", feature = "counting"))]
     loading_fixture: bool,
     #[cfg(all(target_os = "macos", feature = "counting"))]
     pub(super) stream: Option<crate::perf::chat_stream::Stream>,
@@ -108,6 +110,8 @@ impl App {
             crew_view: LiveView::default(),
             #[cfg(all(target_os = "macos", feature = "counting"))]
             crew_fixture_rows: Vec::new(),
+            #[cfg(all(target_os = "macos", feature = "counting"))]
+            crew_fixture_asks: Vec::new(),
             #[cfg(all(target_os = "macos", feature = "counting"))]
             loading_fixture: false,
             #[cfg(all(target_os = "macos", feature = "counting"))]
@@ -1029,11 +1033,16 @@ impl App {
                 .crew_items
                 .as_ref()
                 .filter(|(id, _)| Some(id.as_ref()) == thread)
-                .map_or(&[][..], |(_, rows)| rows.as_slice())
+                .map_or(&[][..], |(_, feed)| feed.rows.as_slice())
         } else {
             &[][..]
         };
         let thread = thread.unwrap_or_default();
+        let crew_ask = self.runtime.as_ref().and_then(|runtime| {
+            runtime
+                .crew_ask(thread)
+                .map(|ask| (ask, runtime.crew_ask_failed(thread)))
+        });
         // The frame callback only borrows a thread ID when there are pending Crew messages.
         let pending_crew_thread =
             self.runtime
@@ -1080,6 +1089,7 @@ impl App {
                                 &runtime.sends,
                                 pending_crew_thread,
                                 crew_send,
+                                crew_ask,
                                 self.graphics.images(),
                             );
                         });
@@ -1094,6 +1104,7 @@ impl App {
                                 &[],
                                 None,
                                 crew_send,
+                                self.crew_fixture_asks.first().map(|ask| (ask, false)),
                                 self.graphics.images(),
                             );
                         });

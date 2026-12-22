@@ -66,6 +66,7 @@ pub struct Item {
     pub kind: Box<str>,
     pub body: Value,
     pub turn_id: Option<Box<str>>,
+    pub reply_to: Option<u64>,
 }
 
 #[derive(Default, Deserialize)]
@@ -78,7 +79,39 @@ pub struct Turn {
     pub trigger_seq: Option<u64>,
 }
 
+#[derive(Clone)]
+pub struct ThreadAnswer {
+    pub thread: Box<str>,
+    pub seq: u64,
+    pub value: Box<str>,
+    operation: Box<str>,
+}
+
+impl ThreadAnswer {
+    pub fn new(thread: Box<str>, seq: u64, value: Box<str>) -> Self {
+        Self { thread, seq, value, operation: Box::default() }
+    }
+}
+
 impl Client {
+    pub fn answer_crew_thread(&mut self, answer: &mut ThreadAnswer) -> Result<(), Error> {
+        if !valid_id(&answer.thread) || answer.seq == 0 || answer.value.trim().is_empty() {
+            return Err(ErrorKind::InvalidResponse.into());
+        }
+        if answer.operation.is_empty() {
+            use crate::intents::{id_hex, new_id};
+            answer.operation = id_hex(new_id().map_err(|_| ErrorKind::Storage)?).into();
+        }
+        let body = serde_json::json!({"value": answer.value, "op_id": answer.operation}).to_string();
+        self.request(
+            Method::POST,
+            &format!("/api/crew/threads/{}/items/{}/answer", answer.thread, answer.seq),
+            Some(body.as_bytes()),
+            Options { timeout: Some(Duration::from_secs(15)), ..Options::default() },
+        )?;
+        Ok(())
+    }
+
     pub fn crew_threads(&mut self) -> Result<Threads, Error> {
         super::decode(self.read("/api/crew/threads", None, Timeout::Default)?)
     }

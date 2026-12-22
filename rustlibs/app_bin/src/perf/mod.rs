@@ -278,6 +278,9 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
             app.app.shell_mut().crew.perf_thread_menu();
             app.ui.set_a11y(true);
         }
+        if name == "crew-asks" {
+            app.crew_fixture_asks = crate::system_data::crew_ask_fixture();
+        }
         if name == "crew-offline" {
             app.app.shell_mut().crew.thread_read_failed("fixture-thread".into(), "This thread’s machine is offline");
         }

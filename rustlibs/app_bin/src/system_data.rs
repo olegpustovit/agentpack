@@ -75,7 +75,8 @@ pub(super) enum Data {
     MemoryChanged(Box<str>, Result<(), Error>),
     Crew(Vec<crew::Agent>, Vec<crew::Thread>),
     CrewUnavailable,
-    Thread(Box<str>, Option<crew::Context>, Vec<Row>),
+    Thread(Box<str>, Option<crew::Context>, CrewFeed),
+    ThreadAnswered(threads::ThreadAnswer, Result<(), Error>),
     ThreadError(Box<str>, Error),
     Login(Option<settings::Login>),
     LoginChecked(settings::AgentTarget, Box<str>, Result<settings::Login, Error>),
@@ -99,6 +100,11 @@ pub(super) enum Data {
     SignedOut,
 }
 
+pub(super) struct CrewFeed {
+    pub rows: Vec<Row>,
+    pub asks: Vec<app_core::store::Request>,
+}
+
 pub(super) enum Request {
     Read(Option<Page>),
     Settings(settings::Action),
@@ -116,6 +122,7 @@ pub(super) enum Request {
     CrewConnections,
     CrewConnectors { agent: Box<str>, rev: u64, ids: Vec<Box<str>> },
     DeleteThread(Box<str>),
+    AnswerThread(threads::ThreadAnswer),
     CrewHarness { thread: Box<str>, rev: u64, harness: &'static str },
     Project(Target, ProjectAction),
 }
@@ -148,6 +155,11 @@ impl Request {
             Self::Machine(system::MachineAction::Worktrees(..)) => "Couldn't update the worktrees",
             Self::SaveAgent(_) | Self::RetireAgent(_) => "Couldn't update the Crew agent",
             Self::SaveWake(_) | Self::DeleteWake(..) => "Couldn't update the wake",
+            Self::RunWake(_) => "Couldn't run the wake",
+            Self::CrewConnections => "Couldn't load MCP access",
+            Self::CrewConnectors { .. } => "Couldn't change MCP access",
+            Self::DeleteThread(_) => "Couldn't delete thread",
+            Self::AnswerThread(_) => "Couldn't send the answer",
             Self::CrewHarness { .. } => "Couldn't change coding agent",
             Self::Project(..) => "Couldn't update the project",
         }
@@ -322,6 +334,10 @@ impl Request {
             Self::CrewConnections => vec![crew_connections(client)],
             Self::CrewConnectors { agent, rev, ids } => {
                 vec![Data::CrewConnectors(client.set_crew_connectors(&agent, rev, &ids).map(crew_agent))]
+            }
+            Self::AnswerThread(mut answer) => {
+                let result = client.answer_crew_thread(&mut answer);
+                vec![Data::ThreadAnswered(answer, result)]
             }
             Self::DeleteThread(id) => {
                 let result = client.delete_crew_thread(&id);
@@ -1166,7 +1182,46 @@ fn thread(
     } else {
         None
     };
-    Ok(Data::Thread(id.into(), receipt, crew_rows(data.items.unwrap_or_default(), agents)))
+    let items = data.items.unwrap_or_default();
+    let asks = crew_asks(&items, agents);
+    Ok(Data::Thread(id.into(), receipt, CrewFeed { rows: crew_rows(items, agents), asks }))
+}
+
+fn crew_asks(items: &[threads::Item], agents: &[crew::Agent]) -> Vec<app_core::store::Request> {
+    use app_core::store::{Request, RequestField, RequestFieldKind, RequestKind, RequestOption};
+    let answered: std::collections::HashSet<_> = items.iter().filter(|item| item.kind.as_ref() == "answer")
+        .filter_map(|item| item.reply_to.or_else(|| item.body.get("reply_to").and_then(|value| value.as_u64()))).collect();
+    items.iter().filter_map(|item| {
+        let field = |key| item.body.get(key).and_then(|value| value.as_str()).filter(|value| !value.is_empty());
+        if !matches!(item.kind.as_ref(), "build_request" | "question")
+            || answered.contains(&item.seq)
+            || item.body.get("answered").and_then(|value| value.as_bool()) == Some(true)
+            || item.body.get("decision").and_then(|value| value.as_str()).is_some()
+            || item.body.get("answer").and_then(|value| value.as_str()).is_some()
+        {
+            return None;
+        }
+        let id = item.seq.to_string().into();
+        match item.kind.as_ref() {
+            "build_request" => Some(Request {
+                id, kind: RequestKind::Permission,
+                title: format!("{} wants to start a build", crew::agent_name(agents, &item.author_id)).into(),
+                detail: field("objective").or_else(|| field("summary")).map(Into::into),
+                options: [("start", "Start", true), ("not now", "Not now", false)].into_iter().map(|(id, label, primary)| {
+                    RequestOption { id: id.into(), label: label.into(), primary, remembered: false }
+                }).collect(),
+                fields: Vec::new(),
+            }),
+            "question" => Some(Request {
+                id, kind: RequestKind::Elicitation,
+                title: field("question").or_else(|| field("prompt")).or_else(|| field("text")).unwrap_or("Input needed").into(),
+                detail: None, options: Vec::new(), fields: vec![RequestField {
+                    id: "answer".into(), label: "Answer".into(), kind: RequestFieldKind::Text, required: true,
+                }],
+            }),
+            _ => None,
+        }
+    }).collect()
 }
 
 fn crew_rows(items: Vec<threads::Item>, agents: &[crew::Agent]) -> Vec<Row> {
@@ -1183,7 +1238,7 @@ fn crew_rows(items: Vec<threads::Item>, agents: &[crew::Agent]) -> Vec<Row> {
             "notice" => (RowKind::Notice, "", first(&["text", "message"])),
             "summary" => (RowKind::Notice, "Summary", first(&["text", "summary"])),
             "wake" => (RowKind::Notice, "Woke", first(&["name", "trigger", "kind", "text"])),
-            "question" => (RowKind::Elicitation, "Needs you", first(&["question", "text"])),
+            "answer" => (RowKind::Notice, "Answered", field("value")),
             "memory" if field("action") == "skill_saved" => {
                 row.title = format!("{author} learned a skill");
                 (RowKind::Notice, "", field("name"))
@@ -1271,6 +1326,21 @@ fn crew_hides_when_the_peer_has_no_crew_route() {
     }).unwrap();
     assert!(matches!(collect(&mut client, &Page::Crew).unwrap().as_slice(), [Data::CrewUnavailable]));
     worker.join().unwrap();
+}
+
+#[cfg(any(test, all(target_os = "macos", feature = "counting")))]
+pub(super) fn crew_ask_fixture() -> Vec<app_core::store::Request> {
+    crew_asks(&[
+        threads::Item { seq: 4, kind: "question".into(), body: r#"{"prompt":"Which branch?"}"#.parse().unwrap(), ..Default::default() },
+        threads::Item { seq: 5, kind: "answer".into(), reply_to: Some(4), ..Default::default() },
+        threads::Item {
+            seq: 7,
+            kind: "question".into(),
+            body: r#"{"question":"Which repo?","answer":"Fixture repo"}"#.parse().unwrap(),
+            ..Default::default()
+        },
+        threads::Item { seq: 6, author_id: "Moss".into(), kind: "build_request".into(), body: r#"{"objective":"Verify fixture"}"#.parse().unwrap(), ..Default::default() },
+    ], &[])
 }
 
 #[cfg(any(test, all(target_os = "macos", feature = "counting")))]

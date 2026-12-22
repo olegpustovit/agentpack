@@ -773,18 +773,21 @@ fn native_session_close_and_reopen_round_trips_the_gateway_flag() {
 #[test]
 fn crew_wake_retry_reuses_its_key_and_access_updates_only_connectors() {
     use app_core::auth::TokenStorage;
-    use app_core::readers::crew::WakeRun;
+    use app_core::readers::{crew::WakeRun, threads::ThreadAnswer};
     use std::io::{BufRead, BufReader, Read, Write};
 
     let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let gateway = Gateway::new(&format!("http://{}", server.local_addr().unwrap()), "", "Crew fixture").unwrap();
     let worker = std::thread::spawn(move || {
         let mut wake_key = String::new();
+        let mut answer_id = None;
         for (request, payload, status, response) in [
             ("POST /api/crew/wakes/wake/run", "{}", "503 Unavailable", "{}"),
             ("POST /api/crew/wakes/wake/run", "{}", "202 Accepted", ""),
             ("PATCH /api/crew/agents/agent", r#"{"connectors":["server"],"rev":2}"#,
                 "200 OK", r#"{"id":"agent","connectors":["server"],"rev":3}"#),
+            ("POST /api/crew/threads/thread/items/9/answer", "", "503 Unavailable", "{}"),
+            ("POST /api/crew/threads/thread/items/9/answer", "", "200 OK", "{}"),
         ] {
             let (mut wire, _) = server.accept().unwrap();
             wire.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
@@ -792,11 +795,15 @@ fn crew_wake_retry_reuses_its_key_and_access_updates_only_connectors() {
             let mut line = String::new();
             reader.read_line(&mut line).unwrap();
             assert_eq!(line, format!("{request} HTTP/1.1\r\n"));
+            let mut length = 0;
             loop {
                 line.clear();
                 assert_ne!(reader.read_line(&mut line).unwrap(), 0);
                 if line == "\r\n" { break; }
                 if let Some((name, value)) = line.split_once(':') {
+                    if name.eq_ignore_ascii_case("content-length") {
+                        length = value.trim().parse().unwrap();
+                    }
                     if name.eq_ignore_ascii_case("idempotency-key") {
                         if wake_key.is_empty() {
                             wake_key = value.trim().to_owned();
@@ -807,9 +814,17 @@ fn crew_wake_retry_reuses_its_key_and_access_updates_only_connectors() {
                 }
             }
             if request.starts_with("POST") { assert_eq!(wake_key.len(), 32); }
-            let mut body = vec![0; payload.len()];
+            let mut body = vec![0; length];
             reader.read_exact(&mut body).unwrap();
-            assert_eq!(body, payload.as_bytes());
+            if request.ends_with("/answer") {
+                let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                assert_eq!(body["value"], "start");
+                let key = body["op_id"].as_str().unwrap();
+                assert_eq!(key.len(), 32);
+                assert_eq!(answer_id.get_or_insert_with(|| key.to_owned()), key);
+            } else {
+                assert_eq!(body, payload.as_bytes());
+            }
             write!(wire, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}", response.len()).unwrap();
         }
     });
@@ -822,5 +837,8 @@ fn crew_wake_retry_reuses_its_key_and_access_updates_only_connectors() {
     let agent = client.set_crew_connectors("agent", 2, &["server".into()]).unwrap();
     assert_eq!(agent.rev, 3);
     assert_eq!(agent.connectors.unwrap()[0].as_ref(), "server");
+    let mut answer = ThreadAnswer::new("thread".into(), 9, "start".into());
+    assert!(client.answer_crew_thread(&mut answer).is_err());
+    client.answer_crew_thread(&mut answer).unwrap();
     worker.join().unwrap();
 }

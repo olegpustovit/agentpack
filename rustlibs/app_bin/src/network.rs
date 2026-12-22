@@ -874,8 +874,8 @@ mod tests {
         let first = SystemRequest::CrewHarness { thread: "thread-1".into(), rev: 7, harness: "codex" };
         let retry = first.retry().unwrap();
         assert_eq!(first.failure(), "Couldn't change coding agent");
-        assert!(matches!(first.run(&mut client).unwrap().as_slice(), [SystemData::CrewHarness(_, Err(error))] if error.kind == ErrorKind::Status(503)));
-        assert!(matches!(retry.run(&mut client).unwrap().as_slice(), [SystemData::CrewHarness(_, Ok(row))] if row.rev == 8));
+        assert!(matches!(first.run(&mut client).unwrap().as_slice(), [SystemData::CrewHarness(_, "codex", Err(error))] if error.kind == ErrorKind::Status(503)));
+        assert!(matches!(retry.run(&mut client).unwrap().as_slice(), [SystemData::CrewHarness(_, "codex", Ok(row))] if row.rev == 8));
         worker.join().unwrap();
     }
 
