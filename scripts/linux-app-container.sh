@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-TARGET="$ROOT/rustlibs/target-linux"
-NAME=ap-native-agentpack
+# AP_LINUX_PLATFORM=linux/amd64 builds the other architecture under emulation, in its own container and target.
+PLATFORM=${AP_LINUX_PLATFORM:-}
+SUFFIX=${PLATFORM:+-${PLATFORM#linux/}}
+TARGET="$ROOT/rustlibs/target-linux$SUFFIX"
+NAME=ap-native-agentpack$SUFFIX
 IMAGE=ubuntu:24.04
 if ! command -v docker >/dev/null; then echo docker missing >&2; exit 1; fi
 ensure() {
   if ! docker inspect "$NAME" >/dev/null 2>&1; then
-    docker create --name "$NAME" -v "$ROOT:$ROOT" -w "$ROOT" "$IMAGE" sleep infinity
+    docker create ${PLATFORM:+--platform "$PLATFORM"} --name "$NAME" -v "$ROOT:$ROOT" -w "$ROOT" "$IMAGE" sleep infinity
   fi
   docker start "$NAME" >/dev/null
   docker exec "$NAME" bash -lc '
@@ -18,8 +21,8 @@ ensure() {
       apt-get install -y --no-install-recommends build-essential pkg-config curl ca-certificates git libvulkan-dev mesa-vulkan-drivers vulkan-tools glslang-tools spirv-tools libwayland-dev wayland-protocols libdbus-1-dev libxkbcommon-dev weston dbus-x11 at-spi2-core
       export RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo PATH=/usr/local/cargo/bin:$PATH
       curl -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none
-      rustup toolchain install 1.99.1-aarch64-unknown-linux-gnu -c rustfmt -c clippy
-      rustup default 1.99.1-aarch64-unknown-linux-gnu
+      rustup toolchain install "1.99.1-$(uname -m)-unknown-linux-gnu" -c rustfmt -c clippy
+      rustup default "1.99.1-$(uname -m)-unknown-linux-gnu"
     fi
   '
 }
