@@ -92,7 +92,7 @@ struct Open {
     busy: bool,
     /// Why the sheet's last request was refused.
     error: Option<Error>,
-    /// The sheet has not been drawn yet: its first field takes the keyboard.
+    /// The sheet has not been drawn in its place yet: its first field takes the keyboard.
     fresh: bool,
     ask: Option<Ask>,
     /// What was copied last, and when (frame-clock seconds).
@@ -397,9 +397,10 @@ impl Settings {
             let answer = match &mut ask.remove_key {
                 Some(on) => kit::confirm_with(ui, "settings-ask", &ask.title, &ask.body, ask.action, true, |ui| {
                     let option = "Also remove the key from GitHub";
-                    ui.row(Node::row().w(pxui::ui::Size::Grow).justify(pxui::ui::Justify::Center).gap(S[1]).align(Align::Center), |ui| {
+                    ui.row(Node::row().w(pxui::ui::Size::Grow).justify(if phone() { pxui::ui::Justify::Start } else { pxui::ui::Justify::Center }).gap(S[1]).align(Align::Center), |ui| {
                         if kit::switch(ui, "option", option, *on).clicked { *on = !*on; }
-                        ui.label(option, BODY.color(TEXT2));
+                        // The web balances its two lines on a phone.
+                        ui.label(if phone() { "Also remove the key\nfrom GitHub" } else { option }, BODY.color(TEXT2));
                     });
                 }),
                 None => kit::confirm(ui, "settings-ask", &ask.title, &ask.body, ask.action, ask.danger),
@@ -431,6 +432,8 @@ impl Settings {
             Sheet::Model(_) => ("Oh My Pi model", 760.0),
         };
         let mut close = false;
+        // A phone's sheet starts under the window, where a field cannot take the keyboard: ask again once it has a place.
+        let placed = ui.box_of_key("settings-sheet").is_some();
         let open = kit::sheet(ui, "settings-sheet", name, width, |ui| {
             close |= match &mut sheet {
                 Sheet::SignIn(harness) => self.sign_in_sheet(ui, harness),
@@ -444,7 +447,7 @@ impl Settings {
                 Sheet::Model(form) => self.model_sheet(ui, form),
             };
         });
-        self.open.fresh = false;
+        self.open.fresh &= !placed;
         if open && !close {
             self.open.sheet = Some(sheet);
             return;
@@ -464,14 +467,14 @@ impl Settings {
         let chosen = match kind {
             Menu::Theme => {
                 let items = THEMES.map(|(theme, name)| MenuItem::new(name).selected(theme == self.theme));
-                let result = ledger::menu(ui, "theme-menu", at, true, "Theme", &items, S[1]);
+                let result = kit::menu_grouped(ui, "theme-menu", at, true, "Theme", &items, S[1]);
                 if let Some(index) = result.chosen { self.theme_change = Some(THEMES[index].0).filter(|theme| *theme != self.theme); }
                 result
             }
             Menu::Permissions => {
                 let never = self.defaults.never_asks();
                 let items = [MenuItem::new("Ask first").selected(!never), MenuItem::new("Never ask").selected(never)];
-                let result = ledger::menu(ui, "permissions-menu", at, true, "Permissions", &items, S[1]);
+                let result = kit::menu_grouped(ui, "permissions-menu", at, true, "Permissions", &items, S[1]);
                 if let Some(index) = result.chosen.filter(|index| (*index == 1) != never) {
                     self.action = Some(Action::ChangeDefault(DefaultSetting::Permissions, index == 1));
                 }

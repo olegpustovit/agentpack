@@ -203,7 +203,7 @@ impl Settings {
                 let mut items = ["Connection…", "Secret…", "Git identity…", "Git identities from machines…"].map(MenuItem::new).to_vec();
                 if !sign_in.is_empty() { items.push(MenuItem::new("")); }
                 items.extend(sign_in.iter().map(|text| MenuItem::new(text)));
-                let result = ledger::menu(ui, "add-menu", at, false, "Add", &items, S[1]);
+                let result = kit::menu_grouped(ui, "add-menu", at, phone(), "Add", &items, S[1]);
                 match result.chosen {
                     Some(0) => self.open.sheet(Sheet::Connection(ConnectionForm::default())),
                     Some(1) => self.open.sheet(Sheet::Secret(SecretForm::new())),
@@ -215,7 +215,7 @@ impl Settings {
                 (result, None)
             }
             Menu::Logins => {
-                let result = ledger::menu(ui, "logins-menu", at, true, "MCP logins", &[MenuItem::new("Sign out of all OAuth logins…").danger()], S[1]);
+                let result = kit::menu_grouped(ui, "logins-menu", at, true, "MCP logins", &[MenuItem::new("Sign out of all OAuth logins…").danger()], S[1]);
                 if result.chosen.is_some() {
                     self.open.ask = Some(Ask {
                         title: "Sign out of all MCP logins?".into(),
@@ -328,7 +328,7 @@ impl Settings {
                                         let node = ui.label(&text, META.grow().wrap());
                                         let mut address = pxui::TextSpan::new("Register ".len() as u32, ("Register ".len() + self.panes.callback.len()) as u32);
                                         address.flags = pxui::TextSpan::MONOSPACE;
-                                        let _ = ui.text_spans(&node, &text, META.grow().wrap(), &[address]);
+                                        let _ = ui.text_line_box(&node, &text, META.grow().wrap(), &[address]);
                                     }
                                 }
                             }
@@ -399,7 +399,7 @@ impl fmt::Display for Lasts<'_> {
 // A row's own menu, its last item the destructive one.
 fn choose(ui: &mut Ui, at: Rect, name: &str, items: Vec<(Item, String)>, gap: f32) -> (pxui::Chosen, Option<Item>) {
     let shown: Vec<_> = items.iter().map(|(item, text)| if matches!(item, Item::Remove | Item::SignOut) { MenuItem::new(text).danger() } else { MenuItem::new(text) }).collect();
-    let result = ledger::menu(ui, "row-menu", at, true, &format!("{name} actions"), &shown, gap);
+    let result = kit::menu_grouped(ui, "row-menu", at, true, &format!("{name} actions"), &shown, gap);
     let chosen = result.chosen.map(|index| items[index].0.clone());
     (result, chosen)
 }
