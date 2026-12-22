@@ -14,6 +14,28 @@ pub fn machines_fixture() -> Vec<Machine> {
                 schema_mismatch: None,
                 removed: false,
                 details: vec![("Version".into(), "0.15.0".into())],
+                maintenance: super::Maintenance {
+                    can_manage: true,
+                    update: Some(app_core::readers::machines::UpdateStatus {
+                        state: "idle".into(),
+                        ..Default::default()
+                    }),
+                    worktrees: Some(app_core::readers::machines::Worktrees {
+                        git: true,
+                        worktrees: vec![app_core::readers::machines::Worktree {
+                            path: "/tmp/worktrees/review".into(),
+                            branch: "review".into(),
+                            main: "/tmp/project".into(),
+                            dirty: 1,
+                            size: 2 << 20,
+                            ..Default::default()
+                        }],
+                    }),
+                    settings: Some(app_core::readers::machines::WorktreeSettings {
+                        folder: "/tmp/worktrees".into(),
+                        clean_after: "7d".into(),
+                    }),
+                },
             }
         })
         .collect()
@@ -102,7 +124,7 @@ fn usage_route_shows_fixture_totals_limits_and_hover() {
     use crate::{AppUi, Route, SystemQuery};
     use app_core::store::Store;
     use pxui::ui::Role;
-    use pxui::{testing, Event, FrameIn, Ui};
+    use pxui::{Event, FrameIn, Ui, testing};
 
     let mut app = AppUi::new(Route::System {
         query: SystemQuery::default(),

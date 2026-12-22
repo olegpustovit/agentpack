@@ -751,6 +751,20 @@ impl Runtime {
         if let Some(peer) = shell.system.machines.take_add() {
             self.send_system(SystemRequest::AddPeer(peer));
         }
+        if let Some(action) = shell.system.machines.take_action() {
+            let (node, update) = match &action {
+                app_ui::system::MachineAction::Update(node) => (node.clone(), true),
+                app_ui::system::MachineAction::Worktrees(node, _) => (node.clone(), false),
+            };
+            if !self.net.command(Command::System(SystemRequest::Machine(action))) {
+                if update {
+                    shell.system.machines.update_started(&node, None);
+                } else {
+                    shell.system.machines.worktree_done(&node);
+                }
+                self.show_error(ErrorKind::Unreachable.into(), "Couldn't send the machine request");
+            }
+        }
         if let Some(action) = shell.crew.take_action() {
             match action {
                 crew::Action::SaveAgent(draft) => self.send_system(SystemRequest::SaveAgent(draft)),
@@ -817,6 +831,11 @@ impl Runtime {
                 self.system_route = Some(shell.route.clone());
             }
         }
+        if let Some(node) = shell.system.machines.take_poll() {
+            if !self.net.command(Command::System(SystemRequest::MachinePoll(node.clone()))) {
+                shell.system.machines.update_polled(&node, None, None);
+            }
+        }
         if self.login_due.is_some_and(|due| Instant::now() >= due) {
             if let Some(login) = shell.system.settings.login.as_ref() {
                 let request = SystemRequest::LoginStatus(login.target.clone(), login.id.clone());
@@ -867,6 +886,32 @@ impl Runtime {
             SystemData::Project(..) => {}
             SystemData::Usage(report) => shell.system.set_usage(report),
             SystemData::Machines(rows) => shell.system.machines.replace(rows),
+            SystemData::MachineUpdate(node, result) => {
+                shell.system.machines.update_started(&node, result.as_ref().ok());
+                if let Err(error) = result {
+                    if error.kind == ErrorKind::SignedOut {
+                        self.sign_out(store, shell);
+                    } else {
+                        self.show_error(error, "Couldn't update Agentpack");
+                    }
+                }
+            }
+            SystemData::MachinePoll(node, result, version) => {
+                if matches!(&result, Err(error) if error.kind == ErrorKind::SignedOut) {
+                    self.sign_out(store, shell);
+                } else {
+                    shell.system.machines.update_polled(&node, result.as_ref().ok(), version.as_deref());
+                }
+            }
+            SystemData::WorktreesChanged(node, result) => {
+                shell.system.machines.worktree_done(&node);
+                match result {
+                    Ok(rows) if matches!(&shell.route, Route::Machine { id } if id == &node) => shell.system.machines.replace(rows),
+                    Ok(_) => (),
+                    Err(error) if error.kind == ErrorKind::SignedOut => self.sign_out(store, shell),
+                    Err(error) => self.show_error(error, "Couldn't update the worktrees"),
+                }
+            }
             SystemData::Settings(agents, network) => {
                 shell.system.settings.agents = network.can_manage.then_some(agents);
                 shell.system.settings.network = Some(network);

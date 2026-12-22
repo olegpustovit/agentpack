@@ -1,12 +1,14 @@
 #[cfg(any(test, feature = "fixtures"))]
 mod fixtures;
 mod machines;
+mod machine_jobs;
 mod usage;
 
 #[cfg(any(test, feature = "fixtures"))]
 pub use fixtures::{machines_fixture, usage_fixture};
 
 pub use machines::{Machine, Machines};
+pub use machine_jobs::{MachineAction, Maintenance};
 pub use usage::{AgentLimit, Hour, Period, UsageReport, Window};
 
 use crate::{

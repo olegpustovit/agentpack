@@ -294,6 +294,8 @@ impl Shell {
             }
         }
         let add_pending = self.system.machines.pending_add();
+        self.system.machines.schedule(ui);
+        let machine_confirm = self.system.machines.confirmation();
         let crew_confirm = self.crew.confirmation();
         self.system.settings.collect_pane_action();
         let settings_confirm = self.system.settings.confirmation();
@@ -301,7 +303,7 @@ impl Shell {
             if add_pending {
                 dirty = true;
                 self.alerts.confirm_irreversible("Add machine to the mesh?", "The machine receives shared accounts, chat history and Vault connections. Add this machine on that peer to start syncing.");
-            } else if let Some((title, body)) = crew_confirm {
+            } else if let Some((title, body)) = machine_confirm.or(crew_confirm) {
                 dirty = true;
                 self.alerts.confirm_irreversible(title, body);
             } else if let Some((title, body)) = settings_confirm {
@@ -309,10 +311,12 @@ impl Shell {
                 self.alerts.confirm_irreversible(title, body);
             }
         }
-        if add_pending || crew_confirm.is_some() || settings_confirm.is_some() {
+        if add_pending || machine_confirm.is_some() || crew_confirm.is_some() || settings_confirm.is_some() {
             if let Some(confirmed) = self.alerts.take_confirmation() {
                 if add_pending {
                     self.system.machines.confirm_add(confirmed);
+                } else if machine_confirm.is_some() {
+                    self.system.machines.confirm(confirmed);
                 } else if crew_confirm.is_some() {
                     self.crew.confirm(confirmed);
                 } else {

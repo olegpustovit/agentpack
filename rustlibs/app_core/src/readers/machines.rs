@@ -1,6 +1,8 @@
-use crate::client::{Client, Error, Timeout};
+use crate::client::{Client, Error, Options, Timeout};
 use crate::store::Gateway;
 use serde::Deserialize;
+use std::time::Duration;
+use ureq::http::Method;
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
@@ -31,6 +33,55 @@ pub struct MachineAgent {
     pub version: Option<Box<str>>,
 }
 
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct UpdateStatus {
+    pub state: Box<str>,
+    pub phase: Box<str>,
+    pub version: Box<str>,
+    pub error: Box<str>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct Worktrees {
+    pub git: bool,
+    pub worktrees: Vec<Worktree>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct Worktree {
+    pub path: Box<str>,
+    pub main: Box<str>,
+    pub branch: Box<str>,
+    pub running: u32,
+    pub idle: bool,
+    pub dirty: u32,
+    pub untracked: u32,
+    pub size: u64,
+    pub unpushed: u32,
+    pub merged: bool,
+    pub parked: bool,
+    pub orphaned: bool,
+    pub error: Box<str>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct WorktreeSettings {
+    pub folder: Box<str>,
+    pub clean_after: Box<str>,
+}
+
+pub enum WorktreeAction {
+    Clean,
+    Remove { path: Box<str>, discard: bool },
+    Push(Box<str>),
+    SetFolder(Box<str>),
+    SetCleanup(&'static str),
+}
+
 impl Client {
     pub fn identity(&mut self) -> Result<Identity, Error> {
         super::decode(self.read("/api/identity", None, Timeout::Default)?)
@@ -52,5 +103,69 @@ impl Client {
             Timeout::Default,
         )?)?
         .unwrap_or_default())
+    }
+
+    pub fn machine_update(&mut self, node: &str) -> Result<UpdateStatus, Error> {
+        super::decode(self.read("/api/node/update", Some(node), Timeout::Default)?)
+    }
+
+    pub fn start_machine_update(&mut self, node: &str) -> Result<UpdateStatus, Error> {
+        super::decode(self.request(
+            Method::POST,
+            "/api/node/update",
+            None,
+            Options {
+                node: Some(node),
+                timeout: Some(Duration::from_secs(30)),
+                ..Options::default()
+            },
+        )?)
+    }
+
+    pub fn machine_worktrees(&mut self, node: &str) -> Result<Worktrees, Error> {
+        super::decode(self.read("/api/worktrees", Some(node), Timeout::Default)?)
+    }
+
+    pub fn machine_worktree_settings(&mut self, node: &str) -> Result<WorktreeSettings, Error> {
+        super::decode(self.read("/api/worktrees/settings", Some(node), Timeout::Default)?)
+    }
+
+    pub fn change_worktrees(&mut self, node: &str, action: WorktreeAction) -> Result<(), Error> {
+        use serde_json::json;
+        let (method, path, body) = match action {
+            WorktreeAction::Clean => (Method::POST, "/api/worktrees/clean", None),
+            WorktreeAction::Remove { path, discard } => (
+                Method::POST,
+                "/api/worktrees/remove",
+                Some(json!({"path":path,"discard":discard})),
+            ),
+            WorktreeAction::Push(path) => (
+                Method::POST,
+                "/api/worktrees/push",
+                Some(json!({"path":path})),
+            ),
+            WorktreeAction::SetFolder(folder) => (
+                Method::PUT,
+                "/api/worktrees/settings",
+                Some(json!({"folder":folder})),
+            ),
+            WorktreeAction::SetCleanup(clean_after) => (
+                Method::PUT,
+                "/api/worktrees/settings",
+                Some(json!({"clean_after":clean_after})),
+            ),
+        };
+        let body = body.map(|body| body.to_string());
+        self.request(
+            method,
+            path,
+            body.as_deref().map(str::as_bytes),
+            Options {
+                node: Some(node),
+                timeout: Some(Timeout::Long.duration()),
+                ..Options::default()
+            },
+        )?;
+        Ok(())
     }
 }

@@ -1,7 +1,9 @@
+use app_core::readers::machines::UpdateStatus;
 use app_core::store::{Gateway, Store};
 use pxui::ui::{Node, Size};
 use pxui::{Button, Label, Ui};
 
+use super::machine_jobs::{MachineAction, Maintenance, MaintenanceUi};
 use crate::{Route, SystemQuery};
 
 #[derive(Default)]
@@ -10,6 +12,8 @@ pub struct Machines {
     loaded: bool,
     requested_add: Option<Box<str>>,
     add: Option<Box<str>>,
+    maintenance: MaintenanceUi,
+    show_healthy: bool,
 }
 
 /// The gateway's mesh status and already formatted details from its owning machine.
@@ -19,6 +23,7 @@ pub struct Machine {
     pub schema_mismatch: Option<Box<str>>,
     pub removed: bool,
     pub details: Vec<(Box<str>, Box<str>)>,
+    pub maintenance: Maintenance,
 }
 
 impl Machine {
@@ -32,8 +37,53 @@ impl Machine {
 
 impl Machines {
     pub fn replace(&mut self, rows: Vec<Machine>) {
+        for row in &rows {
+            self.maintenance.observe(row);
+        }
         self.rows = rows;
         self.loaded = true;
+    }
+
+    pub fn take_action(&mut self) -> Option<MachineAction> {
+        self.maintenance.action.take()
+    }
+
+    pub fn take_poll(&mut self) -> Option<Box<str>> {
+        self.maintenance.take_poll()
+    }
+
+    pub fn update_started(&mut self, node: &str, status: Option<&UpdateStatus>) {
+        self.maintenance.start(node, status);
+    }
+
+    pub fn update_polled(
+        &mut self,
+        node: &str,
+        status: Option<&UpdateStatus>,
+        version: Option<&str>,
+    ) {
+        self.maintenance.polled(node, status, version);
+    }
+
+    pub fn worktree_done(&mut self, node: &str) {
+        self.maintenance.worktree_done(node);
+    }
+
+    pub(crate) fn confirmation(&self) -> Option<(&'static str, &'static str)> {
+        self.maintenance.confirmation()
+    }
+
+    pub(crate) fn confirm(&mut self, confirmed: bool) {
+        self.maintenance.confirm(&self.rows, confirmed);
+    }
+
+    pub(crate) fn schedule(&self, ui: &mut Ui) {
+        if let Some(at) = self.maintenance.next_poll() {
+            ui.repaint_after(
+                at.saturating_duration_since(std::time::Instant::now())
+                    .as_secs_f64(),
+            );
+        }
     }
 
     pub fn take_add(&mut self) -> Option<Box<str>> {
@@ -55,7 +105,7 @@ impl Machines {
         }
     }
 
-    pub(super) fn draw(&self, ui: &mut Ui, store: &Store) -> Option<Route> {
+    pub(super) fn draw(&mut self, ui: &mut Ui, store: &Store) -> Option<Route> {
         ui.label("Machines", Label::TITLE);
         if !self.loaded && store.gateways.is_empty() {
             ui.label("Machines are unavailable.", Label::BODY);
@@ -67,13 +117,28 @@ impl Machines {
             store.gateways.iter().filter(|row| row.online).count()
         };
         ui.label_fmt(format_args!("{count} healthy"), Label::CAPTION);
+        if count > 0
+            && ui
+                .button(
+                    "show-healthy",
+                    if self.show_healthy {
+                        "Hide healthy machines"
+                    } else {
+                        "Show healthy machines"
+                    },
+                    &Button::DEFAULT,
+                )
+                .clicked
+        {
+            self.show_healthy = !self.show_healthy;
+        }
         let mut next = None;
         if self.loaded {
             for (index, row) in self
                 .rows
                 .iter()
                 .enumerate()
-                .filter(|(_, row)| !row.healthy() && !row.removed)
+                .filter(|(_, row)| !row.removed && (self.show_healthy || !row.healthy()))
             {
                 next = machine_row(
                     ui,
@@ -95,7 +160,7 @@ impl Machines {
                 .gateways
                 .iter()
                 .enumerate()
-                .filter(|(_, row)| !row.online)
+                .filter(|(_, row)| self.show_healthy || !row.online)
             {
                 next = machine_row(ui, index, row, None, None).or(next);
             }
@@ -158,6 +223,7 @@ impl Machines {
                             ui.label(value, Label::BODY);
                         });
                     }
+                    next = self.maintenance.draw(ui, detail).or(next.take());
                 }
             },
         );
@@ -196,13 +262,13 @@ fn machine_row(
 mod tests {
     use super::*;
     use pxui::ui::Role;
-    use pxui::{testing, FrameIn};
+    use pxui::{FrameIn, testing};
 
     #[test]
     fn machines_keeps_the_healthy_list_silent() {
         let mut store = app_core::fixtures::store();
         store.gateways.retain(|gateway| gateway.online);
-        let machines = Machines::default();
+        let mut machines = Machines::default();
         let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
         ui.set_a11y(true);
         ui.frame(&FrameIn::new(900.0, 620.0), &mut |ui| {
@@ -212,6 +278,42 @@ mod tests {
         assert!(testing::find(&ui, Role::Label, "2 healthy").is_some());
         assert!(testing::find(&ui, Role::Button, "Desk Mac").is_none());
         assert!(testing::find(&ui, Role::Button, "Build Mac").is_none());
+    }
+
+    #[test]
+    fn machine_worktree_removal_needs_confirmation_and_keeps_discard_explicit() {
+        use app_core::readers::machines::WorktreeAction;
+        let mut machines = Machines::default();
+        machines.replace(crate::system::machines_fixture());
+        let store = Store::default();
+        let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
+        ui.set_a11y(true);
+        let mut draw = |ui: &mut Ui| {
+            machines.draw_detail(ui, &store, "fixture-build");
+        };
+        ui.frame(&FrameIn::new(900.0, 620.0), &mut draw).unwrap();
+        assert!(testing::find(&ui, Role::Button, "Update Agentpack").is_some());
+        let remove = testing::find(&ui, Role::Button, "Remove…").unwrap();
+        for kind in [pxui::Event::POINTER_PRESSED, pxui::Event::POINTER_RELEASED] {
+            let event = pxui::Event::pointer(
+                kind,
+                0,
+                f64::from(remove.x + remove.w / 2.0),
+                f64::from(remove.y + remove.h / 2.0),
+            );
+            ui.frame(&FrameIn::new(900.0, 620.0).events(&[event]), &mut draw)
+                .unwrap();
+        }
+        assert!(machines.take_action().is_none());
+        assert_eq!(
+            machines.confirmation().unwrap().0,
+            "Discard changes and remove the worktree?"
+        );
+        machines.confirm(true);
+        assert!(
+            matches!(machines.take_action(), Some(MachineAction::Worktrees(node, WorktreeAction::Remove { path, discard: true }))
+            if node.as_ref() == "fixture-build" && path.as_ref() == "/tmp/worktrees/review")
+        );
     }
 
     #[test]

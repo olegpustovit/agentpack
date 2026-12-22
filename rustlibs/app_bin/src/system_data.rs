@@ -7,7 +7,7 @@ use app_core::client::{Client, Error, ErrorKind};
 use app_core::conversation::{valid_id, Kind as RowKind, Row};
 use app_core::markdown::{Block, Markdown, Span};
 use app_core::readers::{
-    crew as crew_read, settings as settings_read, system_actions, system_panes, threads,
+    crew as crew_read, machines as machine_read, settings as settings_read, system_actions, system_panes, threads,
 };
 use app_core::readers::project::{Target, snapshots::SnapshotReply};
 use app_ui::Route;
@@ -54,6 +54,9 @@ impl Page {
 pub(super) enum Data {
     Usage(system::UsageReport),
     Machines(Vec<system::Machine>),
+    MachineUpdate(Box<str>, Result<machine_read::UpdateStatus, Error>),
+    MachinePoll(Box<str>, Result<machine_read::UpdateStatus, Error>, Option<Box<str>>),
+    WorktreesChanged(Box<str>, Result<Vec<system::Machine>, Error>),
     Settings(Vec<settings::Agent>, settings::Network),
     Git(Vec<settings::GitIdentity>),
     Connections(Vec<settings::Connection>),
@@ -80,6 +83,8 @@ pub(super) enum Request {
     Settings(settings::Action),
     LoginStatus(settings::AgentTarget, Box<str>),
     AddPeer(Box<str>),
+    Machine(system::MachineAction),
+    MachinePoll(Box<str>),
     SaveAgent(crew::Draft),
     RetireAgent(Box<str>),
     SaveWake(crew_read::WakeDraft),
@@ -135,6 +140,21 @@ impl Request {
             Self::AddPeer(id) => {
                 client.add_removed_peer(&id)?;
                 collect(client, &Page::Machines)?
+            }
+            Self::Machine(system::MachineAction::Update(id)) => {
+                let result = client.start_machine_update(&id);
+                vec![Data::MachineUpdate(id, result)]
+            }
+            Self::Machine(system::MachineAction::Worktrees(id, action)) => {
+                let result = client.change_worktrees(&id, action).and_then(|_| machines(client, Some(&id)));
+                vec![Data::WorktreesChanged(id, result)]
+            }
+            Self::MachinePoll(id) => {
+                let state = client.machine_update(&id);
+                let version = if state.as_ref().is_ok_and(|status| status.state.as_ref() != "running") {
+                    client.machine_info(Some(&id), true).ok().map(|info| info.version)
+                } else { None };
+                vec![Data::MachinePoll(id, state, version)]
             }
             Self::CrewHarness { thread, rev, harness } => {
                 let result = client.set_crew_thread_harness(&thread, rev, harness);
@@ -477,6 +497,7 @@ fn machines(client: &mut Client, detail: Option<&str>) -> Result<Vec<system::Mac
                 schema_mismatch,
                 removed: false,
                 details,
+                maintenance: Default::default(),
             }
         })
         .collect();
@@ -493,6 +514,7 @@ fn machines(client: &mut Client, detail: Option<&str>) -> Result<Vec<system::Mac
         schema_mismatch: None,
         removed: true,
         details: Vec::new(),
+        maintenance: Default::default(),
     }));
     if let Some(row) = detail.and_then(|id| {
         rows.iter_mut()
@@ -505,7 +527,8 @@ fn machines(client: &mut Client, detail: Option<&str>) -> Result<Vec<system::Mac
                 ("OS".into(), info.os),
                 ("Architecture".into(), info.arch),
             ];
-            for (label, bytes) in [("Memory", info.memory), ("Free disk", info.disk_free)] {
+            if info.cores != 0 { row.details.push(("CPU cores".into(), info.cores.to_string().into())); }
+            for (label, bytes) in [("Memory", info.memory), ("Free disk", info.disk_free), ("Disk capacity", info.disk_total)] {
                 if let Some(bytes) = bytes {
                     row.details.push((
                         label.into(),
@@ -513,7 +536,19 @@ fn machines(client: &mut Client, detail: Option<&str>) -> Result<Vec<system::Mac
                     ));
                 }
             }
+            for agent in info.agents.unwrap_or_default() {
+                row.details.push((harness_name(&agent.harness).into(), if agent.installed {
+                    agent.version.unwrap_or_else(|| "Installed".into())
+                } else { "Not installed".into() }));
+            }
         }
+        let key = row.gateway.id.as_ref();
+        row.maintenance = system::Maintenance {
+            can_manage: client.settings()?.can_manage,
+            update: client.machine_update(key).ok(),
+            worktrees: client.machine_worktrees(key).ok(),
+            settings: client.machine_worktree_settings(key).ok(),
+        };
     }
     Ok(rows)
 }
