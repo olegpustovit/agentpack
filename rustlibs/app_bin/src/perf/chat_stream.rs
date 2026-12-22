@@ -1,7 +1,7 @@
 use crate::chat_text::{ChatText, Layout};
 use crate::desktop::App;
 use crate::runtime::{wake_window, ChatInbox};
-use app_core::conversation::{row_channel, Conversation, Row, RowReceiver, RowSender};
+use app_core::conversation::{row_channel, Conversation, Row, RowReceiver, RowSender, ROW_BATCH};
 use app_core::store::Store;
 use pxui::images::Images;
 use pxui::ui::Size;
@@ -18,7 +18,9 @@ const HZ: usize = 60;
 const DELTAS: usize = 200;
 const FRAMES: usize = 30 * HZ;
 const TOTAL: usize = 30 * DELTAS;
-// Growing the fixture from 1,024 to 12,000 bytes grows the retained text and draw buffers.
+const FIRST_DELTAS: usize = 2 * ROW_BATCH;
+const WARMUP_DELTAS: usize = super::WARMUP_FRAMES * DELTAS / HZ;
+// Growing the fixture to 12,000 bytes grows the retained text and draw buffers.
 pub(super) const STREAM_GROWTH_ALLOCS: u64 = 96;
 
 pub(crate) struct Stream {
@@ -140,6 +142,20 @@ fn pace(deadline: Instant) {
     }
 }
 
+fn publish_delta(
+    decoder: &mut Conversation,
+    send: &RowSender,
+    line: &mut Vec<u8>,
+    seq: usize,
+) -> bool {
+    line.clear();
+    write!(line, r#"{{"seq":{seq},"kind":"agent_message_chunk","payload":{{"text":{{"text":" a"}}}}}}"#)
+        .expect("writing to a Vec");
+    let update = decoder.ingest(line).unwrap().unwrap();
+    let row = decoder.rows().get(update.first);
+    send.publish(update, row)
+}
+
 pub(super) fn run() -> Result<(), String> {
     mem_sys::set_peer(pxui::library_counter);
     let mut window = Window::open("Agentpack", 1200, 800)?;
@@ -157,17 +173,36 @@ pub(super) fn run() -> Result<(), String> {
     .map_err(|error| error.to_string())?;
     app.stream = Some(Stream::new(rows, Some(text)));
     app.performance_session();
+    let mut line = Vec::with_capacity(256);
+    // Fix the size of the first row and the first prepared layout before starting the clock.
+    for first in (1..=FIRST_DELTAS).step_by(ROW_BATCH) {
+        let last = first + ROW_BATCH - 1;
+        for seq in first..=last {
+            if !publish_delta(&mut decoder, &send, &mut line, seq) {
+                return Err("The chat performance worker stopped during warmup".into());
+            }
+        }
+        let deadline = window.time() + 1.0;
+        let stream = app.stream.as_mut().unwrap();
+        loop {
+            stream.drain(&mut app.ui)?;
+            if stream.seen == last {
+                break;
+            }
+            let now = window.time();
+            if now >= deadline {
+                return Err("The chat performance worker did not deliver the first batch".into());
+            }
+            window.wait(Some((now + 1.0 / HZ as f64).min(deadline)));
+        }
+        super::present_fixture(&mut app, &mut window)?;
+    }
     let started = Instant::now();
     let producer = std::thread::spawn(move || {
-        let mut line = Vec::with_capacity(256);
         mem_sys::local_reset();
-        for seq in 1..=TOTAL {
+        for seq in FIRST_DELTAS + 1..=TOTAL {
             pace(started + Duration::from_secs_f64((seq - 1) as f64 / DELTAS as f64));
-            line.clear();
-            write!(line, r#"{{"seq":{seq},"kind":"agent_message_chunk","payload":{{"text":{{"text":" a"}}}}}}"#).unwrap();
-            let update = decoder.ingest(&line).unwrap().unwrap();
-            let row = decoder.rows().get(update.first);
-            if !send.publish(update, row) {
+            if !publish_delta(&mut decoder, &send, &mut line, seq) {
                 break;
             }
         }
@@ -181,6 +216,8 @@ pub(super) fn run() -> Result<(), String> {
     let mut ui_layouts = 0;
     for frame in 0..FRAMES + HZ {
         pace(started + Duration::from_secs_f64(frame as f64 / HZ as f64));
+        let measured = frame >= super::WARMUP_FRAMES
+            && app.stream.as_ref().unwrap().seen >= WARMUP_DELTAS;
         mem_sys::local_reset();
         let before_layouts = app.ui.text_layout_count();
         let frame_started = Instant::now();
@@ -192,7 +229,7 @@ pub(super) fn run() -> Result<(), String> {
             .frame(&mut window, frame_time, true)?
             .expect("forced chat frame");
         let allocations = mem_sys::local_alloc_count();
-        if frame >= super::WARMUP_FRAMES {
+        if measured {
             wall.push(frame_started.elapsed().as_nanos() as u64);
             build.push(result.build_ns);
             warm_allocs += allocations;
