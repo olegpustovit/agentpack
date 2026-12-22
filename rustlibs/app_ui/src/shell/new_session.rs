@@ -126,6 +126,8 @@ pub struct NewSheet {
     failed_read: Option<(Read, Error)>,
     generation: u64,
     reading: bool,
+    /// The read under way only looks for GitHub repositories, so nothing waits for it.
+    searching: bool,
     start: bool,
     saving: Option<Box<str>>,
     progress: Vec<Progress>,
@@ -379,6 +381,7 @@ impl NewSheet {
             return;
         }
         self.reading = false;
+        let searching = std::mem::take(&mut self.searching);
         match result {
             Ok(Data::Recent(projects, agents, identities)) => {
                 self.recent = projects;
@@ -409,6 +412,7 @@ impl NewSheet {
             Ok(Data::Github(data)) => {
                 if let Some(request) = self.github.apply(data) {
                     self.queue(Read::Github(request));
+                    (self.searching, self.reading) = (searching, !searching);
                 }
             }
             Ok(Data::Packages(data)) => self.packages.apply(data),
@@ -419,6 +423,7 @@ impl NewSheet {
             }
             Ok(Data::Past(rows)) => self.past = rows,
             Err(error) if matches!(read, Read::Past(_)) => self.past_failed = Some(error),
+            Err(_) if searching => {}
             Err(error) if matches!(read, Read::Options(_)) && error.kind == ErrorKind::NeedsUpdate => {
                 self.options_need_update = true;
             }
@@ -430,7 +435,16 @@ impl NewSheet {
         self.generation = self.generation.wrapping_add(1);
         self.read = Some(read);
         self.failed_read = None;
-        self.reading = true;
+        (self.reading, self.searching) = (true, false);
+    }
+
+    /// Looks for GitHub repositories while the project list is open; any other read goes first.
+    fn find_repositories(&mut self, query: Option<&str>) {
+        let Some(query) = query.filter(|_| self.read.is_none() && !self.reading && !self.searching) else { return; };
+        if let Some(request) = self.github.find(query) {
+            self.generation = self.generation.wrapping_add(1);
+            (self.read, self.searching) = (Some(Read::Github(request)), true);
+        }
     }
 
     fn choose_machine(&mut self, node: &str) {
@@ -744,13 +758,28 @@ impl NewSheet {
         let open = self.recent.iter().filter(|row| row.available);
         let current = open.clone().position(|row| row.directory == self.directory);
         let count = open.clone().count();
-        let picked = picker_foot(ui, "start-projects", picking, "Project", &project, WORD, open.clone().map(|row| Choice { detail: &row.directory, ..Choice::new(&row.name) }), current, &FOOT);
+        self.find_repositories(picking.filter("start-projects"));
+        let (picked, directory, repo, found) = {
+            let open = self.recent.iter().filter(|row| row.available);
+            let known = |repo: &str| self.recent.iter().filter_map(|row| row.project_origin.as_deref()?.strip_prefix("github.com/")).any(|origin| origin.eq_ignore_ascii_case(repo));
+            let repos = self.github.listed(known);
+            let found = repos.clone().count();
+            let items = open.clone().map(|row| Choice { detail: &row.directory, ..Choice::new(&row.name) }).chain(repos.clone().map(|(_, name, detail)| Choice { detail, ..Choice::new(name) }));
+            let picked = picker_foot(ui, "start-projects", picking, "Project", &project, WORD, items, current, &FOOT);
+            let directory = picked.and_then(|index| open.clone().nth(index)).map(|row| row.directory.clone());
+            let repo = picked.and_then(|index| index.checked_sub(count).and_then(|index| repos.clone().nth(index)).map(|(index, ..)| index));
+            (picked, directory, repo, found)
+        };
         if let Some(index) = picked {
-            if let Some(directory) = open.clone().nth(index).map(|row| row.directory.clone()) {
+            if let Some(directory) = directory {
                 self.source = Source::Recent;
                 self.pick_project(directory);
+            } else if let Some(repo) = repo {
+                self.browse(Source::Github);
+                self.packages = packages::Packages::default();
+                if let Some(request) = self.github.choose(repo) { self.queue(Read::Github(request)); }
             } else {
-                self.browse([Source::Browse, Source::Found, Source::Github][index - count]);
+                self.browse([Source::Browse, Source::Found, Source::Github][index - count - found]);
             }
             dirty = true;
         }
@@ -1369,6 +1398,33 @@ pub fn browse_fixture() -> NewSheet {
         ..FolderPage::default()
     });
     sheet
+}
+
+#[cfg(test)]
+#[test]
+fn new_session_project_list_finds_github_repositories_without_holding_anything_up() {
+    use app_core::readers::github::{Account, Repo, RepoPage};
+    let repos = |names: &[&str]| Ok(Data::Github(github::Data::Repositories(RepoPage {
+        repos: names.iter().map(|name| Repo { owner: "acme".into(), name: (*name).into(), default_branch: "main".into() }).collect(),
+        next: None,
+    }, false)));
+    let mut sheet = NewSheet::default();
+    sheet.find_repositories(None);
+    assert!(sheet.read.is_none());
+    sheet.find_repositories(Some(""));
+    assert!(matches!(sheet.read.take(), Some(Read::Github(github::Request::Accounts))) && !sheet.reading);
+    sheet.finish_read(sheet.generation, Read::Github(github::Request::Accounts), Ok(Data::Github(github::Data::Accounts(vec![Account { id: "me".into(), login: "me".into() }]))));
+    let read = sheet.read.take().unwrap();
+    assert!(!sheet.reading);
+    sheet.finish_read(sheet.generation, read, repos(&["a", "b", "c", "d", "e", "f"]));
+    assert_eq!(sheet.github.listed(|repo| repo == "acme/a").map(|(_, name, _)| name).collect::<String>(), "bcdef");
+    sheet.find_repositories(Some(""));
+    assert!(sheet.read.is_none());
+    sheet.find_repositories(Some("deck"));
+    let read = sheet.read.take().unwrap();
+    sheet.finish_read(sheet.generation, read, Err(ErrorKind::Unreachable.into()));
+    assert!(sheet.failed_read.is_none() && !sheet.searching);
+    assert!(matches!(sheet.github.choose(1), Some(github::Request::Checkout(repo)) if &*repo.name == "b"));
 }
 
 #[cfg(test)]

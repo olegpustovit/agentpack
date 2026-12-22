@@ -31,6 +31,9 @@ pub(crate) struct Open {
 impl Open {
     /// The word the open or last list hangs from.
     pub fn anchor(&self) -> Rect { self.anchor }
+
+    /// What is typed in `key`'s list while it is open.
+    pub fn filter<K: Into<Key>>(&self, key: K) -> Option<&str> { (self.key == Some(key.into())).then_some(self.filter.trim()) }
 }
 
 const SHOWN: usize = 7;

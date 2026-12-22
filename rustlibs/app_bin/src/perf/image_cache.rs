@@ -130,7 +130,7 @@ fn populate(
                 return Err("The image fixture ID was already cached".into());
             }
         }
-        worker.request(0, chat, graphics, ui).map_err(|error| format!("Image request: {error:?}"))?;
+        worker.request(0, Some(chat), &[], graphics, ui).map_err(|error| format!("Image request: {error:?}"))?;
         let deadline = window.time() + 5.0;
         while !worker
             .drain(0, graphics, delivery, |_| false)

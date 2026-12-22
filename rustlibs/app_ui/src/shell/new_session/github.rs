@@ -34,6 +34,7 @@ pub(super) struct Picker {
     reveal_branches: bool,
     checkout: Option<Checkout>,
     pub loaded: bool,
+    asked: bool,
     changed: bool,
 }
 
@@ -41,10 +42,42 @@ struct RepoRow {
     owner: Box<str>,
     name: Box<str>,
     label: Box<str>,
+    detail: Box<str>,
     default_branch: Box<str>,
 }
 
 impl Picker {
+    /// Looks for repositories named like `query` for the project list, once per change of it.
+    pub fn find(&mut self, query: &str) -> Option<Request> {
+        if !std::mem::replace(&mut self.asked, true) && !self.loaded { return Some(Request::Accounts); }
+        let account = self.accounts.get(self.account)?.id.clone();
+        if *self.searched == *query { return None; }
+        self.searched = query.into();
+        self.next = None;
+        Some(Request::Repositories { account, query: query.into(), cursor: "".into() })
+    }
+
+    /// The repositories found that are not `known` origins, five at most before a search: place, name, detail.
+    pub fn listed<'a>(&'a self, known: impl Fn(&str) -> bool + Clone + 'a) -> impl Iterator<Item = (usize, &'a str, &'a str)> + Clone + 'a {
+        let most = if self.searched.is_empty() { 5 } else { usize::MAX };
+        self.repos.iter().enumerate().filter(move |(_, row)| !known(&row.label)).take(most).map(|(i, row)| (i, &*row.name, &*row.detail))
+    }
+
+    pub fn choose(&mut self, index: usize) -> Option<Request> {
+        let (row, account) = (self.repos.get(index)?, self.accounts.get(self.account)?);
+        let repo = Repository {
+            account: account.id.clone(),
+            owner: row.owner.clone(),
+            name: row.name.clone(),
+            branch: row.default_branch.clone(),
+        };
+        self.target = Some(repo.clone());
+        self.branches.clear();
+        self.checkout = None;
+        self.reveal_branches = false;
+        Some(Request::Checkout(repo))
+    }
+
     pub fn take_changed(&mut self) -> bool {
         std::mem::take(&mut self.changed)
     }
@@ -70,6 +103,7 @@ impl Picker {
                     }
                     self.repos.push(RepoRow {
                         label: format!("{}/{}", repo.owner, repo.name).into_boxed_str(),
+                        detail: format!("GitHub · {}", repo.owner).into_boxed_str(),
                         owner: repo.owner,
                         name: repo.name,
                         default_branch: repo.default_branch,
@@ -159,18 +193,7 @@ impl Picker {
                 out.push(PickRow::new(&row.label));
             }
         }) {
-            let row = &self.repos[index];
-            let repo = Repository {
-                account: account.id.clone(),
-                owner: row.owner.clone(),
-                name: row.name.clone(),
-                branch: row.default_branch.clone(),
-            };
-            self.target = Some(repo.clone());
-            self.branches.clear();
-            self.checkout = None;
-            self.reveal_branches = false;
-            return Some(Request::Checkout(repo));
+            return self.choose(index);
         }
         if self.next.is_some()
             && crate::kit::quiet(ui, "more-repos", "More repositories")
