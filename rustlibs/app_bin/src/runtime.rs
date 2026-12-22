@@ -936,8 +936,7 @@ impl Runtime {
                 crew::Action::ThreadHarness { thread, rev, harness } => {
                     let request = SystemRequest::CrewHarness { thread: thread.clone(), rev, harness };
                     if !self.net.command(Command::System(request)) {
-                        shell.crew.finish_harness(&thread, None);
-                        self.show_error(ErrorKind::Unreachable.into(), "Couldn't change the coding agent");
+                        shell.crew.harness_failed(thread, harness, ErrorKind::Unreachable.into());
                     }
                 }
             }
@@ -1300,14 +1299,18 @@ impl Runtime {
                     Err(error) => self.show_error(error, "Couldn't delete thread"),
                 }
             }
-            SystemData::CrewHarness(id, result) => match result {
+            SystemData::CrewHarness(id, harness, result) => match result {
                 Ok(row) => shell.crew.finish_harness(&id, Some((row.harness, row.rev))),
                 Err(error) => {
-                    shell.crew.finish_harness(&id, None);
                     if error.kind == ErrorKind::SignedOut {
                         self.sign_out(store, shell);
                     } else {
-                        self.show_system_error(error, "Couldn't change coding agent", retry.take());
+                        if matches!(&shell.route, Route::Thread { id: current, .. } if current == &id) {
+                            shell.crew.harness_failed(id, harness, error);
+                        } else {
+                            shell.crew.finish_harness(&id, None);
+                            self.show_system_error(error, "Couldn't change coding agent", retry.take());
+                        }
                         self.reload_system();
                     }
                 }

@@ -102,6 +102,7 @@ fn run() -> Result<(), String> {
                         "--performance-crew" => perf::Scenario::Crew("crew", "/agents/crew"),
                         "--performance-crew-menu" => perf::Scenario::Crew("crew-menu", "/agents"),
                         "--performance-crew-thread" => perf::Scenario::Crew("crew-thread", "/agents/t/fixture-thread?context=fixture-agent"),
+                        "--performance-crew-harness-error" => perf::Scenario::Crew("crew-harness-error", "/agents/t/fixture-thread"),
                         "--performance-crew-new-thread" => perf::Scenario::Crew("crew-new-thread", "/agents/new-thread?with=fixture-agent"),
                         "--performance-crew-editor" => perf::Scenario::Crew("crew-editor", "/agents/crew/fixture-agent"),
                         "--performance-fixture-chat-stream" => perf::Scenario::FixtureChatStream,

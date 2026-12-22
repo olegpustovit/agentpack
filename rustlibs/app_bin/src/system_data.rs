@@ -93,7 +93,7 @@ pub(super) enum Data {
     CrewConnections(Result<Vec<system_panes::Connection>, Error>),
     CrewConnectors(Result<crew::Agent, Error>),
     ThreadDeleted(Box<str>, Result<(), Error>),
-    CrewHarness(Box<str>, Result<threads::Thread, Error>),
+    CrewHarness(Box<str>, &'static str, Result<threads::Thread, Error>),
     Project(Target, Result<ProjectReply, Error>, &'static str),
     SignedOut,
 }
@@ -289,7 +289,7 @@ impl Request {
             }
             Self::CrewHarness { thread, rev, harness } => {
                 let result = client.set_crew_thread_harness(&thread, rev, harness);
-                vec![Data::CrewHarness(thread, result)]
+                vec![Data::CrewHarness(thread, harness, result)]
             }
             Self::SaveAgent(draft) => {
                 let row = client.save_crew_agent(&system_panes::AgentDraft {

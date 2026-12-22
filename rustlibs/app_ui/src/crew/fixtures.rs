@@ -371,6 +371,32 @@ fn crew_working_line_uses_the_reported_agent_and_survives_refresh() {
 }
 
 #[test]
+fn crew_harness_failure_exposes_trace_and_retries_the_requested_choice() {
+    use app_core::client::ErrorKind;
+    use pxui::{Event, FrameIn, Role, testing};
+
+    let mut crew = crew_fixture();
+    crew.harness_failed("fixture-thread".into(), "claude", Error {
+        kind: ErrorKind::Status(409), trace: Some("fixture-trace".into()),
+    });
+    let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
+    ui.set_a11y(true);
+    let store = Store::default();
+    ui.frame(&FrameIn::new(740.0, 960.0), &mut |ui| { crew.draw_thread(ui, &store, "fixture-thread", None); }).unwrap();
+    assert!(testing::find(&ui, Role::Button, "Copy trace").is_some());
+    let retry = testing::find(&ui, Role::Button, "Retry coding agent change").unwrap();
+    for kind in [Event::POINTER_PRESSED, Event::POINTER_RELEASED] {
+        let event = [Event::pointer(kind, 0, f64::from(retry.x + retry.w / 2.0), f64::from(retry.y + retry.h / 2.0))];
+        ui.frame(&FrameIn::new(740.0, 960.0).events(&event), &mut |ui| { crew.draw_thread(ui, &store, "fixture-thread", None); }).unwrap();
+    }
+    assert!(matches!(crew.take_action(), Some(Action::ThreadHarness { harness: "claude", rev: 1, .. })));
+    crew.harness_failed("fixture-thread".into(), "claude", ErrorKind::NeedsUpdate.into());
+    ui.frame(&FrameIn::new(740.0, 960.0), &mut |ui| { crew.draw_thread(ui, &store, "fixture-thread", None); }).unwrap();
+    assert!(testing::find(&ui, Role::Label, "Needs update").is_some());
+    assert!(testing::find(&ui, Role::Button, "Retry coding agent change").is_none());
+}
+
+#[test]
 fn crew_thread_menu_opens_member_settings_and_inspector_shows_the_receipt() {
     use pxui::{FrameIn, Role, testing};
 

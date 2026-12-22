@@ -31,6 +31,7 @@ pub struct Crew {
     recipient: Option<(Box<str>, Box<str>)>,
     addressing: dispatch::Addressing,
     harness_pending: Option<Box<str>>,
+    harness_failure: Option<(Box<str>, &'static str, Error)>,
     new_members: Option<Vec<Box<str>>>,
     retire: Option<Box<str>>,
     pub wakes: Option<Vec<Wake>>,
@@ -277,6 +278,11 @@ impl Crew {
                 .iter()
                 .any(|row| row.id.as_ref() == thread && row.members.contains(agent)))
         .then_some(agent.as_ref())
+    }
+
+    pub fn harness_failed(&mut self, thread: Box<str>, harness: &'static str, error: Error) {
+        self.harness_pending = None;
+        self.harness_failure = Some((thread, harness, error));
     }
 
     pub fn finish_harness(&mut self, thread: &str, update: Option<(Box<str>, u64)>) {
@@ -546,10 +552,12 @@ impl Crew {
                 ui.label_fmt(format_args!("Auto · {harness}"), Label::CAPTION);
             }
         }
-        let pending = self.harness_pending.is_some();
+        let pending = self.harness_pending.as_deref() == Some(id);
+        let failure = self.harness_failure.as_ref().filter(|(thread, _, _)| thread.as_ref() == id);
+        let needs_update = failure.is_some_and(|(_, _, error)| error.kind == app_core::client::ErrorKind::NeedsUpdate);
         if pending {
             ui.label("Changing coding agent…", Label::CAPTION);
-        } else {
+        } else if !needs_update {
             let harness = ui.dropdown(
                 "thread-harness",
                 "Coding agent",
@@ -560,12 +568,27 @@ impl Crew {
                 &Dropdown::DEFAULT,
             );
             if let Some(pick) = harness.chosen.filter(|_| harness.response.changed) {
+                self.harness_failure = None;
                 self.harness_pending = Some(thread.id.clone());
                 self.action = Some(Action::ThreadHarness {
                     thread: thread.id.clone(),
                     rev: thread.rev,
                     harness: HARNESSES[pick],
                 });
+            }
+        }
+        if let Some((_, requested, error)) = &self.harness_failure.as_ref().filter(|(thread, _, _)| thread.as_ref() == id) {
+            let requested = *requested;
+            ui.row(Node::row().gap(8.0).wrap(), |ui| {
+                ui.label(if needs_update { "Needs update" } else { "Couldn't change coding agent" }, Label::CAPTION);
+                crate::shell::copy_trace(ui, error.trace.as_deref());
+                if !needs_update && ui.button("retry-harness", "Retry coding agent change", &Button::DEFAULT).clicked {
+                    self.harness_pending = Some(thread.id.clone());
+                    self.action = Some(Action::ThreadHarness { thread: thread.id.clone(), rev: thread.rev, harness: requested });
+                }
+            });
+            if self.harness_pending.as_deref() == Some(id) {
+                self.harness_failure = None;
             }
         }
         let selected = thread
