@@ -4,7 +4,8 @@ use crate::apple::usage_calendar;
 #[path = "../usage_calendar_linux.rs"]
 mod usage_calendar;
 
-use super::{basename, harness_name, relative_time, utc_time_ms};
+use super::{basename, harness_name, relative_time};
+use app_core::time::utc_time_ms;
 use app_core::client::{Client, Error, ErrorKind};
 use app_core::readers::{agents::SharedSignInState, limits as read};
 use app_ui::system;

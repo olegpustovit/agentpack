@@ -775,3 +775,189 @@ fn matches_find(store: &Store, row: &SessionRow, root: Option<&SessionRow>, find
     })
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_search_reuses_unchanged_rows_and_matches_ascii_and_unicode() {
+        let mut store = Store::default();
+        store.sessions.push(SessionRow {
+            id: "chat".into(), name: "Conversation notes".into(), title: "ÉTUDE".into(),
+            directory: "/work/Kit".into(), ..SessionRow::default()
+        });
+        let mut list = BuildList::new(SessionQuery::default());
+        list.set_search_bytes("NOTES étude kit".as_bytes());
+        list.rebuild(&store, 0);
+        assert!(list.rows.iter().any(|row| matches!(row, Listed::Chat(_))));
+        let revision = list.rows_revision;
+        list.set_search_bytes("NOTES étude kit".as_bytes());
+        list.rebuild(&store, 0);
+        assert_eq!(list.rows_revision, revision);
+        list.set_search_bytes(b"does not match");
+        list.rebuild(&store, 0);
+        assert!(list.rows.iter().any(|row| matches!(row, Listed::Empty)));
+        assert_ne!(list.rows_revision, revision);
+    }
+
+    #[test]
+    fn build_search_reindexes_reordered_sessions_after_refresh() {
+        let mut store = Store::default();
+        for (id, parent) in [("chat-b", ""), ("chat-a", "chat-b")] {
+            store.sessions.push(SessionRow {
+                id: id.into(), name: id.into(), parent_id: parent.into(), ..Default::default()
+            });
+        }
+        let mut list = BuildList::new(SessionQuery::default());
+        list.set_search_bytes(b"chat");
+        list.rebuild(&store, 0);
+        list.set_search_bytes(b"chat-a");
+        list.rebuild(&store, 0);
+        assert!(list.rows.iter().any(|row| matches!(row, Listed::Chat(Row { index: 1, child: Some(_), .. }))));
+        store.sessions.swap(0, 1);
+        list.invalidate();
+        list.rebuild(&store, 0);
+        assert!(list.rows.iter().any(|row| matches!(row, Listed::Chat(Row { index: 0, child: Some(_), .. }))));
+    }
+
+    #[test]
+    fn build_history_renders_archived_matches_and_find_older() {
+        use pxui::{doc, testing, ui::Role};
+
+        let mut store = Store::default();
+        let archived = SessionRow {
+            id: "old".into(),
+            name: "Planning".into(),
+            title: "Étude release".into(),
+            directory: "/work/app".into(),
+            archived_at: Some("fixture".into()),
+            ..SessionRow::default()
+        };
+        store.append_history(vec![archived.clone(), archived]);
+        assert_eq!(store.history.len(), 1);
+        let mut list = BuildList::new(SessionQuery {
+            view_history: true,
+            find: Some("étude APP".into()),
+            ..SessionQuery::default()
+        });
+        list.finish_history(Ok("next-page".into()));
+        let ui = doc::frames(3, &mut |ui| {
+            list.draw(ui, &store, &Crew::default());
+        });
+        assert!(testing::find(&ui, Role::Button, "Planning").is_some());
+        assert!(testing::find(&ui, Role::Button, "Find older").is_some());
+        assert!(testing::find(&ui, Role::Button, "Close").is_none());
+        assert_eq!(list.rows.iter().filter(|row| matches!(row, Listed::Chat(_))).count(), 0);
+        assert_eq!(list.rows.iter().filter(|row| matches!(row, Listed::Older(_))).count(), 1);
+    }
+
+    #[test]
+    fn build_family_discloses_active_helpers_before_finished_nested_chats() {
+        use pxui::{FrameIn, testing};
+        let mut store = Store::default();
+        for (id, name, parent, origin, state) in [
+            ("root", "Root chat", "", "", "idle"),
+            ("active", "Active helper", "root", "", "working"),
+            ("nested", "Finished nested helper", "active", "", "idle"),
+            ("origin", "Finished independent launch", "", "root", "idle"),
+        ] {
+            store.sessions.push(SessionRow {
+                id: id.into(),
+                name: name.into(),
+                parent_id: parent.into(),
+                origin_id: origin.into(),
+                node_id: "fixture-peer".into(),
+                project_key: "fixture-project".into(),
+                conversation_state: state.into(),
+                running: state == "working",
+                reachable: true,
+                transport: "acp".into(),
+                ..SessionRow::default()
+            });
+        }
+        let mut list = BuildList::new(SessionQuery::default());
+        let mut ui = Ui::new(&pxui::UiDesc::DEFAULT).unwrap();
+        ui.set_a11y(true);
+        let mut draw = |ui: &mut Ui| {
+            list.draw(ui, &store, &Crew::default());
+        };
+        let frame = FrameIn::new(700.0, 620.0);
+        ui.frame(&frame, &mut draw).unwrap();
+        assert!(testing::find(&ui, Role::Button, "Active helper").is_none());
+        for (button, visible) in [
+            ("3 chats", true),
+            ("Show 2 more", true),
+            ("Show less", false),
+            ("3 chats", false),
+        ] {
+            let at = testing::find(&ui, Role::Button, button).unwrap();
+            for kind in [pxui::Event::POINTER_PRESSED, pxui::Event::POINTER_RELEASED] {
+                let event = pxui::Event::pointer(
+                    kind,
+                    0,
+                    f64::from(at.x + at.w / 2.0),
+                    f64::from(at.y + at.h / 2.0),
+                );
+                ui.frame(&FrameIn::new(700.0, 620.0).events(&[event]), &mut draw)
+                    .unwrap();
+            }
+            ui.frame(&frame, &mut draw).unwrap();
+            if button == "3 chats" {
+                assert_eq!(
+                    testing::find(&ui, Role::Button, "Active helper").is_some(),
+                    visible
+                );
+            } else {
+                assert_eq!(
+                    testing::find(&ui, Role::Button, "Finished nested helper").is_some(),
+                    visible
+                );
+                assert_eq!(
+                    testing::find(&ui, Role::Button, "Finished independent launch").is_some(),
+                    visible
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn session_group_and_project_links_group_and_filter_the_build_list() {
+        use pxui::{FrameIn, Role, testing};
+        let mut store = Store::default();
+        for (id, name, machine, directory) in [("a", "First session", "fixture-a", "/work/One"), ("b", "Second session", "fixture-b", "/work/Two")] {
+            store.sessions.push(SessionRow {
+                id: id.into(), name: name.into(), node_id: machine.into(), directory: directory.into(),
+                transport: "acp".into(), harness: if id == "a" { "claude" } else { "codex" }.into(), ..Default::default()
+            });
+        }
+        let mut list = BuildList::new(SessionQuery::default());
+        let mut ui = Ui::new(&pxui::UiDesc::DEFAULT).unwrap();
+        ui.set_a11y(true);
+        let frame = FrameIn::new(900.0, 620.0);
+        ui.frame(&frame, &mut |ui| { list.draw(ui, &store, &Crew::default()); }).unwrap();
+        assert!(testing::find(&ui, Role::Button, "One").is_some());
+        assert!(testing::find(&ui, Role::Button, "Two").is_some());
+        list.sync_route(&crate::parse("/sessions?group=machine&project=Two").unwrap());
+        ui.frame(&frame, &mut |ui| { list.draw(ui, &store, &Crew::default()); }).unwrap();
+        assert!(testing::find(&ui, Role::Button, "fixture-b").is_some());
+        assert!(testing::find(&ui, Role::Button, "fixture-a").is_none());
+        assert!(testing::find(&ui, Role::Label, "Second session").is_some());
+        assert!(testing::find(&ui, Role::Label, "First session").is_none());
+        let press = |ui: &mut Ui, list: &mut BuildList, name| {
+            let button = testing::find(ui, Role::Button, name).unwrap();
+            let mut build = |ui: &mut Ui| { list.draw(ui, &store, &Crew::default()); };
+            testing::click(ui, f64::from(button.x + 4.0), f64::from(button.y + button.h / 2.0), &mut build);
+            testing::frame(ui, &[], &mut build);
+        };
+        press(&mut ui, &mut list, "fixture-b");
+        assert!(testing::find(&ui, Role::Label, "Second session").is_none());
+        list.sync_route(&crate::parse("/sessions?group=machine&on=fixture-b&by=codex&find=SECOND").unwrap());
+        ui.frame(&frame, &mut |ui| { list.draw(ui, &store, &Crew::default()); }).unwrap();
+        assert!(testing::find(&ui, Role::Label, "Second session").is_some());
+        press(&mut ui, &mut list, "Show all");
+        assert!(list.query.on.is_none());
+        assert!(list.query.by.is_none());
+        assert!(list.query_changed());
+        assert_eq!(list.query.find.as_deref(), Some("SECOND"));
+    }
+}

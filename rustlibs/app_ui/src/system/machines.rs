@@ -4,7 +4,7 @@ use pxui::geom::Edges;
 use pxui::ui::{Align, key_of, Justify, Node, Size};
 use pxui::{Label, Pressable, Role, Ui};
 
-use super::ledger;
+use super::ledger::{self, Line};
 use super::machine_jobs::{MachineAction, Maintenance, MaintenanceUi};
 use crate::kit::{self, Answer, BODY, CTL, META, S, TEXT2};
 use crate::{Route, SessionQuery, SystemQuery};
@@ -191,7 +191,7 @@ impl Machines {
 
     pub(crate) fn draw_detail(&mut self, ui: &mut Ui, store: &Store, id: &str, sign_in: &mut Option<super::SignIn>) -> Option<Route> {
         let mut next = None;
-        ledger::page(ui, "machine-detail", |ui| {
+        kit::page(ui, "machine-detail", |ui| {
             let row = self.rows.iter().find(|row| row.gateway.id.as_ref() == id && row.member);
             let Some(gateway) = row.map(|row| &row.gateway).or_else(|| store.gateways.iter().find(|row| row.id.as_ref() == id)) else {
                 if !self.loaded { return kit::working_line(ui); }
@@ -214,32 +214,30 @@ impl Machines {
             let running = store.sessions.iter().filter(|row| row.running && row.node_id.as_ref() == id).count();
             self.running.set(running, || format!("{running} running"));
             let name = &row.gateway.name;
-            ledger::group(ui, "This machine", |ui| {
+            ledger::group(ui, "This machine", Line::Fact, |ui| {
                 let state = if gateway.online { "Online" } else { "Offline" };
                 ledger::fact(ui, "State", detail.map_or(state, |detail| &detail.state));
-                ledger::row(ui, "Running", "", |ui| {
-                    if running == 0 {
-                        ui.label("None", BODY.color(TEXT2));
-                    } else if kit::value(ui, "running", &self.running.1, *BODY, *CTL).clicked {
+                if running == 0 { ledger::fact(ui, "Running", "None"); } else { ledger::row(ui, "Running", "", Line::Acts, |ui| {
+                    if kit::value(ui, "running", &self.running.1, *BODY, *CTL).clicked {
                         next = Some(Route::Sessions { filters: SessionQuery { on: Some(id.into()), ..Default::default() } });
                     }
-                });
+                }); }
                 let Some(detail) = detail else { return };
                 for (label, value) in [("System", &detail.system), ("Disk", &detail.disk), ("agentpack", &detail.agentpack)] {
                     if let Some(value) = value { ledger::fact(ui, label, value); }
                 }
                 if detail.checks_accounts && row.gateway.online {
-                    ledger::row(ui, "CLI accounts", "", |ui| {
+                    ledger::row(ui, "CLI accounts", "", Line::Acts, |ui| {
                         if kit::word(ui, "check-accounts", "Check").clicked { self.maintenance.queue(MachineAction::CheckAccounts(id.into())); }
                     });
                 }
                 if row.enrolled && row.can_manage {
                     if row.gateway.online {
-                        ledger::row(ui, "Sync", "", |ui| {
+                        ledger::row(ui, "Sync", "", Line::Acts, |ui| {
                             if kit::word(ui, "sync-now", "Sync now").clicked { self.maintenance.queue(MachineAction::Sync(id.into())); }
                         });
                     }
-                    ledger::row(ui, "Mesh", "", |ui| {
+                    ledger::row(ui, "Mesh", "", Line::Acts, |ui| {
                         if ledger::danger_word(ui, "remove-peer", "Remove…") {
                             self.confirming = Some(Confirm {
                                 title: format!("Remove {name} from the mesh?").into(),
@@ -252,7 +250,7 @@ impl Machines {
                     });
                 }
                 if row.can_stop {
-                    ledger::row(ui, "Running chats", "", |ui| {
+                    ledger::row(ui, "Running chats", "", Line::Acts, |ui| {
                         if ledger::danger_word(ui, "stop-chats", "Stop all…") {
                             self.confirming = Some(Confirm {
                                 title: format!("Stop all chats on {name}?").into(),
@@ -263,7 +261,7 @@ impl Machines {
                             });
                         }
                     });
-                    ledger::row(ui, "Gateway", "", |ui| {
+                    ledger::row(ui, "Gateway", "", Line::Acts, |ui| {
                         if ledger::danger_word(ui, "stop-gateway", "Stop…") {
                             self.confirming = Some(Confirm {
                                 title: format!("Stop the gateway on {name}?").into(),
@@ -287,9 +285,10 @@ impl Machines {
                 });
             }
             let Some(detail) = detail else { return };
-            ledger::group(ui, "CLIs", |ui| {
+            let line = |cli: &Cli| if cli.sign_out || !cli.methods.is_empty() { Line::Acts } else { Line::Plain };
+            ledger::group(ui, "CLIs", detail.clis.first().map_or(Line::Plain, line), |ui| {
                 for cli in &detail.clis {
-                    ui.id(key_of(0, &cli.harness), |ui| ledger::row(ui, &cli.name, &cli.note, |ui| {
+                    ui.id(key_of(0, &cli.harness), |ui| ledger::row(ui, &cli.name, &cli.note, line(cli), |ui| {
                         if !cli.methods.is_empty() && kit::word(ui, "sign-in", "Sign in").clicked {
                             *sign_in = Some(super::SignIn::new(&cli.harness, &cli.name, Some(((!row.local).then(|| id.into()), name)), &cli.methods));
                         }

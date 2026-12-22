@@ -1,6 +1,6 @@
 //! Recorded problems, a group of Settings (web `ui/src/features/settings/diagnostics-pane.tsx`).
-use super::ledger;
-use crate::kit::{self, Level, Tone, BODY, META, S, SMALL, TEXT2, TITLE};
+use super::ledger::{self, Line};
+use crate::kit::{self, Level, Tone, BODY, META, S, TEXT2, TITLE};
 use crate::SystemQuery;
 use app_core::client::{Error, ErrorKind};
 use app_core::readers::problems::{Change, Issue, Query, Status};
@@ -113,20 +113,24 @@ impl Problems {
         self.shown |= linked && !self.linked;
         self.linked = linked;
         let mut next = None;
-        let head = ledger::group(ui, "Problems", |ui| {
+        let head = ledger::group(ui, "Problems", if self.open_any() { Line::Acts } else { Line::Plain }, |ui| {
             match &self.open {
                 None => kit::working_line(ui),
                 Some(Err(error)) => {
                     if show_failure(ui, "Couldn't load problems", error) { self.action = Some(Action::Read(Query::List(Status::Open))); }
                 }
-                Some(Ok(rows)) => ledger::row(ui, &self.open_count, "", |ui| {
-                    if !rows.is_empty() && kit::word(ui, "problems-toggle", if self.shown { "Hide" } else { "Show" }).clicked { self.shown = !self.shown; }
+                Some(Ok(rows)) => ledger::row(ui, &self.open_count, "", if rows.is_empty() { Line::Plain } else { Line::Acts }, |ui| {
+                    ui.row(kit::FIT.min_w(*kit::CTL).justify(Justify::End), |ui| {
+                        if kit::word(ui, "problems-toggle", if self.shown { "Hide" } else { "Show" }).clicked { self.shown = !self.shown; }
+                    });
                 }),
             }
             if self.shown { next = if current.issue.is_some() { self.draw_detail(ui, current) } else { self.draw_list(ui, current) }; }
         });
         (head, next)
     }
+
+    fn open_any(&self) -> bool { matches!(&self.open, Some(Ok(rows)) if !rows.is_empty()) }
 
     fn draw_list(&mut self, ui: &mut Ui, current: &SystemQuery) -> Option<SystemQuery> {
         const STATUSES: [Status; 4] = [Status::Open, Status::Resolved, Status::Ignored, Status::All];
@@ -168,7 +172,7 @@ impl Problems {
                             let press = ui.pressable(key_of(0, &row.issue.fingerprint), node, &Pressable::DEFAULT.look(&kit::WASH).selected(marked), |ui, _| {
                                 let weight = if marked { 600 } else { 400 };
                                 ui.label(&row.issue.title, BODY.weight(weight).grow().ellipsis());
-                                ui.label_fmt(format_args!("{} · {}", status(row.issue.status, row.issue.regressed), row.seen), SMALL.weight(weight).color(TEXT2).grow().ellipsis());
+                                ui.label_fmt(format_args!("{} · {}", status(row.issue.status, row.issue.regressed), row.seen), META.weight(weight).grow().ellipsis());
                             });
                             if marked { kit::left_bar(ui, &press.handle, 3.0, kit::TEXT, 0.0); }
                             ui.a11y_name(&press.handle, &row.issue.title);
@@ -222,7 +226,7 @@ fn status(status: Status, regressed: bool) -> &'static str {
 /// A term and its value: a 120 px column of terms, stacked on a phone.
 fn pair(ui: &mut Ui, label: &str, value: &str) {
     let phone = kit::phone();
-    let node = if phone { Node::column().gap(S[0]) } else { Node::row().gap(S[3]).align(Align::Baseline) };
+    let node = if phone { Node::column().gap(S[0]) } else { Node::row().gap(S[3]) };
     ui.id(key_of(0, label), |ui| {
         let row = ui.node("pair", node.w(Size::Grow));
         ui.within(&row, &mut |ui| {
@@ -275,9 +279,9 @@ fn detail(ui: &mut Ui, problem: &Problem, resolution: &mut Option<Resolution>, s
                     form.held |= field.focused;
                     submit |= field.focused && ui.key_pressed(KeyCode::Enter, Mods::NONE);
                 });
-                if index == 0 { ui.label("A new occurrence at or after this version reopens the issue.", SMALL.color(TEXT2).grow().wrap()); }
+                if index == 0 { ui.label("A new occurrence at or after this version reopens the issue.", META.grow().wrap()); }
             }
-            if form.refused { ui.label("Enter the version containing the fix.", SMALL.color(kit::DANGER)); }
+            if form.refused { ui.label("Enter the version containing the fix.", META.color(kit::DANGER)); }
             ui.row(Node::row().w(Size::Grow).justify(Justify::End).gap(S[2]), |ui| {
                 cancel = kit::button(ui, "cancel-issue", "Cancel", Level::Ghost).clicked;
                 submit |= kit::button(ui, "submit-issue", "Resolve issue", Level::Edge).clicked;
@@ -307,22 +311,22 @@ fn detail(ui: &mut Ui, problem: &Problem, resolution: &mut Option<Resolution>, s
     }
     if let Some(event) = &issue.sample {
         ui.column(Node::column().w(Size::Grow).gap(S[2]), |ui| {
-            let press = ui.pressable("sample", Node::row().gap(S[1]).align(Align::Center), &Pressable::DEFAULT, |ui, _| {
+            let press = ui.pressable("sample", kit::FIT.gap(S[1]).align(Align::Center), &Pressable::DEFAULT, |ui, _| {
                 ui.label(if *sample { "▾" } else { "▸" }, BODY.weight(500).role(Role::Unknown));
                 ui.label("Sample event", BODY.weight(500));
             });
             ui.a11y_name(&press.handle, "Sample event");
             if press.clicked { *sample = !*sample; }
             if *sample {
-                ui.label_fmt(format_args!("Fingerprint {}", issue.fingerprint), SMALL.color(TEXT2).grow().wrap());
-                ui.label(event, Label::MONO.size(13.0).line_height(18.85).grow().wrap());
+                ui.label_fmt(format_args!("Fingerprint {}", issue.fingerprint), META.grow().wrap());
+                ui.label(event, Label::MONO.size(12.0).line_height(17.4).grow().wrap());
             }
         });
     }
     if !issue.recent_traces.is_empty() {
         section(ui, "Recent traces", |ui| {
             for trace in &issue.recent_traces {
-                let copy = ui.pressable(key_of(0, trace), Node::row(), &Pressable::DEFAULT.look(&kit::WASH), |ui, _| { ui.label(trace, Label::MONO.size(13.0).line_height(20.3)); });
+                let copy = ui.pressable(key_of(0, trace), kit::FIT, &Pressable::DEFAULT.look(&kit::WASH), |ui, _| { ui.label(trace, Label::MONO.size(13.0).line_height(20.3)); });
                 ui.a11y_name(&copy.handle, "Copy trace");
                 if copy.clicked { let _ = ui.request_clipboard_write(trace); }
             }

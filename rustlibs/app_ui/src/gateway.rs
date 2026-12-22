@@ -78,12 +78,13 @@ impl GatewayForm {
         let [top, right, bottom, left] = ui.environment().safe_area;
         let edge = S[7];
         kit::scroll(ui, "gateway", Node::column().w(Size::Grow).h(Size::Grow), |ui| {
-            let page = Node::column().w(Size::Grow).min_h(view.height).padding(Edges::new(edge + left, edge + top, edge + right, edge + bottom)).align(Align::Center).justify(Justify::Center).gap(S[4]);
+            let side = edge - 2.0;
+            let page = Node::column().w(Size::Grow).min_h(view.height).padding(Edges::new(side + left, edge + top, side + right, edge + bottom)).align(Align::Center).justify(Justify::Center).gap(S[4]);
             ui.column(page, |ui| {
                 // As high as the words under the card, which keeps the card in the middle.
                 ui.node("balance", Node::DEFAULT.h_px(*kit::CTL));
                 // The 2 px edge lies outside the web's 340 px.
-                let card = Node::column().w_px(344f32.min(view.width - left - right - 2.0 * edge)).pad(S[6] + 2.0).gap(S[4]).look(Look::NONE.border(ink(TEXT), 2.0));
+                let card = Node::column().w_px(344f32.min(view.width - left - right - 2.0 * edge + 4.0)).pad(S[6] + 2.0).gap(S[4]).look(Look::NONE.border(ink(TEXT), 2.0));
                 ui.column(card, |ui| action = self.draw_card(ui, cached, next.as_deref()));
                 action = action.take().or(self.draw_extras(ui));
             });
