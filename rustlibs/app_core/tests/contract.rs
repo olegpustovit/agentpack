@@ -399,6 +399,35 @@ fn native_crew_contract_creates_a_thread_and_deduplicates_a_post() {
 }
 
 #[test]
+fn native_memory_edits_and_forgets_a_scoped_fact() {
+    let Some((_process, gateway)) = serve() else {
+        eprintln!("AP_NATIVE_TEST_HOST is required for the live gateway contract");
+        return;
+    };
+    let mut client = Client::new(gateway.clone(), STORAGE).unwrap();
+    client.claim(EMAIL, PASSWORD, PASSWORD, None).unwrap();
+    client.sign_in(EMAIL, PASSWORD).unwrap();
+    let auth = format!("Bearer {}", &SAVED.lock().unwrap()[gateway.origin()]);
+    let agent = ureq::Agent::config_builder().proxy(None).timeout_global(Some(Duration::from_secs(5))).build().new_agent();
+    let response = agent.post(format!("{}/api/crew/memories", gateway.origin()))
+        .header("Content-Type", "application/json")
+        .header("Authorization", &auth)
+        .send(br#"{"scope":"project","scope_id":"test-project","kind":"fact","text":"Run focused tests"}"#.as_slice()).unwrap()
+        .body_mut().read_to_string().unwrap();
+    let created: serde_json::Value = serde_json::from_str(&response).unwrap();
+    let id = created["id"].as_str().unwrap();
+    client.edit_memory(id, "edit", Some("Run the contract tests")).unwrap();
+    let facts = client.crew_memories().unwrap().memories.unwrap();
+    let updated = facts.iter().find(|row| row.text.as_ref() == "Run the contract tests").unwrap();
+    assert!(updated.stated && updated.source_thread.is_empty());
+    assert_eq!((&*updated.scope, &*updated.scope_id), ("project", "test-project"));
+    assert!(facts.iter().any(|row| row.id.as_ref() == id && row.status.as_ref() == "superseded"));
+    client.edit_memory(&updated.id, "forget", None).unwrap();
+    let facts = client.crew_memories().unwrap().memories.unwrap();
+    assert!(facts.iter().any(|row| row.id == updated.id && row.status.as_ref() == "forgotten"));
+}
+
+#[test]
 fn native_terminal_promotes_the_existing_child_shell() {
     use app_core::readers::launch::Start;
     let Some((_process, gateway)) = serve() else {
