@@ -623,9 +623,10 @@ impl LiveView {
                             } else { send.operation().map_or("Couldn't send a message", crate::runtime::failure_text) }, Label::CAPTION);
                             app_ui::shell::copy_trace(ui, error.trace.as_deref());
                         }
-                        if editable
-                            && send.state == SendState::Retry
+                        if send.state == SendState::Retry
                             && send.error.as_ref().is_none_or(|error| error.kind != app_core::client::ErrorKind::NeedsUpdate)
+                            && (editable || (composable(store, live) && (send.restored_prompt().is_some()
+                                || matches!(send.operation(), Some(Operation::Prompt { .. })))))
                             && ui.button("retry", "Retry", &Button::DEFAULT).clicked
                         {
                             action = Some(Action::Retry(send.tag));

@@ -2340,6 +2340,10 @@ impl Runtime {
                 Message::RecoveredResult(id, result) => {
                     if let Some(send) = self.sends.iter_mut().find(|send| send.id == Some(id)) {
                         send.error = send.finish(Some(id), result);
+                        if let Some(error) = send.error.clone().filter(|_| self.selected.as_ref() != Some(&send.key) || !self.visible) {
+                            let tag = send.tag;
+                            self.show_send_error(error, "Couldn't send a message", tag);
+                        }
                     }
                 }
                 Message::Intent { tag, id, result } => {

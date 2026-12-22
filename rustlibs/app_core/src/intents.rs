@@ -351,6 +351,11 @@ impl Queue {
         }).filter_map(Intent::prompt).collect()
     }
 
+    pub fn is_prompt(&self, id: Id) -> bool {
+        self.pending.iter().any(|intent| intent.id == id && matches!(intent.kind,
+            Kind::Prompt { .. } | Kind::PromptImages { .. } | Kind::PreparePrompt { .. }))
+    }
+
     pub fn pending_starts(&self, client: &Client, account: &str) -> Vec<(Box<str>, Start)> {
         self.pending.iter().filter_map(|intent| {
             let Kind::Start(input) = &intent.kind else { return None };
