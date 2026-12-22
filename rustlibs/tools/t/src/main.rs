@@ -29,7 +29,7 @@ const REPLAY_LIBRARIES: [(&str, &str); 11] = [
 fn kill_group(pid: u32) {
     #[cfg(unix)]
     let _ = Command::new("kill")
-        .args(["-KILL", &format!("-{pid}")])
+        .args(["-KILL", "--", &format!("-{pid}")])
         .stderr(Stdio::null())
         .status();
     #[cfg(not(unix))]
@@ -472,36 +472,19 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn kills_what_a_finished_case_left_behind() {
-        let scratch = std::env::temp_dir().join(format!("ap-t-leftover-{}", std::process::id()));
+        // A surviving grandchild keeps stdout open. EOF also works when a container's
+        // PID 1 leaves the dead process as a zombie that still answers kill -0.
         let mut child = Command::new("sh");
-        child.args([
-            "-c",
-            "sleep 30 & echo $! > \"$0\"",
-            scratch.to_str().unwrap(),
-        ]);
-        let (status, _) = run_child(
+        child.args(["-c", "sleep 30 & echo started"]);
+        let (status, output) = run_child(
             &mut child,
-            Instant::now() + Duration::from_secs(5),
-            false,
+            Instant::now() + Duration::from_secs(2),
+            true,
             true,
         )
         .unwrap();
         assert!(status.success());
-        let pid = std::fs::read_to_string(&scratch).unwrap();
-        std::fs::remove_file(&scratch).unwrap();
-        let alive = || {
-            Command::new("kill")
-                .args(["-0", pid.trim()])
-                .stderr(Stdio::null())
-                .status()
-                .unwrap()
-                .success()
-        };
-        let until = Instant::now() + Duration::from_secs(2);
-        while alive() && Instant::now() < until {
-            thread::sleep(Duration::from_millis(10));
-        }
-        assert!(!alive(), "the case's background sleep {pid} survived");
+        assert_eq!(output, "started\n");
     }
 
     #[test]
