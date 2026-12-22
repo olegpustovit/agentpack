@@ -306,7 +306,7 @@ impl App {
     #[cfg(all(target_os = "macos", feature = "counting"))]
     pub(super) fn perf_show_loading(&mut self) {
         let shell = self.app.shell_mut();
-        shell.navigate(app_ui::parse("/sessions/fixture/slow?view=history").unwrap());
+        shell.navigate(app_ui::parse("/sessions/fixture/slow?view=history&find=conversation").unwrap());
         assert_eq!(shell.build.take_history_request(), Some(None));
         self.loading_fixture = true;
     }
