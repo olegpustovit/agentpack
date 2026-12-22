@@ -411,7 +411,7 @@ mod tests {
         shell.open_palette();
         shell.prepare_palette(&store, false);
         let mut draw = |ui: &mut Ui| { shell.palette_frame(ui, &store); };
-        let mut ui = pxui::doc::frames(3, &mut draw);
+        let mut ui = crate::doc::frames(3, &mut draw);
         let row = testing::find(&ui, pxui::ui::Role::ListItem, "Build").expect("the row");
         testing::frame(&mut ui, &[pxui::Event::pointer(pxui::Event::POINTER_MOVED, 0, f64::from(row.x + 20.0), f64::from(row.y + row.h / 2.0))], &mut draw);
         testing::key(&mut ui, KeyCode::Enter, &mut draw);
@@ -432,7 +432,7 @@ mod tests {
             shell.palette.query.push_str(query);
             shell.prepare_palette(&store, true);
             let mut draw = |ui: &mut Ui| { shell.palette_frame(ui, &store); };
-            let mut ui = pxui::doc::frames(2, &mut draw);
+            let mut ui = crate::doc::frames(2, &mut draw);
             pxui::testing::key(&mut ui, KeyCode::Enter, &mut draw);
         };
         choose(&mut shell, "open github compare");
@@ -441,7 +441,7 @@ mod tests {
         shell.palette.query.push_str("copy link");
         shell.prepare_palette(&store, true);
         let mut draw = |ui: &mut Ui| { shell.palette_frame(ui, &store); };
-        let mut ui = pxui::doc::frames(2, &mut draw);
+        let mut ui = crate::doc::frames(2, &mut draw);
         pxui::testing::key(&mut ui, KeyCode::Enter, &mut draw);
         assert_eq!(ui.clipboard_request(), Some(format!("agentpack://sessions/{}/{}", row.node_id, row.id).as_str()));
         choose(&mut shell, "compact context");

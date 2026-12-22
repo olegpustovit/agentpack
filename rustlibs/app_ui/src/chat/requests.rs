@@ -75,12 +75,10 @@ fn choice(ui: &mut Ui, key: impl Into<pxui::Key>, text: &str, detail: &str, on: 
     let pad = if small { S[3] } else { S[5] } + if on { 0.0 } else { 2.0 };
     let h = if small && !kit::phone() { 24.0 } else { *CTL };
     let node = if stacked { Node::column().w(Size::Grow).min_h(h).pad_x(pad).pad_y(S[1] + if on { 0.0 } else { 2.0 }) } else { kit::FIT.h_px(h).pad_x(pad).align(Align::Center).justify(Justify::Center) };
-    let press = ui.pressable(key, node, &Pressable::DEFAULT.look(if on { &INKED } else { &EDGE }).disabled(off), |ui, _| {
+    kit::press(ui, key, text, node, &Pressable::DEFAULT.look(if on { &INKED } else { &EDGE }).disabled(off), |ui, _| {
         ui.label(text, if stacked { label.color(color).wrap().grow() } else { label.color(color) });
         if !detail.is_empty() { ui.label(detail, META.weight(600).color(color).wrap().grow()); }
-    });
-    ui.a11y_name(&press.handle, text);
-    press
+    })
 }
 
 // Answers beside each other, or one under the other.
@@ -134,7 +132,7 @@ impl Dock {
         let mut body = |ui: &mut Ui| {
             let head = |ui: &mut Ui| {
                 ui.row(Node::row().w(Size::Grow).gap(S[3]), |ui| {
-                    ui.label(&title, ink_word(kit::HEAD.line_height(if kit::phone() { 25.0 } else { 20.0 })).wrap());
+                    super::giving(ui, |ui| { ui.label(&title, ink_word(kit::HEAD.line_height(if kit::phone() { 25.0 } else { 20.0 })).wrap().grow()); });
                     if asker.count > 1 { ui.label_fmt(format_args!("1 of {}", asker.count), ink_word(SMALL.line_height(20.0))); }
                 });
             };
@@ -147,8 +145,7 @@ impl Dock {
                 let buttons = |ui: &mut Ui, action: &mut Option<RequestAction>, more: &mut bool| {
                     ui.row(Node::row().w(if wide { Size::Fit } else { Size::Grow }).gap(S[3]).align(Align::Center).justify(Justify::End), |ui| {
                         if known && rest().next().is_some() {
-                            let word = ui.pressable("more-options", kit::FIT.h_px(*CTL).align(Align::Center), &Pressable::DEFAULT.look(&QUIET), |ui, _| { ui.label("More options", ink_word(SMALL.weight(700))); });
-                            ui.a11y_name(&word.handle, "More options");
+                            let word = kit::press(ui, "more-options", "More options", kit::FIT.h_px(*CTL).align(Align::Center), &Pressable::DEFAULT.look(&QUIET), |ui, _| { ui.label("More options", ink_word(SMALL.weight(700))); });
                             if word.clicked { *more = true; }
                         }
                         for (i, on) in [(deny, false), (allow, true)] {
@@ -379,12 +376,11 @@ fn submit(ui: &mut Ui, primary: bool, off: bool) -> bool {
     let color = if primary { SIGNAL } else { ON_SIGNAL };
     let pad = S[3] + if primary { 0.0 } else { 2.0 };
     let node = kit::FIT.h_px(if kit::phone() { *CTL } else { 24.0 }).pad_x(pad).gap(S[2]).align(Align::Center);
-    let press = ui.pressable("submit", node, &Pressable::DEFAULT.look(if primary { &INKED } else { &EDGE }).disabled(off), |ui, _| {
+    let press = kit::press(ui, "submit", "Submit", node, &Pressable::DEFAULT.look(if primary { &INKED } else { &EDGE }).disabled(off), |ui, _| {
         ui.label("Submit", META.weight(600).color(color));
         let keys = ui.label(keys, META.weight(600).font(kit::MONO).color(color));
         super::fade(ui, &keys, color, 0.7);
     });
-    ui.a11y_name(&press.handle, "Submit");
     press.clicked && !off
 }
 

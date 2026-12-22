@@ -168,7 +168,7 @@ impl Goal {
         let done = plan.iter().filter(|step| step.state == StepState::Completed).count();
         super::column(ui, Edges::ZERO, |ui| {
             ui.row(Node::row().w(Size::Grow).min_h(*CTL).align(pxui::ui::Align::Center).gap(S[4]), |ui| {
-                let line = ui.pressable("goal-details", Node::row().w(Size::Grow).min_h(*CTL).align(pxui::ui::Align::Center).gap(S[2]), &Pressable::DEFAULT, |ui, _| {
+                let line = kit::press(ui, "goal-details", if goal.is_some() { "Goal" } else { "Plan" }, Node::row().w(Size::Grow).min_h(*CTL).align(pxui::ui::Align::Center).gap(S[2]), &Pressable::DEFAULT, |ui, _| {
                     if let Some(goal) = goal {
                         if let Some(words) = state_words(goal, now) { ui.label(&words, META.weight(500).color(if matches!(&*goal.state, "met" | "paused") { kit::TEXT2 } else { TEXT })); }
                         ui.label(&goal.objective, META.grow().ellipsis());
@@ -179,7 +179,6 @@ impl Goal {
                         ui.label(step.map_or("", |step| &step.text), META.grow().ellipsis());
                     }
                 });
-                ui.a11y_name(&line.handle, if goal.is_some() { "Goal" } else { "Plan" });
                 kit::expandable(ui, &line.handle, self.open);
                 if line.clicked {
                     self.open = !self.open;
@@ -187,8 +186,7 @@ impl Goal {
                 }
                 let Some(goal) = goal.filter(|_| editable) else { return };
                 if matches!(&*goal.state, "paused" | "blocked") && small(ui, "goal-resume", "Resume").clicked { action = Some(GoalAction::Resume); }
-                let more = ui.pressable("goal-actions", kit::FIT.h_px(*CTL).align(pxui::ui::Align::Center), &Pressable::DEFAULT, |ui, _| { ui.label("More", META.weight(600).color(TEXT)); });
-                ui.a11y_name(&more.handle, "Goal actions");
+                let more = kit::press(ui, "goal-actions", "Goal actions", kit::FIT.h_px(*CTL).align(pxui::ui::Align::Center), &Pressable::DEFAULT, |ui, _| { ui.label("More", META.weight(600).color(TEXT)); });
                 if more.clicked {
                     self.menu = if self.menu.is_some() { None } else { Some(ui.rect(&more.handle)) };
                     action = Some(GoalAction::Redraw);
@@ -303,7 +301,7 @@ impl Changes {
         }, |ui| {
             ui.column(Node::column().w(Size::Grow).margin(Edges::ZERO.l(-S[1]).r(-S[1])), |ui| {
                 for (i, file) in files.iter().enumerate() {
-                    let row = ui.pressable(i as u64, Node::row().w(Size::Grow).min_h(*CTL).pad_x(S[1]).align(pxui::ui::Align::Center).gap(S[1]), &Pressable::DEFAULT.look(&kit::WASH), |ui, _| {
+                    let row = kit::press(ui, i as u64, &file.path, Node::row().w(Size::Grow).min_h(*CTL).pad_x(S[1]).align(pxui::ui::Align::Center).gap(S[1]), &Pressable::DEFAULT.look(&kit::WASH), |ui, _| {
                         let (add, del) = file.summary.split_once(' ').unwrap_or((&file.summary, ""));
                         ui.label(&file.name, META.color(TEXT));
                         // The folder is context: cut from the start, because its end tells more.
@@ -313,7 +311,6 @@ impl Changes {
                             ui.label(del, META.color(kit::DANGER));
                         });
                     });
-                    ui.a11y_name(&row.handle, &file.path);
                     if row.clicked { action = Some(ChangesAction::Open(i)); }
                 }
             });
