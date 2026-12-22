@@ -70,7 +70,8 @@ pub(super) enum Data {
     Omp(Result<Vec<settings::OmpSetting>, Error>),
     OmpChanged(Box<str>, Result<(), Error>),
     OmpModels(Result<Vec<system_panes::OmpModel>, Error>),
-    Memory(Vec<settings::Fact>),
+    Memory(Result<Vec<settings::Fact>, Error>),
+    MemoryChanged(Box<str>, Result<(), Error>),
     Crew(Vec<crew::Agent>, Vec<crew::Thread>),
     CrewUnavailable,
     Thread(Box<str>, Option<crew::Context>, Vec<Row>),
@@ -295,9 +296,10 @@ impl Request {
                             Forget => ("forget", None),
                             Restore => ("restore", None),
                         };
-                        client.edit_memory(&id, op, text)?;
-                        vec![Data::Memory(memory(client)?)]
+                        let result = client.edit_memory(&id, op, text);
+                        vec![Data::MemoryChanged(id, result)]
                     }
+                    settings::PaneAction::ReadMemory => vec![Data::Memory(memory(client))],
                     settings::PaneAction::Omp(key, change) => {
                         let (kind, value) = match &change {
                             settings::OmpChange::Reset => (None, ""),
@@ -393,7 +395,7 @@ pub(super) fn collect(client: &mut Client, page: &Page) -> Result<Vec<Data>, Err
         Page::Pane(settings::Pane::Git) => vec![git(client)?],
         Page::Pane(settings::Pane::Connections) => vec![connections(client)?],
         Page::Pane(settings::Pane::Omp) => vec![Data::Omp(omp(client))],
-        Page::Pane(settings::Pane::Memory) => vec![Data::Memory(memory(client)?)],
+        Page::Pane(settings::Pane::Memory) => vec![Data::Memory(memory(client))],
         Page::Problems(query) => vec![Data::Problems(query.clone(), client.problems(query))],
         Page::Crew => vec![crew(client)?],
         Page::CrewEditor => {
@@ -797,6 +799,20 @@ fn omp(client: &mut Client) -> Result<Vec<settings::OmpSetting>, Error> {
 fn memory(client: &mut Client) -> Result<Vec<settings::Fact>, Error> {
     let data = client.crew_memories()?;
     let mut rows = data.memories.unwrap_or_default();
+    let agents = if rows.iter().any(|row| row.scope.as_ref() == "agent") {
+        match client.crew_agents() {
+            Ok(rows) => rows.agents.unwrap_or_default(),
+            Err(error) if error.kind == ErrorKind::SignedOut => return Err(error),
+            Err(_) => Vec::new(),
+        }
+    } else { Vec::new() };
+    let threads = if rows.iter().any(|row| row.scope.as_ref() == "thread") {
+        match client.crew_threads() {
+            Ok(rows) => rows.threads.unwrap_or_default(),
+            Err(error) if error.kind == ErrorKind::SignedOut => return Err(error),
+            Err(_) => Vec::new(),
+        }
+    } else { Vec::new() };
     rows.sort_by_key(|row| {
         let scope = match row.scope.as_ref() {
             "owner" => 0,
@@ -823,12 +839,23 @@ fn memory(client: &mut Client) -> Result<Vec<settings::Fact>, Error> {
             Some(settings::Fact {
                 id: row.id,
                 text: row.text,
-                scope: if row.scope.as_ref() == "owner" {
-                    "You".into()
-                } else {
-                    row.scope_id
+                scope: match row.scope.as_ref() {
+                    "owner" => "You".into(),
+                    "agent" => agents.iter().find(|agent| agent.id == row.scope_id)
+                        .map_or_else(|| row.scope_id.clone(), |agent| agent.name.clone()),
+                    "thread" => threads.iter().find(|thread| thread.id == row.scope_id)
+                        .map_or_else(|| "Deleted thread".into(), |thread| thread.title.clone()),
+                    "project" => row.scope_id.rsplit(['/', '\\']).find(|part| !part.is_empty())
+                        .unwrap_or(&row.scope_id).into(),
+                    _ => row.scope_id,
                 },
-                source: row.recorded_at,
+                source: if row.recorded_at.is_empty() {
+                    (if row.stated { "you said" } else { "guessed" }).into()
+                } else {
+                    format!("{} · {}", if row.stated { "you said" } else { "guessed" }, row.recorded_at).into()
+                },
+                origin: valid_id(&row.source_thread).then_some((row.source_thread, row.source_seq)),
+                source_quote: row.source_quote,
                 pinned: row.pinned,
                 state,
             })

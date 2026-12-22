@@ -125,6 +125,9 @@ impl System {
                                     anchor: Some(pane.anchor().into()),
                                 });
                             }
+                            if let Some(id) = self.settings.panes.take_memory_source() {
+                                next = Some(Route::Thread { id, context: None });
+                            }
                         } else {
                             if ui.button("open-problems", "Problems", &Button::DEFAULT).clicked {
                                 next = Some(Route::System {

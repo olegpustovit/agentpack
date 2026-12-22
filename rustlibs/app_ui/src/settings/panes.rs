@@ -42,6 +42,11 @@ pub struct Panes {
     pub connections: Option<Vec<Connection>>,
     pub omp: Option<Vec<OmpSetting>>,
     pub memory: Option<Vec<Fact>>,
+    memory_pending: Option<(Box<str>, MemoryChange)>,
+    memory_saved: bool,
+    memory_source: Option<Box<str>>,
+    memory_failure: Option<(Box<str>, MemoryChange, Error)>,
+    memory_read_failure: Option<Error>,
     history: bool,
     omp_filter: String,
     omp_changed: bool,
@@ -59,6 +64,7 @@ pub struct Panes {
 
 pub enum PaneAction {
     Memory(Box<str>, MemoryChange),
+    ReadMemory,
     Omp(Box<str>, OmpChange),
     ReadOmp,
     ReadOmpModels,
@@ -104,6 +110,7 @@ enum Form {
     Approval { credential: Box<str>, module: String },
 }
 
+#[derive(Clone)]
 pub enum MemoryChange {
     Approve,
     Dismiss,
@@ -174,6 +181,8 @@ pub struct Fact {
     pub text: Box<str>,
     pub scope: Box<str>,
     pub source: Box<str>,
+    pub origin: Option<(Box<str>, u64)>,
+    pub source_quote: Box<str>,
     pub pinned: bool,
     pub state: MemoryState,
 }
@@ -187,6 +196,40 @@ pub enum MemoryState {
 }
 
 impl Panes {
+    pub(crate) fn take_memory_source(&mut self) -> Option<Box<str>> { self.memory_source.take() }
+
+    pub fn load_memory(&mut self, result: Result<Vec<Fact>, Error>) {
+        match result {
+            Ok(rows) => {
+                self.memory = Some(rows);
+                self.memory_read_failure = None;
+                if self.memory_saved {
+                    self.memory_pending = None;
+                    self.memory_saved = false;
+                }
+            }
+            Err(error) => self.memory_read_failure = Some(error),
+        }
+    }
+
+    pub fn begin_memory(&mut self, key: Box<str>, change: MemoryChange) {
+        self.memory_pending = Some((key, change));
+        self.memory_saved = false;
+        self.memory_failure = None;
+    }
+
+    pub fn finish_memory(&mut self, key: &str, result: Result<(), Error>) {
+        if self.memory_pending.as_ref().is_none_or(|(id, _)| id.as_ref() != key) {
+            return;
+        }
+        if let Err(error) = result {
+            let (id, change) = self.memory_pending.take().unwrap();
+            self.memory_failure = Some((id, change, error));
+        } else {
+            self.memory_saved = true;
+        }
+    }
+
     pub fn load_omp(&mut self, result: Result<Vec<OmpSetting>, Error>) {
         match result {
             Ok(rows) => {
@@ -718,6 +761,16 @@ impl Panes {
 
     fn draw_memory(&mut self, ui: &mut Ui) {
         ui.label("Memory", Label::TITLE);
+        if let Some(error) = &self.memory_read_failure {
+            ui.label("Couldn't refresh memory", Label::CAPTION);
+            if let Some(trace) = &error.trace { ui.label(trace, Label::MONO); }
+            if ui.button("retry-memory-read", "Retry", &Button::DEFAULT).clicked {
+                self.action = Some(PaneAction::ReadMemory);
+            }
+        }
+        if self.memory_pending.is_some() {
+            ui.label("Updating memory…", Label::CAPTION);
+        }
         let Some(rows) = &self.memory else {
             ui.label("Memory is unavailable", Label::BODY);
             return;
@@ -734,6 +787,12 @@ impl Panes {
         }
         let mut shown = false;
         for row in rows.iter().filter(|row| row.historical() == self.history) {
+            let pending = self.memory_pending.as_ref().filter(|(id, _)| id == &row.id).map(|(_, change)| change);
+            if matches!(pending, Some(MemoryChange::Forget | MemoryChange::Dismiss)) {
+                continue;
+            }
+            let text: &str = match pending { Some(MemoryChange::Edit(text)) => text, _ => &row.text };
+            let button = Button::DEFAULT.disabled(self.memory_pending.is_some());
             shown = true;
             ui.column(Node::column().w(Size::Grow).gap(4.0), |ui| {
                 if row.state == MemoryState::Proposed {
@@ -748,7 +807,7 @@ impl Panes {
                             .button(
                                 "save-memory",
                                 "Save",
-                                &Button::DEFAULT.disabled(text.is_empty() || text.len() > 500),
+                                &Button::DEFAULT.disabled(text.is_empty() || text.chars().count() > 500 || self.memory_pending.is_some()),
                             )
                             .clicked
                         {
@@ -759,7 +818,7 @@ impl Panes {
                             self.editing = None;
                         }
                     } else {
-                        ui.label(&row.text, Label::BODY);
+                        ui.label(text, Label::BODY);
                     }
                 });
                 ui.label_fmt(
@@ -775,27 +834,43 @@ impl Panes {
                 if row.state == MemoryState::Replaced {
                     ui.label("Replaced", Label::CAPTION);
                 }
+                if !row.source_quote.is_empty() {
+                    ui.label(&row.source_quote, Label::CAPTION);
+                }
                 ui.id(pxui::ui::key_of(0, &row.id) ^ 1, |ui| {
+                    if let Some((thread, seq)) = &row.origin {
+                        if *seq > 0 { ui.label_fmt(format_args!("Source message #{seq}"), Label::CAPTION); }
+                        if ui.button("open-memory-source", "Open source thread", &Button::DEFAULT).clicked {
+                            self.memory_source = Some(thread.clone());
+                        }
+                    }
+                    if let Some((id, change, error)) = self.memory_failure.as_ref().filter(|(id, _, _)| id == &row.id) {
+                        ui.label("Couldn't update this fact", Label::CAPTION);
+                        if let Some(trace) = &error.trace { ui.label(trace, Label::MONO); }
+                        if ui.button("retry-memory-write", "Retry", &button).clicked {
+                            self.action = Some(PaneAction::Memory(id.clone(), change.clone()));
+                        }
+                    }
                     ui.row(Node::row().gap(12.0), |ui| match row.state {
                         MemoryState::Proposed => {
-                            if ui.button("approve", "Approve", &Button::DEFAULT).clicked {
+                            if ui.button("approve", "Approve", &button).clicked {
                                 self.action =
                                     Some(PaneAction::Memory(row.id.clone(), MemoryChange::Approve));
                             }
-                            if ui.button("dismiss", "Dismiss", &Button::DEFAULT).clicked {
+                            if ui.button("dismiss", "Dismiss", &button).clicked {
                                 self.action =
                                     Some(PaneAction::Memory(row.id.clone(), MemoryChange::Dismiss));
                             }
                         }
                         MemoryState::Active => {
-                            if ui.button("edit", "Edit", &Button::DEFAULT).clicked {
+                            if ui.button("edit", "Edit", &button).clicked {
                                 self.editing = Some((row.id.clone(), row.text.to_string()));
                             }
                             if ui
                                 .button(
                                     "pin",
                                     if row.pinned { "Unpin" } else { "Pin" },
-                                    &Button::DEFAULT,
+                                    &button,
                                 )
                                 .clicked
                             {
@@ -804,13 +879,13 @@ impl Panes {
                                     MemoryChange::Pin(!row.pinned),
                                 ));
                             }
-                            if ui.button("forget", "Forget", &Button::DEFAULT).clicked {
+                            if ui.button("forget", "Forget", &button).clicked {
                                 self.action =
                                     Some(PaneAction::Memory(row.id.clone(), MemoryChange::Forget));
                             }
                         }
                         MemoryState::Replaced => {
-                            if ui.button("restore", "Restore", &Button::DEFAULT).clicked {
+                            if ui.button("restore", "Restore", &button).clicked {
                                 self.action =
                                     Some(PaneAction::Memory(row.id.clone(), MemoryChange::Restore));
                             }

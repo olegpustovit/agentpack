@@ -51,6 +51,24 @@ pub struct Memory {
     pub status: Box<str>,
     pub pinned: bool,
     pub recorded_at: Box<str>,
+    pub stated: bool,
+    pub source_thread: Box<str>,
+    pub source_seq: u64,
+    pub source_quote: Box<str>,
+}
+
+#[cfg(test)]
+#[test]
+fn settings_memory_source_preserves_reported_thread_and_sequence() {
+    let memory: Memory = serde_json::from_str(r#"{"id":"fact","text":"edited fact","stated":true,"source_thread":"thread","source_seq":17,"source_quote":"source excerpt"}"#).unwrap();
+    assert!(memory.stated);
+    assert_eq!(memory.text.as_ref(), "edited fact");
+    assert_eq!(memory.source_thread.as_ref(), "thread");
+    assert_eq!(memory.source_seq, 17);
+    assert_eq!(memory.source_quote.as_ref(), "source excerpt");
+    let legacy: Memory = serde_json::from_str(r#"{"id":"old","text":"older fact"}"#).unwrap();
+    assert!(legacy.source_thread.is_empty());
+    assert_eq!(legacy.source_seq, 0);
 }
 
 #[derive(Default, Deserialize)]

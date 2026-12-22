@@ -69,6 +69,8 @@ pub fn panes_fixture() -> Panes {
             text: "Run the focused tests".into(),
             scope: "You".into(),
             source: "you said".into(),
+            origin: Some(("fixture-thread".into(), 17)),
+            source_quote: "Run the focused checks first".into(),
             pinned: true,
             state: MemoryState::Active,
         },
@@ -77,6 +79,8 @@ pub fn panes_fixture() -> Panes {
             text: "Old fixture fact".into(),
             scope: "You".into(),
             source: "guessed".into(),
+            origin: None,
+            source_quote: Box::default(),
             pinned: false,
             state: MemoryState::Replaced,
         },
@@ -156,6 +160,38 @@ pub fn shared_agents_fixture() -> Vec<(Box<str>, SharedSignIn)> {
             publisher_node: None, expires_at: Some("2026-12-22T00:15:00Z".into()),
         }),
     ]
+}
+
+#[test]
+fn settings_memory_opens_the_origin_and_restores_a_failed_forget() {
+    use crate::{AppUi, Route, SystemQuery};
+    use app_core::{client::ErrorKind, store::Store};
+    use pxui::{testing, Event, FrameIn, Role};
+
+    let route = Route::System { query: SystemQuery::default(), anchor: Some("memory".into()) };
+    let mut app = AppUi::new(route.clone());
+    app.shell_mut().system.settings.panes = panes_fixture();
+    app.shell_mut().system.memory_available = true;
+    let store = Store::default();
+    let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
+    ui.set_a11y(true);
+    let frame = FrameIn::new(1200.0, 800.0);
+    ui.frame(&frame, &mut |ui| { app.frame(ui, &store); }).unwrap();
+    assert!(testing::find(&ui, Role::Label, "Source message #17").is_some());
+    let open = testing::find(&ui, Role::Button, "Open source thread").unwrap();
+    for kind in [Event::POINTER_PRESSED, Event::POINTER_RELEASED] {
+        let event = [Event::pointer(kind, 0, f64::from(open.x + open.w / 2.0), f64::from(open.y + open.h / 2.0))];
+        ui.frame(&FrameIn::new(1200.0, 800.0).events(&event), &mut |ui| { app.frame(ui, &store); }).unwrap();
+    }
+    assert_eq!(app.shell().route, Route::Thread { id: "fixture-thread".into(), context: None });
+    app.shell_mut().navigate(route);
+    app.shell_mut().system.settings.panes.begin_memory("fixture-memory".into(), MemoryChange::Forget);
+    ui.frame(&frame, &mut |ui| { app.frame(ui, &store); }).unwrap();
+    assert!(testing::find(&ui, Role::Label, "Run the focused tests").is_none());
+    app.shell_mut().system.settings.panes.finish_memory("fixture-memory", Err(ErrorKind::Unreachable.into()));
+    ui.frame(&frame, &mut |ui| { app.frame(ui, &store); }).unwrap();
+    assert!(testing::find(&ui, Role::Label, "Run the focused tests").is_some());
+    assert!(testing::find(&ui, Role::Button, "Retry").is_some());
 }
 
 #[test]

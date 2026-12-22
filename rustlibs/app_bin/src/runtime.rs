@@ -765,6 +765,13 @@ impl Runtime {
                     self.connection_login = None;
                     shell.system.settings.panes.stop_connection_wait();
                 }
+                Action::Pane(settings::PaneAction::Memory(id, change)) => {
+                    shell.system.settings.panes.begin_memory(id.clone(), change.clone());
+                    let request = SystemRequest::Settings(Action::Pane(settings::PaneAction::Memory(id.clone(), change)));
+                    if !self.net.command(Command::System(request)) {
+                        shell.system.settings.panes.finish_memory(&id, Err(ErrorKind::Unreachable.into()));
+                    }
+                }
                 Action::Pane(settings::PaneAction::Omp(key, change)) => {
                     shell.system.settings.panes.begin_omp(key.clone(), change.clone());
                     let request = SystemRequest::Settings(Action::Pane(settings::PaneAction::Omp(key.clone(), change)));
@@ -1101,9 +1108,15 @@ impl Runtime {
                 }
                 shell.system.settings.panes.finish_omp(&key, result);
             }
-            SystemData::Memory(rows) => shell.system.settings.panes.memory = Some(rows),
+            SystemData::Memory(Err(error)) | SystemData::MemoryChanged(_, Err(error))
+                if error.kind == ErrorKind::SignedOut => self.sign_out(store, shell),
+            SystemData::Memory(rows) => shell.system.settings.panes.load_memory(rows),
+            SystemData::MemoryChanged(id, result) => {
+                if result.is_ok() { self.reload_system(); }
+                shell.system.settings.panes.finish_memory(&id, result);
+            }
             SystemData::Crew(agents, threads) => {
-                shell.system.memory_available = !agents.is_empty();
+                shell.system.memory_available = true;
                 shell.crew.replace(agents, threads);
             }
             SystemData::CrewUnavailable => {
