@@ -170,6 +170,14 @@ class RustReleaseTest(unittest.TestCase):
         self.assertIn(prefix + 'libpxui.so.2-linux-arm64', notes)
         self.assertIn('d=~/.local/share/agentpack-app', notes)
 
+    def test_macos_dmg_checks_the_sparkle_build_before_bundling(self):
+        script = (SCRIPTS.parent / "scripts/build-macos-dmg.sh").read_text()
+        build = script.index("APP_PROFILE=app APP_FEATURES=sparkle")
+        check = script.index('CARGO_TARGET_DIR="$target_dir" bash "$root/scripts/check-app-deps.sh"')
+        bundle = script.index('cp "$target_dir/app/agentpack-app" "$app_binary"')
+        self.assertLess(build, check)
+        self.assertLess(check, bundle)
+
     def test_linux_desktop_release_notes_state_the_runtime_floor(self):
         notes = builder['release_notes']('1.2.3', 'example/agentpack')
         self.assertIn('glibc 2.39 or newer', notes)

@@ -179,11 +179,10 @@ def verify_executable_size(binary):
         size = stripped.stat().st_size
     budget = budgets[0]
     if budget == "pending":
-        print(f"Stripped iOS executable size {size} bytes (ios-arm64 budget pending reference Mac measurement)", flush=True)
-    elif size > int(budget):
+        raise ValueError(f"Stripped iOS executable size {size} bytes. Record the ios-arm64 budget from the reference Mac measurement in scripts/app-size-budget.txt before releasing.")
+    if size > int(budget):
         raise ValueError(f"Stripped iOS executable exceeds ios-arm64 budget: {size} > {budget} bytes.")
-    else:
-        print(f"Stripped iOS executable size {size} / {budget} bytes (ios-arm64)", flush=True)
+    print(f"Stripped iOS executable size {size} / {budget} bytes (ios-arm64)", flush=True)
 
 
 def build(sdk, profile, bundle_id, device=None, team=None, counting=False):

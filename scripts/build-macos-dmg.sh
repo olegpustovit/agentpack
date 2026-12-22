@@ -104,6 +104,7 @@ cp "$sparkle/LICENSE" "$app/Contents/Resources/Sparkle-LICENSE.txt"
 minimum=$(plutil -extract LSMinimumSystemVersion raw -o - "$plist")
 MACOSX_DEPLOYMENT_TARGET="$minimum" SPARKLE_DIR="$sparkle" make -C "$root" app-build \
     CARGO_TARGET_DIR="$target_dir" APP_PROFILE=app APP_FEATURES=sparkle COUNTING=0
+CARGO_TARGET_DIR="$target_dir" bash "$root/scripts/check-app-deps.sh"
 app_binary=$app/Contents/MacOS/Agentpack
 pxui=$app/Contents/Frameworks/libpxui.2.dylib
 cp "$target_dir/app/agentpack-app" "$app_binary"

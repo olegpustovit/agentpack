@@ -181,10 +181,10 @@ class IOSCommandTests(unittest.TestCase):
                 self.assertEqual(Path(command[-1]), binary)
                 Path(command[-2]).write_bytes(b"stripped")
 
-            with patch.object(ios, "ROOT", root), patch.object(ios.subprocess, "check_call", side_effect=strip), contextlib.redirect_stdout(io.StringIO()) as output:
+            with patch.object(ios, "ROOT", root), patch.object(ios.subprocess, "check_call", side_effect=strip), contextlib.redirect_stdout(io.StringIO()):
                 budgets.write_text("ios-arm64 pending\n")
-                ios.verify_executable_size(binary)
-                self.assertIn("size 8 bytes", output.getvalue())
+                with self.assertRaisesRegex(ValueError, "size 8 bytes. Record the ios-arm64 budget"):
+                    ios.verify_executable_size(binary)
                 budgets.write_text("ios-arm64 8\n")
                 ios.verify_executable_size(binary)
                 budgets.write_text("ios-arm64 7\n")
