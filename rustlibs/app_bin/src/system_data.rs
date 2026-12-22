@@ -1093,14 +1093,20 @@ fn crew_hides_when_the_peer_has_no_crew_route() {
     let origin = format!("http://{}", server.local_addr().unwrap());
     let worker = std::thread::spawn(move || {
         let (mut socket, _) = server.accept().unwrap();
+        socket.set_read_timeout(Some(std::time::Duration::from_secs(2))).unwrap();
         let mut line = String::new();
-        BufReader::new(&socket).read_line(&mut line).unwrap();
+        let mut reader = BufReader::new(&socket);
+        reader.read_line(&mut line).unwrap();
         assert!(line.starts_with("GET /api/crew/agents "));
+        loop {
+            line.clear();
+            if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" { break; }
+        }
         socket.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
     });
     let mut client = Client::new(Gateway::new(&origin, "", "Old peer").unwrap(), TokenStorage {
         save: |_, _| Ok(()),
-        load: |_| Ok(None),
+        load: |_| Ok(Some(format!("app-{}", "a".repeat(64)))),
     }).unwrap();
     assert!(matches!(collect(&mut client, &Page::Crew).unwrap().as_slice(), [Data::CrewUnavailable]));
     worker.join().unwrap();
