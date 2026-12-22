@@ -68,8 +68,7 @@ fn working(ui: &mut Ui, label: &str, since: Instant) {
     let row = ui.row(kit::FIT.gap(S[2]).align(Align::Center).role(Role::StatusBar), |ui| {
         kit::working_line(ui);
         ui.label(label, META.ellipsis());
-        let seconds = since.elapsed().as_secs();
-        ui.label_fmt(format_args!("{}:{:02}", seconds / 60, seconds % 60), META.role(Role::Unknown));
+        ui.label(&app_core::time::clock(since.elapsed().as_millis() as u64), META.role(Role::Unknown));
     });
     ui.a11y_name(&row, label);
     ui.repaint_after(1.0);

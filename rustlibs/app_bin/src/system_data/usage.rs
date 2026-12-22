@@ -60,6 +60,12 @@ fn twelve(hour: u8) -> (u8, &'static str) {
     ((hour + 11) % 12 + 1, if hour < 12 { "AM" } else { "PM" })
 }
 
+/// Tells the views what this machine's clock shows.
+pub(crate) fn set_local_time() {
+    let now = app_core::time::now_ms();
+    if let Some(day) = boundaries(0, (now / 1000) as i64, None) { app_core::time::set_local_midnight(day.starts[0] as u64 * 1000); }
+}
+
 /// "9:05 PM"
 pub(super) fn clock(at: i64) -> Option<String> {
     let time = local(at)?;

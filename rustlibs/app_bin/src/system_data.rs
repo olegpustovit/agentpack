@@ -1,6 +1,7 @@
 mod machines;
 mod settings;
 mod usage;
+pub(crate) use usage::set_local_time;
 use machines::machines;
 use usage::{now, usage};
 use app_core::client::{Client, Error, ErrorKind};
