@@ -135,26 +135,25 @@ impl Shell {
     }
 
     pub fn shortcuts(&mut self, ui: &mut Ui) -> bool {
-        let mut dirty = false;
-        if self.crew.available() && ui.key_pressed(KeyCode::Char('1'), Mods::META) {
-            self.navigate(Route::Agents);
-            dirty = true;
-        }
-        if ui.key_pressed(KeyCode::Char('2'), Mods::META) {
-            self.list = ListSwitch::Build;
-            self.navigate(Route::Sessions {
-                filters: SessionQuery::default(),
-            });
-            dirty = true;
-        }
-        if ui.key_pressed(KeyCode::Char('3'), Mods::META) {
-            self.navigate(Route::System {
-                query: Default::default(),
-                anchor: Some(Box::from("usage")),
-            });
-            dirty = true;
-        }
-        dirty
+        let pressed = |number| {
+            let key = KeyCode::Char(number);
+            !ui.key_pressed(key, Mods::SHIFT)
+                && (ui.key_pressed(key, Mods::META)
+                    || (!self.terminal.open()
+                        && ui.key_pressed(key, Mods::CTRL)
+                        && !ui.key_pressed(key, Mods::CTRL.with(Mods::ALT))))
+        };
+        let route = if self.crew.available() && pressed('1') {
+            Route::Agents
+        } else if pressed('2') {
+            Route::Sessions { filters: SessionQuery::default() }
+        } else if pressed('3') {
+            Route::System { query: Default::default(), anchor: Some("usage".into()) }
+        } else {
+            return false;
+        };
+        self.navigate(route);
+        true
     }
 
     pub fn frame(&mut self, ui: &mut Ui, store: &Store) -> bool {
@@ -214,6 +213,15 @@ impl Shell {
             dirty = true;
         }
         let content = ui.content_rect();
+        if content.w >= COMPACT_WIDTH && self.route == Route::Agents && self.crew.available() {
+            let route = self.crew.threads.iter()
+                .max_by_key(|thread| (thread.needs_you, thread.updated_at.as_ref()))
+                .map_or(Route::NewThread { with: None }, |thread| Route::Thread {
+                    id: thread.id.clone(), context: None,
+                });
+            self.navigate(route);
+            dirty = true;
+        }
         if content.w < COMPACT_WIDTH {
             let view = ui.view_size();
             let [safe_top, safe_right, safe_bottom, safe_left] = ui.environment().safe_area;
@@ -946,6 +954,31 @@ mod frame_tests {
         testing::frame(&mut ui, &events, &mut build);
         assert!(matches!(shell.route, Route::Sessions { .. }));
         assert!(testing::find(&ui, Role::Label, "Build list").is_some());
+    }
+
+    #[test]
+    fn numbered_shortcuts_accept_control_and_option_command_and_gate_crew() {
+        const CTRL: u32 = 0x11_0000 + 10;
+        const ALT: u32 = 0x11_0000 + 11;
+        const META: u32 = 0x11_0000 + 12;
+        let store = fixtures::store();
+        let mut shell = Shell::new(crate::parse("/sessions").unwrap());
+        shell.crew.unavailable();
+        let mut ui = doc::frames(1, &mut |ui| { shell.frame(ui, &store); });
+        for (number, modifiers, expected) in [
+            ('1', &[CTRL][..], "/sessions"),
+            ('3', &[CTRL, ALT][..], "/sessions"),
+            ('3', &[ALT, META][..], "/system#usage"),
+            ('2', &[CTRL][..], "/sessions"),
+        ] {
+            let events = modifiers.iter().copied().chain([number as u32])
+                .map(|code| Event::key(Event::KEY_PRESSED, code))
+                .chain([number as u32].into_iter().chain(modifiers.iter().copied())
+                    .map(|code| Event::key(Event::KEY_RELEASED, code)))
+                .collect::<Vec<_>>();
+            testing::frame(&mut ui, &events, &mut |ui| { shell.frame(ui, &store); });
+            assert_eq!(shell.route, crate::parse(expected).unwrap(), "{number} with {modifiers:?}");
+        }
     }
 
     #[test]

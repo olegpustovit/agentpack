@@ -221,6 +221,31 @@ fn crew_editor_allows_only_new_agents_to_omit_a_name() {
 }
 
 #[test]
+fn agents_root_opens_attention_first_on_desktop_and_keeps_the_phone_list() {
+    let mut shell = crate::shell::Shell::new(crate::parse("/").unwrap());
+    let store = Store::default();
+    shell.crew = crew_fixture();
+    shell.crew.threads.push(Thread {
+        id: "newest".into(), updated_at: "2026-12-02T10:00:00Z".into(),
+        ..Thread::default()
+    });
+    let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
+    ui.frame(&pxui::FrameIn::new(390.0, 800.0), &mut |ui| { shell.frame(ui, &store); }).unwrap();
+    assert_eq!(shell.route, Route::Agents);
+    let desktop = pxui::FrameIn::new(1200.0, 800.0);
+    ui.frame(&desktop, &mut |ui| { shell.frame(ui, &store); }).unwrap();
+    assert_eq!(shell.route, Route::Thread { id: "fixture-thread".into(), context: None });
+    shell.crew.threads[0].needs_you = false;
+    shell.navigate(Route::Agents);
+    ui.frame(&desktop, &mut |ui| { shell.frame(ui, &store); }).unwrap();
+    assert_eq!(shell.route, Route::Thread { id: "newest".into(), context: None });
+    shell.crew.threads.clear();
+    shell.navigate(Route::Agents);
+    ui.frame(&desktop, &mut |ui| { shell.frame(ui, &store); }).unwrap();
+    assert_eq!(shell.route, Route::NewThread { with: None });
+}
+
+#[test]
 fn crew_new_thread_keeps_the_first_member_and_allows_adding_others() {
     use pxui::{FrameIn, Role, testing};
     let mut crew = crew_fixture();
