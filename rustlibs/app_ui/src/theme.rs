@@ -182,6 +182,7 @@ field.selection = #c6f432
 field.checked.text = #0a0a0a
 search.selection = #c6f432
 search.border_w = 0
+scroll_view.border_w = 0
 text_area.selection = #c6f432
 text_field.body = galley
 search_field.body = galley

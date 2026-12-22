@@ -522,6 +522,7 @@ impl Shell {
         let mut dirty = self.alerts.draw_connection(ui) | self.column_head(ui, true);
         ui.column(Node::column().w(Size::Grow).h(Size::Grow), |ui| {
             if !agents {
+                self.build.set_menu(self.row_menu.row_opened());
                 dirty |= self.build.draw(ui, store, &self.crew);
             } else if let Some(route) = self.crew.draw_threads(ui) {
                 self.navigate(route);
