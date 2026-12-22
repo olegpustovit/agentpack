@@ -1,6 +1,6 @@
 //! The transcript of a live chat, laid out as the web's thread-view.tsx: messages with room around them, one line per turn's work,
 //! helpers as cards.
-use app_core::conversation::{Attachment, Extra, Helper, Kind, MarkdownBand, PREWARM_ROWS_PER_EDGE, Row, Sender, Turn};
+use app_core::conversation::{Attachment, Extra, Helper, Kind, MarkdownBand, PREWARM_ROWS_PER_EDGE, Retry, Row, Sender, Turn};
 use app_core::store::Store;
 use pxui::images::Images;
 use pxui::ui::{Align, Justify, MenuItem, Node, SectionList, SectionPart, Size};
@@ -17,7 +17,10 @@ use crate::{Route, SessionQuery};
 pub enum MessageAction {
     Quote(Box<str>),
     Fork,
-    Retry { text: Box<str>, files: Option<Box<app_core::prompt::RecordedFiles>> },
+    Retry { text: Box<str>, files: Option<Box<app_core::prompt::RecordedFiles>>, /** The turn under way ends first. */ stop: bool },
+    Stop,
+    StopHelper(Box<str>),
+    ChangeModel,
 }
 
 /// One row of the list.
@@ -67,6 +70,8 @@ pub struct Around<'a> {
     pub earlier: Option<&'a mut dyn FnMut(&mut Ui)>,
     /// Messages still on their way, after the last row.
     pub sending: Option<&'a mut dyn FnMut(&mut Ui)>,
+    /// The model in use, when the chat has a choice of them.
+    pub model: Option<&'a str>,
 }
 
 /// A message on its way, which looks as it will once recorded.
@@ -120,6 +125,8 @@ pub struct LiveRows {
     progress_since: Option<f64>,
     progress_step: String,
     phase: Option<(String, i64)>,
+    /// The live row with the retry under way.
+    retrying: Option<usize>,
     /// The time of day of a Unix time in milliseconds, where the app is.
     pub time_of_day: Option<fn(i64) -> String>,
     meta: (u64, String),
@@ -161,6 +168,7 @@ impl Default for LiveRows {
             progress_since: None,
             progress_step: String::new(),
             phase: None,
+            retrying: None,
             time_of_day: None,
             meta: (0, String::new()),
         }
@@ -429,7 +437,7 @@ impl LiveRows {
 
     fn draw_end(&mut self, ui: &mut Ui, source: &Source<'_>, around: &mut Around<'_>) {
         if let Some(draw) = &mut around.sending { draw(ui); }
-        if let Some(since) = self.progress_since { self.draw_progress(ui, source, since); }
+        if let Some(since) = self.progress_since { self.draw_progress(ui, source, since, around.model); }
     }
 
     // A thread with nothing in it yet.
@@ -438,7 +446,7 @@ impl LiveRows {
             self.draw_end(ui, source, around);
             if around.sending.is_none() && self.progress_since.is_none() {
                 let words = if self.subagent.is_empty() { "No messages yet." } else { "This subagent isn't in the loaded part of the conversation." };
-                ui.row(Node::row().w(Size::Grow).justify(Justify::Center).pad_y(20.0), |ui| { ui.label(words, *META); });
+                ui.row(Node::row().w(Size::Grow).justify(Justify::Center).pad_y(20.0), |ui| { ui.label(words, markdown::meta()); });
             }
         }));
     }
@@ -527,7 +535,7 @@ impl LiveRows {
             1 => self.action = Some(MessageAction::Quote(row.text.as_str().into())),
             2 => self.action = Some(MessageAction::Fork),
             _ => self.action = retry_prompt(source.earlier, source.rows, row, self.retry_images).map(|prompt| MessageAction::Retry {
-                text: prompt.text.as_str().into(), files: prompt.recorded_files.clone(),
+                text: prompt.text.as_str().into(), files: prompt.recorded_files.clone(), stop: false,
             }),
         }
     }
@@ -538,7 +546,7 @@ impl LiveRows {
             Body::Row(i) => self.row(ui, at(*i), source),
             Body::Task(i) => {
                 let row = at(*i);
-                ui.label("Task", META.weight(500));
+                ui.label("Task", markdown::meta().weight(500));
                 let mut links = markdown::Links { files: source.files, row_selection: true, ..Default::default() };
                 ui.column(Node::column().w(Size::Grow).padding(Edges::new(16.0, 12.0, 16.0, 12.0)).margin(Edges::ZERO.t(4.0)).look(Look::NONE.fill(ink(SURFACE))), |ui| {
                     self.text(ui, row, reply_text(), source, &mut links);
@@ -549,7 +557,7 @@ impl LiveRows {
                 let mut route = None;
                 let running = cards.iter().any(|&i| helper(at(i)).is_some_and(|helper| !helper.idle));
                 ui.column(Node::column().w(Size::Grow).gap(4.0), |ui| {
-                    if cards.len() > 1 { ui.label_fmt(format_args!("{} helpers{}", cards.len(), if running { " in parallel" } else { "" }), *META); }
+                    if cards.len() > 1 { ui.label_fmt(format_args!("{} helpers{}", cards.len(), if running { " in parallel" } else { "" }), markdown::meta()); }
                     for &i in cards.iter() { ui.id(at(i).id, |ui| route = self.card(ui, at(i), source).or(route.take())); }
                 });
                 route
@@ -604,12 +612,12 @@ impl LiveRows {
             Kind::Rich => self.rich(ui, row, source, &mut links),
             Kind::Goal => {
                 ui.row(Node::row().w(Size::Grow).gap(6.0), |ui| {
-                    ui.label(&row.title, META.ellipsis());
-                    if !row.text.is_empty() { ui.label_fmt(format_args!("· {}", row.text), META.ellipsis()); }
+                    ui.label(&row.title, markdown::meta().ellipsis());
+                    if !row.text.is_empty() { ui.label_fmt(format_args!("· {}", row.text), markdown::meta().ellipsis()); }
                 });
             }
             Kind::Permission | Kind::Elicitation => {
-                ui.row(Node::row().w(Size::Grow).min_h(32.0).align(Align::Center), |ui| { ui.label(&row.text, META.grow().ellipsis()); });
+                ui.row(Node::row().w(Size::Grow).min_h(32.0).align(Align::Center), |ui| { ui.label(&row.text, markdown::meta().grow().ellipsis()); });
             }
             _ => self.notice(ui, row),
         });
@@ -688,9 +696,9 @@ impl LiveRows {
                     let (w, h) = (image.width.max(1) as f32, image.height.max(1) as f32);
                     let scale = (width / w).min(320.0 / h).min(1.0);
                     let (w, h) = (w * scale, h * scale);
-                    let press = kit::press(ui, "preview", &file.name, FIT.w_px(w).h_px(h), &Pressable::DEFAULT, |ui, _| {
-                        let _ = ui.image("attachment", &file.name, &image, &ImageStyle::DEFAULT.w_px(w).h_px(h));
-                    });
+                    let press = kit::press(ui, "preview", &file.name, FIT.w_px(w).h_px(h), &Pressable::DEFAULT, |_, _| {});
+                    // Drawn by hand, since an image widget has a frame.
+                    ui.canvas(&press.handle, move |paint, rect| { let _ = paint.image(rect, &image, &ImageStyle::DEFAULT); });
                     if press.clicked { self.preview = Some((row.id, i)); }
                 });
             }
@@ -706,19 +714,19 @@ impl LiveRows {
         let state = if helper.needs_you { "needs you" } else if helper.stop.as_ref() == "error" { "failed" } else if helper.stop.as_ref() == "cancelled" { "stopped" } else { "done" };
         let card = ui.row(Node::row().w(Size::Grow).min_h(*ROW_LIST).gap(12.0).align(Align::Center).padding(Edges::ZERO.l(14.0)), |ui| {
             ui.column(Node::column().w(Size::Grow), |ui| {
-                ui.label(title, BODY.weight(600).grow().ellipsis());
+                ui.label(title, BODY.line_height(if phone() { 27.2 } else { 22.4 }).weight(600).grow().ellipsis());
                 let name = [harness, if harness.is_empty() { "" } else { " · " }];
                 if !helper.idle && !helper.needs_you {
                     ui.row(Node::row().w(Size::Grow).gap(6.0).align(Align::Center), |ui| {
                         kit::working_line(ui);
-                        if helper.last_tool.is_empty() { ui.label_fmt(format_args!("{}{}working", name[0], name[1]), META.ellipsis()); }
-                        else { ui.label_fmt(format_args!("{}{}now: {}", name[0], name[1], helper.last_tool), META.ellipsis()); }
+                        if helper.last_tool.is_empty() { ui.label_fmt(format_args!("{}{}working", name[0], name[1]), markdown::meta().ellipsis()); }
+                        else { ui.label_fmt(format_args!("{}{}now: {}", name[0], name[1], helper.last_tool), markdown::meta().ellipsis()); }
                         elapsed(ui, helper.started);
                     });
                 } else {
                     let ran = if helper.started > 0 && helper.end > 0 { format!(" · {}", app_core::time::clock((helper.end - helper.started).max(0) as u64)) } else { String::new() };
                     let tokens = if helper.tokens > 0 { format!(" · {} tokens", app_core::conversation::tools::compact(helper.tokens)) } else { String::new() };
-                    ui.label_fmt(format_args!("{}{}{state}{ran} · {} tool{}{tokens}", name[0], name[1], helper.tools, if helper.tools == 1 { "" } else { "s" }), META.grow().ellipsis());
+                    ui.label_fmt(format_args!("{}{}{state}{ran} · {} tool{}{tokens}", name[0], name[1], helper.tools, if helper.tools == 1 { "" } else { "s" }), markdown::meta().grow().ellipsis());
                 }
             });
             if let Some((machine, id, filters)) = source.sub.filter(|_| !row.target.is_empty()) {
@@ -732,6 +740,11 @@ impl LiveRows {
                     });
                 }
             }
+            if self.quote && !helper.idle && helper.cancellable && !row.target.starts_with("tool:") {
+                let stop = kit::quiet(ui, "stop", "Stop");
+                ui.a11y_name(&stop.handle, &format!("Stop {title}"));
+                if stop.clicked { self.action = Some(MessageAction::StopHelper(row.target.as_str().into())); }
+            }
         });
         left_bar(ui, &card, 2.0, TEXT, 0.0);
         route
@@ -741,7 +754,7 @@ impl LiveRows {
     fn rich(&mut self, ui: &mut Ui, row: &Row, source: &Source<'_>, links: &mut markdown::Links) {
         ui.column(Node::column().w(Size::Grow).look(Look::NONE.fill(ink(SURFACE))), |ui| {
             if !row.title.is_empty() {
-                ui.row(Node::row().w(Size::Grow).pad_x(8.0).pad_y(6.0), |ui| { ui.label(&row.title, META.weight(600).color(TEXT).wrap().grow()); });
+                ui.row(Node::row().w(Size::Grow).pad_x(8.0).pad_y(6.0), |ui| { ui.label(&row.title, markdown::meta().weight(600).color(TEXT).wrap().grow()); });
             }
             if !row.text.is_empty() {
                 ui.column(Node::column().w(Size::Grow).pad_x(8.0).pad_y(6.0), |ui| self.text(ui, row, reply_text(), source, links));
@@ -757,34 +770,76 @@ impl LiveRows {
     fn notice(&mut self, ui: &mut Ui, row: &Row) {
         let notice = match row.extra.as_deref() { Some(Extra::Notice(notice)) => Some(notice), _ => None };
         if notice.is_some_and(|notice| notice.code.as_ref() == "compaction") {
-            ui.label(&row.text, META.color(DANGER).wrap().grow());
+            ui.label(&row.text, markdown::meta().color(DANGER).wrap().grow());
             return;
         }
         ui.column(Node::column().w(Size::Grow).gap(2.0).align(Align::Center), |ui| {
             let line = |ui: &mut Ui, text: &str, style: Label| if !text.is_empty() { ui.label(text, style.wrap()); };
-            line(ui, &row.title, META.weight(500));
-            line(ui, &row.text, *META);
+            line(ui, &row.title, markdown::meta().weight(500));
+            line(ui, &row.text, markdown::meta());
             if let Some(trace) = notice.map(|notice| notice.trace.as_ref()).filter(|trace| !trace.is_empty()) {
                 let text = format!("Trace {trace}");
-                markdown::selectable_label(ui, &text, META.font(crate::theme::MONO), None, &mut self.content_menu);
+                markdown::selectable_label(ui, &text, markdown::meta().font(crate::theme::MONO), None, &mut self.content_menu);
             }
         });
     }
 
-    fn draw_progress(&mut self, ui: &mut Ui, source: &Source<'_>, since: f64) {
+    // In place of the Working line while the agent tries a model request again.
+    fn draw_retry(&mut self, ui: &mut Ui, source: &Source<'_>, reported: i64, retry: &Retry, model: Option<&str>) {
+        let (label, since) = retry_words(retry, model, reported, app_core::time::now_ms() as i64);
+        ui.column(Node::column().w(Size::Grow).gap(4.0), |ui| {
+            let row = ui.row(Node::row().w(Size::Grow).min_h(*CTL).gap(12.0).align(Align::Center), |ui| {
+                kit::working_line(ui);
+                ui.label(&label, markdown::meta().ellipsis());
+                // The web counts from the report while the label counts down.
+                elapsed(ui, since.unwrap_or(reported));
+            });
+            ui.set_role(&row, pxui::Role::StatusBar, pxui::A11yStates::default());
+            ui.a11y_name(&row, &label);
+            if !retry.details.is_empty() { ui.label(&retry.details, markdown::meta().color(TEXT2).grow().ellipsis()); }
+            if !self.quote { return; }
+            ui.row(Node::row().w(Size::Grow).gap(4.0), |ui| {
+                let last = source.earlier.iter().chain(source.rows).rfind(|row| row.kind == Kind::User && row.subagent.is_empty());
+                let again = last.filter(|row| repeatable(row, self.retry_images));
+                if word(ui, "retry-now", "Retry now").clicked && self.retry {
+                    if let Some(prompt) = again { self.action = Some(MessageAction::Retry { text: prompt.text.as_str().into(), files: prompt.recorded_files.clone(), stop: true }); }
+                }
+                if model.is_some() && word(ui, "change-model", "Change model").clicked { self.action = Some(MessageAction::ChangeModel); }
+                if kit::quiet(ui, "stop-turn", "Stop").clicked { self.action = Some(MessageAction::Stop); }
+            });
+        });
+    }
+
+    fn draw_progress(&mut self, ui: &mut Ui, source: &Source<'_>, since: f64, model: Option<&str>) {
         let turn = self.progress_step == "Working";
         if turn && self.phase.is_none() {
             let rows = source.earlier.iter().chain(source.rows).filter(|row| row.subagent == self.subagent);
             self.phase = Some(work::phase(rows));
+            self.retrying = source.rows.iter().rposition(|row| matches!(row.extra.as_deref(), Some(Extra::Retry(_))));
+        }
+        if let Some(row) = self.retrying.filter(|_| turn && self.subagent.is_empty()).and_then(|at| source.rows.get(at)) {
+            if let Some(Extra::Retry(retry)) = row.extra.as_deref() { return self.draw_retry(ui, source, row.ts, retry, model); }
         }
         let (label, at) = match &self.phase { Some((label, at)) if turn => (label.as_str(), *at), _ => (self.progress_step.as_str(), 0) };
         let row = ui.row(Node::row().w(Size::Grow).min_h(*CTL).gap(12.0).align(Align::Center), |ui| {
             kit::working_line(ui);
-            ui.label(label, META.ellipsis());
+            ui.label(label, markdown::meta().ellipsis());
             if at > 0 { elapsed(ui, at); } else { super::state::seconds(ui, ui.now() - since); }
         });
         ui.set_role(&row, pxui::Role::StatusBar, pxui::A11yStates::default());
         ui.a11y_name(&row, label);
+    }
+}
+
+/// "Model at capacity (gpt-6.2-sol): retrying 1/5 in 5m 39s": a countdown when the agent said how long it waits, else the time since.
+fn retry_words(retry: &Retry, model: Option<&str>, reported: i64, now: i64) -> (String, Option<i64>) {
+    let model = model.map(|model| format!(" ({model})")).unwrap_or_default();
+    let what = format!("{}{model}", retry.title);
+    let attempt = retry.attempt.map(|(attempt, of)| format!(" {attempt}/{of}")).unwrap_or_default();
+    match retry.at {
+        None => (format!("{what}: retry{attempt} pending"), Some(reported)),
+        Some(at) if at > now => (format!("{what}: retrying{attempt} in {}", app_core::time::clock((at - now + 999) as u64)), None),
+        Some(at) => (format!("{what}: retrying{attempt}"), Some(at)),
     }
 }
 
@@ -796,9 +851,9 @@ fn elapsed(ui: &mut Ui, at: i64) { super::state::seconds(ui, (app_core::time::no
 fn sender_line(ui: &mut Ui, sender: &Sender) -> Option<Route> {
     let mut route = None;
     ui.row(Node::row().w(Size::Grow).gap(4.0).align(Align::Center), |ui| {
-        ui.label(&sender.label, META.weight(500));
+        ui.label(&sender.label, markdown::meta().weight(500));
         if sender.session.is_empty() { return; }
-        let press = kit::press(ui, "chat", "Open chat", FIT.pad_x(2.0), &Pressable::DEFAULT.look(&WASH), |ui, _| { ui.label("Open chat", META.weight(600).color(TEXT)); });
+        let press = kit::press(ui, "chat", "Open chat", FIT.pad_x(2.0), &Pressable::DEFAULT.look(&WASH), |ui, _| { ui.label("Open chat", markdown::meta().weight(600).color(TEXT)); });
         ui.a11y_name(&press.handle, &format!("Open {}", sender.label));
         if press.clicked { route = Some(markdown::session_route(&sender.node, &sender.session)); }
     });
@@ -819,10 +874,14 @@ fn retry_prompt<'a>(earlier: &'a [Row], rows: &'a [Row], reply: &Row, images: bo
     let last = |kind| earlier.iter().chain(rows).rfind(|row| row.kind == kind && row.subagent.is_empty());
     if last(Kind::Agent)?.id != reply.id { return None; }
     let prompt = last(Kind::User)?;
-    if let Some(files) = &prompt.recorded_files {
-        (!files.requires_image || images).then_some(prompt)
-    } else {
-        (prompt.image.is_none() && prompt.attachments.is_empty() && !prompt.text.trim().is_empty()).then_some(prompt)
+    repeatable(prompt, images).then_some(prompt)
+}
+
+// The prompt can be sent again as it was.
+fn repeatable(prompt: &Row, images: bool) -> bool {
+    match &prompt.recorded_files {
+        Some(files) => !files.requires_image || images,
+        None => prompt.image.is_none() && prompt.attachments.is_empty() && !prompt.text.trim().is_empty(),
     }
 }
 

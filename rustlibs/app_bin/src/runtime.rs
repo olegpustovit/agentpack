@@ -2811,6 +2811,7 @@ pub(super) fn failure_text(operation: &Operation) -> &'static str {
         } => "Couldn't remove the queued message",
         Operation::EditQueue { .. } => "Couldn't edit the queued message",
         Operation::Stop => "Couldn't stop the agent",
+        Operation::StopHelper(_) => "Couldn't stop the subagent",
         Operation::ContinueWith(_) => "Couldn't switch the agent",
         _ => "Couldn't send the answer",
     }

@@ -221,9 +221,9 @@ pub(super) fn plain_table(ui: &mut Ui, columns: &[Box<str>], rows: &[Vec<Box<str
     let mut longest = [0.0f32; COLUMNS];
     let mut service = ui.text_service();
     for (i, widest) in longest[..count].iter_mut().enumerate() {
-        *widest = service.width(&columns[i], kit::META.weight(500), None).unwrap_or_default();
-        for text in rows.iter().filter_map(|row| row.get(i)) { *widest = widest.max(service.width(text, *kit::META, None).unwrap_or_default()); }
-        *widest = widest.ceil() + 16.0;
+        *widest = service.width(&columns[i], meta().weight(500), None).unwrap_or_default();
+        for text in rows.iter().filter_map(|row| row.get(i)) { *widest = widest.max(service.width(text, meta(), None).unwrap_or_default()); }
+        *widest += 16.0;
     }
     let whole: f32 = longest[..count].iter().sum();
     let node = ui.node("table", Node::column().w(Size::Grow));
@@ -232,8 +232,8 @@ pub(super) fn plain_table(ui: &mut Ui, columns: &[Box<str>], rows: &[Vec<Box<str
         for (i, row) in std::iter::once(None).chain(rows.iter().map(Some)).enumerate() {
             ui.id(i as u64, |ui| { ui.row(Node::row(), |ui| {
                 for (j, width) in longest[..count].iter().enumerate() {
-                    let (text, style) = match row { None => (columns.get(j), kit::META.weight(500)), Some(row) => (row.get(j), kit::META.color(TEXT)) };
-                    ui.column(Node::column().w_px(width * share).pad_x(8.0).pad_y(4.0), |ui| { ui.label(text.map_or("", |text| text), style.wrap().grow()); });
+                    let (text, style) = match row { None => (columns.get(j), meta().weight(500)), Some(row) => (row.get(j), meta().color(TEXT)) };
+                    ui.column(Node::column().w_px(width * share).pad_x(8.0).pad_y(if i == 0 { 4.25 } else { 4.5 }), |ui| { ui.label(text.map_or("", |text| text), style.wrap().grow()); });
                 }
             }); });
         }
@@ -306,7 +306,7 @@ fn block_view(ui: &mut Ui, view: View<'_>, block: &Block, links: &mut Links) {
 }
 
 /// 12 px quiet text on a reply's line height.
-fn meta() -> Label { kit::META.line_height(if phone() { 22.4 } else { 19.2 }) }
+pub(super) fn meta() -> Label { kit::META.line_height(if phone() { 22.4 } else { 19.2 }) }
 
 /// The word Copy, quiet until hovered, which reads Copied for a moment after a press.
 pub(super) fn copy_button(ui: &mut Ui, name: &'static str, label: Label, pad: f32, shown: bool) -> bool {

@@ -76,6 +76,18 @@ pub enum Extra {
     Notice(Notice),
     Turn(Turn),
     Table(Table),
+    Retry(Retry),
+}
+
+/// A model request the agent is trying again, until it moves on.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Retry {
+    pub title: Box<str>,
+    pub details: Box<str>,
+    /// Which try of how many, when the agent counts them.
+    pub attempt: Option<(i64, i64)>,
+    /// When the next try starts, as a Unix time in milliseconds.
+    pub at: Option<i64>,
 }
 
 /// A subagent, on the row that started it.
@@ -324,6 +336,8 @@ pub struct Conversation {
     cost_cents: i64,
     /// The prompt under way: when it started, and the context and cost before it.
     prompt: Option<Turn>,
+    /// The row that holds the retry the agent reported last.
+    retry: Option<usize>,
 }
 
 impl Conversation {
@@ -336,7 +350,7 @@ impl Conversation {
     }
 
     pub fn ingest(&mut self, line: &[u8]) -> Result<Option<RowsChanged>, ErrorKind> {
-        if let Some(first) = self.current {
+        if let Some(first) = self.current.filter(|_| self.retry.is_none()) {
             if let Ok(delta) = serde_json::from_slice::<TextDelta<'_>>(line) {
                 let kind = match delta.kind {
                     "agent_message_chunk" => Some(Kind::Agent),
@@ -415,7 +429,28 @@ impl Conversation {
         }
         let child = field(payload, "_subagent");
         if child.is_empty() {
+            if matches!(kind, "agent_message_chunk" | "agent_thought_chunk" | "tool_call" | "tool_call_update" | "turn_end" | "agent_exit" | "prompt") {
+                if let Some(at) = self.retry.take() { self.rows[at].extra = None; changed.push(at); }
+            }
             match kind {
+                "retry_status" => {
+                    let attempt = payload["attempt"].as_i64();
+                    match (payload["retryAt"].as_i64(), self.retry) {
+                        // The wait of a try the agent has moved on from stays out.
+                        (Some(starts), Some(at)) => if let Some(Extra::Retry(retry)) = self.rows[at].extra.as_deref_mut().filter(|extra| matches!(extra, Extra::Retry(retry) if retry.attempt.map(|(n, _)| n) == attempt)) {
+                            retry.at = Some(starts);
+                            changed.push(at);
+                        },
+                        (Some(_), None) => {}
+                        (None, last) => {
+                            if let Some(at) = last { self.rows[at].extra = None; changed.push(at); }
+                            let retry = Retry { title: field(payload, "title").into(), details: field(payload, "details").into(), attempt: attempt.zip(payload["maxAttempts"].as_i64()), at: None };
+                            self.retry = Some(self.rows.len());
+                            changed.push(self.rows.len());
+                            self.rows.push(Row { id: seq, ts, kind: Kind::Notice, hidden: true, extra: Some(Box::new(Extra::Retry(retry))), ..Row::default() });
+                        }
+                    }
+                }
                 "prompt" if payload["steered"] != true => self.prompt = Some(Turn { ms: ts, tokens: self.context_tokens, cents: self.cost_cents }),
                 "usage_update" => {
                     if let Some(used) = ["used", "contextTokens"].iter().find_map(|key| payload[*key].as_i64()).filter(|used| *used > 0) { self.context_tokens = used; }
@@ -1411,6 +1446,8 @@ fn update_row(row: &mut Row, payload: &Value, text: &str, ts: i64) {
         Kind::Tool => {
             if row.extra.is_none() { row.extra = Some(Box::new(Extra::Tool(tools::Tool::default()))); }
             if let Some(Extra::Tool(tool)) = row.extra.as_deref_mut() { tool.update(payload, ts); }
+            // The card of the helper it started stands in for the call.
+            if payload["content"].as_array().is_some_and(|content| content.iter().any(|block| block["type"] == "session" && !field(block, "sessionId").is_empty())) { row.hidden = true; }
             words = tools::output(payload);
             if !words.is_empty() { text = &words; }
         }
@@ -1683,7 +1720,12 @@ mod tests {
         feed("goal_update", serde_json::json!({"state": "active", "objective": "Ship it"}));
         feed("goal_update", serde_json::json!({"state": "met", "objective": "Ship it", "last_reason": "the agent finished", "turns": 1, "active_ms": 5000}));
         feed("goal_update", serde_json::json!({"state": "active", "objective": "Ship it", "turns": 1}));
+        feed("tool_call", serde_json::json!({"toolCallId": "task-2", "title": "Check", "content": [{"type": "session", "sessionId": "child-2"}]}));
         feed("notice", serde_json::json!({"title": "Context compacted"}));
+        feed("retry_status", serde_json::json!({"title": "Overloaded", "attempt": 1, "maxAttempts": 5}));
+        feed("retry_status", serde_json::json!({"attempt": 2, "retryAt": 9}));
+        feed("retry_status", serde_json::json!({"attempt": 1, "retryAt": 12000}));
+        feed("goal_update", serde_json::json!({"state": "active", "objective": "Ship it", "turns": 2}));
         feed("agent_message_chunk", serde_json::json!({"text": {"text": "Done."}}));
         feed("turn_end", serde_json::json!({}));
         assert_eq!(chat.rows(), mirror);
@@ -1692,7 +1734,8 @@ mod tests {
         assert_eq!((helper.tools, helper.last_tool.as_ref(), helper.idle, helper.started, helper.end), (1, "Read a.rs", true, 2000, 9000));
         let goals: Vec<_> = mirror.iter().filter(|row| row.kind == Kind::Goal && !row.hidden).map(|row| row.title.as_str()).collect();
         assert_eq!(goals, ["Goal: Ship it"], "a quiet stop and its resume read as one pursuit");
-        assert!(mirror.iter().all(|row| row.kind != Kind::Notice));
+        assert!(mirror.iter().all(|row| row.kind != Kind::Notice || row.hidden && row.extra.is_none()), "the reply ended the retry");
+        assert!(mirror.iter().any(|row| row.kind == Kind::Tool && row.hidden), "a card stands in for the call it is linked to");
         assert_eq!(mirror.last().unwrap().extra.as_deref(), Some(&Extra::Turn(Turn { ms: 8000, tokens: 0, cents: 0 })));
     }
 
