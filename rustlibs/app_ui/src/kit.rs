@@ -457,7 +457,19 @@ pub fn sheet<K: Into<Key>>(ui: &mut Ui, key: K, name: &str, w: f32, mut f: impl 
     }).open
 }
 
-/// The answer to `confirm`.
+/// The end of a `sheet`: Cancel, then what it does; one under the other on a phone.
+pub fn sheet_actions(ui: &mut Ui, action: &str, disabled: bool) -> Answer {
+    let mut answer = Answer::Open;
+    let node = Node::DEFAULT.w(Size::Grow).gap(S[2]).padding(Edges::ZERO.t(S[1] + S[5])).margin(Edges::ZERO.b(S[5] - S[7]));
+    let mut buttons = |ui: &mut Ui| {
+        if button_sized(ui, "cancel", "Cancel", Level::Edge, 0.0, false).clicked { answer = Answer::Cancelled; }
+        if button_sized(ui, "action", action, Level::Primary, 80.0, disabled).clicked { answer = Answer::Confirmed; }
+    };
+    if phone() { ui.column(node.align(Align::Stretch), &mut buttons); } else { ui.row(node.justify(Justify::End), &mut buttons); }
+    answer
+}
+
+/// The answer to `confirm` and `sheet_actions`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Answer {
     Open,

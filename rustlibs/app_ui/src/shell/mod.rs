@@ -251,13 +251,6 @@ impl Shell {
                 row_menu::Local::Visibility(change) => {
                     self.visibility.queue(change);
                 }
-                row_menu::Local::Terminal(route) => {
-                    let chat = matches!(&route, Route::Session { machine, id, .. } if store.session(machine, id).is_some_and(|row| row.transport.as_ref() == "acp"));
-                    self.navigate(route);
-                    if chat {
-                        self.terminal.command(true);
-                    }
-                }
             }
         }
         dirty |= self.palette_frame(ui, store);
@@ -907,51 +900,6 @@ mod frame_tests {
         let command = shell.take_session_action().unwrap();
         assert_eq!(command.change, SessionChange::Move("destination".into()));
         assert_eq!(command.node, row.node_id);
-    }
-
-    #[test]
-    fn build_context_menu_copies_the_open_chat_link() {
-        let store = fixtures::store_with_session_rows(3);
-        let row = &store.sessions[0];
-        let mut shell = Shell::new(palette::session_route(row));
-        let mut build = |ui: &mut Ui| {
-            shell.frame(ui, &store);
-        };
-        let mut ui = doc::frames(1, &mut |_| {});
-        let mut frame = |ui: &mut Ui, events: &[Event]| {
-            let time = ui.now() + 0.1;
-            ui.frame(
-                &pxui::FrameIn::new(1200.0, 800.0).time(time).events(events),
-                &mut build,
-            )
-            .unwrap();
-        };
-        for _ in 0..3 { frame(&mut ui, &[]); }
-        let target = testing::find(&ui, Role::Button, &row.name).expect("session row");
-        let (x, y) = (
-            f64::from(target.x + target.w / 2.0),
-            f64::from(target.y + target.h / 2.0),
-        );
-        frame(&mut ui, &[Event::pointer(Event::POINTER_PRESSED, 1, x, y)]);
-        frame(&mut ui, &[Event::pointer(Event::POINTER_RELEASED, 1, x, y)]);
-        frame(&mut ui, &[]);
-        let copy = ui
-            .a11y_nodes()
-            .iter()
-            .find(|row| row.is_role(Role::MenuItem) && ui.a11y_name_of(row) == "Copy link")
-            .expect("context menu");
-        assert_ne!(copy.states & pxui::A11yStates::ENABLED.bits(), 0);
-        assert!(testing::find(&ui, Role::MenuItem, "Rename…").is_some());
-        let (x, y) = (
-            f64::from(copy.rect.x + copy.rect.w / 2.0),
-            f64::from(copy.rect.y + copy.rect.h / 2.0),
-        );
-        frame(&mut ui, &[Event::pointer(Event::POINTER_PRESSED, 0, x, y)]);
-        frame(&mut ui, &[Event::pointer(Event::POINTER_RELEASED, 0, x, y)]);
-        let link = format!("agentpack://sessions/{}/{}", row.node_id, row.id);
-        assert_eq!(ui.clipboard_request(), Some(link.as_str()));
-        frame(&mut ui, &[]);
-        assert!(testing::find(&ui, Role::MenuItem, "Rename…").is_none());
     }
 
     #[test]
