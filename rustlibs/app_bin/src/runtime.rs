@@ -2487,7 +2487,15 @@ impl Runtime {
                 }
             }
         }
-        match self.images.drain(self.generation, graphics, image_delivery) {
+        let current_rows = self.selected.as_ref().and_then(|key| {
+            store.cached_chats.iter_mut().find(|chat| chat.node == key.node && chat.session == key.session)
+        });
+        let earlier = &mut self.chat_reads.earlier;
+        let mut current = current_rows.map(|chat| &mut chat.rows);
+        match self.images.drain(self.generation, graphics, image_delivery, |file| {
+            let rows = earlier.iter_mut().chain(current.iter_mut().flat_map(|rows| rows.iter_mut()));
+            apply_file_preview(rows, file)
+        }) {
             Ok(changed) => redraw |= changed,
             Err(error) if error.kind == ErrorKind::SignedOut => {
                 self.sign_out(store, shell);
@@ -2621,6 +2629,62 @@ impl Runtime {
             }
         }
     }
+}
+
+fn apply_file_preview<'a>(
+    rows: impl Iterator<Item = &'a mut Row>,
+    preview: &app_core::conversation::Attachment,
+) -> bool {
+    let mut changed = false;
+    for row in rows {
+        for file in row.image.iter_mut().chain(&mut row.attachments).filter(|file| file.sha == preview.sha) {
+            if file.name.is_empty() {
+                file.name.clone_from(&preview.name);
+                changed = true;
+            }
+            if file.size.is_none() {
+                file.size = preview.size;
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
+#[test]
+fn undecodable_preview_keeps_the_attachment_filename_and_byte_count() {
+    use app_core::auth::TokenStorage;
+    use app_core::conversation::Attachment;
+    use app_core::gateway::Gateway;
+    use app_core::images::{ImageWorker, Preview};
+    use std::io::{BufRead, BufReader, Write};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let gateway = Gateway::new(&format!("http://{}", listener.local_addr().unwrap()), "", "fixture").unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut wire, _) = listener.accept().unwrap();
+        let mut request = BufReader::new(&mut wire);
+        let mut line = String::new();
+        loop {
+            assert_ne!(request.read_line(&mut line).unwrap(), 0);
+            if line == "\r\n" { break; }
+            line.clear();
+        }
+        wire.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\nConnection: close\r\n\r\nnot image").unwrap();
+    });
+    let mut client = app_core::client::Client::new(gateway, TokenStorage {
+        load: |_| Ok(Some(format!("app-{}", "a".repeat(64)))), save: |_, _| Ok(()),
+    }).unwrap();
+    let sha = "e".repeat(64);
+    let preview = ImageWorker::default().preview(&mut client, "desk", "chat", &sha, (&sha, 0), 126).unwrap();
+    let Preview::File(file) = preview else { panic!("invalid image produced pixels") };
+    let mut row = Row { attachments: vec![Attachment {
+        sha: sha.into(), name: "broken.jpg".into(), size: None,
+    }], ..Row::default() };
+    assert!(apply_file_preview(std::iter::once(&mut row), &file));
+    assert_eq!(row.attachments[0].name.as_ref(), "broken.jpg");
+    assert_eq!(row.attachments[0].size, Some(9));
+    server.join().unwrap();
 }
 
 pub(super) fn failure_text(operation: &Operation) -> &'static str {

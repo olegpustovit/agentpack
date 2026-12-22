@@ -3,7 +3,7 @@ use app_core::auth::TokenStorage;
 use app_core::client::{Client, Error, ErrorKind};
 use app_core::conversation::Wake;
 use app_core::gateway::Gateway;
-use app_core::images::{Attachment, Image, ImageWorker, Preview, ATTACHMENT_LIMIT};
+use app_core::images::{Attachment, ImageWorker, Preview, ATTACHMENT_LIMIT};
 use pxui::images::{Request, REQUEST_CAPACITY};
 use pxui_host::{ClipboardMedia, Graphics};
 use std::io;
@@ -17,7 +17,7 @@ struct Job {
 
 struct Batch {
     job: Job,
-    images: [Option<Arc<Image>>; REQUEST_CAPACITY],
+    images: [Option<Preview>; REQUEST_CAPACITY],
     error: Option<Error>,
     #[cfg(all(target_os = "macos", feature = "counting"))]
     cached_rgba_bytes: usize,
@@ -111,8 +111,7 @@ impl Images {
                                 (path, 0),
                                 want.max_pixels() as usize,
                             ) {
-                                Ok(Preview::Image(image)) => images[i] = Some(image),
-                                Ok(Preview::File { .. }) => {}
+                                Ok(preview) => images[i] = Some(preview),
                                 Err(problem) => {
                                     if problem.kind == ErrorKind::SignedOut {
                                         error = Some(problem);
@@ -186,6 +185,7 @@ impl Images {
         generation: u64,
         graphics: &mut Graphics,
         delivery: &mut u64,
+        mut file_preview: impl FnMut(&app_core::conversation::Attachment) -> bool,
     ) -> Result<bool, Error> {
         let Some(channels) = &self.channels else { return Ok(false); };
         let Ok(batch) = channels.results.try_recv() else {
@@ -204,10 +204,15 @@ impl Images {
         }
         let mut redraw = false;
         let request = &batch.job.request;
-        for (want, rgba) in request.wants().iter().copied().zip(batch.images) {
-            let pixels = rgba
-                .as_ref()
-                .map(|image| (image.width, image.height, image.rgba.as_slice()));
+        for (want, preview) in request.wants().iter().copied().zip(batch.images) {
+            let pixels = match &preview {
+                Some(Preview::Image(image)) => Some((image.width, image.height, image.rgba.as_slice())),
+                Some(Preview::File(file)) => {
+                    redraw |= file_preview(file);
+                    None
+                }
+                None => None,
+            };
             *delivery += 1;
             redraw |= graphics
                 .upload_image(want, request.epoch(), *delivery, pixels)

@@ -133,7 +133,7 @@ fn populate(
         worker.request(0, chat, graphics, ui).map_err(|error| format!("Image request: {error:?}"))?;
         let deadline = window.time() + 5.0;
         while !worker
-            .drain(0, graphics, delivery)
+            .drain(0, graphics, delivery, |_| false)
             .map_err(|error| format!("Image delivery: {error:?}"))?
         {
             if window.time() >= deadline {

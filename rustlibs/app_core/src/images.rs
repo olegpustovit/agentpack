@@ -23,9 +23,9 @@ pub struct Image {
     pub rgba: Vec<u8>,
 }
 
-pub enum Preview<'a> {
+pub enum Preview {
     Image(Arc<Image>),
-    File { name: &'a str, size: u64 },
+    File(crate::conversation::Attachment),
 }
 
 #[derive(Default)]
@@ -51,15 +51,15 @@ impl ImageWorker {
     }
 
     /// Call on the image worker. Only bounded RGBA and metadata return to the window.
-    pub fn preview<'a>(
+    pub fn preview(
         &mut self,
         client: &mut Client,
         node: &str,
         session: &str,
         sha: &str,
-        file: (&'a str, u64),
+        file: (&str, u64),
         max_side: usize,
-    ) -> Result<Preview<'a>, Error> {
+    ) -> Result<Preview, Error> {
         if self.token.as_ref() != client.token.as_ref() {
             self.entries.clear();
             self.bytes = 0;
@@ -89,13 +89,17 @@ impl ImageWorker {
             let path = format!("/api/sessions/{session}/blobs/{sha}");
             let decoded = client
                 .read(&path, Some(node), Timeout::Long)
-                .map(|response| decode_bounded(response.bytes, requested * requested, requested));
-            client.release_large_response(RESPONSE_SCRATCH);
-            let Some(image) = decoded? else {
-                return Ok(Preview::File {
-                    name: file.0,
-                    size: file.1,
+                .map(|response| {
+                    (decode_bounded(response.bytes, requested * requested, requested), response.bytes.len() as u64)
                 });
+            client.release_large_response(RESPONSE_SCRATCH);
+            let (image, size) = decoded?;
+            let Some(image) = image else {
+                return Ok(Preview::File(crate::conversation::Attachment {
+                    sha: sha.into(),
+                    name: file.0.into(),
+                    size: Some(if file.1 == 0 { size } else { file.1 }),
+                }));
             };
             while self.bytes + image.rgba.len() > CACHE_RGBA || self.entries.len() >= CACHE_ENTRIES
             {
