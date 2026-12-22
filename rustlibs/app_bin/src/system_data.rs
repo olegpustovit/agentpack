@@ -475,18 +475,18 @@ impl Request {
                         vec![Data::ConnectionStarted(client.start_mcp_login(&address, &label, "/settings/connections"))]
                     }
                     settings::PaneAction::StopConnectionWait => return Err(ErrorKind::InvalidResponse.into()),
-                    settings::PaneAction::SaveSecret { kind, address, label, values, share } => {
+                    settings::PaneAction::SaveSecret { id, kind, address, label, values, share } => {
                         use system_panes::{AGENT_APPROVAL, SecretKind};
                         if share && (kind != SecretKind::Variable || values.iter().any(|(name, _)| !system_panes::can_share_with_agents(name.trim()))) {
                             return Err(ErrorKind::InvalidResponse.into());
                         }
-                        if kind == SecretKind::Variable && client.connections()?.credentials.unwrap_or_default().iter()
+                        if id.is_none() && kind == SecretKind::Variable && client.connections()?.credentials.unwrap_or_default().iter()
                             .any(|row| row.kind.as_ref() == "env" && row.label.as_ref() == label.trim())
                         {
                             return Err(ErrorKind::Status(409).into());
                         }
-                        let added = client.add_secret(kind, &address, &label, &values)?;
-                        let error = if share { client.change_connection_approval(&added.id, AGENT_APPROVAL, true).err() } else { None };
+                        let added = client.save_secret(id.as_deref(), kind, &address, &label, &values)?;
+                        let error = if share && id.is_none() { client.change_connection_approval(&added.id, AGENT_APPROVAL, true).err() } else { None };
                         vec![Data::SecretSaved(error)]
                     }
                     settings::PaneAction::Approval { credential, module, grant } => {

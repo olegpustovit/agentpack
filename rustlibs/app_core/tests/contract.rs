@@ -743,6 +743,30 @@ fn native_local_items_move_out_and_put_back_in_the_selected_checkout() {
 }
 
 #[test]
+fn native_vault_replacement_preserves_id_and_approvals() {
+    use app_core::readers::system_panes::{AGENT_APPROVAL, SecretKind};
+    let Some((_process, gateway)) = serve() else {
+        eprintln!("AP_NATIVE_TEST_HOST is required for the live gateway contract");
+        return;
+    };
+    let mut client = Client::new(gateway, STORAGE).unwrap();
+    client.claim(EMAIL, PASSWORD, PASSWORD, None).unwrap();
+    client.sign_in(EMAIL, PASSWORD).unwrap();
+    let created = client.save_secret(None, SecretKind::Variable, "", "Build fixture", &[("BUILD_TOKEN".into(), "before".into())]).unwrap();
+    client.change_connection_approval(&created.id, AGENT_APPROVAL, true).unwrap();
+    let refused = client.save_secret(Some(&created.id), SecretKind::Variable, "", &created.label, &[("HOME".into(), "blocked-value".into())]);
+    assert!(matches!(refused, Err(error) if error.kind == ErrorKind::Status(400)));
+    let changed = client.save_secret(Some(&created.id), SecretKind::Variable, "", &created.label, &[("NEW_BUILD_TOKEN".into(), "after".into())]).unwrap();
+    assert_eq!(changed.id, created.id);
+    assert_eq!(changed.label, created.label);
+    assert_eq!(changed.names.unwrap(), [Box::<str>::from("NEW_BUILD_TOKEN")]);
+    assert_eq!(changed.plugins.unwrap(), [Box::<str>::from(AGENT_APPROVAL)]);
+    let rows = client.connections().unwrap().credentials.unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id, created.id);
+}
+
+#[test]
 fn native_checkout_git_contract_reads_the_branch_of_the_selected_chat() {
     use app_core::readers::launch::Start;
     let Some((_process, gateway)) = serve_with_agent(true) else {

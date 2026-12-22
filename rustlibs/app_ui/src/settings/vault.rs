@@ -1,13 +1,14 @@
-use super::PaneAction;
+use super::{Connection, ConnectionKind, PaneAction};
 use app_core::client::Error;
 use app_core::readers::{
     project::valid_env_name,
-    system_panes::{can_share_with_agents, SecretKind},
+    system_panes::{AGENT_APPROVAL, can_share_with_agents, SecretKind},
 };
 use pxui::ui::Node;
 use pxui::{Button, Label, TextField, Toggle, Ui};
 
 pub(super) struct SecretForm {
+    id: Option<Box<str>>,
     kind: SecretKind,
     label: String,
     address: String,
@@ -19,6 +20,7 @@ pub(super) struct SecretForm {
 impl SecretForm {
     pub(super) fn new(kind: SecretKind) -> Self {
         Self {
+            id: None,
             kind,
             label: String::new(),
             address: String::new(),
@@ -28,19 +30,39 @@ impl SecretForm {
         }
     }
 
+    pub(super) fn replace(row: &Connection) -> Self {
+        let kind = if row.kind == ConnectionKind::Env { SecretKind::Variable } else { SecretKind::Header };
+        let mut form = Self::new(kind);
+        form.id = Some(row.id.clone());
+        form.label = row.label.to_string();
+        form.address = row.address.as_deref().unwrap_or_default().to_owned();
+        form.share = row.approvals.iter().any(|module| module.as_ref() == AGENT_APPROVAL);
+        if !row.names.is_empty() {
+            form.fields = row.names.iter().enumerate().map(|(i, name)| (i as u64, name.to_string(), String::new())).collect();
+            form.next_id = form.fields.len() as u64;
+        }
+        form
+    }
+
     pub(super) fn draw(&mut self, ui: &mut Ui) -> Option<PaneAction> {
         let env = self.kind == SecretKind::Variable;
         ui.label(
-            if env {
+            if self.id.is_some() {
+                "Replace secret values"
+            } else if env {
                 "Add secret"
             } else {
                 "Add token header"
             },
             Label::TITLE,
         );
-        field(ui, "secret-label", "Name", &mut self.label, false);
-        if !env {
-            field(ui, "secret-url", "Server URL", &mut self.address, false);
+        if self.id.is_some() {
+            ui.label(&self.label, Label::BODY);
+        } else {
+            field(ui, "secret-label", "Name", &mut self.label, false);
+            if !env {
+                field(ui, "secret-url", "Server URL", &mut self.address, false);
+            }
         }
         let mut remove = None;
         let allow_remove = self.fields.len() > 1;
@@ -78,7 +100,7 @@ impl SecretForm {
                 .push((self.next_id, String::new(), String::new()));
             self.next_id += 1;
         }
-        if env
+        if env && self.id.is_none()
             && ui
                 .toggle(
                     "secret-agents",
@@ -131,7 +153,7 @@ impl SecretForm {
         }
         let ready = !duplicate
             && !reserved
-            && (if env {
+            && (self.id.is_some() || if env {
                 !self.label.trim().is_empty()
             } else {
                 !self.address.trim().is_empty()
@@ -147,6 +169,7 @@ impl SecretForm {
             return None;
         }
         Some(PaneAction::SaveSecret {
+            id: self.id.take(),
             kind: self.kind,
             address: std::mem::take(&mut self.address),
             label: std::mem::take(&mut self.label),
@@ -238,16 +261,15 @@ impl ConnectAttempt {
 
 #[cfg(any(test, feature = "fixtures"))]
 pub(super) fn secret_fixture() -> SecretForm {
-    let mut form = SecretForm::new(SecretKind::Variable);
-    form.label = "Fixture secret".into();
-    form.fields[0].1 = "BUILD_TOKEN".into();
-    form.fields[0].2 = "synthetic-only".into();
-    form
+    SecretForm::replace(&Connection {
+        id: "mcpc-fixture".into(), label: "Fixture secret".into(), kind: ConnectionKind::Env,
+        status: "connected".into(), server: None, address: None, names: vec!["BUILD_TOKEN".into()], approvals: Vec::new(),
+    })
 }
 
 #[cfg(test)]
 #[test]
-fn settings_vault_secret_values_are_secure_in_accessibility() {
+fn settings_vault_replacement_keeps_the_id_and_uses_a_secure_field() {
     use pxui::{A11yStates, FrameIn, Role};
     let mut form = secret_fixture();
     let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
@@ -263,4 +285,15 @@ fn settings_vault_secret_values_are_secure_in_accessibility() {
         .unwrap();
     assert_ne!(secret.states & A11yStates::SECURE.bits(), 0);
     assert_eq!(ui.a11y_value_of(secret), None);
+    assert!(form.fields[0].2.is_empty());
+    form.fields[0].2 = "synthetic-only".into();
+    let mut action = None;
+    let mut draw = |ui: &mut Ui| {
+        if let Some(value) = form.draw(ui) { action = Some(value); }
+    };
+    ui.frame(&FrameIn::new(900.0, 900.0), &mut draw).unwrap();
+    let save = pxui::testing::find(&ui, Role::Button, "Save").unwrap();
+    pxui::testing::click(&mut ui, (save.x + save.w / 2.0) as f64, (save.y + save.h / 2.0) as f64, &mut draw);
+    assert!(matches!(action, Some(PaneAction::SaveSecret { id: Some(id), values, .. })
+        if id.as_ref() == "mcpc-fixture" && values == [("BUILD_TOKEN".to_owned(), "synthetic-only".to_owned())]));
 }

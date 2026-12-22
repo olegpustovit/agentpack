@@ -382,8 +382,8 @@ impl Client {
         Ok(())
     }
 
-    pub fn add_secret(
-        &mut self, kind: SecretKind, address: &str, label: &str, values: &[(String, String)],
+    pub fn save_secret(
+        &mut self, id: Option<&str>, kind: SecretKind, address: &str, label: &str, values: &[(String, String)],
     ) -> Result<Connection, Error> {
         let address = address.trim();
         let label = label.trim();
@@ -407,8 +407,17 @@ impl Client {
         if fields.is_empty() {
             return Err(ErrorKind::InvalidResponse.into());
         }
-        let body = json!({"kind":kind_name,"url":address,"label":label,"values":fields}).to_string();
-        decode(self.request(Method::POST, "/api/mcp/credentials", Some(body.as_bytes()), write_options())?)
+        let (method, path, body) = if let Some(id) = id {
+            let id = id_component(id)?;
+            (Method::PATCH, format!("/api/mcp/credentials/{id}"), json!({"values":fields}))
+        } else {
+            (Method::POST, "/api/mcp/credentials".into(), json!({"kind":kind_name,"url":address,"label":label,"values":fields}))
+        };
+        let row: Connection = decode(self.request(method, &path, Some(body.to_string().as_bytes()), write_options())?)?;
+        if id.is_some_and(|id| id != row.id.as_ref()) {
+            return Err(ErrorKind::InvalidResponse.into());
+        }
+        Ok(row)
     }
 
     pub fn change_connection_approval(&mut self, id: &str, module: &str, grant: bool) -> Result<(), Error> {

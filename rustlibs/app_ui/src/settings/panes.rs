@@ -92,6 +92,7 @@ pub enum PaneAction {
         address: String,
         label: String,
         values: Vec<(String, String)>,
+        id: Option<Box<str>>,
         share: bool,
     },
     Approval { credential: Box<str>, module: Box<str>, grant: bool },
@@ -603,6 +604,11 @@ impl Panes {
                         }
                         if ui.button("remove", "Remove", &Button::DEFAULT).clicked {
                             self.action = Some(PaneAction::RemoveConnection(row.id.clone()));
+                        }
+                        if row.kind != ConnectionKind::Oauth
+                            && ui.button("replace-values", "Replace values…", &Button::DEFAULT).clicked
+                        {
+                            self.form = Some(Form::Secret(SecretForm::replace(row)));
                         }
                     });
                 });

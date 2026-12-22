@@ -242,6 +242,7 @@ static ROUTES: &[Route] = &[
     route!("POST /api/mcp/credentials", Serve(credentials::mcp::serve_create_mcp_credential), timeout: Timeout::Minute),
     route!("POST /api/mcp/credentials/revoke-all", Serve(credentials::mcp::serve_revoke_all_mcp_credentials), timeout: Timeout::Minute),
     route!("DELETE /api/mcp/credentials/{id}", Serve(credentials::mcp::serve_delete_mcp_credential), timeout: Timeout::Minute),
+    route!("PATCH /api/mcp/credentials/{id}", Serve(credentials::mcp::serve_replace_mcp_values), timeout: Timeout::Minute),
     route!("POST /api/mcp/credentials/{id}/approvals", Serve(credentials::mcp::serve_mcp_approval), timeout: Timeout::Minute),
     route!("DELETE /api/mcp/credentials/{id}/approvals", Serve(credentials::mcp::serve_mcp_approval), timeout: Timeout::Minute),
     route!("GET /api/mcp/credentials/{id}/secret", Serve(credentials::mcp::serve_mcp_credential_secret), timeout: Timeout::Minute),

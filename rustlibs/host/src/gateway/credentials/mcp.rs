@@ -641,6 +641,75 @@ pub(in crate::gateway) fn serve_create_mcp_credential(
     )))
 }
 
+pub(in crate::gateway) fn serve_replace_mcp_values(
+    g: &mut Gateway,
+    request: &mut Request,
+    call: &Call,
+) -> Result<Reply, Failure> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Input {
+        values: BTreeMap<String, String>,
+    }
+    let account = super::require_enabled_account(g.db, call)?;
+    let id = call.param("id")?;
+    let input: Input = super::read_json(request)?;
+    if input.values.is_empty() || input.values.values().any(String::is_empty) {
+        return Err((400, "at least one secret value is required and values cannot be empty"));
+    }
+    let node = super::node_id(g.db)?;
+    let home = g.archive.home;
+    let mut codec = g.credentials.codec().ok();
+    let info = gateway::transaction(g.db, true, |db| {
+        let mut row = load_mcp_row(db, &id)?
+            .filter(|row| row.account == account.email)
+            .ok_or((404, "MCP credential not found"))?;
+        let (mut record, seal_revision) = open_mcp_record(home, &mut codec, &row).map_err(|error| {
+            g.logs.hook.fail_msg(&error);
+            gateway::UNAVAILABLE
+        })?;
+        match row.kind.as_str() {
+            "env" => {
+                if !input.values.keys().all(|name| valid_env_name(name)) {
+                    return Err((400, "invalid environment variable name"));
+                }
+                if input.values.keys().any(|name| reserved_agent_env(name))
+                    && load_mcp_approvals(db, &id)?.iter().any(|module| module == AGENT_SHARED_MODULE)
+                {
+                    return Err((400, "connection contains an environment variable reserved for the host"));
+                }
+                record.state.env = input.values;
+            }
+            "header" => {
+                let mut names = BTreeSet::new();
+                for (name, value) in &input.values {
+                    let name = ureq::http::HeaderName::from_bytes(name.as_bytes()).map_err(|_| (400, "invalid header name"))?;
+                    if !names.insert(name.as_str().to_owned()) || ureq::http::HeaderValue::from_str(value).is_err() {
+                        return Err((400, "invalid or duplicate header"));
+                    }
+                }
+                record.state.headers = input.values;
+            }
+            _ => return Err((400, "Only environment and header credentials have replaceable values")),
+        }
+        record.state.generation = record.state.generation.checked_add(1).ok_or(gateway::UNAVAILABLE)?;
+        record.state.updated_at = DateTime::<Utc>::from(SystemTime::now()).to_rfc3339();
+        record.state.updated_by = node;
+        let seal = seal_revision.is_some() || vault_authority_staged(db).unwrap_or(false);
+        (row.client_raw, row.state_raw) = encode_mcp_storage(home, &mut codec, &row.account, &row.id, seal_revision, &record, seal)
+            .map_err(|error| {
+                g.logs.hook.fail_msg(&error);
+                gateway::UNAVAILABLE
+            })?;
+        execute(db, DB_EXEC, &[
+            b"UPDATE mcp_credentials SET client=?,state=? WHERE id=? AND account=?",
+            &text_param(&row.client_raw), &text_param(&row.state_raw), &text_param(&id), &text_param(&row.account),
+        ]).map_err(|_| gateway::UNAVAILABLE)?;
+        info_from_row(db, &row)
+    })?;
+    Ok(gateway::json_response(format!("{}\n", serde_json::to_string(&info).map_err(|_| gateway::UNAVAILABLE)?)))
+}
+
 pub(in crate::gateway) fn serve_delete_mcp_credential(
     g: &mut Gateway,
     _request: &mut Request,
