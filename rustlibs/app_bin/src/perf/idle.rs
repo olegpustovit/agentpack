@@ -1,4 +1,6 @@
-use crate::desktop::{open_startup_window, reveal_startup, App};
+use crate::desktop::App;
+#[cfg(target_os = "macos")]
+use crate::desktop::{open_startup_window, reveal_startup};
 use crate::startup::{Probe, Setup};
 use app_core::auth::TokenStorage;
 use app_core::client::Client;
@@ -97,6 +99,8 @@ pub(super) fn run() -> Result<(), String> {
     client
         .sign_in(email, password)
         .map_err(|error| error.message)?;
+    // This loopback fixture has no Tailscale service.
+    client.change_sharing(false).map_err(|error| format!("Disable mesh discovery for the idle fixture: {error:?}"))?;
     drop(client);
 
     mem_sys::set_peer(pxui::library_counter);
@@ -107,10 +111,14 @@ pub(super) fn run() -> Result<(), String> {
     };
     let (restore, probe) = Probe::spawn(move || (Store::default(), Some(setup)), STORAGE, None)
         .map_err(|error| error.to_string())?;
+    #[cfg(target_os = "macos")]
     let mut window = open_startup_window()?;
+    #[cfg(target_os = "linux")]
+    let mut window = pxui_host::Window::open("Agentpack", 1200, 800)?;
     let mut app = App::open(&mut window, Store::default(), None)?;
     let (_, setup) = restore.recv().map_err(|_| "Idle startup probe stopped")?;
     app.start_connection(&window, setup, Some(probe));
+    #[cfg(target_os = "macos")]
     reveal_startup(&mut app, &mut window)?;
 
     let settle_by = window.time() + 15.0;
