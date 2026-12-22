@@ -864,10 +864,6 @@ fn retry_words(retry: &Retry, model: Option<&str>, reported: i64, now: i64) -> (
     }
 }
 
-pub fn helper_title(row: &Row) -> &str {
-    [helper(row).map_or("", |helper| &helper.title), &row.title].into_iter().find(|title| !title.is_empty()).unwrap_or("Subagent")
-}
-
 /// The subagent whose thread `id` is.
 pub fn helper_of<'a>(mut rows: impl Iterator<Item = &'a Row>, id: &str) -> Option<&'a Helper> {
     rows.find(|row| row.kind == Kind::Subagent && row.target == id).and_then(helper)
@@ -884,6 +880,10 @@ pub fn helper_foot(ui: &mut Ui, agent: &str) -> bool {
         });
     });
     stop
+}
+
+pub fn helper_title(row: &Row) -> &str {
+    [helper(row).map_or("", |helper| &helper.title), &row.title].into_iter().find(|title| !title.is_empty()).unwrap_or("Subagent")
 }
 
 fn helper(row: &Row) -> Option<&Helper> { match row.extra.as_deref() { Some(Extra::Helper(helper)) => Some(helper), _ => None } }
