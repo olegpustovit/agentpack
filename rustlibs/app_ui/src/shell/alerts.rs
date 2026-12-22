@@ -149,18 +149,31 @@ impl Alerts {
         if let Some(hud) = &self.hud {
             if hud.sticky {
                 let mut dismissed = false;
-                let bar = ui.row(Node::row().gap(8.0).role(Role::StatusBar), |ui| {
-                    ui.label(hud.message, pxui::Label::CAPTION);
-                    copy_trace(ui, hud.trace.as_deref());
-                    if let Some(retry) = self.retry {
-                        if ui.button("retry-hud", "Retry", &pxui::Button::DEFAULT).clicked {
-                            self.clicked_retry = Some(retry);
-                            dismissed = true;
-                        }
-                    }
-                    dismissed |= ui.button("dismiss-hud", "Dismiss", &pxui::Button::DEFAULT).clicked;
+                let bounds = ui.content_rect();
+                let margin = 12.0;
+                let width = (bounds.w - 2.0 * margin).clamp(1.0, 360.0);
+                let anchor = pxui::geom::Rect::new(bounds.x + bounds.w - margin, bounds.y + margin, 0.0, 0.0);
+                let placement = pxui::ui::Placement {
+                    align: pxui::ui::Along::End,
+                    flip: false,
+                    ..pxui::ui::Placement::BELOW
+                };
+                ui.anchored("failed-hud", anchor, &Overlay::DEFAULT.place(placement).w_px(width).padding(10.0), |ui| {
+                    let bar = ui.column(Node::column().gap(6.0).role(Role::StatusBar), |ui| {
+                        ui.label(hud.message, pxui::Label::CAPTION.wrap());
+                        ui.row(Node::row().gap(6.0).wrap(), |ui| {
+                            copy_trace(ui, hud.trace.as_deref());
+                            if let Some(retry) = self.retry {
+                                if ui.button("retry-hud", "Retry", &pxui::Button::DEFAULT).clicked {
+                                    self.clicked_retry = Some(retry);
+                                    dismissed = true;
+                                }
+                            }
+                            dismissed |= ui.button("dismiss-hud", "Dismiss", &pxui::Button::DEFAULT).clicked;
+                        });
+                    });
+                    ui.a11y_name(&bar, if self.retry.is_some() { "Failed. Retry" } else { "Failed" });
                 });
-                ui.a11y_name(&bar, if self.retry.is_some() { "Failed. Retry" } else { "Failed" });
                 if dismissed {
                     self.dismiss_activity();
                     dirty = true;
@@ -215,4 +228,25 @@ fn live_events_offer_retry_after_ten_seconds_and_clear_on_reconnect() {
     assert_eq!(alerts.event_label(12.0), Some("Needs update"));
     alerts.live_events(StreamState::Connected, 12.0);
     assert_eq!(alerts.event_label(12.0), None);
+}
+
+#[test]
+fn both_hud_states_float_at_the_top_right() {
+    use pxui::{FrameIn, testing};
+
+    let mut ui = Ui::new(&pxui::UiDesc::DEFAULT).unwrap();
+    ui.set_a11y(true);
+    let mut alerts = Alerts::default();
+    for (failure, name) in [(false, "Saved"), (true, "Failed. Retry")] {
+        if failure {
+            alerts.hud_retry_failure("Request failed", Some("fixture-trace".into()), 2, Retry::System(1));
+        } else {
+            alerts.hud_success("Saved", 1);
+        }
+        ui.frame(&FrameIn::new(900.0, 600.0), &mut |ui| {
+            ui.column(Node::column().pad_x(20.0).pad_y(150.0), |ui| { alerts.draw(ui); });
+        }).unwrap();
+        let bar = testing::find(&ui, Role::StatusBar, name).unwrap();
+        assert!(bar.x >= 500.0 && bar.y < 35.0 && bar.x + bar.w <= 900.0, "{bar:?}");
+    }
 }
