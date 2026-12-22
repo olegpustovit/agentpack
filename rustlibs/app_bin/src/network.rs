@@ -142,7 +142,7 @@ pub(super) struct NetWorker {
 struct Activity {
     revision: AtomicU64,
     events: Mutex<Option<EventStop>>,
-    chat: Mutex<Option<(u64, ChatKey)>>,
+    chat: Mutex<Option<(u64, ChatKey, Option<ChatText>)>>,
     signed_out: AtomicBool,
 }
 
@@ -159,7 +159,6 @@ impl NetWorker {
         client: Client,
         data: PathBuf,
         wake: Wake,
-        text: Option<ChatText>,
         account: Option<Box<str>>,
     ) -> io::Result<Self> {
         let (commands, inbox) = mpsc::sync_channel(24);
@@ -210,14 +209,14 @@ impl NetWorker {
                         network.check_revocation(&publish);
                     }
                     let selected = window.chat.lock().unwrap().take();
-                    if let Some((generation, key)) = selected {
+                    if let Some((generation, key, text)) = selected {
                         network.open_chat(
                             generation,
                             key,
                             &publish,
                             &callbacks,
                             &wake,
-                            text.clone(),
+                            text,
                         );
                     }
                     network.process(&publish);
@@ -253,8 +252,8 @@ impl NetWorker {
         }
     }
 
-    pub fn open_chat(&self, generation: u64, key: Option<&ChatKey>) {
-        *self.activity.chat.lock().unwrap() = key.cloned().map(|key| (generation, key));
+    pub fn open_chat(&self, generation: u64, key: Option<&ChatKey>, text: Option<&ChatText>) {
+        *self.activity.chat.lock().unwrap() = key.cloned().map(|key| (generation, key, text.cloned()));
         self.worker.unpark();
     }
 
@@ -1806,7 +1805,7 @@ mod tests {
             answer(wire, "200 OK", "{}");
         });
         let client = Client::new(gateway, storage()).unwrap();
-        let net = NetWorker::start(client, data.clone(), Arc::new(|| {}), None, None).unwrap();
+        let net = NetWorker::start(client, data.clone(), Arc::new(|| {}), None).unwrap();
         let next = || net.messages.recv_timeout(Duration::from_secs(2)).unwrap();
         assert!(matches!(next(), Message::Refresh(Update::Status(Ok(_)))));
         assert!(matches!(next(), Message::RecoveredPrompt(prompt) if prompt.id == id && prompt.text.as_ref() == "Recover this prompt"));
@@ -1918,7 +1917,7 @@ mod tests {
             },
         )
         .unwrap();
-        let net = NetWorker::start(client, data, Arc::new(|| {}), None, None).unwrap();
+        let net = NetWorker::start(client, data, Arc::new(|| {}), None).unwrap();
         let next = || net.messages.recv_timeout(Duration::from_secs(5)).unwrap();
         let sessions = |name| loop {
             if let Message::Refresh(Update::Sessions(Ok(rows))) = next() {
