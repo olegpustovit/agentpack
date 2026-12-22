@@ -415,7 +415,7 @@ pub(super) fn form_line(ui: &mut Ui, ledger: Ledger, mut words: impl FnMut(&mut 
 pub(crate) fn disclosure(ui: &mut Ui, key: &'static str, text: &str, open: bool) -> bool {
     let press = ui.pressable(key, FIT.h_px(if phone() { 21.0 } else { 17.4 }).align(Align::Center), &Pressable::DEFAULT, |ui, _| {
         let k = if phone() { 14.0 / 12.0 } else { 1.0 };
-        let mark = ui.node("mark", Node::DEFAULT.w_px(15.0 * k).h_px(8.0 * k));
+        let mark = ui.node("mark", Node::DEFAULT.w_px(13.0 * k).h_px(8.0 * k));
         ui.canvas(&mark, move |paint, at| {
             let end = if open { (0.0, 1.0, 3.5, 7.0, 7.0, 1.0) } else { (0.0, 0.0, 0.0, 8.0, 6.5, 4.0) };
             let end = [(end.0, end.1), (end.2, end.3), (end.4, end.5)].map(|(x, y)| (at.x + x * k, at.y + y * k));
