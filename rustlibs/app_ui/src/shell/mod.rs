@@ -24,7 +24,7 @@ use build_list::BuildList;
 use new_session::NewSheet;
 use project::ProjectPage;
 
-pub(crate) const COMPACT_WIDTH: f32 = 700.0;
+pub(crate) const COMPACT_WIDTH: f32 = 760.5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ListSwitch {
@@ -214,6 +214,7 @@ impl Shell {
         store: &Store,
         mut session: Option<&mut dyn FnMut(&mut Ui, &Route)>,
     ) -> bool {
+        crate::kit::fit(ui);
         #[cfg(any(test, feature = "fixtures"))]
         {
             self.chat_drawn = false;
