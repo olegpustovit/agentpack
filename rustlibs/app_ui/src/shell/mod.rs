@@ -54,6 +54,7 @@ pub struct Shell {
     row_menu: row_menu::RowMenu,
     go_at: Option<f64>,
     compact_requested: bool,
+    list_ratio: Option<f32>,
 }
 
 impl Shell {
@@ -90,6 +91,7 @@ impl Shell {
             row_menu: row_menu::RowMenu::default(),
             go_at: None,
             compact_requested: false,
+            list_ratio: None,
         };
         shell.sync_route_bits();
         shell
@@ -293,23 +295,29 @@ impl Shell {
                 }
             });
         } else {
-            let height = ui.view_size().height;
-            ui.column(Node::column().h_px(height), |ui| {
-                ui.row(Node::row().w(Size::Grow).h(Size::Grow), |ui| {
-                    ui.column(Node::column().w_px(288.0).h(Size::Grow), |ui| {
-                        dirty |= self.list_column(ui, store);
-                        if matches!(self.route, Route::Session { .. }) {
-                            dirty |= self.build.draw(ui, store);
-                        }
-                    });
-                    ui.column(Node::column().w(Size::Grow).h(Size::Grow), |ui| {
-                        dirty |= self.alerts.draw(ui);
-                        dirty |= self.visibility.draw(ui);
-                        dirty |= self.new_sheet.draw_progress(ui, &self.route);
-                        dirty |= self.main_view(ui, store, &mut session);
-                    });
-                });
+            const SPLIT: pxui::Split = pxui::Split::DEFAULT.min_a(220.0).min_b(400.0);
+            let ratio = self.list_ratio.unwrap_or(288.0 / content.w);
+            let mut list_dirty = false;
+            let mut pane_dirty = false;
+            let shell = std::cell::RefCell::new(&mut *self);
+            let result = ui.split("shell-split", ratio, &SPLIT, &mut |ui| {
+                let mut shell = shell.borrow_mut();
+                list_dirty |= shell.list_column(ui, store);
+                if matches!(shell.route, Route::Session { .. }) {
+                    list_dirty |= shell.build.draw(ui, store);
+                }
+            }, &mut |ui| {
+                let mut shell = shell.borrow_mut();
+                pane_dirty |= shell.alerts.draw(ui);
+                pane_dirty |= shell.visibility.draw(ui);
+                let Shell { new_sheet, route, .. } = &mut **shell;
+                pane_dirty |= new_sheet.draw_progress(ui, route);
+                pane_dirty |= shell.main_view(ui, store, &mut session);
             });
+            dirty |= list_dirty || pane_dirty || result.ratio.is_some();
+            if let Some(ratio) = result.ratio {
+                self.list_ratio = Some(ratio);
+            }
         }
         if let Some(session) = self
             .build
@@ -993,6 +1001,26 @@ mod frame_tests {
         assert_eq!(shell.take_visibility_action(), Some(visibility::Change {
             node: "peer".into(), session: "earlier".into(), closed: false,
         }));
+    }
+
+    #[test]
+    fn desktop_session_list_resizes_with_the_splitter() {
+        let store = fixtures::store_with_session_rows(3);
+        let mut shell = Shell::new(Route::Sessions { filters: Default::default() });
+        let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
+        ui.set_a11y(true);
+        let mut frame = |ui: &mut Ui, events: &[Event]| {
+            ui.frame(&pxui::FrameIn::new(1200.0, 800.0).events(events), &mut |ui| { shell.frame(ui, &store); }).unwrap();
+        };
+        let splitter = |ui: &Ui| ui.a11y_nodes().iter().find(|node| node.is_role(Role::Splitter)).unwrap().rect;
+        frame(&mut ui, &[]);
+        let before = splitter(&ui);
+        let (x, y) = ((before.x + before.w / 2.0) as f64, (before.y + before.h / 2.0) as f64);
+        frame(&mut ui, &[Event::pointer(Event::POINTER_PRESSED, 0, x, y)]);
+        frame(&mut ui, &[Event::pointer(Event::POINTER_MOVED, 0, x + 90.0, y)]);
+        frame(&mut ui, &[Event::pointer(Event::POINTER_RELEASED, 0, x + 90.0, y)]);
+        frame(&mut ui, &[]);
+        assert!(splitter(&ui).x >= before.x + 80.0);
     }
 
     #[test]
