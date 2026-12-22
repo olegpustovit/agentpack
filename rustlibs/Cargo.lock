@@ -386,6 +386,7 @@ dependencies = [
  "base64 0.23.1",
  "png",
  "pulldown-cmark",
+ "ring",
  "rustls",
  "rustls-native-certs",
  "serde",

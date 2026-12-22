@@ -6,14 +6,13 @@ use crate::image_worker::Images;
 use crate::network::{ChatKey, Command, Message, NetWorker};
 use crate::system_data::{Data as SystemData, Page as SystemPage, Request as SystemRequest};
 use crate::terminal_live::LiveTerminal;
-use app_core::auth::{Auth, TokenStorage};
+use app_core::auth::Auth;
 use app_core::chat_controls::{Controls, Operation};
 use app_core::client::{Error, ErrorKind};
 #[cfg(feature = "counting")]
 use app_core::conversation::RowReceiver;
 use app_core::conversation::{ConversationWorker, Patch, Row, Wake};
 use app_core::events::Update;
-use app_core::gateway::Gateway;
 use app_core::intents::Id;
 use app_core::notify::{Kind, SystemKind};
 use app_core::readers::session_actions::{ActionResult, SessionChange, SessionCommand};
@@ -517,10 +516,9 @@ impl Runtime {
     pub fn start(
         window: &Window,
         ui: &mut Ui,
-        gateway: Gateway,
-        storage: TokenStorage,
-        data: PathBuf,
-        snapshot: Option<app_core::snapshot::Cache>,
+        crate::startup::Setup { gateway, data, .. }: crate::startup::Setup,
+        crate::startup::Ready { client, storage, .. }: crate::startup::Ready,
+        account: Box<str>,
     ) -> std::io::Result<Self> {
         let wake = wake_window(window);
         #[cfg(not(target_os = "ios"))]
@@ -537,12 +535,11 @@ impl Runtime {
         let drafts = crate::drafts::Drafts::start(data.clone(), gateway.origin().into(), wake.clone())?;
         Ok(Self {
             net: NetWorker::start(
-                gateway.clone(),
-                storage,
+                client,
                 data,
                 wake.clone(),
                 chat_text.clone(),
-                snapshot,
+                Some(account),
             )?,
             drafts,
             starting: None,

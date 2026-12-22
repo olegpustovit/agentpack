@@ -20,6 +20,7 @@ similar = "2.7"
 tungstenite = { version = "0.28", features = ["rustls-tls-native-roots"] }
 ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider"] }
 rustls-native-certs = "0.8"
+ring = "0.17"
 pulldown-cmark = { version = "0.13", default-features = false }
 png = "0.18"
 zune-jpeg = "=0.5.15"

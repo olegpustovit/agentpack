@@ -38,7 +38,7 @@ pub(super) enum Scenario {
     Loading,
     Gateway(&'static str),
     EventLoss,
-    ColdStart,
+    ColdStart { snapshot_first: bool },
     Memory,
     Terminal,
     ChatStream,
@@ -95,8 +95,8 @@ fn present_fixture(app: &mut App, window: &mut Window) -> Result<(), String> {
 }
 
 pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
-    if scenario == Scenario::ColdStart {
-        return cold_start::run();
+    if let Scenario::ColdStart { snapshot_first } = scenario {
+        return cold_start::run(snapshot_first);
     }
     if scenario == Scenario::ChatStream {
         return chat_stream::run();
@@ -610,7 +610,7 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
         Scenario::EventLoss => ("live-events-paused", MEASURED_FRAMES),
         Scenario::Memory => ("memory", 0),
         Scenario::Terminal => ("terminal", MEASURED_FRAMES),
-        Scenario::ColdStart | Scenario::ChatStream | Scenario::HistoryPrepend => unreachable!(),
+        Scenario::ColdStart { .. } | Scenario::ChatStream | Scenario::HistoryPrepend => unreachable!(),
         Scenario::Project(section) => (section.scenario(), MEASURED_FRAMES),
         Scenario::Usage => ("usage", MEASURED_FRAMES),
         Scenario::Machines => ("machines", MEASURED_FRAMES),

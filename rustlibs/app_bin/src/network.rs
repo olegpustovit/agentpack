@@ -1,10 +1,13 @@
 use crate::chat_text::{ChatText, Layout};
 use crate::system_data::{self, Data as SystemData, Page as SystemPage, Request as SystemRequest};
-use app_core::auth::{Auth, TokenStorage};
+use app_core::auth::Auth;
+#[cfg(test)]
+use app_core::auth::TokenStorage;
 use app_core::chat_controls::Operation;
 use app_core::client::{Client, Error, ErrorKind};
 use app_core::conversation::{ConversationWorker, Wake};
 use app_core::events::{self, EventStop, EventsWorker, Queries, StreamState, Update, Updates};
+#[cfg(test)]
 use app_core::gateway::Gateway;
 use app_core::intents::{Id, Queue};
 use app_core::notify::{Kind, Notifications, notification_rows};
@@ -151,12 +154,11 @@ impl Activity {
 
 impl NetWorker {
     pub fn start(
-        gateway: Gateway,
-        storage: TokenStorage,
+        client: Client,
         data: PathBuf,
         wake: Wake,
         text: Option<ChatText>,
-        snapshot: Option<app_core::snapshot::Cache>,
+        account: Option<Box<str>>,
     ) -> io::Result<Self> {
         let (commands, inbox) = mpsc::sync_channel(24);
         let (out, messages) = mpsc::sync_channel(24);
@@ -178,14 +180,6 @@ impl NetWorker {
                         wake();
                     }
                 };
-                let Ok(client) = Client::new(gateway, storage) else {
-                    publish(Message::Error(ErrorKind::Storage.into()));
-                    return;
-                };
-                let client = match snapshot {
-                    Some(snapshot) => client.with_snapshot(snapshot),
-                    None => client,
-                };
                 let chats = client.read_snapshot().unwrap_or_default().chats;
                 let mut network = Network {
                     client,
@@ -204,7 +198,7 @@ impl NetWorker {
                     system_page: None,
                     moving: None,
                 };
-                network.bootstrap(&publish);
+                network.bootstrap(account, &publish);
                 let mut revision = 0;
                 while !stopping.load(Ordering::Acquire) {
                     if window.signed_out.swap(false, Ordering::AcqRel) {
@@ -332,15 +326,19 @@ struct Network {
 }
 
 impl Network {
-    fn bootstrap(&mut self, publish: &dyn Fn(Message)) {
-        match self.client.status() {
-            Ok(status) => {
-                if status.authenticated {
-                    self.account = status.email.clone();
+    fn bootstrap(&mut self, account: Option<Box<str>>, publish: &dyn Fn(Message)) {
+        if let Some(account) = account {
+            self.account = account;
+        } else {
+            match self.client.status() {
+                Ok(status) => {
+                    if status.authenticated {
+                        self.account = status.email.clone();
+                    }
+                    publish(Message::Refresh(Update::Status(Ok(status))));
                 }
-                publish(Message::Refresh(Update::Status(Ok(status))));
+                Err(error) => publish(Message::Error(error)),
             }
-            Err(error) => publish(Message::Error(error)),
         }
         if self.client.auth() == Auth::SignedOut {
             publish(Message::Refresh(Update::SignedOut));
@@ -1416,7 +1414,8 @@ mod tests {
             assert!(body.contains("Recover this prompt"));
             answer(wire, "200 OK", "{}");
         });
-        let net = NetWorker::start(gateway, storage(), data.clone(), Arc::new(|| {}), None, None).unwrap();
+        let client = Client::new(gateway, storage()).unwrap();
+        let net = NetWorker::start(client, data.clone(), Arc::new(|| {}), None, None).unwrap();
         let next = || net.messages.recv_timeout(Duration::from_secs(2)).unwrap();
         assert!(matches!(next(), Message::Refresh(Update::Status(Ok(_)))));
         assert!(matches!(next(), Message::RecoveredPrompt(prompt) if prompt.id == id && prompt.text.as_ref() == "Recover this prompt"));
@@ -1520,18 +1519,15 @@ mod tests {
         std::fs::create_dir_all(&data).unwrap();
         let file = data.join("report.pdf");
         std::fs::write(&file, "%PDF-1.7 fixture").unwrap();
-        let net = NetWorker::start(
+        let client = Client::new(
             gateway,
             TokenStorage {
                 save: |_, _| Ok(()),
                 load: |_| Ok(Some(format!("app-{}", "a".repeat(64)))),
             },
-            data,
-            Arc::new(|| {}),
-            None,
-            None,
         )
         .unwrap();
+        let net = NetWorker::start(client, data, Arc::new(|| {}), None, None).unwrap();
         let next = || net.messages.recv_timeout(Duration::from_secs(5)).unwrap();
         let sessions = |name| loop {
             if let Message::Refresh(Update::Sessions(Ok(rows))) = next() {

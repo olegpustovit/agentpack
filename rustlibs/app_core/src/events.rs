@@ -364,7 +364,7 @@ pub enum Update {
 /// The network worker consumes coalesced event flags and publishes only affected readers.
 pub fn refetch(client: &mut Client, queries: Queries, publish: &mut dyn FnMut(Update)) {
     if queries.contains(Queries::SIGNED_OUT) {
-        let _ = client.clear_token();
+        let _ = client.invalidate_token();
     }
     if queries.contains(Queries::SESSIONS) {
         publish(Update::Sessions(client.sessions()));

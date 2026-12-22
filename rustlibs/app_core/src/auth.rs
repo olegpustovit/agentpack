@@ -42,6 +42,12 @@ pub struct TokenStorage {
     pub load: fn(&str) -> io::Result<Option<String>>,
 }
 
+impl TokenStorage {
+    pub fn token(self, origin: &str) -> io::Result<Option<Token>> {
+        (self.load)(origin)?.map(Token::parse).transpose()
+    }
+}
+
 #[derive(Debug, Eq, PartialEq)]
 pub struct AuthError {
     pub message: &'static str,
@@ -96,6 +102,9 @@ impl Client {
             token.authorization().strip_prefix("Bearer "),
         )
         .map_err(|_| "Could not save your gateway sign-in.")?;
+        if let Some(snapshot) = &mut self.snapshot {
+            snapshot.bind_to(&token);
+        }
         self.token = Some(token);
         Ok(())
     }
@@ -152,6 +161,15 @@ impl Client {
         token.and(snapshot).map_err(|_| ErrorKind::Storage)
     }
 
+    pub(crate) fn invalidate_token(&mut self) -> Result<(), ErrorKind> {
+        let rejected = self.token.take();
+        let saved = self.storage.token(self.gateway.origin()).map_err(|_| ErrorKind::Storage)?;
+        if saved.is_none() || saved == rejected {
+            self.clear_token()?;
+        }
+        Ok(())
+    }
+
     fn forget_snapshot(&mut self) -> io::Result<()> {
         if let Some(snapshot) = self.snapshot.as_mut() {
             snapshot.forget()?;
@@ -188,6 +206,19 @@ pub mod linux;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejecting_an_old_token_preserves_a_replacement_sign_in() {
+        let gateway = crate::gateway::Gateway::new("http://127.0.0.1:1", "", "fixture").unwrap();
+        let storage = TokenStorage {
+            save: |_, _| panic!("a stale client must retain the replacement sign-in"),
+            load: |_| Ok(Some(format!("app-{}", "b".repeat(64)))),
+        };
+        let mut client = Client::new(gateway, storage).unwrap();
+        client.token = Some(Token::parse(format!("app-{}", "a".repeat(64))).unwrap());
+        client.invalidate_token().unwrap();
+        assert_eq!(client.auth(), Auth::SignedOut);
+    }
 
     #[test]
     fn auth_validates_byte_lengths_and_confirmation() {

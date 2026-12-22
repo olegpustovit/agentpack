@@ -99,6 +99,7 @@ fn serve_fixture(
         "HOME",
         "AGENTPACK_HOME",
         "AGENTPACK_TEST_HOME",
+        "AGENTPACK_STAGING_ROOT",
         "XDG_CONFIG_HOME",
         "XDG_CACHE_HOME",
         "XDG_DATA_HOME",
@@ -963,16 +964,29 @@ fn native_session_close_and_reopen_round_trips_the_gateway_flag() {
         harness: "codex".into(),
         mode: "default".into(),
         transport: "acp",
+        first_message: "Keep this fixture chat in history.".into(),
         ..Start::default()
     };
     input.assign_id().unwrap();
-    let started = client.start_session("local", &input);
+    let started = client.start_session("local", &input).unwrap();
+    assert_eq!(started.id, input.id);
+    let history = format!("/api/sessions/{}/conversation", input.id);
+    let until = std::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        let persisted = client.get(&history).unwrap().split(|byte| *byte == b'\n')
+            .filter_map(|line| serde_json::from_slice::<serde_json::Value>(line).ok())
+            .any(|event| event["kind"] == "prompt");
+        if persisted {
+            break;
+        }
+        assert!(std::time::Instant::now() < until, "first prompt was not recorded");
+        std::thread::sleep(Duration::from_millis(10));
+    }
     let closed = client.set_session_closed("local", &input.id, true);
     let closed_row = client.session_row(None, &input.id);
     let reopened = client.set_session_closed("local", &input.id, false);
     let reopened_row = client.session_row(None, &input.id);
     let _ = client.stop_session("local", &input.id);
-    assert_eq!(started.unwrap().id, input.id);
     closed.unwrap();
     assert!(closed_row.unwrap().unwrap().closed_at.is_some());
     reopened.unwrap();

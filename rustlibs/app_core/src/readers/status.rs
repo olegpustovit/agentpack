@@ -17,7 +17,7 @@ impl Client {
     pub fn status(&mut self) -> Result<Status, Error> {
         let status: Status = super::decode(self.read("/api/status", None, Timeout::Default)?)?;
         if !status.authenticated && self.auth() == crate::auth::Auth::SignedIn {
-            self.clear_token()?;
+            self.invalidate_token()?;
         }
         Ok(status)
     }

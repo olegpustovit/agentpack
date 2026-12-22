@@ -87,42 +87,52 @@ impl From<ErrorKind> for Error {
 
 impl Client {
     pub fn new(gateway: Gateway, storage: TokenStorage) -> io::Result<Self> {
-        let token = (storage.load)(gateway.origin())?
-            .map(crate::auth::Token::parse)
-            .transpose()?;
-        let roots: RootCerts = rustls_native_certs::load_native_certs()
-            .certs
-            .into_iter()
-            .map(|certificate| Certificate::from_der(certificate.as_ref()).to_owned())
-            .collect::<Vec<_>>()
-            .into();
-        #[allow(deprecated)]
-        let tls = TlsConfig::builder()
-            .root_certs(roots)
-            .unversioned_rustls_crypto_provider(rustls::crypto::ring::default_provider().into())
-            .build();
-        let agent = ureq::Agent::config_builder()
-            .tls_config(tls)
+        let token = storage.token(gateway.origin())?;
+        let mut config = ureq::Agent::config_builder()
             .proxy(None)
             .max_redirects(0)
             .timeout_connect(Some(Duration::from_secs(5)))
-            .http_status_as_error(false)
-            .build()
-            .new_agent();
+            .http_status_as_error(false);
+        if !gateway.origin().starts_with("http://") {
+            let roots: RootCerts = rustls_native_certs::load_native_certs()
+                .certs
+                .into_iter()
+                .map(|certificate| Certificate::from_der(certificate.as_ref()).to_owned())
+                .collect::<Vec<_>>()
+                .into();
+            #[allow(deprecated)]
+            let tls = TlsConfig::builder()
+                .root_certs(roots)
+                .unversioned_rustls_crypto_provider(rustls::crypto::ring::default_provider().into())
+                .build();
+            config = config.tls_config(tls);
+        }
+        let agent = config.build().new_agent();
         let snapshot = crate::snapshot::Cache::system(gateway.origin()).ok();
-        Ok(Self {
+        let client = Self {
             gateway,
             agent,
             buffer: Vec::new(),
             token,
             storage,
-            snapshot,
+            snapshot: None,
+        };
+        Ok(match snapshot {
+            Some(snapshot) => client.with_snapshot(snapshot),
+            None => client,
         })
     }
 
-    pub fn with_snapshot(mut self, snapshot: crate::snapshot::Cache) -> Self {
+    pub fn with_snapshot(mut self, mut snapshot: crate::snapshot::Cache) -> Self {
+        if let Some(token) = &self.token {
+            snapshot.bind_to(token);
+        }
         self.snapshot = Some(snapshot);
         self
+    }
+
+    pub fn uses_sign_in(&self, token: &crate::auth::Token) -> bool {
+        self.token.as_ref() == Some(token)
     }
 
     pub(crate) fn for_stream(&self) -> Self {
@@ -283,7 +293,7 @@ impl Client {
         let status = response.status();
         let trace = trace(&response);
         if status == StatusCode::UNAUTHORIZED && !anonymous {
-            self.clear_token().map_err(|kind| Error {
+            self.invalidate_token().map_err(|kind| Error {
                 kind,
                 trace: trace.clone(),
             })?;

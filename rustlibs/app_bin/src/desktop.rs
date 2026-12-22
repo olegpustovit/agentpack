@@ -6,6 +6,7 @@ use crate::apple::{
 use crate::live_view::{self, LiveView};
 use crate::image_worker::AttachmentTarget;
 use crate::runtime::Runtime;
+use crate::startup::{Connection, Probe, Ready, Setup};
 use app_core::auth::Auth;
 use app_core::preferences::ThemePreference;
 use app_core::store::Store;
@@ -40,9 +41,10 @@ pub(super) struct App {
     theme_preference: ThemePreference,
     theme_config: Option<std::path::PathBuf>,
     runtime: Option<Runtime>,
+    pending_runtime: Option<PendingRuntime>,
     startup_focus: bool,
     startup_visible: bool,
-    connection: Option<crate::startup::Connection>,
+    connection: Option<Connection>,
     image_namespace: usize,
     // The host uses one delivery revision across worker generations and fixture uploads.
     image_delivery: u64,
@@ -60,6 +62,13 @@ pub(super) struct App {
     pub(super) stream: Option<crate::perf::chat_stream::Stream>,
     text_worker: Option<pxui::TextWorker>,
     redraw: bool,
+}
+
+struct PendingRuntime {
+    setup: Setup,
+    ready: Ready,
+    account: Box<str>,
+    at: f64,
 }
 
 pub(super) struct Frame {
@@ -110,6 +119,7 @@ impl App {
             theme_preference,
             theme_config,
             runtime: None,
+            pending_runtime: None,
             startup_focus: false,
             startup_visible: true,
             connection: None,
@@ -943,25 +953,39 @@ impl App {
     ) -> Result<Option<Frame>, String> {
         #[cfg(all(target_os = "macos", feature = "counting"))]
         let prepare_started = thread_cpu_time_ns()?;
+        if self.pending_runtime.as_ref().is_some_and(|pending| now >= pending.at) {
+            let pending = self.pending_runtime.take().expect("runtime start is due");
+            self.start_runtime(window, pending)?;
+        }
         if let Some(connection) = &mut self.connection {
-            if let Some((setup, status)) = connection.drain(now, &mut self.redraw) {
+            let ready = connection.drain(now, &mut self.redraw);
+            let gateway_changed = ready.as_ref().is_some_and(|(setup, _, _)| {
+                connection.cached_gateway_changed(&setup.gateway)
+            });
+            if std::mem::take(&mut connection.discard_snapshot) || gateway_changed {
+                self.store = Store::default();
+                self.live_view.clear();
+                self.crew_view.clear();
+                self.app.shell_mut().sessions_changed();
+            }
+            if let Some((setup, status, mut ready)) = ready {
                 let route = connection.destination.take().unwrap_or_else(|| self.app.shell().route.clone());
                 let route = match route {
                     Route::Login { return_to } => return_to.as_deref()
                         .and_then(app_ui::login_destination).unwrap_or_else(build_route),
                     route => route,
                 };
-                if connection.cached_gateway_changed(&setup.gateway) {
-                    self.store = Store::default();
-                    self.live_view.clear();
-                    self.crew_view.clear();
-                    self.app.shell_mut().sessions_changed();
-                }
+                let account = status.email.clone();
                 self.store.apply_refresh(app_core::events::Update::Status(Ok(status)));
                 self.app.shell_mut().navigate(route);
-                self.start_runtime(window, setup)?;
-            } else if self.runtime.is_none() && connection.form.status.is_some() && !self.store.sessions.is_empty() {
-                self.store.apply_refresh(app_core::events::Update::SignedOut);
+                if let Some(sessions) = ready.sessions.take() {
+                    self.store.apply_refresh(app_core::events::Update::Sessions(Ok(sessions)));
+                    self.app.shell_mut().sessions_changed();
+                    // Occluded windows still need to start their workers.
+                    self.pending_runtime = Some(PendingRuntime { setup, ready, account, at: now + 0.25 });
+                } else {
+                    self.start_runtime(window, PendingRuntime { setup, ready, account, at: now })?;
+                }
             }
         }
         let mut signed_out = false;
@@ -1357,6 +1381,11 @@ impl App {
             self.redraw |= self.crew_view.rows.finish(&self.ui);
         }
         self.sync_session();
+        if presented {
+            if let Some(pending) = &mut self.pending_runtime {
+                pending.at = now;
+            }
+        }
         Ok(Some(Frame {
             presented,
             #[cfg(all(target_os = "macos", feature = "counting"))]
@@ -1383,21 +1412,18 @@ impl App {
     fn next_wake(&self, now: f64, deadline: Option<f64>) -> Option<f64> {
         let login = self.runtime.as_ref().and_then(Runtime::login_wait)
             .map(|wait| now + wait.as_secs_f64());
-        [self.ui.repaint_at(), deadline, login, self.connection.as_ref().and_then(crate::startup::Connection::deadline)]
+        [self.ui.repaint_at(), deadline, login, self.connection.as_ref().and_then(Connection::deadline), self.pending_runtime.as_ref().map(|pending| pending.at)]
             .into_iter().flatten().min_by(f64::total_cmp)
     }
 
     fn finish_startup(
         &mut self,
         window: &Window,
-        setup: Option<crate::startup::Setup>,
+        setup: Option<Setup>,
         fixtures: bool,
     ) -> Result<(), String> {
-        if !fixtures {
-            let mut connection = crate::startup::Connection::default();
-            connection.start(setup, !self.store.sessions.is_empty(), window.time(), crate::runtime::wake_window(window));
-            self.connection = Some(connection);
-            self.redraw = true;
+        if !fixtures && self.connection.is_none() {
+            self.start_connection(window, setup, None);
         }
         #[cfg(target_os = "macos")]
         {
@@ -1408,43 +1434,27 @@ impl App {
         Ok(())
     }
 
-    #[cfg(all(target_os = "macos", feature = "counting"))]
-    pub(super) fn perf_start_loopback(&mut self, window: &Window, gateway: app_core::gateway::Gateway, data: std::path::PathBuf) -> Result<(), String> {
-        let storage = app_core::auth::TokenStorage {
-            save: |_, _| Ok(()),
-            load: |_| Ok(Some(format!("app-{}", "a".repeat(64)))),
-        };
-        let cache = app_core::snapshot::Cache::new(&data, "cold-start", gateway.origin());
-        self.install_runtime(window, crate::startup::Setup { gateway, data }, storage, Some(cache))
+    pub(super) fn start_connection(&mut self, window: &Window, setup: Option<Setup>, probe: Option<Probe>) {
+        let mut connection = Connection::default();
+        let cached = !self.store.sessions.is_empty() || !self.store.cached_chats.is_empty();
+        connection.start(setup, cached, window.time(), crate::runtime::wake_window(window), probe);
+        self.connection = Some(connection);
+        self.redraw = true;
     }
 
-    fn start_runtime(&mut self, window: &Window, setup: crate::startup::Setup) -> Result<(), String> {
-        self.install_runtime(window, setup, crate::startup::TOKEN_STORAGE, None)
-    }
-
-    fn install_runtime(
-        &mut self, window: &Window, setup: crate::startup::Setup,
-        storage: app_core::auth::TokenStorage, snapshot: Option<app_core::snapshot::Cache>,
-    ) -> Result<(), String> {
-        let mut runtime = Runtime::start(
-                window,
-                &mut self.ui,
-                setup.gateway,
-                storage,
-                setup.data,
-                snapshot,
-            )
+    fn start_runtime(&mut self, window: &Window, pending: PendingRuntime) -> Result<(), String> {
+        let mut runtime = Runtime::start(window, &mut self.ui, pending.setup, pending.ready, pending.account)
             .map_err(|error| error.to_string())?;
-            let focus = if self.startup_focus {
-                input::Event::FocusGained
-            } else {
-                input::Event::FocusLost
-            };
-            self.redraw |= runtime.events(
-                &[focus, input::Event::VisibilityChanged(self.startup_visible)],
-                &self.platform,
-            );
-            self.runtime = Some(runtime);
+        let focus = if self.startup_focus {
+            input::Event::FocusGained
+        } else {
+            input::Event::FocusLost
+        };
+        self.redraw |= runtime.events(
+            &[focus, input::Event::VisibilityChanged(self.startup_visible)],
+            &self.platform,
+        );
+        self.runtime = Some(runtime);
         self.sync_session();
         Ok(())
     }
@@ -1562,17 +1572,27 @@ pub(super) fn run(
             Launch::Standalone => None,
         }
     };
+    let (restore, probe) = if !fixtures && !smoke {
+        let (restore, probe) = Probe::spawn(|| crate::startup::restore(false), crate::startup::TOKEN_STORAGE, None)
+            .map_err(|error| error.to_string())?;
+        (Some(restore), Some(probe))
+    } else {
+        (None, None)
+    };
     #[cfg(target_os = "macos")]
     let warmup = MetalWarmup::start_device();
-    let (mut window, mut app, setup) = std::thread::scope(|scope| {
-        let restore = scope.spawn(|| crate::startup::restore(fixtures));
+    let (mut window, mut app, mut setup) = std::thread::scope(|scope| {
+        let local_restore = restore.is_none().then(|| scope.spawn(|| crate::startup::restore(fixtures)));
         #[cfg(target_os = "macos")]
         let mut window = open_startup_window()?;
         #[cfg(not(target_os = "macos"))]
         let mut window = Window::open("Agentpack", 1200, 800)?;
         let config = (!fixtures && !smoke).then(app_core::gateway::config_dir).and_then(Result::ok);
         let mut app = App::open(&mut window, Store::default(), config)?;
-        let (store, setup) = restore.join().unwrap_or_default();
+        let (store, setup) = match local_restore {
+            Some(local) => local.join().unwrap_or_default(),
+            None => restore.expect("desktop startup reader").recv().unwrap_or_default(),
+        };
         app.store = store;
         Ok::<_, String>((window, app, setup))
     })?;
@@ -1594,6 +1614,9 @@ pub(super) fn run(
         app.app.shell_mut().navigate(route);
         app.sync_session();
     }
+    if let Some(probe) = probe {
+        app.start_connection(&window, setup.take(), Some(probe));
+    }
     #[cfg(target_os = "macos")]
     let first_presented = reveal_startup(&mut app, &mut window)?.is_some_and(|frame| frame.presented);
     #[cfg(not(target_os = "macos"))]
@@ -1602,9 +1625,13 @@ pub(super) fn run(
         println!("APP_SMOKE_OK");
         return Ok(());
     }
-    let mut setup = setup;
     // Let an occluded launch start its workers even if it cannot present.
-    let mut startup_deadline = Some(window.time() + 0.25);
+    let mut startup_deadline = if first_presented {
+        app.finish_startup(&window, setup.take(), fixtures)?;
+        None
+    } else {
+        Some(window.time() + 0.25)
+    };
     while app.pump(&mut window)? {
         let now = window.time();
         let frame = app.frame(&mut window, now, false)?;
@@ -1614,7 +1641,7 @@ pub(super) fn run(
             println!("APP_SMOKE_OK");
             return Ok(());
         }
-        if startup_deadline.is_some_and(|deadline| first_presented || presented || now >= deadline) {
+        if startup_deadline.is_some_and(|deadline| presented || now >= deadline) {
             startup_deadline = None;
             app.finish_startup(&window, setup.take(), fixtures)?;
         }

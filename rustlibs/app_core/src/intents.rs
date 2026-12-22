@@ -793,7 +793,7 @@ mod tests {
     }
 
     fn queue_fixture(status: u16, expected: ErrorKind) {
-        let directory = std::env::temp_dir().join(format!("ap-intents-{}", std::process::id()));
+        let directory = std::env::temp_dir().join(format!("ap-intents-{}-{status}", std::process::id()));
         let (mut client, server) = receiver(status);
         let mut queue = Queue::open(&directory).unwrap();
         let id = queue

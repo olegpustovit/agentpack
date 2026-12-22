@@ -13,6 +13,8 @@ const MAX_SNAPSHOT: u64 = 16 * 1024 * 1024;
 pub struct Snapshot {
     build: Box<str>,
     gateway: Box<str>,
+    #[serde(default)]
+    sign_in: Option<[u8; 32]>,
     pub sessions: Vec<SessionRow>,
     pub chats: Vec<CachedChat>,
 }
@@ -29,6 +31,7 @@ pub struct Cache {
     path: PathBuf,
     build: Box<str>,
     gateway: Box<str>,
+    sign_in: Option<[u8; 32]>,
     last_write: Option<Instant>,
 }
 
@@ -38,6 +41,7 @@ impl Cache {
             path: cache.join("snapshot.json"),
             build: build.into(),
             gateway: gateway.into(),
+            sign_in: None,
             last_write: None,
         }
     }
@@ -68,6 +72,11 @@ impl Cache {
         Ok(Self::new(&cache, &build, gateway))
     }
 
+    pub fn bind_to(&mut self, token: &crate::auth::Token) {
+        let digest = ring::digest::digest(&ring::digest::SHA256, token.authorization().as_bytes());
+        self.sign_in = Some(digest.as_ref().try_into().expect("SHA-256 digest length"));
+    }
+
     pub fn load(&self) -> io::Result<Snapshot> {
         let file = match File::open(&self.path) {
             Ok(file) => file,
@@ -80,7 +89,10 @@ impl Cache {
             return Err(io::ErrorKind::InvalidData.into());
         }
         let snapshot: Snapshot = serde_json::from_slice(&bytes)?;
-        if snapshot.build != self.build || snapshot.gateway != self.gateway {
+        if snapshot.build != self.build
+            || snapshot.gateway != self.gateway
+            || self.sign_in.is_some() && snapshot.sign_in != self.sign_in
+        {
             return Ok(Snapshot::default());
         }
         Ok(snapshot)
@@ -104,12 +116,14 @@ impl Cache {
         struct Body<'a> {
             build: &'a str,
             gateway: &'a str,
+            sign_in: Option<[u8; 32]>,
             sessions: &'a [SessionRow],
             chats: &'a [CachedChat],
         }
         let mut bytes = serde_json::to_vec(&Body {
             build: &self.build,
             gateway: &self.gateway,
+            sign_in: self.sign_in,
             sessions,
             chats: &chats[..chats.len().min(5)],
         })?;
@@ -118,6 +132,7 @@ impl Cache {
             bytes = serde_json::to_vec(&Body {
                 build: &self.build,
                 gateway: &self.gateway,
+                sign_in: self.sign_in,
                 sessions,
                 chats: &[],
             })?;
@@ -149,6 +164,8 @@ impl Cache {
 fn snapshot_restores_300_sessions_and_five_chats_and_throttles_writes() {
     let directory = std::env::temp_dir().join(format!("ap-snapshot-{}", std::process::id()));
     let mut cache = Cache::new(&directory, "build-1", "fixture-origin");
+    let token = crate::auth::Token::parse(format!("app-{}", "a".repeat(64))).unwrap();
+    cache.bind_to(&token);
     let sessions: Vec<_> = (0..300)
         .map(|id| SessionRow {
             id: format!("fixture-{id}").into(),
@@ -182,6 +199,11 @@ fn snapshot_restores_300_sessions_and_five_chats_and_throttles_writes() {
         .unwrap()
         .sessions
         .is_empty());
+    let mut other_sign_in = cache.clone();
+    let other_token = crate::auth::Token::parse(format!("app-{}", "b".repeat(64))).unwrap();
+    other_sign_in.bind_to(&other_token);
+    let other = other_sign_in.load().unwrap();
+    assert!(other.sessions.is_empty() && other.chats.is_empty());
     cache.forget().unwrap();
     assert!(cache.load().unwrap().sessions.is_empty());
     fs::remove_dir_all(directory).unwrap();
