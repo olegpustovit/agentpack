@@ -13,10 +13,6 @@ fn working_at(ui: &mut Ui, now: f64, since: f64, step: &str) {
     draw_step(ui, now, since, step);
 }
 
-pub(crate) fn working_detail(ui: &mut Ui, since: f64, step: &str) {
-    draw_step(ui, ui.now(), since, step);
-}
-
 fn draw_step(ui: &mut Ui, now: f64, since: f64, step: &str) {
     ui.label(step, META.ellipsis());
     seconds(ui, now - since);

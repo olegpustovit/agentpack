@@ -779,6 +779,7 @@ impl LiveView {
             Action::Message(MessageAction::Stop) if writable(store, runtime) => { runtime.send(Operation::Stop); }
             Action::Message(MessageAction::StopHelper(id)) if writable(store, runtime) => { runtime.send(Operation::StopHelper(id)); }
             Action::Message(MessageAction::Start(trace)) => if let Some(row) = session(store, runtime) { shell.retry_start(row, trace); },
+            Action::Message(MessageAction::NewChat) => if let Some(row) = session(store, runtime) { shell.new_chat_like(row); },
             Action::Message(MessageAction::ChangeModel) => self.configuration.show_model(),
             Action::Message(MessageAction::Retry { text, files, stop }) if writable(store, runtime) && can_retry_message(runtime) => {
                 if stop { runtime.send(Operation::Stop); }

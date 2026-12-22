@@ -774,6 +774,11 @@ impl Shell {
         self.row_menu.submit(row, app_core::readers::session_actions::SessionChange::Fork)
     }
 
+    /// The New chat sheet for the project of `row`.
+    pub fn new_chat_like(&mut self, row: &app_core::store::SessionRow) {
+        self.build.place = Some(build_list::Place::NewChat { node: row.node_id.clone(), folder: build_list::project_directory(row).into() });
+    }
+
     /// Starts a chat whose agent did not start again; `trace` names a failed preparation.
     pub fn retry_start(&mut self, row: &app_core::store::SessionRow, trace: Option<Box<str>>) -> bool {
         self.row_menu.submit(row, app_core::readers::session_actions::SessionChange::Resume(trace))
