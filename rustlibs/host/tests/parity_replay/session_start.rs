@@ -63,7 +63,6 @@ fn replay_start(group: &str) {
     let native =
         regex::Regex::new(r#""agent_session_id":"[^"]*",("agent_capabilities":\{[^}]*\},)?"#)
             .unwrap();
-    let sequence = regex::Regex::new(r#""last_seq":[1-9][0-9]*,"#).unwrap();
     let node = regex::Regex::new(r#""node":"[^"]+""#).unwrap();
     let check = |step: &HttpObservation| {
         let request = HttpObservation {
@@ -87,8 +86,6 @@ fn replay_start(group: &str) {
             }
         }
         let raw = raw.replace(r#""launch_step":"startup","#, "");
-        // The Go snapshots predate the sequence returned with the saved transcript.
-        let raw = sequence.replace_all(&raw, "");
         let normalized = timestamps.replace_all(&raw, "$1");
         let normalized = native.replace_all(&normalized, "");
         let normalized = node.replace_all(&normalized, r#""node":"$$HOSTNAME""#);
