@@ -5,8 +5,8 @@ use pxui::geom::{Edges, Rect, Rgba};
 use pxui::theme::{ColorToken, Font, Look, State, States};
 use pxui::ui::{Align, Justify, Node, Size};
 use pxui::{
-    Chosen, Fill, Flags, Handle, Key, Keyframes, Label, Menu, MenuContext, MenuItem, Overlay, Part, Point, Presentation,
-    Pressable, Repeat, Response, SearchField, TextField, Ui,
+    Capitalize, Chosen, Fill, Flags, Handle, Key, Keyframes, Label, Menu, MenuContext, MenuItem, Overlay, Part, Point, Presentation,
+    Pressable, Repeat, Response, ReturnKey, SearchField, TextField, Ui,
 };
 
 pub use crate::theme::*;
@@ -101,6 +101,13 @@ const EDGE: States = States::of(PLAIN.border(ink(TEXT), 2.0)).hover(PRESSED.bord
 const RED_EDGE: States = States::of(PLAIN.border(ink(DANGER), 2.0)).hover(PRESSED.border(ink(DANGER), 2.0)).pressed(PRESSED.border(ink(DANGER), 2.0)).disabled(PLAIN.border(ink(DANGER), 2.0).opacity(0.4));
 const RED: States = States::of(PLAIN.fill(ink(DANGER))).disabled(PLAIN.fill(ink(DANGER)).opacity(0.4));
 
+/// A pressable announced as the button `name`. pxui gives a plain `pressable` no role.
+pub fn press<K: Into<Key>>(ui: &mut Ui, key: K, name: &str, node: Node, options: &Pressable<'_>, f: impl FnMut(&mut Ui, State)) -> Response {
+    let press = ui.pressable(key, node.role(pxui::Role::Button), options, f);
+    ui.a11y_name(&press.handle, name);
+    press
+}
+
 /// A button of `level`: 28 px high, 16 px padding, 14/600. `min_w` is a dialog footer's 80, else 0.
 pub fn button_sized<K: Into<Key>>(ui: &mut Ui, key: K, text: &str, level: Level, min_w: f32, disabled: bool) -> Response {
     let (looks, color, pad) = match level {
@@ -111,10 +118,9 @@ pub fn button_sized<K: Into<Key>>(ui: &mut Ui, key: K, text: &str, level: Level,
         Level::Danger => (&RED, BG, 16.0),
     };
     let node = FIT.h_px(*CTL).min_w(min_w).pad_x(pad).align(Align::Center).justify(Justify::Center);
-    let press = ui.pressable(key, node, &Pressable::DEFAULT.look(looks).disabled(disabled), |ui, _| {
+    let press = press(ui, key, text, node, &Pressable::DEFAULT.look(looks).disabled(disabled), |ui, _| {
         ui.label(text, BODY.weight(600).color(color));
     });
-    ui.a11y_name(&press.handle, text);
     press
 }
 
@@ -124,10 +130,9 @@ pub fn button<K: Into<Key>>(ui: &mut Ui, key: K, text: &str, level: Level) -> Re
 /// wide and `h` high.
 pub fn text_button<K: Into<Key>>(ui: &mut Ui, key: K, text: &str, label: Label, hover: ColorToken, h: f32, wash: bool) -> Response {
     let looks = if wash { &WASH } else { const { &States::of(PLAIN) } };
-    let press = ui.pressable(key, FIT.h_px(h).align(Align::Center), &Pressable::DEFAULT.look(looks), |ui, state| {
+    let press = press(ui, key, text, FIT.h_px(h).align(Align::Center), &Pressable::DEFAULT.look(looks), |ui, state| {
         ui.label(text, if state.hovered { label.color(hover) } else { label });
     });
-    ui.a11y_name(&press.handle, text);
     press
 }
 
@@ -139,19 +144,29 @@ pub fn quiet<K: Into<Key>>(ui: &mut Ui, key: K, text: &str) -> Response { text_b
 
 /// A changeable value: underlined `label` text, the underline 2 px thick and 4 px under the baseline.
 pub fn value<K: Into<Key>>(ui: &mut Ui, key: K, text: &str, label: Label, h: f32) -> Response {
-    let press = ui.pressable(key, FIT.h_px(h).align(Align::Center), &Pressable::DEFAULT.look(&WASH), |ui, _| {
+    let press = press(ui, key, text, FIT.h_px(h).align(Align::Center), &Pressable::DEFAULT.look(&WASH), |ui, _| {
         let text = ui.label(text, label);
         underline(ui, &text, label);
     });
-    ui.a11y_name(&press.handle, text);
+    press
+}
+
+/// A link among sentences: `label` text with a 1 px underline, its line high.
+pub fn link<K: Into<Key>>(ui: &mut Ui, key: K, text: &str, label: Label) -> Response {
+    let press = press(ui, key, text, FIT, &Pressable::DEFAULT, |ui, _| {
+        let text = ui.label(text, label);
+        rule_under(ui, &text, label, 1.0);
+    });
     press
 }
 
 /// Draws the web's `underline decoration-2 underline-offset-4` under a one-line label.
-pub fn underline(ui: &mut Ui, text: &Handle, label: Label) {
+pub fn underline(ui: &mut Ui, text: &Handle, label: Label) { rule_under(ui, text, label, 2.0); }
+
+fn rule_under(ui: &mut Ui, text: &Handle, label: Label, h: f32) {
     let baseline = ui.text_service().measure("x", label, None).map_or(0.0, |metrics| metrics.baseline);
     ui.canvas_over(text, move |paint, rect| {
-        paint.fill(Rect::new(rect.x, (rect.y + baseline).round() + 4.0, rect.w, 2.0), Fill::new(ink(TEXT)));
+        paint.fill(Rect::new(rect.x, (rect.y + baseline).round() + 4.0, rect.w, h), Fill::new(ink(TEXT)));
     });
 }
 
@@ -174,10 +189,9 @@ pub fn words<K: Into<Key>>(ui: &mut Ui, key: K, name: &str, items: &[&str], curr
                 let on = current == Some(index);
                 let style = if on { label.weight(700).color(TEXT) } else { label.color(TEXT2) };
                 let node = FIT.h_px(*CTL).min_w(*CTL).align(Align::Center).justify(Justify::Center);
-                let press = ui.pressable(index as i64, node, &Pressable::DEFAULT.selected(on), |ui, state| {
+                let press = press(ui, index as i64, text, node, &Pressable::DEFAULT.selected(on), |ui, state| {
                     ui.label(text, if state.hovered { style.color(TEXT) } else { style });
                 });
-                ui.a11y_name(&press.handle, text);
                 if press.clicked { chosen = Some(index); }
             }
         });
@@ -189,11 +203,10 @@ pub fn words<K: Into<Key>>(ui: &mut Ui, key: K, name: &str, items: &[&str], curr
 /// A switch is a word, On or Off, 28 px square at least, its text at the end.
 pub fn switch<K: Into<Key>>(ui: &mut Ui, key: K, name: &str, on: bool) -> Response {
     let node = FIT.h_px(*CTL).min_w(*CTL).align(Align::Center).justify(Justify::End);
-    let press = ui.pressable(key, node, &Pressable::DEFAULT, |ui, _| {
+    let press = press(ui, key, name, node, &Pressable::DEFAULT, |ui, _| {
         if on { ui.label("On", BODY.weight(700)); } else { ui.label("Off", BODY.color(TEXT2)); }
     });
     ui.set_role(&press.handle, pxui::Role::Toggle, if on { pxui::A11yStates::CHECKABLE.with(pxui::A11yStates::CHECKED) } else { pxui::A11yStates::CHECKABLE });
-    ui.a11y_name(&press.handle, name);
     press
 }
 
@@ -212,6 +225,10 @@ pub struct Field<'a> {
     pub underlined: bool,
     pub secure: bool,
     pub email: bool,
+    /// Typed exactly: no capitals or corrections. An email is.
+    pub literal: bool,
+    /// Its text was refused: a red edge.
+    pub invalid: bool,
     /// Takes the keyboard this frame.
     pub grab: bool,
 }
@@ -223,9 +240,21 @@ pub struct FieldResponse {
     pub handle: Handle,
 }
 
+/// `field` under its small grey name, with what was refused below it.
+pub fn labelled_field<K: Into<Key>>(ui: &mut Ui, key: K, value: &str, field: &Field<'_>, error: Option<&str>) -> FieldResponse {
+    let (key, mut out) = (key.into(), None);
+    ui.column(Node::column().w(Size::Grow).gap(S[1]), |ui| {
+        ui.label(field.name, META.role(pxui::Role::Unknown));
+        out = Some(self::field(ui, key, value, &Field { invalid: error.is_some(), ..*field }));
+        if let Some(error) = error { ui.label(error, META.color(DANGER).grow().wrap()); }
+    });
+    out.expect("a column runs its content")
+}
+
 /// A one-line text field as wide as its parent. Enter is the caller's (`ui.key_pressed` while `focused`).
 pub fn field<K: Into<Key>>(ui: &mut Ui, key: K, value: &str, field: &Field<'_>) -> FieldResponse {
-    let mut options = TextField::DEFAULT.name(field.name).secure(field.secure).email_keyboard(field.email).variant(u16::from(field.underlined));
+    let mut options = TextField::DEFAULT.name(field.name).action(ReturnKey::Done).secure(field.secure).email_keyboard(field.email).variant(if field.underlined { 1 } else if field.invalid { 2 } else { 0 });
+    if field.email || field.literal { options = options.autocorrect(false).capitalization(Capitalize::None); }
     if field.grab { options = options.grab(false); }
     let mut out = None;
     let key = key.into();
@@ -249,14 +278,16 @@ pub fn field<K: Into<Key>>(ui: &mut Ui, key: K, value: &str, field: &Field<'_>) 
 
 const FIELD_TEXT: Look = PLAIN.text(ink(TEXT)).font(Font::BODY).selection(ink(SIGNAL)).caret(ink(TEXT));
 const FILLED: States = States::of(PLAIN.fill(ink(SURFACE))).focus(PLAIN.fill(ink(SURFACE)).border(ink(TEXT), 2.0));
+const REFUSED: States = States::of(PLAIN.fill(ink(SURFACE)).border(ink(DANGER), 2.0)).focus(PLAIN.fill(ink(SURFACE)).border(ink(TEXT), 2.0));
 const RULED: States = States::of(PLAIN.border(ink(TEXT), 2.0).sides(pxui::draw::flags::rect::BOTTOM));
 
 // The editor paints its text 2 px in from its own edge.
 fn editor(ui: &mut Ui, row: &Handle, variant: u16, state: State) -> Handle {
-    let pad = if variant == 0 { S[4] - 2.0 } else { 0.0 };
+    let ruled = variant == 1;
+    let pad = if ruled { 0.0 } else { S[4] - 2.0 };
     ui.set_node_layout(row, &Node::row().w(Size::Grow).h_px(*CTL).padding(Edges::xy(pad, 0.0)));
-    ui.style(row, if variant == 0 { &FILLED } else { &RULED }, State::default().focused(state.focused));
-    let margin = if variant == 0 { Edges::ZERO } else { Edges::ZERO.l(-2.0) };
+    ui.style(row, match variant { 0 => &FILLED, 1 => &RULED, _ => &REFUSED }, State::default().focused(state.focused));
+    let margin = if ruled { Edges::ZERO.l(-2.0) } else { Edges::ZERO };
     ui.part(Part::EDITOR, Node::DEFAULT.w(Size::Grow).h(Size::Grow).margin(margin).inset(Edges::ZERO.l(2.0)).look(FIELD_TEXT))
 }
 
@@ -368,9 +399,16 @@ pub fn confirm_with<K: Into<Key>>(ui: &mut Ui, key: K, title: &str, body: &str, 
     if !open && answer == Answer::Open { Answer::Cancelled } else { answer }
 }
 
+/// A scrolling pane laid out by `node` to the pixel: pxui's own pads its content by 1.
+pub fn scroll<K: Into<Key>>(ui: &mut Ui, key: K, mut node: Node, f: impl FnMut(&mut Ui)) -> Handle {
+    let pad = &mut node.padding;
+    *pad = Edges::new(pad.l - 1.0, pad.t - 1.0, pad.r - 1.0, pad.b - 1.0);
+    ui.scroll_view(key, node, f)
+}
+
 /// A page: one scrolling pane with the centred 760 px column every work screen shares, 24 px from the top.
 pub fn page<K: Into<Key>>(ui: &mut Ui, key: K, mut f: impl FnMut(&mut Ui)) -> Handle {
-    ui.scroll_view(key, Node::column().w(Size::Grow).h(Size::Grow).align(Align::Center), |ui| {
+    scroll(ui, key, Node::column().w(Size::Grow).h(Size::Grow).align(Align::Center), |ui| {
         ui.column(Node::column().w(Size::Grow).max_w(*MEASURE + 2.0 * *ORIGIN).padding(Edges::new(*ORIGIN, S[7], *ORIGIN, S[8])), |ui| f(ui));
     })
 }
@@ -382,8 +420,7 @@ pub fn sticky_head<K: Into<Key>>(ui: &mut Ui, key: K, back: &str, mut f: impl Fn
     let head = ui.row(Node::row().w(Size::Grow).justify(Justify::Center).pad_x(*ORIGIN), |ui| {
         ui.id(key, |ui| { ui.row(Node::row().w(Size::Grow).max_w(*MEASURE).min_h(if phone { 44.0 } else { 40.0 }).align(Align::Center).gap(S[4]), |ui| {
             if phone && !back.is_empty() {
-                let word = ui.pressable("back", FIT.h_px(*CTL).min_w(24.0).align(Align::Center), &Pressable::DEFAULT.look(&WASH), |ui, _| { ui.label("‹", HEAD.weight(700)); });
-                ui.a11y_name(&word.handle, back);
+                let word = press(ui, "back", back, FIT.h_px(*CTL).min_w(24.0).align(Align::Center), &Pressable::DEFAULT.look(&WASH), |ui, _| { ui.label("‹", HEAD.weight(700)); });
                 pressed = word.clicked;
             }
             f(ui);
@@ -400,11 +437,10 @@ pub fn rule(ui: &mut Ui, node: &Handle, top: bool) {
 
 /// A one-line navigation row, 32 px, the current one bold beside a 3 px ink bar.
 pub fn nav_row<K: Into<Key>>(ui: &mut Ui, key: K, text: &str, selected: bool, pad: f32) -> Response {
-    let press = ui.pressable(key, Node::row().w(Size::Grow).h_px(*ROW).pad_x(pad).align(Align::Center), &Pressable::DEFAULT.look(&WASH).selected(selected), |ui, _| {
+    let press = press(ui, key, text, Node::row().w(Size::Grow).h_px(*ROW).pad_x(pad).align(Align::Center), &Pressable::DEFAULT.look(&WASH).selected(selected), |ui, _| {
         ui.label(text, BODY.weight(if selected { 600 } else { 400 }).grow().ellipsis());
     });
     if selected { left_bar(ui, &press.handle, 3.0, TEXT, 0.0); }
-    ui.a11y_name(&press.handle, text);
     press
 }
 

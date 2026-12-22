@@ -74,19 +74,17 @@ pub struct Shell {
 
 /// One of the two big words that switch the list.
 fn view_word(ui: &mut Ui, key: &'static str, text: &str, current: bool) -> bool {
-    let press = ui.pressable(key, kit::FIT, &pxui::Pressable::DEFAULT.selected(current), |ui, state| {
+    let press = kit::press(ui, key, text, kit::FIT, &pxui::Pressable::DEFAULT.selected(current), |ui, state| {
         ui.label(text, if current { *HERO } else { HERO.weight(600).color(if state.hovered { kit::TEXT } else { kit::TEXT2 }) });
     });
-    ui.a11y_name(&press.handle, text);
     press.clicked
 }
 
 /// A word in the column's footer, underlined on its own page.
 fn foot_word(ui: &mut Ui, key: &'static str, text: &str, current: bool) -> bool {
-    let press = ui.pressable(key, kit::FIT.h_px(*CTL).align(Align::Center).padding(pxui::geom::Edges::ZERO.b(2.0)), &pxui::Pressable::DEFAULT.look(&kit::WASH).selected(current), |ui, _| {
+    let press = kit::press(ui, key, text, kit::FIT.h_px(*CTL).align(Align::Center).padding(pxui::geom::Edges::ZERO.b(2.0)), &pxui::Pressable::DEFAULT.look(&kit::WASH).selected(current), |ui, _| {
         ui.label(text, kit::BODY.weight(700));
     });
-    ui.a11y_name(&press.handle, text);
     if current {
         ui.canvas_over(&press.handle, |paint, rect| paint.fill(pxui::geom::Rect::new(rect.x, rect.y + rect.h - 2.0, rect.w, 2.0), pxui::Fill::new(kit::ink(kit::TEXT))));
     }
