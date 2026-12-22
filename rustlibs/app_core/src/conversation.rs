@@ -1,3 +1,4 @@
+pub mod body;
 mod cells;
 mod panels;
 pub mod tools;
