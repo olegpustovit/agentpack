@@ -48,6 +48,15 @@ pub(super) fn now_nanos() -> i64 {
         .map_or(0, |d| d.as_nanos() as i64)
 }
 
+pub(in crate::gateway) fn launch_step(db: &mut Handle, id: &str, step: &str) -> Result<(), String> {
+    execute(db, DB_EXEC, &[
+        b"UPDATE sessions SET state=json_set(state,'$.launch_step',?) WHERE id=? AND transport='acp'
+          AND archived_at=0 AND ended_at=0 AND node_id=(SELECT node_id FROM local_node WHERE id=1)
+          AND json_extract(state,'$.launch_step') IS NOT ?1",
+        &text_param(step), &text_param(id),
+    ])
+}
+
 // PATCH /api/sessions/{id}
 pub(super) fn update(
     g: &mut Gateway,

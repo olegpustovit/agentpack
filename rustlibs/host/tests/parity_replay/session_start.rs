@@ -63,6 +63,7 @@ fn replay_start(group: &str) {
     let native =
         regex::Regex::new(r#""agent_session_id":"[^"]*",("agent_capabilities":\{[^}]*\},)?"#)
             .unwrap();
+    let sequence = regex::Regex::new(r#""last_seq":[1-9][0-9]*,"#).unwrap();
     let node = regex::Regex::new(r#""node":"[^"]+""#).unwrap();
     let check = |step: &HttpObservation| {
         let request = HttpObservation {
@@ -75,12 +76,25 @@ fn replay_start(group: &str) {
         let response = request.request(address);
         assert_eq!(response.status, step.status, "{}", step.path);
         let raw = String::from_utf8(response.body).unwrap();
+        let expected = resolve(&step.body.as_ref().unwrap()[0]);
+        if (step.path == "/api/sessions" || step.path.ends_with("/fork"))
+            && expected.contains(r#""conversation_state":"starting""#)
+        {
+            let row: Value = serde_json::from_str(&raw).unwrap();
+            assert_eq!(row["state"]["launch_step"], "startup");
+            if group == "start" {
+                assert_eq!(row["last_seq"], 1);
+            }
+        }
+        let raw = raw.replace(r#""launch_step":"startup","#, "");
+        // The Go snapshots predate the sequence returned with the saved transcript.
+        let raw = sequence.replace_all(&raw, "");
         let normalized = timestamps.replace_all(&raw, "$1");
         let normalized = native.replace_all(&normalized, "");
         let normalized = node.replace_all(&normalized, r#""node":"$$HOSTNAME""#);
         assert_eq!(
             normalized,
-            resolve(&step.body.as_ref().unwrap()[0]),
+            expected,
             "{}",
             step.path
         );

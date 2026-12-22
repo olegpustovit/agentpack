@@ -4,7 +4,7 @@ use crate::runtime::{Runtime, SendState, Sending};
 use app_core::auth::Auth;
 use app_core::chat_controls::{GoalChange, Operation, QueuedPrompt};
 use app_core::conversation::Row;
-use app_core::store::{Request, SessionRow, Store};
+use app_core::store::{LaunchStep, Request, SessionRow, Store};
 use app_ui::{
     chat::{
         inspector, live_goal_header, Answer, ChatConfig, Composer, ComposerAction, ConfigAction, Dock, Goal, GoalAction,
@@ -94,6 +94,7 @@ impl LiveView {
         let Route::Session { machine, id, .. } = route else { return None };
         ui.label("Offline", Label::CAPTION);
         let chat = store.cached_chats.iter().find(|chat| chat.node == *machine && chat.session == *id)?;
+        self.rows.set_progress(None);
         self.rows.prepare(&[], &chat.rows, "");
         self.rows.draw(ui, &[], &chat.rows, images, store, None)
     }
@@ -406,14 +407,15 @@ impl LiveView {
         let earlier = earlier_rows(live, rows);
         let prepended = self.rows.prepare(earlier, rows, filters.sub.as_deref().unwrap_or_default());
         let request = active_request(live).filter(|_| writable(store, live));
-        let working = request.is_none() && row.is_some_and(|row| {
-            row.reachable && row.conversation_state.as_ref() == "working"
-        });
-        if working {
+        let progress = filters.sub.is_none() && request.is_none() && live.chat_unavailable().is_none()
+            && !live.selected_start().is_some_and(|start| start.failed);
+        let step = row.filter(|_| progress).and_then(chat_step);
+        if step.is_some() {
             self.working_since.get_or_insert(now);
         } else {
             self.working_since = None;
         }
+        self.rows.set_progress(self.working_since.zip(step));
         let id = request.map(|request| &*request.id);
         if self.shown_request.as_deref() != id {
             self.shown_request = id.map(Box::from);
@@ -525,6 +527,7 @@ impl LiveView {
             }
             let pending = rows.is_empty()
                 && earlier.is_empty()
+                && session.is_none_or(|row| row.conversation_state.as_ref() != "starting")
                 && store.auth == Auth::SignedIn
                 && live.loading_chat();
             if !self.draw_loading(ui, pending) {
@@ -552,10 +555,6 @@ impl LiveView {
                     ui.label("Offline", Label::CAPTION);
                 } else if session.ended_at.is_some() && session.resume_pending {
                     draw_chat_recovery(ui);
-                } else if let Some(since) = self.working_since {
-                    let step = rows.last().filter(|row| row.kind == app_core::conversation::Kind::Tool)
-                        .map(|row| row.title.as_str()).filter(|title| !title.is_empty()).unwrap_or("Thinking");
-                    ui.row(Node::row().gap(8.0).pad_x(16.0), |ui| app_ui::chat::working(ui, since, step));
                 }
             }
             if let Some(request) = request {
@@ -1065,6 +1064,26 @@ fn session<'a>(store: &'a Store, live: &Runtime) -> Option<&'a SessionRow> {
     store.session(&key.node, &key.session)
 }
 
+fn chat_step(row: &SessionRow) -> Option<&'static str> {
+    if !row.reachable || row.archived_at.is_some() || row.closed_at.is_some() || row.ended_at.is_some() {
+        return None;
+    }
+    Some(match row.launch_step {
+        LaunchStep::Pending => "Pending",
+        LaunchStep::Clone => "Cloning",
+        LaunchStep::Worktree => "Preparing worktree",
+        LaunchStep::Install => "Installing packages",
+        LaunchStep::SignIn => "Checking sign-in",
+        LaunchStep::Handshake => "Connecting to agent",
+        LaunchStep::Startup => "Starting",
+        LaunchStep::None => match row.conversation_state.as_ref() {
+            "starting" => "Starting",
+            "working" => "Working",
+            _ => return None,
+        },
+    })
+}
+
 fn writable(store: &Store, live: &Runtime) -> bool {
     composable(store, live) && live.chat_unavailable().is_none()
         && session(store, live).is_some_and(|row| row.reachable)
@@ -1101,7 +1120,7 @@ fn earlier_rows<'a>(live: &'a Runtime, rows: &[Row]) -> &'a [Row] {
     &earlier[..count]
 }
 
-pub(super) fn selected_rows<'a>(store: &'a Store, live: &Runtime) -> &'a [Row] {
+pub(super) fn selected_rows<'a>(store: &'a Store, live: &'a Runtime) -> &'a [Row] {
     live.selected
         .as_ref()
         .and_then(|key| {
@@ -1110,7 +1129,77 @@ pub(super) fn selected_rows<'a>(store: &'a Store, live: &Runtime) -> &'a [Row] {
                 .iter()
                 .find(|chat| chat.node == key.node && chat.session == key.session)
         })
-        .map_or(&[], |chat| &chat.rows)
+        .filter(|chat| !chat.rows.is_empty())
+        .map(|chat| chat.rows.as_slice())
+        .or_else(|| live.selected_start()?.first.as_ref().map(std::slice::from_ref))
+        .unwrap_or_default()
+}
+
+#[test]
+fn launch_status_stays_below_the_first_message_and_attachment() {
+    use app_core::readers::launch::{FirstImage, Start};
+    use pxui::{FrameIn, Role, testing};
+    let start = Start {
+        id: "chat".into(),
+        transport: "acp",
+        first_message: "First prompt".into(),
+        first_images: vec![FirstImage { name: "screen.png".into(), data: std::sync::Arc::new(vec![1]) }],
+        ..Default::default()
+    };
+    let mut first = start.first_row().unwrap();
+    let mut view = LiveRows::default();
+    let images = Images::default();
+    let mut store = Store::default();
+    store.sessions.push(start.provisional("desk"));
+    let route = app_ui::parse("/sessions/desk/chat").unwrap();
+    let mut app = app_ui::AppUi::new(route.clone());
+    app.shell_mut().new_sheet.record_start("chat".into(), false);
+    let mut ui = Ui::new(&pxui::UiDesc::DEFAULT).unwrap();
+    ui.set_a11y(true);
+    let mut position = None;
+    for (phase, state, label) in [
+        (LaunchStep::Pending, "starting", Some("Pending")),
+        (LaunchStep::Clone, "starting", Some("Cloning")),
+        (LaunchStep::Worktree, "starting", Some("Preparing worktree")),
+        (LaunchStep::Install, "starting", Some("Installing packages")),
+        (LaunchStep::Startup, "starting", Some("Starting")),
+        (LaunchStep::Handshake, "starting", Some("Connecting to agent")),
+        (LaunchStep::SignIn, "starting", Some("Checking sign-in")),
+        (LaunchStep::None, "working", Some("Working")),
+        (LaunchStep::None, "idle", None),
+    ] {
+        let row = &mut store.sessions[0];
+        row.launch_step = phase;
+        row.conversation_state = state.into();
+        if phase == LaunchStep::Startup {
+            row.directory = "/fixture/checkout".into();
+            first.attachments[0].sha = "a".repeat(64).into();
+        }
+        let step = chat_step(row);
+        assert_eq!(step, label);
+        app.shell_mut().sessions_changed();
+        view.set_progress(step.map(|step| (0.0, step)));
+        let rows = std::slice::from_ref(&first);
+        view.prepare(&[], rows, "");
+        for _ in 0..2 {
+            ui.frame(&FrameIn::new(900.0, 600.0), &mut |ui| {
+                app.frame_with_session(ui, &store, &mut |ui, selected| {
+                    assert_eq!(selected, &route);
+                    ui.column(Node::column().h(Size::Grow), |ui| { view.draw(ui, &[], rows, &images, &store, None); });
+                });
+            }).unwrap();
+        }
+        let prompt = testing::find(&ui, Role::Label, "First prompt").unwrap();
+        let attachment = testing::find(&ui, Role::Label, "screen.png").unwrap();
+        let current = (prompt.x, prompt.y, attachment.x, attachment.y);
+        assert_eq!(current, *position.get_or_insert(current));
+        if let Some(label) = label {
+            let line = testing::find(&ui, Role::Label, label).unwrap();
+            assert!(line.y >= attachment.y + attachment.h);
+        } else {
+            assert!(testing::find(&ui, Role::Label, "Working").is_none());
+        }
+    }
 }
 
 #[test]

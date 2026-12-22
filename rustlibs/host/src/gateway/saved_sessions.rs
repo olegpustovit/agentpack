@@ -609,6 +609,8 @@ struct Empty {}
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default)]
 pub(super) struct Terminal {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub(super) launch_step: String,
     pub(super) interactive: bool,
     pub(super) running: bool,
     pub(super) restarting: bool,

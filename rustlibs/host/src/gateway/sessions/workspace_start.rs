@@ -37,11 +37,22 @@ impl From<String> for PrepareError {
 }
 
 impl Preparation {
-    pub(super) fn materialize(self, db: &mut Handle) -> Result<Selection, PrepareError> {
+    pub(super) fn step(&self) -> &'static str {
+        match self {
+            Self::GitHub(_) => "clone",
+            Self::Existing(_) | Self::New(_) => "worktree",
+            Self::Failed(_) => "startup",
+        }
+    }
+
+    pub(super) fn materialize(self, db: &mut Handle, chat: Option<&str>) -> Result<Selection, PrepareError> {
+        if let Some(id) = chat {
+            launch_step(db, id, self.step())?;
+        }
         let mut selected = match self {
             Self::Existing(selected) => selected,
             Self::New(plan) => plan.create()?,
-            Self::GitHub(plan) => plan.materialize(db)?,
+            Self::GitHub(plan) => plan.materialize(db, chat)?,
             Self::Failed(message) => return Err(message.to_owned().into()),
         };
         selected.validate().map_err(|(_, message)| message.to_owned())?;

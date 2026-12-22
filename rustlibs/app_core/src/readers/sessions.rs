@@ -1,6 +1,6 @@
 use crate::client::{Client, Error, ErrorKind, Timeout};
 use crate::conversation::valid_id;
-use crate::store::SessionRow;
+use crate::store::{LaunchStep, SessionRow};
 use serde::Deserialize;
 
 #[derive(Default, Deserialize)]
@@ -9,6 +9,7 @@ struct Terminal {
     running: bool,
     interactive: Option<bool>,
     restarting: bool,
+    launch_step: LaunchStep,
 }
 
 #[derive(Default, Deserialize)]
@@ -26,6 +27,7 @@ impl From<Session> for SessionRow {
             running: session.state.running,
             interactive: session.state.interactive,
             restarting: session.state.restarting,
+            launch_step: session.state.launch_step,
             can_fork: session.agent_session_id.is_some_and(|id| !id.is_empty())
                 && session.row.agent_capabilities.as_ref().and_then(|caps| caps.session.as_ref()).is_some_and(|caps| caps.fork.is_some()),
             ..session.row

@@ -156,6 +156,9 @@ impl Agent {
         } = setup;
         let info = &launch.session;
         let target = field(info, "harness");
+        if let Some(log) = log.as_deref_mut() {
+            crate::gateway::sessions::launch_step(log.db, &log.id, "sign_in")?;
+        }
         prepared.before_spawn(home, owner_authorized, &mut env)?;
         let env = &env;
         let workspace = launch.directory.to_str().ok_or("invalid workspace")?;
@@ -392,6 +395,9 @@ impl Agent {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
+        if let Some(log) = log.as_deref_mut() {
+            crate::gateway::sessions::launch_step(log.db, &log.id, "startup")?;
+        }
         let (group, mut child) = terminal::Group::spawn(&mut cmd)?;
         let group = Arc::new(group);
         let watched = Arc::downgrade(&group);
@@ -447,6 +453,7 @@ impl Agent {
         let deadline = Instant::now() + Duration::from_secs(45);
         let capabilities = json!({"protocolVersion":1,"clientCapabilities":{"_meta":{"jetbrains":{"air":{"version":1,"capabilities":["asyncTasks"]}}},"fs":{"readTextFile":true,"writeTextFile":true},"terminal":true,"elicitation":{"form":{},"url":{}},"session":{"configOptions":{"boolean":{}},"notices":{},"compaction":{}},"subagents":{}}});
         let init = if let Some(log) = log.as_deref_mut() {
+            crate::gateway::sessions::launch_step(log.db, &log.id, "handshake")?;
             agent.rpc("initialize", capabilities, log)?
         } else {
             agent.probe_rpc("initialize", capabilities, deadline)?

@@ -2,7 +2,7 @@
 use crate::network::{Command, NetWorker};
 use app_core::client::{Client, Error, ErrorKind};
 use app_core::readers::launch::Start;
-use app_core::store::{SessionRow, Store};
+use app_core::store::{LaunchStep, SessionRow, Store};
 use app_ui::{
     shell::{
         new_session::{Data, Read},
@@ -71,7 +71,10 @@ pub(super) fn read(client: &mut Client, node: &str, request: &Read) -> Result<Da
 pub(super) struct Starting {
     node: Box<str>,
     input: Start,
+    pub(super) first: Option<app_core::conversation::Row>,
+    pub(super) failed: bool,
     accepted: Option<SessionRow>,
+    listed: bool,
 }
 
 impl Starting {
@@ -83,16 +86,20 @@ impl Starting {
         mut input: Start,
     ) -> Result<Self, Error> {
         input.assign_id()?;
+        let first = input.first_row();
         let pending = Self {
             node,
             input,
+            first,
+            failed: false,
             accepted: None,
+            listed: false,
         };
         pending.send(net, false)?;
         store
             .sessions
             .insert(0, pending.input.provisional(&pending.node));
-        shell.new_sheet.record_start(pending.input.id.clone());
+        shell.new_sheet.record_start(pending.input.id.clone(), pending.input.transport == "terminal");
         shell.navigate(Route::Session {
             machine: pending.node.clone(),
             id: pending.input.id.clone(),
@@ -110,16 +117,16 @@ impl Starting {
         }
     }
 
-    pub(super) fn preserve(&self, rows: &mut Vec<SessionRow>) -> bool {
+    pub(super) fn preserve(&mut self, rows: &mut Vec<SessionRow>) {
         if rows.iter().any(|row| row.id == self.input.id) {
-            return self.accepted.is_some();
+            self.listed = true;
+            return;
         }
         let row = self
             .accepted
             .clone()
             .unwrap_or_else(|| self.input.provisional(&self.node));
         rows.insert(0, row);
-        false
     }
 
     pub(super) fn accept(&mut self, row: SessionRow, shell: &mut Shell, store: &mut Store) {
@@ -137,7 +144,11 @@ impl Starting {
             }
             _ => None,
         };
-        upsert(&mut store.sessions, row.clone());
+        if !store.sessions.iter().any(|prior| {
+            prior.id == row.id && prior.launch_step != LaunchStep::Pending
+        }) {
+            upsert(&mut store.sessions, row.clone());
+        }
         self.accepted = Some(row);
         shell.new_sheet.finish_start(Ok(()));
         shell.build.invalidate();
@@ -148,6 +159,13 @@ impl Starting {
 
     pub(super) fn id(&self) -> &str {
         &self.input.id
+    }
+
+    pub(super) fn settled(&self, store: &Store) -> bool {
+        let Some(row) = &self.accepted else { return false };
+        self.listed && (self.first.is_none() || store.cached_chats.iter().any(|chat| {
+            chat.node == row.node_id && chat.session == row.id && !chat.rows.is_empty()
+        }))
     }
 }
 

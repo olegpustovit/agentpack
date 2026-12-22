@@ -764,8 +764,10 @@ impl Runtime {
             self.start_session(shell, store, node, input);
         }
         if shell.new_sheet.take_start_retry() {
-            if let Some(starting) = &self.starting {
+            if let Some(starting) = &mut self.starting {
+                starting.failed = false;
                 if let Err(error) = starting.send(&self.net, true) {
+                    starting.failed = true;
                     shell.new_sheet.finish_start(Err(error));
                 }
             }
@@ -1665,6 +1667,10 @@ impl Runtime {
         self.opening_chat || self.chat.as_ref().is_some_and(|chat| !chat.history_ready)
     }
 
+    pub(super) fn selected_start(&self) -> Option<&crate::launch::Starting> {
+        self.starting.as_ref().filter(|start| self.selected.as_ref().is_some_and(|key| key.session.as_ref() == start.id()))
+    }
+
     pub fn reconnect(&mut self) {
         self.net.foreground(self.visible);
         self.reopen();
@@ -2150,12 +2156,8 @@ impl Runtime {
                         if let Some(pending) = &mut self.session_action {
                             pending.overlay(rows);
                         }
-                        if self
-                            .starting
-                            .as_ref()
-                            .is_some_and(|start| start.preserve(rows))
-                        {
-                            self.starting = None;
+                        if let Some(starting) = &mut self.starting {
+                            starting.preserve(rows);
                         }
                         shell.sessions_changed();
                     }
@@ -2403,7 +2405,10 @@ impl Runtime {
                     {
                         match result {
                             Ok(row) => starting.accept(row, shell, store),
-                            Err(error) => shell.new_sheet.finish_start(Err(error)),
+                            Err(error) => {
+                                starting.failed = true;
+                                shell.new_sheet.finish_start(Err(error));
+                            }
                         }
                     }
                 }
@@ -2504,6 +2509,9 @@ impl Runtime {
                     redraw = true;
                 }
             }
+        }
+        if self.starting.as_ref().is_some_and(|start| start.settled(store)) {
+            self.starting = None;
         }
         let current_rows = self.selected.as_ref().and_then(|key| {
             store.cached_chats.iter_mut().find(|chat| chat.node == key.node && chat.session == key.session)

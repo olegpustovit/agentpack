@@ -165,6 +165,7 @@ fn replay_github_start(group: &str) {
             );
         } else if step.path == "/api/sessions" {
             id = actual["id"].as_str().unwrap().to_owned();
+            assert_eq!(actual["state"]["launch_step"], "clone");
             assert_eq!(
                 json!({"id": id,"directory":actual["directory"].as_str().unwrap_or(""),"conversation_state":actual["conversation_state"]}),
                 expected

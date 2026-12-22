@@ -559,9 +559,9 @@ impl Shell {
                 }
                 let session = store.session(machine, id);
                 let full = session.is_some_and(|row| row.transport.as_ref() != "acp");
-                if let Some(row) = session.filter(|row| !row.directory.is_empty()) {
+                if let Some(row) = session.filter(|row| !row.directory.is_empty() || !full) {
                     if ui
-                        .button("session-project", "Project", &pxui::Button::DEFAULT)
+                        .button("session-project", "Project", &pxui::Button::DEFAULT.disabled(row.directory.is_empty()))
                         .clicked
                     {
                         self.navigate(Route::Project {

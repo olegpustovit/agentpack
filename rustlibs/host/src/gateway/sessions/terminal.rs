@@ -100,7 +100,7 @@ pub(super) fn start(g: &mut Gateway, request: Request, call: &Call, input: Input
             respond_after_launch(g, request, slot, move |home| {
                 if let Some(plan) = preparation {
                     let mut db = connection().map_err(|_| UNAVAILABLE)?;
-                    let selected = plan.materialize(&mut db).map_err(|failure| {
+                    let selected = plan.materialize(&mut db, None).map_err(|failure| {
                         let mut event = obs::Event::new(
                             &logs.node,
                             "gateway",

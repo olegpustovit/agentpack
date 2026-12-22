@@ -38,6 +38,7 @@ pub struct LiveRows {
     fork: bool,
     retry: bool,
     retry_images: bool,
+    progress: Option<(f64, &'static str)>,
 }
 
 impl Default for LiveRows {
@@ -67,11 +68,16 @@ impl Default for LiveRows {
             fork: false,
             retry: false,
             retry_images: false,
+            progress: None,
         }
     }
 }
 
 impl LiveRows {
+    pub fn set_progress(&mut self, progress: Option<(f64, &'static str)>) {
+        self.progress = progress;
+    }
+
     pub fn take_file(&mut self) -> Option<Box<str>> {
         self.file.take()
     }
@@ -194,15 +200,17 @@ impl LiveRows {
                 .measured()
                 .follow_end(self.follow)
                 .overlay_scrollbar()
-                .trail(END_LINE),
+                .trail(if count == 0 && self.progress.is_some() { END_LINE + 24.0 } else { END_LINE }),
             &|i| at(i).id as i64,
             &mut |ui, part, _| match part {
                 SectionPart::Row(i) => {
                     if let Some(next) = self.row(ui, at(i), images, store, sub) {
                         route = Some(next);
                     }
+                    if i == 0 { draw_progress(ui, self.progress); }
                 }
                 SectionPart::Trailing => {
+                    if count == 0 { draw_progress(ui, self.progress); }
                     self.tail = Some(ui.node("end", Node::DEFAULT.h_px(END_LINE)))
                 }
                 _ => {}
@@ -439,23 +447,33 @@ impl LiveRows {
                 }
                 for (i, file) in row.image.iter().chain(&row.attachments).enumerate() {
                     ui.id(i as u64, |ui| {
-                        if let Some(image) = pixels(images, file, 126.0) {
-                            let _ = ui.image(
-                                "attachment",
-                                &file.name,
-                                &image,
-                                &ImageStyle::DEFAULT.w_px(126.0).h_px(64.0),
-                            );
-                            if ui.button("preview", &file.name, &Button::DEFAULT).clicked {
-                                self.preview = Some((row.id, i));
+                        let mut draw = |ui: &mut Ui| {
+                            if row.initial_prompt {
+                                ui.label(&file.name, Label::CAPTION);
                             }
-                        } else if let Some(size) = file.size {
-                            ui.label_fmt(
-                                format_args!("{} · {} bytes", file.name, size),
-                                Label::CAPTION,
-                            );
+                            if let Some(image) = pixels(images, file, 126.0) {
+                                let _ = ui.image(
+                                    "attachment",
+                                    &file.name,
+                                    &image,
+                                    &ImageStyle::DEFAULT.w_px(126.0).h_px(64.0),
+                                );
+                                let label = if row.initial_prompt { "Quick Look" } else { &file.name };
+                                if ui.button("preview", label, &Button::DEFAULT).clicked {
+                                    self.preview = Some((row.id, i));
+                                }
+                            } else if !row.initial_prompt {
+                                if let Some(size) = file.size {
+                                    ui.label_fmt(format_args!("{} · {} bytes", file.name, size), Label::CAPTION);
+                                } else {
+                                    ui.label(&file.name, Label::CAPTION);
+                                }
+                            }
+                        };
+                        if row.initial_prompt {
+                            ui.row(Node::row().h_px(64.0).gap(8.0), draw);
                         } else {
-                            ui.label(&file.name, Label::CAPTION);
+                            draw(ui);
                         }
                     });
                 }
@@ -476,6 +494,18 @@ fn retry_prompt<'a>(earlier: &'a [Row], rows: &'a [Row], reply: &Row, images: bo
         (!files.requires_image || images).then_some(prompt)
     } else {
         (prompt.image.is_none() && prompt.attachments.is_empty() && !prompt.text.trim().is_empty()).then_some(prompt)
+    }
+}
+
+fn draw_progress(ui: &mut Ui, progress: Option<(f64, &'static str)>) {
+    if let Some((since, step)) = progress {
+        ui.row(Node::row().gap(8.0).pad_x(16.0), |ui| {
+            if step == "Pending" {
+                ui.label(step, Label::CAPTION);
+            } else {
+                super::working(ui, since, step);
+            }
+        });
     }
 }
 

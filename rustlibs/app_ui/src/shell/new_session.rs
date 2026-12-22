@@ -132,15 +132,17 @@ fn new_session_includes_prepared_files_only_in_the_chat_claim() {
 
 struct Progress {
     id: Box<str>,
+    terminal: bool,
     error: Option<Error>,
     retry: bool,
     since: Option<f64>,
 }
 
 impl NewSheet {
-    pub fn record_start(&mut self, id: Box<str>) {
+    pub fn record_start(&mut self, id: Box<str>, terminal: bool) {
         self.progress = Some(Progress {
             id,
+            terminal,
             error: None,
             retry: false,
             since: None,
@@ -183,7 +185,7 @@ impl NewSheet {
             ui.label(label, Label::BODY);
             super::copy_trace(ui, error.trace.as_deref());
             progress.retry = ui.button("retry-start", "Retry", &Button::DEFAULT).clicked;
-        } else {
+        } else if progress.terminal {
             let since = *progress.since.get_or_insert_with(|| ui.now());
             ui.row(Node::row().gap(8.0), |ui| crate::chat::working(ui, since, "Starting"));
         }
@@ -1289,9 +1291,9 @@ fn new_session_sheet_submits_the_selected_chat_and_keeps_progress_on_failure() {
     assert_eq!(start.harness.as_ref(), "codex");
     assert_eq!(start.first_message.as_ref(), "Check the fixture");
     let route = crate::parse("/sessions/local/test-start").unwrap();
-    sheet.record_start("test-start".into());
+    sheet.record_start("test-start".into(), false);
     let working = doc::frames(2, &mut |ui| { sheet.draw_progress(ui, &route); });
-    assert!(testing::find(&working, Role::Label, "Starting").is_some());
+    assert!(testing::find(&working, Role::Label, "Starting").is_none());
     sheet.finish_start(Err(ErrorKind::Unreachable.into()));
     let ui = doc::frames(2, &mut |ui| {
         sheet.draw_progress(ui, &route);

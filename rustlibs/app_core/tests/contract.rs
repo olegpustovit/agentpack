@@ -652,6 +652,7 @@ fn native_launch_contract_browses_and_replays_the_same_chat_claim() {
     let _ = client.stop_session("local", &request.id);
     let first = first.unwrap();
     let ret = ret.unwrap();
+    assert_eq!(first.launch_step, app_core::store::LaunchStep::Startup);
     assert_eq!(first.id, ret.id);
     assert_eq!(request.id, ret.id);
     assert_eq!(attachment.unwrap(), b"abc");
@@ -989,6 +990,8 @@ fn native_session_close_and_reopen_round_trips_the_gateway_flag() {
             .filter_map(|line| serde_json::from_slice::<serde_json::Value>(line).ok())
             .any(|event| event["kind"] == "prompt");
         if persisted {
+            let ready = client.session_row(None, &input.id).unwrap().unwrap();
+            assert_eq!(ready.launch_step, app_core::store::LaunchStep::None);
             break;
         }
         assert!(std::time::Instant::now() < until, "first prompt was not recorded");

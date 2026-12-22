@@ -130,6 +130,7 @@ pub struct SessionRow {
     pub mode: Box<str>,
     pub transport: Box<str>,
     pub conversation_state: Box<str>,
+    pub launch_step: LaunchStep,
     pub running: bool,
     pub interactive: Option<bool>,
     pub restarting: bool,
@@ -147,6 +148,21 @@ pub struct SessionRow {
     pub goal: Option<crate::conversation::Goal>,
     pub waiting: Vec<WaitItem>,
     pub agent_capabilities: Option<AgentCapabilities>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LaunchStep {
+    Pending,
+    Clone,
+    Worktree,
+    Install,
+    Startup,
+    Handshake,
+    SignIn,
+    #[default]
+    #[serde(other)]
+    None,
 }
 
 #[derive(Clone, Default, serde::Deserialize, serde::Serialize)]
@@ -200,6 +216,7 @@ impl Default for SessionRow {
             mode: "".into(),
             transport: "".into(),
             conversation_state: "".into(),
+            launch_step: LaunchStep::None,
             running: false,
             interactive: None,
             restarting: false,

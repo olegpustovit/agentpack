@@ -556,7 +556,7 @@ impl Chat<'_> {
                 self.sign_in_lost = false;
             }
         }
-        execute(self.log.db,DB_EXEC,&[b"UPDATE sessions SET state=json_set(state,'$.running',json('true'),'$.exit_code',-1),ended_at=0,conversation_state=?,agent_session_id=?,agent_capabilities=? WHERE id=? AND archived_at=0 AND node_id=(SELECT node_id FROM local_node WHERE id=1)",&text_param(self.log.fold.state.status()),&text_param(&self.session),&text_param(&caps.to_string()),&text_param(&self.log.id)])?;
+        execute(self.log.db,DB_EXEC,&[b"UPDATE sessions SET state=json_set(json_remove(state,'$.launch_step'),'$.running',json('true'),'$.exit_code',-1),ended_at=0,conversation_state=?,agent_session_id=?,agent_capabilities=? WHERE id=? AND archived_at=0 AND node_id=(SELECT node_id FROM local_node WHERE id=1)",&text_param(self.log.fold.state.status()),&text_param(&self.session),&text_param(&caps.to_string()),&text_param(&self.log.id)])?;
         self.deferred = None;
         if let Err(e) = fs::remove_file(self.endpoint.dir.join("restart_pending")) {
             if e.kind() != io::ErrorKind::NotFound {

@@ -6,7 +6,8 @@ use super::{
 };
 use crate::client::{Client, Error, ErrorKind, Options, Timeout};
 use crate::intents::{id_hex, new_id};
-use crate::store::{ConfigRole, ConfigSetting, SessionRow};
+use crate::conversation::{Attachment, Kind, Row};
+use crate::store::{ConfigRole, ConfigSetting, LaunchStep, SessionRow};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use ureq::http::Method;
@@ -112,8 +113,28 @@ impl Start {
             }
             .into(),
             conversation_state: "starting".into(),
+            launch_step: LaunchStep::Pending,
             ..SessionRow::default()
         }
+    }
+
+    pub fn first_row(&self) -> Option<Row> {
+        if self.first_message.trim().is_empty() && self.first_images.is_empty() {
+            return None;
+        }
+        Some(Row {
+            id: 1,
+            kind: Kind::User,
+            text: self.first_message.trim().into(),
+            initial_prompt: true,
+            attachments: self.first_images.iter().map(|file| Attachment {
+                sha: "".into(),
+                name: file.name.rsplit(['/', '\\']).next().unwrap_or_default()
+                    .chars().filter(|c| !c.is_control()).take(120).collect::<String>().into(),
+                size: None,
+            }).collect(),
+            ..Row::default()
+        })
     }
 }
 

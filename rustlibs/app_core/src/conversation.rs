@@ -47,6 +47,8 @@ pub struct Row {
     pub image: Option<Attachment>,
     #[serde(default)]
     pub attachments: Vec<Attachment>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub initial_prompt: bool,
     #[serde(default)]
     pub target: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -196,6 +198,7 @@ pub struct Conversation {
     cells: cells::Cells,
     turn: u64,
     queue: Vec<QueuedPrompt>,
+    start_key: Option<Box<str>>,
     requests_open: bool,
     context_percent: Option<u8>,
     configuration: crate::chat_config::LiveConfig,
@@ -247,6 +250,8 @@ impl Conversation {
         self.reducer.apply(event);
         let kind = field(event, "kind");
         let payload = &event["payload"];
+        let first = self.start_key.as_deref() == Some(field(payload, "queueId"));
+        let initial_prompt = first && seq == 1 && kind == "queued_prompt";
         if matches!(kind, "turn_end" | "agent_exit") && payload["_subagent"].is_null() {
             self.turn = seq;
         }
@@ -287,7 +292,7 @@ impl Conversation {
             }
         }
         let controls = match kind {
-            "queued_prompt" => {
+            "queued_prompt" if !initial_prompt => {
                 let id = field(payload, "queueId");
                 if !valid_id(id) {
                     return Ok(None);
@@ -372,11 +377,22 @@ impl Conversation {
         if kind == "prompt" {
             self.queue
                 .retain(|entry| &*entry.id != field(payload, "queueId"));
+            if first {
+                if let Some(row) = self.rows.first_mut().filter(|row| row.initial_prompt) {
+                    update_row(row, payload, text_of(payload));
+                    return Ok(Some(RowsChanged {
+                        first: 0,
+                        count: 1,
+                        patch: Patch::Update(row.clone()),
+                    }));
+                }
+            }
         }
         let text = text_of(payload);
         let subagent = field(payload, "_subagent");
         let kind = match kind {
             "prompt" | "user_message_chunk" => Kind::User,
+            "queued_prompt" if initial_prompt => Kind::User,
             "agent_message_chunk" => Kind::Agent,
             "agent_thought_chunk" => Kind::Thought,
             "tool_call" | "tool_call_update" => Kind::Tool,
@@ -429,6 +445,7 @@ impl Conversation {
             id: seq,
             ts: event["ts"].as_i64().unwrap_or_default(),
             kind,
+            initial_prompt,
             subagent: subagent.into(),
             queue_key: (kind == Kind::User)
                 .then(|| field(payload, "queueId"))
@@ -536,6 +553,11 @@ impl Conversation {
         if !valid_id(chat) || (!node.is_empty() && !valid_id(node)) {
             return Err(ErrorKind::InvalidResponse.into());
         }
+        if self.through == 0 {
+            self.start_key = chat.strip_prefix("session-")
+                .filter(|key| crate::intents::parse_id(key).is_some())
+                .map(Box::from);
+        }
         let history = format!("/api/sessions/{chat}/conversation");
         let before = if self.through == 0 {
             let page = client.turn_page(&history, node, None)?;
@@ -612,6 +634,21 @@ impl Conversation {
         }
         Ok(())
     }
+}
+
+#[test]
+fn claimed_first_prompt_keeps_its_row_when_the_worker_takes_it() {
+    let key = "0123456789abcdef0123456789abcdef";
+    let mut chat = Conversation { start_key: Some(key.into()), ..Default::default() };
+    let payload = serde_json::json!({"queueId": key, "text": "First prompt", "images": [
+        {"blob": format!("sha256:{}", "a".repeat(64)), "name": "screen.png"}
+    ]});
+    let queued = chat.ingest_event(&serde_json::json!({"seq":1,"kind":"queued_prompt","payload":payload})).unwrap().unwrap();
+    assert!(matches!(queued.patch, Patch::Insert(ref row) if row.initial_prompt && row.attachments[0].name.as_ref() == "screen.png"));
+    assert!(chat.queue.is_empty());
+    let sent = chat.ingest_event(&serde_json::json!({"seq":2,"kind":"prompt","payload":payload})).unwrap().unwrap();
+    assert!(matches!(sent.patch, Patch::Update(ref row) if row.id == 1 && row.text == "First prompt"));
+    assert_eq!(chat.rows().len(), 1);
 }
 
 pub struct ConversationWorker<T> {

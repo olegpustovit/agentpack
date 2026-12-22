@@ -122,7 +122,7 @@ fn valid_branch(branch: &str) -> bool {
 }
 
 impl ClonePlan {
-    pub(super) fn materialize(self, db: &mut Handle) -> Result<Selection, PrepareError> {
+    pub(super) fn materialize(self, db: &mut Handle, chat: Option<&str>) -> Result<Selection, PrepareError> {
         let github_error = |cause| PrepareError {
             cause,
             response: GITHUB_PREPARATION,
@@ -136,6 +136,9 @@ impl ClonePlan {
             .to_str()
             .ok_or_else(|| github_error("invalid checkout path".into()))?;
         let definition = if !self.servers.is_empty() || !self.specs.is_empty() {
+            if let Some(id) = chat {
+                launch_step(db, id, "install")?;
+            }
             let settings = package_edit::Settings::for_start(self.servers, self.account);
             package_edit::edit(
                 db,
@@ -184,6 +187,11 @@ impl ClonePlan {
                 )
                 .map_err(github_error)?;
                 carry = false;
+            }
+        }
+        if !mode.is_empty() {
+            if let Some(id) = chat {
+                launch_step(db, id, "worktree")?;
             }
         }
         match mode {

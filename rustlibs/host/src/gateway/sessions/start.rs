@@ -715,8 +715,9 @@ fn claim_chat(
         if !insert_claim(db, &id, &fingerprint, &plan)? {
             return Ok(false);
         }
-        let state =
-            serde_json::to_string(&saved_sessions::Terminal::default()).map_err(|_| UNAVAILABLE)?;
+        let mut state = saved_sessions::Terminal::default();
+        state.launch_step = pending.as_ref().map_or("startup", |plan| plan.step()).into();
+        let state = serde_json::to_string(&state).map_err(|_| UNAVAILABLE)?;
         exec(
             db,
             &[
@@ -1075,7 +1076,7 @@ impl Launch {
                         return reaper::end_session(&mut db, &row.id, &Default::default());
                     }
                     let row = if let Some(plan) = self.workspace {
-                        let prepared = plan.materialize(&mut db).map_err(|failure| failure.cause);
+                        let prepared = plan.materialize(&mut db, Some(&self.id)).map_err(|failure| failure.cause);
                         if guard.cancelled() {
                             return reaper::end_session(&mut db, &row.id, &Default::default());
                         }
@@ -1100,7 +1101,8 @@ impl Launch {
                     if guard.cancelled() {
                         return reaper::end_session(&mut db, &row.id, &Default::default());
                     }
-                    let started = start_worker(&self.home, &row, self.fork.as_deref(), &guard.2);
+                    let started = launch_step(&mut db, &row.id, "startup")
+                        .and_then(|()| start_worker(&self.home, &row, self.fork.as_deref(), &guard.2));
                     if guard.finish() {
                         return if started.is_ok() {
                             stop_worker(&self.home, &row.id, None)
