@@ -5,14 +5,25 @@ use app_core::readers::project::{
 use pxui::{
     AreaCallbacks, Button, Dialog, DialogButton, Label, Size, TextArea, TextField, Ui, ui::Node,
 };
+use std::time::{Duration, Instant};
 
 #[derive(Default)]
 pub(super) struct AppPane {
     intent: Option<Intent>,
     draft: Option<Draft>,
     removal: Option<Box<str>>,
-    logs: Option<(Box<str>, Vec<Box<str>>, bool)>,
+    logs: Option<LogView>,
     error: Option<&'static str>,
+}
+
+struct LogView {
+    name: Box<str>,
+    directory: Box<str>,
+    run_id: Option<Box<str>>,
+    lines: Vec<Box<str>>,
+    truncated: bool,
+    next: Option<Instant>,
+    failed: bool,
 }
 
 #[derive(Default)]
@@ -24,6 +35,7 @@ struct Draft {
     path: String,
     port: String,
     original: Option<Spec>,
+    previous: Option<Box<str>>,
 }
 
 #[derive(Clone, Copy)]
@@ -87,9 +99,7 @@ impl AppPane {
             });
         }
         if let Some(draft) = self.draft.as_mut().filter(|_| write) {
-            if draft.original.is_none() {
-                edit(ui, "app-name", "App name", &mut draft.name);
-            }
+            edit(ui, "app-name", "App name", &mut draft.name);
             ui.label("Prepare", Label::BODY);
             if let Some(value) = ui
                 .text_area(
@@ -147,32 +157,45 @@ impl AppPane {
                 None => {}
             }
         }
-        if let Some((name, lines, truncated)) = &self.logs {
+        if let Some(logs) = &mut self.logs {
+            let mut retry = false;
+            if let Some(next) = logs.next {
+                let delay = next.saturating_duration_since(Instant::now());
+                if !delay.is_zero() { ui.repaint_after(delay.as_secs_f64()); }
+            }
             let response = ui.dialog(
                 "app-logs",
-                name,
+                &logs.name,
                 &[DialogButton::new("Close").cancel()],
                 &Dialog::DEFAULT,
                 &mut |ui: &mut Ui| {
-                    if *truncated {
+                    if logs.failed {
+                        ui.label("Couldn't load logs", Label::BODY);
+                        retry = ui.button("retry-app-logs", "Retry", &Button::DEFAULT).clicked;
+                    }
+                    if logs.truncated {
                         ui.label("Showing the end of the log", Label::CAPTION);
                     }
-                    if lines.is_empty() {
+                    if logs.lines.is_empty() && !logs.failed {
                         ui.label("No output yet", Label::BODY);
                     }
                     ui.list(
                         "app-log-lines",
-                        lines.len(),
+                        logs.lines.len(),
                         18.0,
                         &|i| i as i64,
                         |ui, i| {
-                            ui.label(&lines[i], Label::MONO);
+                            ui.label(&logs.lines[i], Label::MONO);
                         },
                     );
                 },
             );
             if response.chosen.is_some() {
                 self.logs = None;
+                redraw = true;
+            } else if retry {
+                logs.failed = false;
+                logs.next = Some(Instant::now());
                 redraw = true;
             }
         }
@@ -189,10 +212,20 @@ impl AppPane {
     ) {
         let running = instance.is_some_and(Instance::running);
         let busy = instance.is_some_and(Instance::busy);
-        ui.label(
-            instance.map_or("Stopped", Instance::state_label),
-            Label::CAPTION,
-        );
+        if let Some(instance) = instance.filter(|row| row.state.as_ref() == "failed") {
+            ui.label(instance.failure_label(), Label::BODY);
+            if let Some(code) = instance.exit_code {
+                ui.label_fmt(format_args!("Exit {code}"), Label::CAPTION);
+            }
+            if let Some(port) = instance.port.filter(|port| *port != 0 && instance.error_code.as_deref() == Some("port_busy")) {
+                ui.label_fmt(format_args!("Port {port}"), Label::CAPTION);
+            }
+            if let Some(trace) = instance.trace_id.as_deref().filter(|trace| !trace.is_empty()) {
+                ui.label_fmt(format_args!("Trace {trace}"), Label::CAPTION);
+            }
+        } else {
+            ui.label(instance.map_or("Stopped", Instance::state_label), Label::CAPTION);
+        }
         if let Some(url) = instance.and_then(|instance| instance.url.as_ref()) {
             ui.label(url, Label::CAPTION);
             if running && ui.button("open-app", "Open", &Button::DEFAULT).clicked {
@@ -225,7 +258,12 @@ impl AppPane {
     }
 
     pub fn take(&mut self, apps: &Apps, directory: &str) -> Option<AppCommand> {
-        let intent = self.intent.take()?;
+        let Some(intent) = self.intent.take() else {
+            let logs = self.logs.as_mut()?;
+            if logs.next? > Instant::now() { return None; }
+            logs.next = None;
+            return Some(AppCommand::Server(AppAction::Logs { name: logs.name.clone(), directory: logs.directory.clone(), run_id: logs.run_id.clone() }));
+        };
         let selected = |i, j| -> Option<_> {
             let row: &app_core::readers::project::apps::App = apps.apps.get(i)?;
             let (directory, instance) = match j {
@@ -241,10 +279,12 @@ impl AppPane {
             Intent::Open(i, j) => return Some(AppCommand::Open(selected(i, j)?.2?.url.clone()?)),
             Intent::Logs(i, j) => {
                 let (name, directory, instance) = selected(i, j)?;
+                let run_id = instance?.run_id.clone();
+                self.logs = Some(LogView { name: name.clone(), directory: directory.into(), run_id: run_id.clone(), lines: Vec::new(), truncated: false, next: None, failed: false });
                 AppAction::Logs {
                     name: name.clone(),
                     directory: directory.into(),
-                    run_id: instance?.run_id.clone(),
+                    run_id,
                 }
             }
             _ if apps.read_only() => return None,
@@ -287,6 +327,7 @@ impl AppPane {
                                 .map(|port| port.to_string())
                                 .unwrap_or_default(),
                             original: Some(app.spec.clone()),
+                            previous: Some(app.name.clone()),
                         }
                     }
                     None => Draft::default(),
@@ -300,7 +341,7 @@ impl AppPane {
                     self.error = Some("Enter a lower-case app name and a command to run.");
                     return None;
                 }
-                if draft.original.is_none() && apps.apps.iter().any(|app| app.name.as_ref() == name)
+                if draft.previous.as_deref() != Some(name) && apps.apps.iter().any(|app| app.name.as_ref() == name)
                 {
                     self.error = Some("An app already uses that name.");
                     return None;
@@ -320,9 +361,7 @@ impl AppPane {
                 } else {
                     format!("/{path}").into()
                 };
-                AppAction::Edit {
-                    name: name.into(),
-                    spec: Some(Spec {
+                let spec = Spec {
                         run: draft.run.trim().into(),
                         cwd: draft.folder.trim().into(),
                         url_path,
@@ -335,7 +374,11 @@ impl AppPane {
                             .collect(),
                         port,
                         ..draft.original.clone().unwrap_or_default()
-                    }),
+                };
+                if let Some(previous) = draft.previous.as_ref().filter(|previous| previous.as_ref() != name) {
+                    AppAction::Rename { name: name.into(), previous: previous.clone(), spec }
+                } else {
+                    AppAction::Edit { name: name.into(), spec: Some(spec) }
                 }
             }
             Intent::Cancel => {
@@ -359,12 +402,25 @@ impl AppPane {
             }
             AppReply::Logs {
                 name,
+                run_id,
                 lines,
                 truncated,
             } => {
-                self.logs = Some((name, lines, truncated));
+                if let Some(logs) = self.logs.as_mut().filter(|logs| logs.name == name && logs.run_id == run_id) {
+                    logs.lines = lines;
+                    logs.truncated = truncated;
+                    logs.failed = false;
+                    logs.next = Some(Instant::now() + Duration::from_secs(1));
+                }
                 None
             }
+        }
+    }
+
+    pub fn failed(&mut self) {
+        if let Some(logs) = &mut self.logs {
+            logs.failed = true;
+            logs.next = None;
         }
     }
 }
@@ -470,6 +526,9 @@ fn project_apps_separates_checkout_controls_and_read_only_snapshot() {
         [Box::from("bun install"), Box::from("bun run setup")]
     );
     assert_eq!(spec.url_path.as_ref(), "/status");
+    pane.draft.as_mut().unwrap().name = "renamed".into();
+    pane.intent = Some(Intent::Save);
+    assert!(matches!(pane.take(&apps, "/main"), Some(AppCommand::Server(AppAction::Rename { name, previous, .. })) if name.as_ref() == "renamed" && previous.as_ref() == "fixture"));
     apps.source = "snapshot".into();
     let ui = doc::frames(2, &mut |ui| {
         pane.draw(ui, &apps, true);
@@ -477,4 +536,28 @@ fn project_apps_separates_checkout_controls_and_read_only_snapshot() {
     assert!(testing::find(&ui, Role::Label, "Read-only").is_some());
     assert!(testing::find(&ui, Role::Button, "Off").is_none());
     assert!(testing::find(&ui, Role::Button, "Remove app").is_none());
+}
+
+#[test]
+fn project_apps_reports_failure_and_retries_the_same_log_run() {
+    use app_core::readers::project::apps::App;
+    use pxui::{Role, doc, testing};
+    let apps = Apps { apps: vec![App {
+        name: "preview".into(),
+        instance: Some(Instance { state: "failed".into(), error_code: Some("prepare_exit".into()), exit_code: Some(9), run_id: Some("run-1".into()), ..Default::default() }),
+        ..Default::default()
+    }], ..Default::default() };
+    let mut pane = AppPane::default();
+    let ui = doc::frames(2, &mut |ui| { pane.draw(ui, &apps, true); });
+    assert!(testing::find(&ui, Role::Label, "Prepare failed").is_some());
+    assert!(testing::find(&ui, Role::Label, "Exit 9").is_some());
+    pane.intent = Some(Intent::Logs(0, None));
+    assert!(matches!(pane.take(&apps, "/main"), Some(AppCommand::Server(AppAction::Logs { run_id: Some(id), .. })) if id.as_ref() == "run-1"));
+    pane.reply(AppReply::Logs { name: "preview".into(), run_id: Some("run-1".into()), lines: vec!["initial output".into()], truncated: false });
+    let logs = pane.logs.as_mut().unwrap();
+    assert_eq!(logs.lines[0].as_ref(), "initial output");
+    logs.next = Some(Instant::now());
+    assert!(matches!(pane.take(&apps, "/main"), Some(AppCommand::Server(AppAction::Logs { directory, run_id: Some(id), .. })) if id.as_ref() == "run-1" && directory.as_ref() == "/main"));
+    pane.failed();
+    assert!(pane.take(&apps, "/main").is_none());
 }

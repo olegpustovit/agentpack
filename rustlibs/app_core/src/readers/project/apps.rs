@@ -5,7 +5,7 @@ use serde_json::json;
 use std::collections::BTreeMap;
 use ureq::http::Method;
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct Spec {
     pub run: Box<str>,
@@ -53,6 +53,10 @@ pub struct Instance {
     pub state: Box<str>,
     pub url: Option<Box<str>>,
     pub run_id: Option<Box<str>>,
+    pub port: Option<u16>,
+    pub exit_code: Option<i32>,
+    pub error_code: Option<Box<str>>,
+    pub trace_id: Option<Box<str>>,
 }
 
 impl Instance {
@@ -69,6 +73,15 @@ impl Instance {
 
     pub fn running(&self) -> bool {
         self.state.as_ref() == "running"
+    }
+
+    pub fn failure_label(&self) -> &'static str {
+        match self.error_code.as_deref() {
+            Some(code) if code.starts_with("prepare") => "Prepare failed",
+            Some("timeout") => "Timed out",
+            Some("port_busy") => "Port is busy",
+            _ => "Failed",
+        }
     }
     pub fn busy(&self) -> bool {
         matches!(self.state.as_ref(), "preparing" | "starting" | "stopping")
@@ -95,6 +108,11 @@ pub enum AppAction {
         name: Box<str>,
         spec: Option<Spec>,
     },
+    Rename {
+        name: Box<str>,
+        previous: Box<str>,
+        spec: Spec,
+    },
     Logs {
         name: Box<str>,
         directory: Box<str>,
@@ -106,6 +124,7 @@ pub enum AppReply {
     Changed(super::Apps),
     Logs {
         name: Box<str>,
+        run_id: Option<Box<str>>,
         lines: Vec<Box<str>>,
         truncated: bool,
     },
@@ -129,6 +148,7 @@ impl Client {
         let name = match &action {
             AppAction::Run { name, .. }
             | AppAction::Edit { name, .. }
+            | AppAction::Rename { name, .. }
             | AppAction::Logs { name, .. } => name,
         };
         if !valid_app_name(name) {
@@ -155,6 +175,21 @@ impl Client {
                     json!({"directory":place.directory,"app":spec}),
                 )?;
             }
+            AppAction::Rename { previous, name, spec } => {
+                if !valid_app_name(&previous) || previous == name {
+                    return Err(ErrorKind::InvalidResponse.into());
+                }
+                let apps = self.project_apps(place)?;
+                if apps.read_only() || !apps.apps.iter().any(|app| app.name == previous) {
+                    return Err(ErrorKind::Status(409).into());
+                }
+                if let Some(app) = apps.apps.iter().find(|app| app.name == name) {
+                    if app.spec != spec { return Err(ErrorKind::Status(409).into()); }
+                } else {
+                    self.project_write(place, Method::PUT, &path, json!({"directory":place.directory,"app":spec}))?;
+                }
+                self.project_write(place, Method::PUT, &format!("/api/projects/apps/{previous}"), json!({"directory":place.directory,"app":null}))?;
+            }
             AppAction::Logs {
                 name,
                 directory,
@@ -163,6 +198,7 @@ impl Client {
                 #[derive(Default, Deserialize)]
                 #[serde(default)]
                 struct Tail {
+                    run_id: Box<str>,
                     text: Box<str>,
                     truncated: bool,
                 }
@@ -176,8 +212,12 @@ impl Client {
                 }
                 let tail: Tail =
                     decode(self.read(&url, Some(&place.machine), Timeout::Default)?)?;
+                if !tail.run_id.is_empty() && run_id.as_ref().is_some_and(|run| *run != tail.run_id) {
+                    return Err(ErrorKind::Status(409).into());
+                }
                 return Ok(AppReply::Logs {
                     name,
+                    run_id,
                     lines: tail.text.lines().map(Box::from).collect(),
                     truncated: tail.truncated,
                 });

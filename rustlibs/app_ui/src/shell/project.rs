@@ -214,6 +214,7 @@ impl ProjectPage {
     pub fn failed(&mut self, target: &Target) {
         if self.target.as_ref() == Some(target) {
             self.busy = false;
+            self.apps.failed();
         }
     }
 
@@ -318,6 +319,7 @@ impl ProjectPage {
                         state: "running".into(),
                         url: Some("http://localhost:4321/".into()),
                         run_id: Some("run".into()),
+                        ..Default::default()
                     }),
                     ..Default::default()
                 }],
