@@ -49,7 +49,7 @@ For a local signed build, keep every Apple credential in one Agentpack Vault sec
 | `APNS_KEY_ID`, `APNS_KEY_P8` | APNs auth key ID and base64 of its `.p8` |
 | `SPARKLE_ED_PRIVATE_KEY` | Sparkle EdDSA private key export (`generate_keys --account space.microapps.agentpack -x FILE`) |
 
-Begin your message in the release chat with "use my Apple secret", then:
+Send "use Apple for release" as its own message in the release chat, then:
 
 ```sh
 scripts/with-apple.sh make dmg VERSION="$version"

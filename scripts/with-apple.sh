@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs one release command with the Agentpack Vault secret "Apple" (macos/RELEASING.md):
 #   scripts/with-apple.sh make dmg VERSION=1.2.3
-# Name the secret in the release chat first ("use my Apple secret") so its variables are set.
+# Name the secret in the release chat first ("use Apple for release") so its variables are set.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 (( $# )) || { echo "Usage: $0 COMMAND [ARG...]" >&2; exit 2; }

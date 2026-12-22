@@ -1,4 +1,4 @@
 macos-arm64 7571632
 linux-arm64 5314480
 linux-amd64 6213610
-ios-arm64 pending
+ios-arm64 14980600

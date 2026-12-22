@@ -1,1 +1,1 @@
-Agentpack native client build.
+First build of the native Agentpack client. Sign in to your gateway, open a chat, send a message, and check notifications.
