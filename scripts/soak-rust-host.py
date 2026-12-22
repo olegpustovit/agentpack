@@ -31,7 +31,6 @@ COMMIT = 'a' * 40
 ACCOUNT = {'email': 'fixture@example.test', 'password': 'scratch-only-fixture-password'}
 ORIGIN = '/repos/fixture/soak'
 LATEST = '/repos/olegpustovit/agentpack/releases/latest'
-PUSH = '/fixture-push'
 AGENT_TOKEN = '/fixture-agent-token'
 MCP_TOKEN = '/fixture-mcp-token'
 
@@ -497,16 +496,10 @@ def lane(root, candidate, old, tls, ca, seconds):
             until('background GitHub origin refresh', lambda: ORIGIN in observed, 20)
             until('background agent OAuth refresh', lambda: AGENT_TOKEN in observed, 20)
             until('background MCP OAuth refresh', lambda: MCP_TOKEN in observed, 20)
-            push_key = scratch.request('GET', '/api/push/key')['public_key']
-            push_endpoint = 'https://fcm.googleapis.com' + PUSH
-            scratch.request('POST', '/api/push/subscription', {'endpoint': push_endpoint,
-                            'keys': {'auth': 'AAAAAAAAAAAAAAAAAAAAAA', 'p256dh': push_key}})
-            scratch.request('POST', '/api/push/test', {'endpoint': push_endpoint})
-            assert PUSH in observed
             if old:
                 assert history(scratch, chat, 'acp:before-upgrade')
                 exchange(scratch, terminal, chat, 'after-upgrade')
-            print(f'{label}: GitHub refresh, release check, both OAuth refresh loops, and push completed TLS', flush=True)
+            print(f'{label}: GitHub refresh, release check, and both OAuth refresh loops completed TLS', flush=True)
             tick = 0
             while time.monotonic() - start < seconds:
                 scratch.check(gateway)

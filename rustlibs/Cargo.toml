@@ -69,3 +69,28 @@ lto = "fat"
 codegen-units = 1
 strip = true
 panic = "abort"
+
+# Network and pattern-parsing crates stay off the frame path; build them for size on every platform.
+[profile.app.package.rustls]
+opt-level = "z"
+
+[profile.app.package.rustls-webpki]
+opt-level = "z"
+
+[profile.app.package.ureq]
+opt-level = "z"
+
+[profile.app.package.ureq-proto]
+opt-level = "z"
+
+[profile.app.package.tungstenite]
+opt-level = "z"
+
+[profile.app.package.http]
+opt-level = "z"
+
+[profile.app.package.httparse]
+opt-level = "z"
+
+[profile.app.package.regex-syntax]
+opt-level = "z"
