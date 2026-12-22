@@ -1321,13 +1321,31 @@ impl App {
         Ok(())
     }
 
+    #[cfg(all(target_os = "macos", feature = "counting"))]
+    pub(super) fn perf_start_loopback(&mut self, window: &Window, gateway: app_core::gateway::Gateway, data: std::path::PathBuf) -> Result<(), String> {
+        let storage = app_core::auth::TokenStorage {
+            save: |_, _| Ok(()),
+            load: |_| Ok(Some(format!("app-{}", "a".repeat(64)))),
+        };
+        let cache = app_core::snapshot::Cache::new(&data, "cold-start", gateway.origin());
+        self.install_runtime(window, crate::startup::Setup { gateway, data }, storage, Some(cache))
+    }
+
     fn start_runtime(&mut self, window: &Window, setup: crate::startup::Setup) -> Result<(), String> {
+        self.install_runtime(window, setup, crate::startup::TOKEN_STORAGE, None)
+    }
+
+    fn install_runtime(
+        &mut self, window: &Window, setup: crate::startup::Setup,
+        storage: app_core::auth::TokenStorage, snapshot: Option<app_core::snapshot::Cache>,
+    ) -> Result<(), String> {
         let mut runtime = Runtime::start(
                 window,
                 &mut self.ui,
                 setup.gateway,
-                crate::startup::TOKEN_STORAGE,
+                storage,
                 setup.data,
+                snapshot,
             )
             .map_err(|error| error.to_string())?;
             let focus = if self.startup_focus {

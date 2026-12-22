@@ -448,6 +448,7 @@ impl Runtime {
         gateway: Gateway,
         storage: TokenStorage,
         data: PathBuf,
+        snapshot: Option<app_core::snapshot::Cache>,
     ) -> std::io::Result<Self> {
         let wake = wake_window(window);
         #[cfg(not(target_os = "ios"))]
@@ -468,6 +469,7 @@ impl Runtime {
                 data,
                 wake.clone(),
                 chat_text.clone(),
+                snapshot,
             )?,
             drafts,
             starting: None,

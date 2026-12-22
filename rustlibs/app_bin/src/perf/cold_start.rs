@@ -1,11 +1,16 @@
 use crate::desktop::App;
+use app_core::gateway::Gateway;
 use app_core::snapshot::Cache;
 use app_core::store::{SessionRow, Store};
 use pxui_host::{MetalWarmup, Window};
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpListener;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 pub(super) fn run() -> Result<(), String> {
     let scratch = std::env::temp_dir().join(format!("agentpack-cold-start-{}", std::process::id()));
+    std::fs::create_dir(&scratch).map_err(|error| error.to_string())?;
     let outcome = measure(&scratch);
     let _ = std::fs::remove_dir_all(scratch);
     outcome
@@ -27,6 +32,32 @@ fn measure(scratch: &std::path::Path) -> Result<(), String> {
         .write(Instant::now(), &sessions, &[])
         .map_err(|error| error.to_string())?;
 
+    let server = TcpListener::bind("127.0.0.1:0").map_err(|error| error.to_string())?;
+    server
+        .set_nonblocking(true)
+        .map_err(|error| error.to_string())?;
+    let gateway = Gateway::new(
+        &format!(
+            "http://{}",
+            server.local_addr().map_err(|error| error.to_string())?
+        ),
+        "",
+        "Cold start fixture",
+    )
+    .map_err(|error| error.to_string())?;
+    let stop = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let worker = scope.spawn(|| loopback(server, &stop));
+        let result = paint(scratch, gateway, snapshot);
+        stop.store(true, Ordering::Release);
+        worker
+            .join()
+            .map_err(|_| "cold-start loopback fixture failed")?;
+        result
+    })
+}
+
+fn paint(scratch: &std::path::Path, gateway: Gateway, snapshot: Cache) -> Result<(), String> {
     let started = Instant::now();
     let restored = std::thread::spawn(move || snapshot.load())
         .join()
@@ -43,7 +74,9 @@ fn measure(scratch: &std::path::Path) -> Result<(), String> {
     drop(warmup);
     let app_at = Instant::now();
     let deadline = window.time() + 1.0;
-    let mut presented = false;
+    let mut first_paint = None;
+    let mut live_paint = None;
+    let mut gateway = Some(gateway);
     let mut pump_wall = Duration::ZERO;
     let mut frame_wall = Duration::ZERO;
     let mut wait_wall = Duration::ZERO;
@@ -51,19 +84,35 @@ fn measure(scratch: &std::path::Path) -> Result<(), String> {
     loop {
         let phase = Instant::now();
         let open = app.pump(&mut window)?;
-        pump_wall += phase.elapsed();
+        if first_paint.is_none() {
+            pump_wall += phase.elapsed();
+        }
         if !open {
             break;
         }
         let now = window.time();
         let phase = Instant::now();
         let frame = app.frame(&mut window, now, false)?;
-        frame_wall += phase.elapsed();
+        if first_paint.is_none() {
+            frame_wall += phase.elapsed();
+        }
         if let Some(frame) = frame {
-            acquire_ns += frame.acquire_ns;
+            if first_paint.is_none() {
+                acquire_ns += frame.acquire_ns;
+            }
             if frame.presented {
-                presented = true;
-                break;
+                if let Some(gateway) = gateway.take() {
+                    first_paint = Some(Instant::now());
+                    app.perf_start_loopback(&window, gateway, scratch.join("live"))?;
+                } else if app
+                    .store
+                    .sessions
+                    .iter()
+                    .any(|row| row.id.as_ref() == "loopback-live")
+                {
+                    live_paint = Some(Instant::now() - started);
+                    break;
+                }
             }
         }
         if now >= deadline {
@@ -71,17 +120,17 @@ fn measure(scratch: &std::path::Path) -> Result<(), String> {
         }
         let phase = Instant::now();
         app.wait_for_work(&mut window, Some(deadline));
-        wait_wall += phase.elapsed();
+        if first_paint.is_none() {
+            wait_wall += phase.elapsed();
+        }
     }
-    if !presented {
-        return Err("The cold-start fixture did not present a frame".into());
-    }
-    let first_paint = Instant::now();
+    let first_paint = first_paint.ok_or("The cold-start fixture did not present a saved frame")?;
     let elapsed = first_paint - started;
     let millis = |duration: Duration| duration.as_secs_f64() * 1000.0;
     println!(
-        "PERF cold-start sessions=300 first_paint_ms={:.3} restore_ms={:.3} window_ms={:.3} app_ms={:.3} present_ms={:.3} pump_ms={:.3} frame_ms={:.3} acquire_ms={:.3} wait_ms={:.3}",
+        "PERF cold-start sessions=300 first_paint_ms={:.3} live_paint_ms={:.3} restore_ms={:.3} window_ms={:.3} app_ms={:.3} present_ms={:.3} pump_ms={:.3} frame_ms={:.3} acquire_ms={:.3} wait_ms={:.3}",
         millis(elapsed),
+        live_paint.map_or(f64::INFINITY, millis),
         millis(restored_at - started),
         millis(window_at - restored_at),
         millis(app_at - window_at),
@@ -94,5 +143,56 @@ fn measure(scratch: &std::path::Path) -> Result<(), String> {
     if elapsed > Duration::from_millis(120) {
         return Err("The cold-start fixture exceeded the 120 ms first-paint limit".into());
     }
+    if live_paint.is_none_or(|live| live > Duration::from_millis(300)) {
+        return Err("The cold-start fixture exceeded the 300 ms loopback live paint limit".into());
+    }
     Ok(())
+}
+
+fn loopback(server: TcpListener, stop: &AtomicBool) {
+    while !stop.load(Ordering::Acquire) {
+        let (mut wire, _) = match server.accept() {
+            Ok(connection) => connection,
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::park_timeout(Duration::from_millis(1));
+                continue;
+            }
+            Err(_) => break,
+        };
+        let timeout = Some(Duration::from_millis(250));
+        if wire.set_read_timeout(timeout).is_err() || wire.set_write_timeout(timeout).is_err() {
+            continue;
+        }
+        let mut line = String::new();
+        let mut input = BufReader::new(&mut wire);
+        if input.read_line(&mut line).is_err() {
+            continue;
+        }
+        let (kind, body) = match line.split_whitespace().nth(1) {
+            Some("/api/sessions") => (
+                "application/json",
+                r#"[{"id":"loopback-live","name":"Live session","node_id":"fixture","transport":"acp"}]"#,
+            ),
+            Some("/api/events") => ("text/event-stream", ": ready\n\n"),
+            Some("/api/status") => (
+                "application/json",
+                r#"{"authenticated":true,"claimed":true,"email":"cold@example.invalid"}"#,
+            ),
+            Some("/api/limits") => ("application/json", r#"{"limits":[]}"#),
+            Some("/api/crew/threads") => ("application/json", r#"{"threads":[]}"#),
+            _ => ("application/json", "[]"),
+        };
+        // Drain the headers before replying and closing so the peer can read the response.
+        loop {
+            line.clear();
+            if !matches!(input.read_line(&mut line), Ok(n) if n > 2) {
+                break;
+            }
+        }
+        let _ = write!(
+            wire,
+            "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+    }
 }

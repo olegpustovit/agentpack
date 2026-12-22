@@ -24,6 +24,7 @@ pub struct CachedChat {
     pub rows: Vec<Row>,
 }
 
+#[derive(Clone)]
 pub struct Cache {
     path: PathBuf,
     build: Box<str>,

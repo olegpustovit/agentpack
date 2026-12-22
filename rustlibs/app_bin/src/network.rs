@@ -137,6 +137,7 @@ impl NetWorker {
         data: PathBuf,
         wake: Wake,
         text: Option<ChatText>,
+        snapshot: Option<app_core::snapshot::Cache>,
     ) -> io::Result<Self> {
         let (commands, inbox) = mpsc::sync_channel(24);
         let (out, messages) = mpsc::sync_channel(24);
@@ -161,6 +162,10 @@ impl NetWorker {
                 let Ok(client) = Client::new(gateway, storage) else {
                     publish(Message::Error(ErrorKind::Storage.into()));
                     return;
+                };
+                let client = match snapshot {
+                    Some(snapshot) => client.with_snapshot(snapshot),
+                    None => client,
                 };
                 let chats = client.read_snapshot().unwrap_or_default().chats;
                 let mut network = Network {
@@ -1023,6 +1028,7 @@ mod tests {
             },
             data,
             Arc::new(|| {}),
+            None,
             None,
         )
         .unwrap();

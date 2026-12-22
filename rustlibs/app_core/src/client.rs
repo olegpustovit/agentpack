@@ -117,6 +117,11 @@ impl Client {
         })
     }
 
+    pub fn with_snapshot(mut self, snapshot: crate::snapshot::Cache) -> Self {
+        self.snapshot = Some(snapshot);
+        self
+    }
+
     pub(crate) fn for_stream(&self) -> Self {
         Self {
             gateway: self.gateway.clone(),
@@ -125,7 +130,7 @@ impl Client {
             buffer: Vec::new(),
             token: self.token.clone(),
             storage: self.storage,
-            snapshot: crate::snapshot::Cache::system(self.gateway.origin()).ok(),
+            snapshot: self.snapshot.clone(),
         }
     }
 
