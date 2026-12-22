@@ -88,10 +88,9 @@ impl Panes {
                 self.act(PaneAction::ReadOmp);
             }
         }
-        let Some(rows) = &self.omp else { return };
+        let Some(rows) = self.omp.take() else { return };
         let changed = rows.iter().filter(|row| row.inherited.is_some()).count();
         ui.column(Node::column().w(Size::Grow).gap(S[6]), |ui| {
-            let mut text = [0; 64];
             ui.row(Node::row().w(Size::Grow).gap(S[2]).pad_y(S[1]).center().wrap(), |ui| {
                 let filtering = self.view.changed || !self.view.query.trim().is_empty();
                 if let Some(tab) = kit::words(ui, "omp-tabs", "Oh My Pi settings", &TABS.map(|(_, name)| name), (!filtering).then_some(self.view.tab), *SMALL) {
@@ -99,7 +98,7 @@ impl Panes {
                     self.view.query.clear();
                 }
                 ui.row(Node::row().w(Size::Grow), |_| {});
-                let count = crate::shell::write_label(&mut text, format_args!("Changed · {changed}")).to_owned();
+                let count = format!("Changed · {changed}");
                 if let Some(chosen) = kit::words(ui, "omp-show", "Show", &["All", &count], Some(usize::from(self.view.changed)), *SMALL) { self.view.changed = chosen == 1; }
                 ui.row(Node::row().w(if phone() { Size::Grow } else { Size::Px(224.0) }), |ui| {
                     let hint = format!("Search {} settings", rows.iter().filter(|row| row.tab.as_ref() != "roles").count());
@@ -117,7 +116,7 @@ impl Panes {
                 else { ledger::note(ui, format_args!("No settings match “{}”.", self.view.query.trim())); }
             }
             while let Some(first) = rest.next() {
-                ui.id(pxui::ui::key_of(0, &first.key), |ui| ui.column(Node::column().w(Size::Grow).gap(S[2]), |ui| {
+                ui.id(pxui::ui::key_of(0, &first.key), |ui| { ui.column(Node::column().w(Size::Grow).gap(S[2]), |ui| {
                     let tab = TABS.iter().find(|(id, _)| *id == first.tab.as_ref()).map_or("", |(_, name)| name);
                     if filtering && first.tab.as_ref() != "roles" { ledger::form_title(ui, &if first.group.as_ref() == tab { tab.to_owned() } else { format!("{tab} · {}", first.group) }); }
                     else { ledger::form_title(ui, if filtering { "Model roles" } else { &first.group }); }
@@ -126,13 +125,14 @@ impl Panes {
                         while let Some(row) = rest.next_if(|row| row.group == first.group && row.tab == first.tab || filtering && row.role() && first.role()) { self.setting(ui, ledger, row, open, &mut act); }
                     });
                     if !filtering && first.group.as_ref() == "Chat roles" { ledger::note(ui, format_args!("Automatic lets Oh My Pi pick from the models each machine can use.")); }
-                }));
+                }); });
             }
             if let Some((draft, action)) = act {
                 self.view.draft = draft;
                 if action.is_some() { self.action = action; }
             }
         });
+        self.omp = Some(rows);
     }
 
     // One setting; `act` receives the typed draft to keep and what to send.
@@ -142,7 +142,8 @@ impl Panes {
         let send = |change| Some((self.view.draft.clone().filter(|(key, _)| *key != row.key), Some(PaneAction::Omp(row.key.clone(), change))));
         let model = row.role().then(|| model_of(match pending { Some(OmpChange::Edit { value, .. }) => value, Some(OmpChange::Reset) => "", _ => &row.editable })).flatten();
         let missing = model.and_then(|(selector, _)| availability(self.catalog(), selector));
-        ui.id(pxui::ui::key_of(1, &row.key), |ui| ui.column(Node::column().w(Size::Grow), |ui| {
+        ui.id(pxui::ui::key_of(1, &row.key), |ui| { ui.column(Node::column().w(Size::Grow), |ui| {
+            let mut sign_in = false;
             ledger::form_line(ui, ledger, |ui| {
                 ui.row(Node::row().gap(S[2]).align(pxui::ui::Align::Baseline), |ui| {
                     if changed { ui.label("changed", *META); }
@@ -152,7 +153,7 @@ impl Panes {
                 if let Some(peer) = missing {
                     ui.row(Node::row(), |ui| {
                         ui.label_fmt(format_args!("{} · ", peer.message), META.color(TEXT));
-                        if kit::text_button(ui, "omp-sign-in", "Sign in…", META.color(TEXT), TEXT, 17.4, false).clicked { *act = Some((self.view.draft.clone(), Some(PaneAction::OmpSignIn(peer.machine.clone())))); }
+                        sign_in = kit::text_button(ui, "omp-sign-in", "Sign in…", META.color(TEXT), TEXT, 17.4, false).clicked;
                     });
                 }
                 if let Some(inherited) = &row.inherited { ledger::note(ui, format_args!("Set for every machine · replaces {inherited}")); }
@@ -192,7 +193,7 @@ impl Panes {
                             });
                         }
                         _ => {
-                            ui.label(&row.value, META.max_w_px(192.0).ellipsis());
+                            ui.label(&row.value, META.ellipsis());
                             if ledger::small(ui, "edit", "Edit…", Level::Edge, false).clicked {
                                 let sentence = if row.description.is_empty() { if row.lines { "One item per line." } else { "A JSON value." }.into() } else { row.description.clone() };
                                 open.sheet(Sheet::Value(ValueForm { key: row.key.clone(), label: row.label.clone(), sentence, kind: if row.lines { "lines".into() } else { row.kind.clone() }, text: row.editable.to_string() }));
@@ -201,6 +202,7 @@ impl Panes {
                     }
                 });
             });
+            if let Some(peer) = missing.filter(|_| sign_in) { *act = Some((self.view.draft.clone(), Some(PaneAction::OmpSignIn(peer.machine.clone())))); }
             if self.view.draft.as_ref().is_some_and(|(key, text)| *key == row.key && !self.valid(row, text)) { ledger::problem(ui, "Enter a valid number."); }
             if let Some((key, change, error)) = self.omp_failure.as_ref().filter(|(key, _, _)| *key == row.key) {
                 ui.row(Node::row().w(Size::Grow).gap(S[3]).center(), |ui| {
@@ -208,7 +210,7 @@ impl Panes {
                     if ledger::small(ui, "retry", "Retry", Level::Ghost, false).clicked { *act = Some((None, Some(PaneAction::Omp(key.clone(), change.clone())))); }
                 });
             }
-        }));
+        }); });
     }
 
     fn now<'a>(&self, row: &'a OmpSetting, pending: Option<&'a OmpChange>) -> &'a str {
@@ -311,7 +313,7 @@ impl fmt::Display for Lower<'_> {
 }
 
 // The table's five columns: the first grows, the rest end at their right edge.
-fn columns(ui: &mut Ui, h: f32, cells: [(&str, Label); 5], mut after: impl FnMut(&mut Ui)) {
+fn columns(ui: &mut Ui, h: f32, cells: [(&str, pxui::Label); 5], mut after: impl FnMut(&mut Ui)) {
     ui.row(Node::row().w(Size::Grow).h_px(h).center(), |ui| {
         for ((text, style), width) in cells.into_iter().zip([0.0, 96.0, 64.0, 72.0, 96.0]) {
             if width == 0.0 {

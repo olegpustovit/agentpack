@@ -30,20 +30,18 @@ pub fn panes_fixture() -> Panes {
         Fact {
             id: "fixture-memory".into(),
             text: "Run the focused tests".into(),
-            scope: "You".into(),
-            source: "you said".into(),
-            origin: Some(("fixture-thread".into(), 17)),
-            source_quote: "Run the focused checks first".into(),
+            lead: None,
+            from: Some(("fixture-thread".into(), "Fixture thread".into())),
+            meta: ["", "pinned · "].map(|pinned| format!("You · {pinned}you said · from ").into()),
             pinned: true,
             state: MemoryState::Active,
         },
         Fact {
             id: "old-memory".into(),
             text: "Old fixture fact".into(),
-            scope: "You".into(),
-            source: "guessed".into(),
-            origin: None,
-            source_quote: Box::default(),
+            lead: None,
+            from: None,
+            meta: ["", "pinned · "].map(|pinned| format!("You · replaced · {pinned}guessed").into()),
             pinned: false,
             state: MemoryState::Replaced,
         },
@@ -56,7 +54,7 @@ pub fn settings_fixture() -> Settings {
     let mut settings = Settings {
         account: Some("owner@example.test".into()),
         machine: Some(Machine { name: "Fixture".into(), version: "0.0.0".into(), platform: "linux".into(), omp: true }),
-        agents: Some(vec![Agent { harness: target.harness.clone(), node: None, machine: "Fixture".into(), methods: vec![("grok.com".into(), "Grok".into())], sign_out: true }]),
+        agents: Some(vec![Agent { harness: target.harness.clone(), name: "Grok".into(), node: None, machine: "Fixture".into(), methods: vec![("grok.com".into(), "Grok".into())], sign_out: true }]),
         notifications: Some(Notifications { status: "Only while the app is open.", kind: NotificationKind::Local, enabled: true, can_test: true, blocked: false,
             local_preferences: Some([true, false]), system_preferences: [true, false], test: NotificationTest::Idle, changing: false }),
         network: Some(Network {
@@ -108,8 +106,8 @@ fn settings_memory_opens_the_origin_and_restores_a_failed_forget() {
     ui.set_a11y(true);
     let frame = FrameIn::new(1200.0, 800.0);
     ui.frame(&frame, &mut |ui| { app.frame(ui, &store); }).unwrap();
-    assert!(testing::find(&ui, Role::Label, "Source message #17").is_some());
-    let open = testing::find(&ui, Role::Button, "Open source thread").unwrap();
+    assert!(testing::find(&ui, Role::Label, "You · pinned · you said · from ").is_some());
+    let open = testing::find(&ui, Role::Link, "Fixture thread").unwrap();
     for kind in [Event::POINTER_PRESSED, Event::POINTER_RELEASED] {
         let event = [Event::pointer(kind, 0, f64::from(open.x + open.w / 2.0), f64::from(open.y + open.h / 2.0))];
         ui.frame(&FrameIn::new(1200.0, 800.0).events(&event), &mut |ui| { app.frame(ui, &store); }).unwrap();
@@ -131,7 +129,12 @@ mod tests {
     use pxui::testing::{click, find};
     use pxui::{A11yStates, FrameIn, Role};
 
-    struct Page { ui: Ui, settings: Settings, problems: crate::system::problems::Problems }
+    struct Page { ui: Ui, settings: Settings, problems: Problems }
+
+    fn draw(ui: &mut Ui, settings: &mut Settings, problems: &mut Problems) {
+        let page = kit::page(ui, "settings", |ui| { settings.draw(ui, &SystemQuery::default(), None, problems); });
+        settings.draw_over(ui, &page, None, problems);
+    }
 
     impl Page {
         fn new(settings: Settings) -> Self {
@@ -145,13 +148,13 @@ mod tests {
 
         fn frame(&mut self) {
             let Self { ui, settings, problems } = self;
-            ui.frame(&FrameIn::new(1000.0, 1800.0), &mut |ui| { settings.draw(ui, &SystemQuery::default(), None, problems); }).unwrap();
+            ui.frame(&FrameIn::new(1000.0, 2400.0), &mut |ui| draw(ui, settings, problems)).unwrap();
         }
 
         fn press(&mut self, role: Role, name: &str) {
             let at = find(&self.ui, role, name).unwrap_or_else(|| panic!("no {name}"));
             let Self { ui, settings, problems } = self;
-            click(ui, f64::from(at.x + at.w / 2.0), f64::from(at.y + at.h / 2.0), &mut |ui| { settings.draw(ui, &SystemQuery::default(), None, problems); });
+            click(ui, f64::from(at.x + at.w / 2.0), f64::from(at.y + at.h / 2.0), &mut |ui| draw(ui, settings, problems));
             self.frame();
         }
 

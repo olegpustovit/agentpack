@@ -70,6 +70,15 @@ impl Settings {
         if here { ui.column(Node::column().w(Size::Grow).gap(S[3]), |ui| { self.draw_login(ui); }); }
     }
 
+    pub(crate) fn start_login(&mut self, target: AgentTarget, method: Box<str>) {
+        self.chat_login = None;
+        self.action = Some(Action::Start(target, method));
+    }
+
+    pub(crate) fn cancel_login(&mut self) {
+        if let Some(login) = self.login.take() { self.action = Some(Action::Cancel(login.target, login.id)); }
+    }
+
     pub fn set_login(&mut self, login: Option<Login>) {
         if self.login.as_ref().map(|login| &login.id) != login.as_ref().map(|login| &login.id) || login.as_ref().is_some_and(|login| login.state != LoginState::Waiting) {
             self.pasted.clear();
@@ -159,7 +168,7 @@ impl Settings {
     }
 
     /// The steps of the running sign-in. Whether it was cancelled.
-    pub(super) fn draw_login(&mut self, ui: &mut Ui) -> bool {
+    pub(crate) fn draw_login(&mut self, ui: &mut Ui) -> bool {
         let Some(login) = &self.login else { return false };
         let github = login.github_identity.is_some();
         let name = if github { "GitHub" } else { vault::harness_name(&login.target.harness) };
@@ -259,7 +268,7 @@ fn lines(paint: &mut pxui::Paint, rect: Rect, runs: &[&[(f32, f32)]]) {
     for run in runs {
         for pair in run.windows(2) {
             let [a, b] = [pair[0], pair[1]].map(|(x, y)| (rect.x + x * scale, rect.y + y * scale));
-            paint.line(a, b, pxui::Stroke::new(2.0 * scale, ink(TEXT)));
+            paint.line(a, b, pxui::Stroke::new(ink(TEXT)).width(2.0 * scale));
         }
     }
 }

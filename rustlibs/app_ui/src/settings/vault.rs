@@ -295,9 +295,11 @@ impl Settings {
                 enter |= ledger::form_field(ui, "address", &mut form.address, &Field { name: "Server URL", placeholder: hint, ..Field::default() });
                 // The browser's datalist: the installed servers that match what is typed.
                 if !self.panes.installed.iter().any(|server| *server.address == *form.address) {
+                    let mut picked = None;
                     for server in self.panes.installed.iter().filter(|server| form.method == 0 && server.address.contains(form.address.trim())) {
-                        if kit::quiet(ui, pxui::ui::key_of(2, &server.address), &server.address).clicked { form.address = server.address.to_string(); }
+                        if kit::quiet(ui, pxui::ui::key_of(2, &server.address), &server.address).clicked { picked = Some(server.address.to_string()); }
                     }
+                    form.address = picked.unwrap_or(std::mem::take(&mut form.address));
                 }
             }
             match form.method {
@@ -444,7 +446,7 @@ impl SecretForm {
                 ui.row(Node::row().padding(Edges::ZERO.b(S[2])), |ui| { ui.label("Variables", *META); });
                 let (mut remove, several) = (None, self.fields.len() > 1);
                 for (index, (id, name, value)) in self.fields.iter_mut().enumerate() {
-                    ui.id(*id, |ui| ui.row(Node::row().w(Size::Grow).gap(S[2]).center(), |ui| {
+                    ui.id(*id, |ui| { ui.row(Node::row().w(Size::Grow).gap(S[2]).center(), |ui| {
                         let pair = ui.node("pair", if phone() { Node::column() } else { Node::row() }.w(Size::Grow).gap(S[2]));
                         ui.within(&pair, &mut |ui| {
                             for (key, text, hint, secure) in [("name", &mut *name, "NAME", false), ("value", &mut *value, "Value", true)] {
@@ -455,7 +457,7 @@ impl SecretForm {
                             }
                         });
                         if several && ledger::cross(ui, "remove", &format!("Remove variable {}", index + 1)) { remove = Some(index); }
-                    }));
+                    }); });
                 }
                 if let Some(index) = remove { self.fields.remove(index); }
                 if self.tried && repeated { ledger::problem(ui, "Give each variable its own name."); }

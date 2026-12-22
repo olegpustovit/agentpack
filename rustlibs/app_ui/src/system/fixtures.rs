@@ -1,4 +1,4 @@
-use super::{AgentLimit, Hour, Machine, Period, UsageReport, Window};
+use super::{AgentLimit, Cli, Hour, LimitWindow, Machine, MachineDetail, Period, UsageReport, Window, WorktreeRow, Worktrees};
 
 pub fn machines_fixture() -> Vec<Machine> {
     app_core::fixtures::store()
@@ -6,117 +6,93 @@ pub fn machines_fixture() -> Vec<Machine> {
         .into_iter()
         .take(2)
         .map(|gateway| {
-            let behind =
-                (gateway.id.as_ref() == "fixture-build").then(|| "2 batches behind".into());
+            let peer = gateway.id.as_ref() == "fixture-build";
+            let words: Box<str> = if peer { "sync failed · 2 batches behind".into() } else { "This machine".into() };
             Machine {
-                can_change_mesh: behind.is_some(),
-                gateway,
-                behind,
-                needs_update: false,
-                schema_mismatch: None,
-                removed: false,
-                details: vec![("Version".into(), "0.15.0".into())],
+                local: !peer,
+                member: true,
+                enrolled: peer,
+                can_manage: true,
+                can_stop: !peer,
+                update_label: "Update".into(),
+                updating_words: words.clone(),
+                words,
+                detail: Some(MachineDetail {
+                    state: if gateway.online { "Online".into() } else { "Offline".into() },
+                    system: Some("linux arm64 · 8 cores".into()),
+                    clis: vec![Cli {
+                        harness: "codex".into(),
+                        name: "Codex".into(),
+                        note: "1.0.0 · signed out".into(),
+                        methods: vec![("browser".into(), "ChatGPT".into())],
+                        sign_out: false,
+                    }],
+                    ..Default::default()
+                }),
                 maintenance: super::Maintenance {
-                    can_manage: true,
-                    update: Some(app_core::readers::machines::UpdateStatus {
-                        state: "idle".into(),
-                        ..Default::default()
-                    }),
-                    worktrees: Some(app_core::readers::machines::Worktrees {
-                        git: true,
-                        worktrees: vec![app_core::readers::machines::Worktree {
-                            path: "/tmp/worktrees/review".into(),
-                            branch: "review".into(),
-                            main: "/tmp/project".into(),
-                            dirty: 1,
-                            size: 2 << 20,
-                            ..Default::default()
+                    update: Some(app_core::readers::machines::UpdateStatus { state: "idle".into(), ..Default::default() }),
+                    worktrees: Some(Worktrees {
+                        summary: "1 worktree · 2 MB".into(),
+                        rows: vec![WorktreeRow {
+                            name: "review".into(),
+                            note: "project · 1 uncommitted file · 2 MB".into(),
+                            confirm: ("Discard 1 uncommitted file?".into(), "Removes the worktree for review.".into()),
+                            tree: app_core::readers::machines::Worktree {
+                                path: "/tmp/worktrees/review".into(),
+                                branch: "review".into(),
+                                main: "/tmp/project".into(),
+                                dirty: 1,
+                                size: 2 << 20,
+                                ..Default::default()
+                            },
                         }],
                     }),
-                    settings: Some(app_core::readers::machines::WorktreeSettings {
-                        folder: "/tmp/worktrees".into(),
-                        clean_after: "7d".into(),
-                    }),
+                    settings: Some(app_core::readers::machines::WorktreeSettings { folder: "/tmp/worktrees".into(), clean_after: "7d".into() }),
                 },
+                gateway,
+                ..Default::default()
             }
         })
         .collect()
 }
 
 pub fn usage_fixture() -> UsageReport {
+    let hour = |start, agent, project, output_tokens, cost_micros| Hour { start, agent, project, output_tokens, cost_micros };
     let hours = [
-        Hour {
-            start: 0,
-            agent: "Codex",
-            output_tokens: 1200,
-            cost_micros: 300_000,
-        },
-        Hour {
-            start: 7200,
-            agent: "Claude Code",
-            output_tokens: 400,
-            cost_micros: -1,
-        },
-        Hour {
-            start: 14_400,
-            agent: "Codex",
-            output_tokens: 800,
-            cost_micros: 200_000,
-        },
-        Hour {
-            start: 86_400,
-            agent: "Claude Code",
-            output_tokens: 2100,
-            cost_micros: -1,
-        },
-        Hour {
-            start: 259_200,
-            agent: "Codex",
-            output_tokens: 650,
-            cost_micros: 100_000,
-        },
-        Hour {
-            start: 1_209_600,
-            agent: "Codex",
-            output_tokens: 1700,
-            cost_micros: 400_000,
-        },
+        hour(0, "codex", "api", 1200, 300_000),
+        hour(7200, "claude", "web", 400, -1),
+        hour(14_400, "codex", "api", 800, 200_000),
+        hour(86_400, "claude", "web", 2100, -1),
+        hour(259_200, "codex", "api", 650, 100_000),
+        hour(1_209_600, "codex", "api", 1700, 400_000),
     ];
     let make = |step, labels: &[&str]| {
         let starts: Vec<_> = (0..labels.len() as i64).map(|index| step * index).collect();
-        Period::prepare(
-            Window {
-                starts: &starts,
-                labels,
-                end: step * labels.len() as i64,
-            },
-            &hours,
-        )
+        let labels = labels.iter().map(|label| ((*label).into(), (*label).into())).collect();
+        Period::prepare(Window { starts: &starts, labels, end: step * starts.len() as i64 }, &hours, &|harness| if harness == "codex" { "Codex" } else { "Claude" })
     };
     UsageReport {
-        day: make(
-            3600,
-            &["00:00", "01:00", "02:00", "03:00", "04:00", "05:00"],
-        ),
-        week: make(
-            86_400,
-            &[
-                "Monday",
-                "Tuesday",
-                "Wednesday",
-                "Thursday",
-                "Friday",
-                "Saturday",
-                "Sunday",
-            ],
-        ),
-        month: make(604_800, &["Week 1", "Week 2", "Week 3", "Week 4", "Week 5"]),
-        limits: vec![AgentLimit {
-            agent: "Codex".into(),
-            window: "5 hours".into(),
-            usage: "30%".into(),
-            reset: "18:30".into(),
-        }],
+        periods: [
+            make(3600, &["00:00", "01:00", "02:00", "03:00", "04:00", "05:00"]),
+            make(86_400, &["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]),
+            make(604_800, &["Week 1", "Week 2", "Week 3", "Week 4", "Week 5"]),
+        ],
+        limits: Some(Box::new(|_| vec![AgentLimit {
+            harness: "codex".into(),
+            name: "Codex".into(),
+            windows: vec![LimitWindow { left: 30.0, percent: "30% left".into(), label: "5 hours".into(), reset: " · resets 6:30 PM".into(), pace: None }],
+        }])),
+        ..Default::default()
+    }
+}
+
+/// Presses the middle of `rect` in a 1200 x 800 window.
+#[cfg(test)]
+pub(super) fn press(ui: &mut pxui::Ui, rect: pxui::geom::Rect, build: &mut dyn FnMut(&mut pxui::Ui)) {
+    use pxui::{Event, FrameIn};
+    for kind in [Event::POINTER_PRESSED, Event::POINTER_RELEASED] {
+        let event = [Event::pointer(kind, 0, f64::from(rect.x + rect.w / 2.0), f64::from(rect.y + rect.h / 2.0))];
+        ui.frame(&FrameIn::new(1200.0, 800.0).events(&event), build).unwrap();
     }
 }
 
@@ -128,10 +104,7 @@ fn usage_route_shows_fixture_totals_limits_and_hover() {
     use pxui::ui::Role;
     use pxui::{Event, FrameIn, Ui, testing};
 
-    let mut app = AppUi::new(Route::System {
-        query: SystemQuery::default(),
-        anchor: None,
-    });
+    let mut app = AppUi::new(Route::System { query: SystemQuery::default(), anchor: None });
     app.shell_mut().system.set_usage(usage_fixture());
     let store = Store::default();
     let mut frame = |ui: &mut Ui| {
@@ -140,36 +113,83 @@ fn usage_route_shows_fixture_totals_limits_and_hover() {
     let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
     ui.set_a11y(true);
     ui.frame(&FrameIn::new(1200.0, 800.0), &mut frame).unwrap();
-    assert!(
-        testing::find(&ui, Role::Label, "5,150").is_some(),
-        "{:?}",
-        ui.a11y_nodes()
-            .iter()
-            .map(|node| (ui.a11y_name_of(node), node.rect))
-            .collect::<Vec<_>>()
-    );
-    assert!(testing::find(&ui, Role::Label, "Limits").is_some());
-    assert!(testing::find(&ui, Role::Label, "$0.60 reported").is_some());
-    let chart = testing::find(&ui, Role::Slider, "Output tokens over time").unwrap();
-    let move_to_tuesday = Event::pointer(
-        Event::POINTER_MOVED,
-        0,
-        f64::from(chart.x + chart.w / 6.0),
-        f64::from(chart.y + 8.0),
-    );
-    ui.frame(
-        &FrameIn::new(1200.0, 800.0).events(&[move_to_tuesday]),
-        &mut frame,
-    )
-    .unwrap();
-    assert!(
-        testing::find(&ui, Role::Label, "Tuesday · 2,100 output tokens").is_some(),
-        "chart: {chart:?}, labels: {:?}",
-        ui.a11y_nodes()
-            .iter()
-            .map(|node| (ui.a11y_name_of(node), node.rect))
-            .collect::<Vec<_>>()
-    );
+    for (role, name) in [
+        (Role::Label, "5K"), (Role::Label, "$0.60 reported"), (Role::Heading, "Limits"), (Role::Progress, "Codex 5 hours: 30% left"),
+        (Role::Button, "this week"), (Role::Label, "Top projects"),
+    ] {
+        let role = if name == "Top projects" { Role::Heading } else { role };
+        assert!(testing::find(&ui, role, name).is_some(), "{name}");
+    }
+    let bar = testing::find(&ui, Role::Button, "Tuesday: 2K tokens · Claude 2K").unwrap();
+    let hover = Event::pointer(Event::POINTER_MOVED, 0, f64::from(bar.x + bar.w / 2.0), f64::from(bar.y + 8.0));
+    ui.frame(&FrameIn::new(1200.0, 800.0).events(&[hover]), &mut frame).unwrap();
+    ui.frame(&FrameIn::new(1200.0, 800.0), &mut frame).unwrap();
+    assert!(testing::find(&ui, Role::Label, "Tuesday").is_some());
+    assert!(testing::find(&ui, Role::Button, "this week").is_none());
+}
+
+#[test]
+fn a_worktree_with_changes_is_removed_only_after_its_question() {
+    use super::{MachineAction, Store, System};
+    use app_core::readers::machines::WorktreeAction;
+    use pxui::{testing, FrameIn, Role, Ui};
+
+    let mut system = System::default();
+    system.machines.replace(machines_fixture());
+    let store = Store::default();
+    let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
+    ui.set_a11y(true);
+    let frame = FrameIn::new(1200.0, 800.0);
+    let mut build = |ui: &mut Ui| { system.draw_machine(ui, &store, "fixture-build"); };
+    ui.frame(&frame, &mut build).unwrap();
+    let removes: Vec<_> = ui.a11y_nodes().iter().filter(|node| ui.a11y_name_of(node) == "Remove…").map(|node| node.rect).collect();
+    // The machine's own row comes first, then the worktree's.
+    press(&mut ui, removes[1], &mut build);
+    ui.frame(&frame, &mut build).unwrap();
+    let confirm = testing::find(&ui, Role::Button, "Discard and remove").expect("the question names what is lost");
+    press(&mut ui, confirm, &mut build);
+    assert!(matches!(system.machines.take_action(),
+        Some(MachineAction::Worktrees(node, WorktreeAction::Remove { discard: true, .. })) if node.as_ref() == "fixture-build"));
+    assert!(system.machines.take_action().is_none());
+}
+
+#[test]
+fn an_offline_peer_can_leave_the_mesh_and_a_removed_one_can_return() {
+    use super::{Store, System};
+    use pxui::{testing, FrameIn, Role, Ui};
+
+    let mut rows = machines_fixture();
+    let peer = rows.iter_mut().find(|row| row.enrolled).unwrap();
+    peer.gateway.online = false;
+    let mut system = System::default();
+    system.machines.replace(rows);
+    let store = Store::default();
+    let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
+    ui.set_a11y(true);
+    let frame = FrameIn::new(1200.0, 800.0);
+    let mut build = |ui: &mut Ui| { system.draw_machine(ui, &store, "fixture-build"); };
+    ui.frame(&frame, &mut build).unwrap();
+    assert!(testing::find(&ui, Role::Button, "Sync now").is_none());
+    let remove = testing::find(&ui, Role::Button, "Remove…").unwrap();
+    press(&mut ui, remove, &mut build);
+    ui.frame(&frame, &mut build).unwrap();
+    let confirm = testing::find(&ui, Role::Button, "Remove").unwrap();
+    press(&mut ui, confirm, &mut build);
+    assert_eq!(system.machines.take_mesh_change(), Some(("fixture-build".into(), false)));
+
+    let mut rows = machines_fixture();
+    let peer = rows.iter_mut().find(|row| row.enrolled).unwrap();
+    (peer.enrolled, peer.member, peer.can_add) = (false, false, true);
+    system.machines.replace(rows);
+    let query = crate::SystemQuery::default();
+    let mut build = |ui: &mut Ui| { system.draw(ui, &store, &query, Some("machines")); };
+    ui.frame(&frame, &mut build).unwrap();
+    let add = testing::find(&ui, Role::Button, "Add to sync").unwrap();
+    press(&mut ui, add, &mut build);
+    ui.frame(&frame, &mut build).unwrap();
+    let confirm = testing::find(&ui, Role::Button, "Add").unwrap();
+    press(&mut ui, confirm, &mut build);
+    assert_eq!(system.machines.take_mesh_change(), Some(("fixture-build".into(), true)));
 }
 
 #[test]
@@ -222,19 +242,17 @@ fn settings_links_reveal_the_heading_after_late_sections_arrive() {
     };
     let visible = |ui: &Ui, title| {
         let viewport = ui.a11y_nodes().iter().find(|node| node.is_role(Role::ScrollArea)).expect("Settings scroll view").rect;
-        let heading = testing::find(ui, Role::Label, title).expect("section heading");
+        let heading = testing::find(ui, Role::Heading, title).expect("section heading");
         assert!(heading.h > 0.0 && heading.y >= viewport.y && heading.y + heading.h <= viewport.y + viewport.h,
             "heading {title} at {heading:?}, viewport is {viewport:?}");
     };
     render(&mut system, &mut ui, "/system#sharing");
-    assert!(testing::find(&ui, Role::Label, "Network").is_none());
     system.settings = crate::settings::settings_fixture();
+    system.settings.close_fixture();
     render(&mut system, &mut ui, "/system#sharing");
     visible(&ui, "Network");
-    system.settings.agents = Some((0..20).map(|id| crate::settings::Agent {
-        harness: format!("fixture-{id}").into(), name: "Fixture agent".into(), node: None,
-        signed_in: false, check_required: false, methods: Vec::new(), sign_out: false,
-    }).collect());
+    system.settings.shared_agents = Some(Ok(crate::settings::shared_agents_fixture()));
+    system.settings.panes = crate::settings::panes_fixture();
     render(&mut system, &mut ui, "/system#sharing");
     visible(&ui, "Network");
     for (link, title) in [("/settings/notifications", "Notifications"), ("/system#agents", "New chats")] {

@@ -1,5 +1,6 @@
 //! System > Settings: one page of groups, as the web's `features/settings/settings-view.tsx`. Menus, sheets and confirmations open over it.
 use crate::kit::{self, *};
+use crate::system::problems::Problems;
 use crate::{Route, SystemQuery};
 use app_core::client::{Error, ErrorKind};
 use app_core::preferences::ThemePreference;
@@ -55,11 +56,8 @@ pub struct Settings {
     pasted: String,
     public_form: public_access::PublicForm,
     action: Option<Action>,
-    /// A question the shell asks for Memory.
-    confirmation: Option<Action>,
     open: Open,
     more_events: bool,
-    show_problems: bool,
     show_omp: bool,
     linked: Option<Box<str>>,
     revealed: Option<(Box<str>, u8)>,
@@ -70,8 +68,8 @@ impl Default for Settings {
         Self {
             account: None, machine: None, theme: ThemePreference::default(), theme_change: None, terminal_reader: true, agents: None, shared_agents: None,
             notifications: None, network: None, network_needs_update: false, login: None, defaults: Default::default(), login_check: None, chat_login: None, missing_agent: None,
-            panes: Panes::default(), pasted: String::new(), public_form: Default::default(), action: None, confirmation: None, open: Open::default(),
-            more_events: false, show_problems: false, show_omp: false, linked: None, revealed: None,
+            panes: Panes::default(), pasted: String::new(), public_form: Default::default(), action: None, open: Open::default(),
+            more_events: false, show_omp: false, linked: None, revealed: None,
         }
     }
 }
@@ -224,24 +222,8 @@ impl Settings {
 
     pub fn take_action(&mut self) -> Option<Action> { self.action.take() }
 
-    /// The question Memory asks through the shell.
-    pub(crate) fn confirmation(&self) -> Option<(&'static str, &'static str)> {
-        self.confirmation.as_ref().map(|_| ("Forget this memory?", "The agent stops seeing this memory in future turns."))
-    }
-
-    pub(crate) fn confirm(&mut self, confirmed: bool) {
-        let action = self.confirmation.take();
-        if confirmed { self.action = action; }
-    }
-
     pub(crate) fn collect_pane_action(&mut self) {
-        if let Some(action) = self.panes.take_action() {
-            if matches!(action, PaneAction::Memory(_, MemoryChange::Forget)) {
-                self.confirmation = Some(Action::Pane(action));
-            } else {
-                self.action = Some(Action::Pane(action));
-            }
-        }
+        if let Some(action) = self.panes.take_action() { self.action = Some(Action::Pane(action)); }
     }
 
     /// The open sheet's request ended: a success closes it, a refusal keeps it with the reason. Whether a sheet was waiting.
@@ -267,55 +249,57 @@ impl Settings {
     fn reset_views(&mut self, anchor: Option<&str>) {
         if self.linked.as_deref() == anchor { return; }
         self.linked = anchor.map(Into::into);
-        self.show_problems |= anchor == Some("problems");
         self.show_omp |= anchor == Some("omp");
     }
 
-    /// The whole page. Returns where it leads.
-    pub(crate) fn draw(&mut self, ui: &mut Ui, query: &SystemQuery, anchor: Option<&str>, problems: &mut crate::system::problems::Problems) -> Option<Route> {
+    /// The page's groups. Returns where they lead and the linked group's head.
+    pub(crate) fn draw(&mut self, ui: &mut Ui, query: &SystemQuery, anchor: Option<&str>, problems: &mut Problems) -> (Option<Route>, Option<Handle>) {
         self.reset_views(anchor);
         let mut next = None;
         let mut target = None;
-        let page = kit::page(ui, "settings", |ui| {
-            let width = ui.content_rect().w;
-            let ledger = Ledger { wide: ui.box_of_key("ledger").map_or(width >= crate::shell::COMPACT_WIDTH, |b| ui.rect(&b).w >= 600.0) };
-            ui.label("Settings", HERO.role(pxui::Role::Heading));
-            let column = ui.node("ledger", Node::column().w(pxui::Size::Grow));
-            ui.within(&column, &mut |ui| {
-                self.draw_browser(ui, ledger);
-                let chats = self.draw_defaults(ui, ledger);
-                let notifications = self.draw_notifications(ui, ledger);
-                let vault = self.draw_vault(ui, ledger, query, &mut next);
-                let network = self.draw_network(ui, ledger);
-                let trouble = self.draw_problems(ui, ledger, query, problems, &mut next);
-                self.draw_account(ui, ledger);
-                target = match anchor {
-                    Some("agents" | "omp") => Some(chats),
-                    Some("notifications") => Some(notifications),
-                    Some("vault" | "git-identities" | "connections") => Some(vault),
-                    Some("sharing") => Some(network),
-                    Some("problems") => Some(trouble),
-                    _ => None,
-                };
-            });
+        let width = ui.content_rect().w;
+        let ledger = Ledger { wide: ui.box_of_key("ledger").map_or(width >= crate::shell::COMPACT_WIDTH, |b| ui.rect(&b).w >= 600.0) };
+        ui.label("Settings", HERO.role(pxui::Role::Heading));
+        let column = ui.node("ledger", Node::column().w(pxui::ui::Size::Grow));
+        ui.within(&column, &mut |ui| {
+            self.draw_browser(ui, ledger);
+            let chats = self.draw_defaults(ui, ledger);
+            let notifications = self.draw_notifications(ui, ledger);
+            let vault = self.draw_vault(ui, ledger, query, &mut next);
+            let network = self.draw_network(ui, ledger);
+            let (trouble, picked) = problems.draw(ui, query, anchor == Some("problems"));
+            if let Some(query) = picked { next = Some(Route::System { query, anchor: Some("problems".into()) }); }
+            self.draw_account(ui, ledger);
+            target = match anchor {
+                Some("agents" | "omp") => Some(chats),
+                Some("notifications") => Some(notifications),
+                Some("vault" | "git-identities" | "connections") => Some(vault),
+                Some("sharing") => Some(network),
+                Some("problems") => Some(trouble),
+                _ => None,
+            };
         });
-        self.reveal(ui, &page, anchor, target, problems);
+        (next, target)
+    }
+
+    /// After the page: shows the linked group and draws what is open over everything.
+    pub(crate) fn draw_over(&mut self, ui: &mut Ui, page: &Handle, target: Option<Handle>, problems: &Problems) {
+        self.reveal(ui, page, target, problems);
         self.draw_open(ui);
-        next
     }
 
     // Scrolls the linked group to the top, again while what is above it is still arriving.
-    fn reveal(&mut self, ui: &mut Ui, page: &Handle, anchor: Option<&str>, target: Option<Handle>, problems: &crate::system::problems::Problems) {
-        let (Some(anchor), Some(target)) = (anchor, target) else { return self.revealed = None };
+    fn reveal(&mut self, ui: &mut Ui, page: &Handle, target: Option<Handle>, problems: &Problems) {
+        let (Some(anchor), Some(target)) = (&self.linked, target) else { return self.revealed = None };
         let ready = [self.defaults.ready(), self.notifications.is_some(), self.shared_agents.is_some(), self.panes.git.is_some(), self.panes.connections.is_some(),
-            self.network.is_some(), problems.open_count().is_some(), self.machine.is_some()];
+            self.network.is_some(), problems.ready(), self.machine.is_some()];
         let state = ready.iter().enumerate().fold(0u8, |bits, (i, on)| bits | u8::from(*on) << i);
-        if self.revealed.as_ref().is_some_and(|(done, at)| done.as_ref() == anchor && *at == state) { return; }
+        if self.revealed.as_ref().is_some_and(|(done, at)| done == anchor && *at == state) { return; }
         let (view, at) = (ui.rect(page), ui.rect(&target));
         if at.h == 0.0 { return ui.request_frame(); }
-        let offset = ui.scroll(page).offset + at.y - view.y - S[4];
+        let offset = ui.scroll(page).settled + at.y - view.y - S[4];
         ui.set_scroll_offset(page, offset.max(0.0));
-        self.revealed = Some((anchor.into(), state));
+        self.revealed = Some((anchor.clone(), state));
     }
 
     fn draw_browser(&mut self, ui: &mut Ui, ledger: Ledger) {
@@ -370,25 +354,6 @@ impl Settings {
             });
             if let Some(public) = &network.public {
                 self.public_form.draw(ui, ledger, public, network.can_manage, &mut self.open, &mut self.action);
-            }
-        })
-    }
-
-    fn draw_problems(&mut self, ui: &mut Ui, ledger: Ledger, query: &SystemQuery, problems: &mut crate::system::problems::Problems, next: &mut Option<Route>) -> Handle {
-        ledger.group(ui, "Problems", First::Word, |_| {}, |ui| {
-            match problems.open_count() {
-                Some(0) => { ledger.row(ui, "count", "None", None, Slot::None, ""); }
-                Some(count) => {
-                    let mut bytes = [0; 32];
-                    let shown = if self.show_problems { "Hide" } else { "Show" };
-                    if ledger.row(ui, "count", crate::shell::write_label(&mut bytes, format_args!("{count} open")), None, Slot::Shown(shown), "").word {
-                        self.show_problems = !self.show_problems;
-                    }
-                }
-                None => {}
-            }
-            if self.show_problems {
-                if let Some(query) = problems.draw(ui, query) { *next = Some(Route::System { query, anchor: Some("problems".into()) }); }
             }
         })
     }
@@ -542,7 +507,7 @@ impl Notifications {
             event(ui, "notify-limit", "A limit drops below 20%", self.system_preferences[SystemKind::Limit as usize], |on| Action::SystemNotificationEvent(SystemKind::Limit, on));
             event(ui, "notify-offline", "A machine goes offline", self.system_preferences[SystemKind::Offline as usize], |on| Action::SystemNotificationEvent(SystemKind::Offline, on));
         }
-        ledger.after(ui, |ui| {
+        ledger.plain(ui, "", |ui| {
             if kit::word(ui, "notify-more", if *more { "Less" } else { "More" }).clicked { *more = !*more; }
             if self.can_test {
                 let text = match self.test { NotificationTest::Idle => "Send test", NotificationTest::Pending => "Sending test", NotificationTest::Sent => "Test sent" };

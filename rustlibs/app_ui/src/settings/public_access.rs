@@ -122,7 +122,7 @@ impl PublicForm {
             }
             return;
         }
-        ledger.inset(ui, |ui| ui.column(Node::column().w(Size::Grow).gap(S[2]).pad_y(S[2]), |ui| {
+        ledger.inset(ui, |ui| { ui.column(Node::column().w(Size::Grow).gap(S[2]).pad_y(S[2]), |ui| {
             if setup && public.catch_all {
                 ui.row(Node::row().w_px(256.0), |ui| {
                     if let Some(text) = kit::field(ui, "public-address", &self.address, &Field { name: "Public address", placeholder: "agentpack.example.com", ..Field::default() }).changed { self.address = text; }
@@ -135,7 +135,7 @@ impl PublicForm {
                 ledger::note(ui, format_args!("Enable access to make the sign-in page and MCP endpoint at {} reachable from the internet. Gateway data and MCP operations still require sign-in.", origin.trim_start_matches("https://")));
                 if kit::button(ui, "enable-public", "Enable access", Level::Primary).clicked && !checking { *action = Some(Action::Public(PublicAction::Enable { requested: requested.clone(), origin: origin.clone() })); }
             }
-            if checking { kit::working_line(ui, "public-checking", "Checking HTTPS", ""); }
+            if checking { ui.row(Node::row().gap(S[2]).center(), |ui| { kit::working_line(ui); ui.label("Checking HTTPS", *META); }); }
             let checks = last.and_then(|(_, report)| report.as_ref().ok()).map_or(&[][..], |report| &report.checks);
             if !checks.is_empty() {
                 ui.column(Node::column().gap(S[1]), |ui| for (id, title) in [("reachable", "Reachable"), ("sign_in", "Sign-in required"), ("cookies", "Secure cookies"), ("mcp", "MCP sign-in works")] {
@@ -159,6 +159,6 @@ impl PublicForm {
                     if ledger::small(ui, "retry-public", "Retry", Level::Edge, false).clicked { *action = Some(Action::Public(attempt.clone())); }
                 });
             }
-        }));
+        }); });
     }
 }

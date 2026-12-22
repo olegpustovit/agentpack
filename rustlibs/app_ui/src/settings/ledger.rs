@@ -2,7 +2,7 @@
 //! its subject. Narrow pages keep the heads above and the controls at the end. Also the forms its sheets share.
 use crate::kit::{self, *};
 use pxui::geom::{Edges, Rect};
-use pxui::theme::{Look, States};
+use pxui::theme::{ColorToken, Look, States};
 use pxui::ui::{Justify, Node, Size};
 use pxui::{A11yStates, Fill, Flags, Handle, Key, Label, Pressable, Response, Role, Ui};
 use std::fmt;
@@ -68,7 +68,7 @@ impl Ledger {
         ui.a11y_name(&group, title);
         ui.within(&group, &mut |ui| {
             let width = if self.wide { Size::Px(HEAD_W) } else { Size::Grow };
-            ui.row(Node::row().w(width).h_px*CTL.margin(Edges::ZERO.t(head_y)).gap(S[3]).center(), |ui| {
+            ui.row(Node::row().w(width).h_px(*CTL).margin(Edges::ZERO.t(head_y)).gap(S[3]).center(), |ui| {
                 head = Some(ui.label(title, if self.wide { HEAD.line_height(28.0) } else { *GROUP }.role(Role::Heading)));
                 if !self.wide { ui.row(Node::row().w(Size::Grow), |_| {}); }
                 action(ui);
@@ -84,7 +84,7 @@ impl Ledger {
             return self.touch(ui, name, note, indent, control);
         }
         ui.row(Node::row().w(Size::Grow).pad_y(S[2]).gap(S[3]), |ui| {
-            ui.row(Node::row().w_px(STATE_W).min_h((*CTL)), |ui| control(ui));
+            ui.row(Node::row().w_px(STATE_W).min_h(*CTL), |ui| control(ui));
             let top = if matches!(first, First::Switch) { SWITCH_Y } else { WORD_Y };
             subject_words(ui, name, note, Edges::new(if indent { S[5] } else { 0.0 }, top, 0.0, 0.0), name_style(), Size::Grow);
         });
@@ -139,7 +139,7 @@ impl Ledger {
             subject_words(ui, name, note, Edges::new(0.0, top, 0.0, bottom), style, width);
             let mut act = |ui: &mut Ui, text: &str, hover: bool| {
                 let lit = !hover || ui.hovered(&row, true) || ["word", "more"].iter().any(|key| ui.box_of_key(*key).is_some_and(|part| ui.focused(&part)));
-                let node = Node::row().h_px((*CTL)).min_w((*CTL)).center();
+                let node = Node::row().h_px(*CTL).min_w(*CTL).center();
                 let press = ui.pressable("word", node, &Pressable::DEFAULT.look(if lit { &WASH } else { &HIDDEN }), |ui, _| { ui.label(text, SMALL.weight(700)); });
                 ui.a11y_name(&press.handle, text);
                 hit.word = press.clicked;
@@ -147,7 +147,7 @@ impl Ledger {
             match slot {
                 Slot::None => return,
                 Slot::Empty | Slot::Hover(_) if !self.wide => {}
-                Slot::Empty => { ui.row(Node::row().w_px(SLOT_W).h_px((*CTL)), |_| {}); }
+                Slot::Empty => { ui.row(Node::row().w_px(SLOT_W).h_px(*CTL), |_| {}); }
                 Slot::Hover(text) => { ui.row(Node::row().w_px(SLOT_W), |ui| act(ui, text, true)); }
                 Slot::Shown(text) if self.wide => { ui.row(Node::row().w_px(SLOT_W), |ui| act(ui, text, false)); }
                 Slot::Shown(text) => act(ui, text, false),
@@ -195,7 +195,7 @@ fn subject_words(ui: &mut Ui, name: &str, note: Note<'_>, padding: Edges, style:
 
 /// The 28 px ⋯ button of a row; returns its box when pressed.
 pub(super) fn more_button(ui: &mut Ui, key: &'static str, name: &str) -> Option<Rect> {
-    let press = ui.pressable(key, Node::row().w_px((*CTL)).h_px((*CTL)), &Pressable::DEFAULT.look(&WASH), |_, _| {});
+    let press = ui.pressable(key, Node::row().w_px(*CTL).h_px(*CTL), &Pressable::DEFAULT.look(&WASH), |_, _| {});
     ui.a11y_name(&press.handle, name);
     ui.canvas_over(&press.handle, |paint, rect| {
         for x in [-4.083, 0.0, 4.083] {
@@ -213,7 +213,7 @@ pub(super) fn toggle(ui: &mut Ui, ledger: Ledger, key: &'static str, name: &str,
         ui.label(text, BODY.color(TEXT2));
         return false;
     }
-    let press = ui.pressable(key, Node::row().h_px((*CTL)).gap(S[3]).center(), &Pressable::DEFAULT.look(&WASH), |ui, _| {
+    let press = ui.pressable(key, Node::row().h_px(*CTL).gap(S[3]).center(), &Pressable::DEFAULT.look(&WASH), |ui, _| {
         if ledger.wide { square(ui, on); }
         ui.row(Node::row().w_px(24.0).justify(if ledger.wide { Justify::Start } else { Justify::End }), |ui| { ui.label(text, SMALL.weight(700).role(Role::Unknown)); });
         if !ledger.wide { square(ui, on); }
@@ -224,7 +224,7 @@ pub(super) fn toggle(ui: &mut Ui, ledger: Ledger, key: &'static str, name: &str,
 }
 
 fn square(ui: &mut Ui, on: bool) {
-    let node = ui.node("square", Node::DEFAULT.w_px((*CTL)).h_px(16.0));
+    let node = ui.node("square", Node::DEFAULT.w_px(*CTL).h_px(16.0));
     ui.canvas(&node, move |paint, rect| {
         paint.fill(rect, Fill::new(ink(TEXT)));
         if !on { paint.fill(Rect::new(rect.x + 2.0, rect.y + 2.0, 24.0, 12.0), Fill::new(ink(BG))); }
@@ -237,7 +237,7 @@ fn square(ui: &mut Ui, on: bool) {
 pub(super) fn load_error(ui: &mut Ui, what: &str, error: &app_core::client::Error) -> bool {
     let mut retry = false;
     ui.row(Node::row().w(Size::Grow).gap(S[4]).center().wrap(), |ui| {
-        ui.label_fmt(format_args!("Couldn't load {what}: {}", reason(error)), BODY);
+        ui.label_fmt(format_args!("Couldn't load {what}: {}", reason(error)), *BODY);
         if let Some(trace) = &error.trace { ui.label(trace, *META); }
         retry = word(ui, "retry", "Retry").clicked;
     });
@@ -323,7 +323,7 @@ pub(super) fn form_field(ui: &mut Ui, key: &'static str, value: &mut String, opt
 
 pub(super) fn labelled(ui: &mut Ui, name: &str, mut control: impl FnMut(&mut Ui)) {
     ui.column(Node::column().w(Size::Grow).gap(S[1]), |ui| {
-        ui.label(name, META);
+        ui.label(name, *META);
         control(ui);
     });
 }
@@ -341,12 +341,12 @@ pub(super) fn value(ui: &mut Ui, key: &'static str, name: &str, text: &str) -> O
 
 /// A value that opens its choices: filled, its text and a chevron. Returns its box when pressed.
 pub(super) fn popup<K: Into<Key>>(ui: &mut Ui, key: K, name: &str, value: &str, width: Size) -> Option<Rect> {
-    let press = ui.pressable(key, Node::row().w(width).h_px((*CTL)).padding(Edges::new(S[3], 0.0, S[2], 0.0)).gap(S[2]).center(), &Pressable::DEFAULT.look(&FILLED), |ui, _| {
+    let press = ui.pressable(key, Node::row().w(width).h_px(*CTL).padding(Edges::new(S[3], 0.0, S[2], 0.0)).gap(S[2]).center(), &Pressable::DEFAULT.look(&FILLED), |ui, _| {
         ui.label(value, if matches!(width, Size::Fit) { *BODY } else { BODY.grow().ellipsis() });
         let mark = ui.node("chevron", Node::DEFAULT.w_px(12.0).h_px(12.0));
         ui.canvas(&mark, |paint, rect| {
             let (x, y) = (rect.x + 6.0, rect.y + 7.5);
-            let line = pxui::Stroke::new(1.0, ink(TEXT));
+            let line = pxui::Stroke::new(ink(TEXT));
             paint.line((x - 3.0, y - 3.0), (x, y), line);
             paint.line((x, y), (x + 3.0, y - 3.0), line);
         });
@@ -372,7 +372,7 @@ pub(super) fn area(ui: &mut Ui, key: &'static str, value: &mut String, name: &st
 
 /// The head of a headed list of form rows.
 pub(super) fn form_title(ui: &mut Ui, title: &str) {
-    ui.column(Node::column().h_px((*CTL)).justify(Justify::End), |ui| { ui.label(title, TITLE.role(Role::Heading)); });
+    ui.column(Node::column().h_px(*CTL).justify(Justify::End), |ui| { ui.label(title, TITLE.role(Role::Heading)); });
 }
 
 /// Name and description, then the control: at the row's end in a sheet, after the 300 px name column in a wide ledger.
@@ -390,7 +390,7 @@ pub(super) fn form_line(ui: &mut Ui, ledger: Ledger, mut words: impl FnMut(&mut 
 
 /// The browser's `<summary>`: a triangle, then its word.
 pub(super) fn disclosure(ui: &mut Ui, key: &'static str, text: &str, open: bool) -> bool {
-    let press = ui.pressable(key, Node::row().h_px(META.size.max(12.0) * 1.45).gap(S[2]).center(), &Pressable::DEFAULT, |ui, _| {
+    let press = ui.pressable(key, Node::row().h_px(17.4).gap(S[2]).center(), &Pressable::DEFAULT, |ui, _| {
         ui.label(if open { "▾" } else { "▸" }, META.role(Role::Unknown));
         ui.label(text, *META);
     });
@@ -404,7 +404,7 @@ fn strokes(ui: &mut Ui, key: &'static str, size: f32, color: ColorToken, runs: &
     ui.canvas(&node, move |paint, rect| for run in runs {
         for pair in run.windows(2) {
             let [a, b] = [pair[0], pair[1]].map(|(x, y)| (rect.x + x * size / 24.0, rect.y + y * size / 24.0));
-            paint.line(a, b, pxui::Stroke::new(size / 12.0, ink(color)));
+            paint.line(a, b, pxui::Stroke::new(ink(color)).width(size / 12.0));
         }
     });
 }
@@ -431,7 +431,7 @@ pub(super) fn menu(ui: &mut Ui, key: &'static str, anchor: Rect, end: bool, name
     let w = menu_width(ui, items);
     let context = pxui::MenuContext { group_gap: gap, margin: 5.0, clearance: 5.0, input_from: if opening { usize::MAX } else { 0 }, ..pxui::MenuContext::DEFAULT };
     let x = if end { anchor.x + anchor.w - w } else { anchor.x };
-    ui.menu(key, pxui::Point::new(x, anchor.y + anchor.h + 4.0), items, &pxui::Menu::DEFAULT.name(name).w_px(w).row_h((*CTL)).padding(2.0).context(context))
+    ui.menu(key, pxui::Point::new(x, anchor.y + anchor.h + 4.0), items, &pxui::Menu::DEFAULT.name(name).w_px(w).row_h(*CTL).padding(2.0).context(context))
 }
 
 /// A question whose answer also takes a switch; else `kit::confirm`.

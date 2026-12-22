@@ -98,9 +98,6 @@ impl Shell {
     }
 
     pub fn navigate(&mut self, route: Route) {
-        if self.route != route {
-            self.system.reset_reveal();
-        }
         self.go_at = None;
         if matches!(route, Route::NewThread { .. }) && self.route != route {
             self.crew.reset_new_thread();
@@ -365,29 +362,14 @@ impl Shell {
             }
         }
         self.system.machines.schedule(ui);
-        let machine_confirm = self.system.machines.confirmation();
         let crew_confirm = self.crew.confirmation();
         self.system.settings.collect_pane_action();
-        let settings_confirm = self.system.settings.confirmation();
-        if !self.alerts.confirm.open {
-            if let Some((title, body)) = machine_confirm.or(crew_confirm) {
-                dirty = true;
-                self.alerts.confirm_irreversible(title, body);
-            } else if let Some((title, body)) = settings_confirm {
+        if let Some((title, body)) = crew_confirm {
+            if !self.alerts.confirm.open {
                 dirty = true;
                 self.alerts.confirm_irreversible(title, body);
             }
-        }
-        if machine_confirm.is_some() || crew_confirm.is_some() || settings_confirm.is_some() {
-            if let Some(confirmed) = self.alerts.take_confirmation() {
-                if machine_confirm.is_some() {
-                    self.system.machines.confirm(confirmed);
-                } else if crew_confirm.is_some() {
-                    self.crew.confirm(confirmed);
-                } else {
-                    self.system.settings.confirm(confirmed);
-                }
-            }
+            if let Some(confirmed) = self.alerts.take_confirmation() { self.crew.confirm(confirmed); }
         }
         dirty |= self.new_sheet.draw(ui, store);
         if self.new_sheet.take_dismissed() {
@@ -543,7 +525,12 @@ impl Shell {
             });
             dirty = true;
         }
-        if self.crew.available() && self.list == ListSwitch::Agents {
+        if matches!(self.route, Route::System { .. } | Route::Machine { .. }) {
+            if let Some(route) = self.system.draw_nav(ui, &self.route) {
+                self.navigate(route);
+                dirty = true;
+            }
+        } else if self.crew.available() && self.list == ListSwitch::Agents {
             if let Some(route) = self.crew.draw_threads(ui) {
                 self.navigate(route);
                 dirty = true;
@@ -681,7 +668,7 @@ impl Shell {
                 }
             }
             Route::Machine { id } => {
-                if let Some(route) = self.system.machines.draw_detail(ui, store, id) {
+                if let Some(route) = self.system.draw_machine(ui, store, id) {
                     self.navigate(route);
                     true
                 } else {

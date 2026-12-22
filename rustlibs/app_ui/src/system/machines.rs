@@ -1,42 +1,96 @@
 use app_core::readers::machines::UpdateStatus;
 use app_core::store::{Gateway, Store};
-use pxui::ui::{Node, Size};
-use pxui::{Button, Label, Ui};
+use pxui::geom::Edges;
+use pxui::ui::{Align, key_of, Justify, Node, Size};
+use pxui::{Label, Pressable, Role, Ui};
 
+use super::ledger;
 use super::machine_jobs::{MachineAction, Maintenance, MaintenanceUi};
-use crate::{Route, SystemQuery};
+use crate::kit::{self, Answer, BODY, CTL, META, S, TEXT2};
+use crate::{Route, SessionQuery, SystemQuery};
 
 #[derive(Default)]
 pub struct Machines {
     rows: Vec<Machine>,
     loaded: bool,
-    requested_mesh: Option<(Box<str>, bool)>,
+    confirming: Option<Confirm>,
     mesh: Option<(Box<str>, bool)>,
+    update_all: Count,
+    running: Count,
     maintenance: MaintenanceUi,
-    show_healthy: bool,
 }
 
-/// The gateway's mesh status and already formatted details from its owning machine.
+/// A machine with every word its row and its page can show, prepared when its state is read.
+#[derive(Default)]
 pub struct Machine {
     pub gateway: Gateway,
-    pub behind: Option<Box<str>>,
+    pub local: bool,
+    /// Listed on the mesh, so it has a page.
+    pub member: bool,
+    /// Approved here: it syncs and can be removed.
+    pub enrolled: bool,
+    pub can_add: bool,
+    pub can_manage: bool,
+    pub can_stop: bool,
     pub needs_update: bool,
-    pub schema_mismatch: Option<Box<str>>,
-    pub removed: bool,
-    pub can_change_mesh: bool,
-    pub details: Vec<(Box<str>, Box<str>)>,
+    /// The release it can update to.
+    pub latest: Option<Box<str>>,
+    /// "Update to 0.15.3", or "Update" when the release is not known.
+    pub update_label: Box<str>,
+    /// What needs a look, on one line; the second leaves out the update under way.
+    pub words: Box<str>,
+    pub updating_words: Box<str>,
+    /// Why it stopped syncing.
+    pub error: Option<Box<str>>,
+    pub detail: Option<MachineDetail>,
     pub maintenance: Maintenance,
 }
 
-impl Machine {
-    fn healthy(&self) -> bool {
-        !self.removed
-            && self.gateway.online
-            && !self.needs_update
-            && self.behind.is_none()
-            && self.schema_mismatch.is_none()
+#[derive(Default)]
+pub struct MachineDetail {
+    pub state: Box<str>,
+    pub system: Option<Box<str>>,
+    pub disk: Option<Box<str>>,
+    pub low_disk: Option<Box<str>>,
+    pub agentpack: Option<Box<str>>,
+    pub checks_accounts: bool,
+    pub clis: Vec<Cli>,
+    pub missing: Option<Box<str>>,
+}
+
+pub struct Cli {
+    pub harness: Box<str>,
+    pub name: Box<str>,
+    pub note: Box<str>,
+    /// Ways to sign in, as ID and name; empty unless it is signed out.
+    pub methods: Vec<(Box<str>, Box<str>)>,
+    pub sign_out: bool,
+}
+
+/// A counted phrase, rebuilt only when its number changes.
+#[derive(Default)]
+struct Count(Option<usize>, String);
+
+impl Count {
+    fn set(&mut self, count: usize, text: impl FnOnce() -> String) {
+        if self.0 != Some(count) { *self = Self(Some(count), text()); }
     }
 }
+
+struct Confirm {
+    title: Box<str>,
+    body: Box<str>,
+    action: &'static str,
+    danger: bool,
+    then: Then,
+}
+
+enum Then {
+    Mesh(Box<str>, bool),
+    Act(MachineAction),
+}
+
+fn sessions(count: usize) -> String { format!("{count} running session{}", if count == 1 { "" } else { "s" }) }
 
 impl Machines {
     pub fn replace(&mut self, rows: Vec<Machine>) {
@@ -47,394 +101,254 @@ impl Machines {
         self.loaded = true;
     }
 
-    pub fn take_action(&mut self) -> Option<MachineAction> {
-        self.maintenance.action.take()
-    }
+    pub fn take_action(&mut self) -> Option<MachineAction> { self.maintenance.take_action() }
 
-    pub fn take_poll(&mut self) -> Option<Box<str>> {
-        self.maintenance.take_poll()
-    }
+    pub fn take_poll(&mut self) -> Option<Box<str>> { self.maintenance.take_poll() }
 
-    pub fn update_started(&mut self, node: &str, status: Option<&UpdateStatus>) {
-        self.maintenance.start(node, status);
-    }
+    pub fn update_started(&mut self, node: &str, status: Option<&UpdateStatus>) { self.maintenance.start(node, status); }
 
-    pub fn update_polled(
-        &mut self,
-        node: &str,
-        status: Option<&UpdateStatus>,
-        version: Option<&str>,
-    ) {
+    pub fn update_polled(&mut self, node: &str, status: Option<&UpdateStatus>, version: Option<&str>) {
         self.maintenance.polled(node, status, version);
     }
 
-    pub fn worktree_done(&mut self, node: &str) {
-        self.maintenance.worktree_done(node);
-    }
+    pub fn worktree_done(&mut self, node: &str) { self.maintenance.worktree_done(node); }
 
-    pub(crate) fn confirmation(&self) -> Option<(&'static str, &'static str)> {
-        if let Some((_, add)) = &self.requested_mesh {
-            return Some(if *add {
-                ("Add machine to the mesh?", "The machine receives shared accounts, chat history and Vault connections. Add this machine on that peer to start syncing.")
-            } else {
-                ("Remove machine from the mesh?", "Sync stops and both machines keep their copies, including Vault connections. Sign out of OAuth logins and rotate other credentials at their providers.")
-            });
-        }
-        self.maintenance.confirmation()
-    }
+    pub(crate) fn schedule(&self, ui: &mut Ui) { self.maintenance.schedule(ui); }
 
-    pub(crate) fn confirm(&mut self, confirmed: bool) {
-        if let Some((id, add)) = self.requested_mesh.take() {
-            if confirmed && self.rows.iter().any(|row| {
-                row.gateway.id == id && row.can_change_mesh && row.removed == add && (!add || row.gateway.online)
-            }) {
-                self.mesh = Some((id, add));
+    pub fn take_mesh_change(&mut self) -> Option<(Box<str>, bool)> { self.mesh.take() }
+
+    fn draw_confirm(&mut self, ui: &mut Ui) {
+        let Some(confirm) = &self.confirming else { return };
+        match kit::confirm(ui, "machine-confirm", &confirm.title, &confirm.body, confirm.action, confirm.danger) {
+            Answer::Open => return,
+            Answer::Cancelled => self.confirming = None,
+            Answer::Confirmed => {
+                // The machine may have changed while the question was open.
+                match self.confirming.take().map(|confirm| confirm.then) {
+                    Some(Then::Mesh(id, add)) if self.rows.iter().any(|row| row.gateway.id == id && if add { row.can_add } else { row.enrolled && row.can_manage }) => {
+                        self.mesh = Some((id, add));
+                    }
+                    Some(Then::Act(action)) => self.maintenance.act(&self.rows, action),
+                    _ => (),
+                }
             }
-            return;
         }
-        self.maintenance.confirm(&self.rows, confirmed);
-    }
-
-    pub(crate) fn schedule(&self, ui: &mut Ui) {
-        if let Some(at) = self.maintenance.next_poll() {
-            ui.repaint_after(
-                at.saturating_duration_since(std::time::Instant::now())
-                    .as_secs_f64(),
-            );
-        }
-    }
-
-    pub fn take_mesh_change(&mut self) -> Option<(Box<str>, bool)> {
-        self.mesh.take()
+        ui.request_frame();
     }
 
     pub(super) fn draw(&mut self, ui: &mut Ui, store: &Store) -> Option<Route> {
-        ui.label("Machines", Label::TITLE);
+        let mut next = None;
+        let outdated = self.rows.iter().filter(|row| row.latest.is_some() && row.member && !self.maintenance.updating(&row.gateway.id)).count();
+        self.update_all.set(outdated, || format!("Update all ({outdated})"));
+        ui.row(Node::row().w(Size::Grow).gap(S[3]).align(Align::Center), |ui| {
+            // A phone names the section in the words above it.
+            if kit::phone() { ui.node("space", Node::DEFAULT.w(Size::Grow)); } else { ui.label("Machines", kit::HERO.grow().role(Role::Heading)); }
+            if outdated > 0 {
+                if kit::word(ui, "update-all", &self.update_all.1).clicked {
+                    // This gateway goes last: updating it interrupts the others' requests.
+                    for local in [false, true] {
+                        for row in self.rows.iter().filter(|row| row.local == local && row.member && row.latest.is_some()) {
+                            self.maintenance.update(&row.gateway.id);
+                        }
+                    }
+                }
+            }
+        });
         if !self.loaded && store.gateways.is_empty() {
-            ui.label("Machines are unavailable.", Label::BODY);
+            ui.column(Node::column().padding(Edges::ZERO.t(S[4])), |ui| kit::working_line(ui));
             return None;
         }
-        let count = if self.loaded {
-            self.rows.iter().filter(|row| row.healthy()).count()
-        } else {
-            store.gateways.iter().filter(|row| row.online).count()
-        };
-        ui.label_fmt(format_args!("{count} healthy"), Label::CAPTION);
-        if count > 0
-            && ui
-                .button(
-                    "show-healthy",
-                    if self.show_healthy {
-                        "Hide healthy machines"
-                    } else {
-                        "Show healthy machines"
-                    },
-                    &Button::DEFAULT,
-                )
-                .clicked
-        {
-            self.show_healthy = !self.show_healthy;
-        }
-        let mut next = None;
-        if self.loaded {
-            for (index, row) in self
-                .rows
-                .iter()
-                .enumerate()
-                .filter(|(_, row)| !row.removed && (self.show_healthy || !row.healthy()))
-            {
-                next = machine_row(
-                    ui,
-                    index,
-                    &row.gateway,
-                    row.behind.as_deref(),
-                    row.schema_mismatch.as_deref(),
-                    row.needs_update,
-                )
-                .or(next);
-            }
-            if self.rows.iter().any(|row| row.removed) {
-                ui.label("Removed from mesh", Label::CAPTION);
-                for (index, row) in self.rows.iter().enumerate().filter(|(_, row)| row.removed) {
-                    next = machine_row(ui, index, &row.gateway, None, None, false).or(next);
-                }
-            }
-        } else {
-            for (index, row) in store
-                .gateways
-                .iter()
-                .enumerate()
-                .filter(|(_, row)| self.show_healthy || !row.online)
-            {
-                next = machine_row(ui, index, row, None, None, row.needs_update).or(next);
-            }
-        }
-        next
-    }
-
-    pub(crate) fn draw_detail(&mut self, ui: &mut Ui, store: &Store, id: &str) -> Option<Route> {
-        let mut next = None;
-        ui.scroll_view(
-            "machine-detail",
-            Node::column()
-                .w(Size::Grow)
-                .h(Size::Grow)
-                .pad(24.0)
-                .gap(12.0),
-            |ui| {
-                if ui
-                    .button("back-to-machines", "Machines", &Button::DEFAULT)
-                    .clicked
-                {
-                    next = Some(Route::System {
-                        query: SystemQuery::default(),
-                        anchor: Some("machines".into()),
+        let list = ui.column(Node::column().w(Size::Grow).padding(Edges::ZERO.t(S[4])).role(Role::List), |ui| {
+            line(ui, |ui, column| { ui.label(["Name", "Online", "Running", "Version", ""][column], *META); });
+            let running = |id: &str| store.sessions.iter().filter(|row| row.running && row.node_id.as_ref() == id).count();
+            for (index, row) in self.rows.iter().enumerate() {
+                let job = self.maintenance.job(&row.gateway.id);
+                let mut add = false;
+                let words = if job.is_some() { &row.updating_words } else { &row.words };
+                ui.id(index as i64, |ui| next = machine_line(ui, &row.gateway, row.member, words, job, running(&row.gateway.id), |ui| {
+                    add = row.can_add && kit::word(ui, "add", if row.member { "Approve" } else { "Add to sync" }).clicked;
+                }).or(next.take()));
+                if add {
+                    let name = &row.gateway.name;
+                    self.confirming = Some(Confirm {
+                        title: format!("Add {name} to this mesh?").into(),
+                        body: format!("{name} gets shared accounts and password hashes, chat history, limits, Library data and MCP logins. Add this machine on {name} too to start syncing.").into(),
+                        action: "Add",
+                        danger: false,
+                        then: Then::Mesh(row.gateway.id.clone(), true),
                     });
                 }
-                let detail = self.rows.iter().find(|row| row.gateway.id.as_ref() == id);
-                let gateway = detail
-                    .map(|row| &row.gateway)
-                    .or_else(|| store.gateways.iter().find(|row| row.id.as_ref() == id));
-                let Some(gateway) = gateway else {
-                    ui.label("Not on this mesh", Label::TITLE);
-                    return;
-                };
-                ui.label(&gateway.name, Label::TITLE);
-                ui.label(
-                    if gateway.online { "Online" } else { "Offline" },
-                    Label::BODY,
-                );
-                if gateway.main {
-                    ui.label("Main gateway", Label::CAPTION);
+            }
+            // Names known from the chats, until the machines themselves are read.
+            for (index, row) in store.gateways.iter().enumerate().filter(|_| !self.loaded) {
+                ui.id(index as i64, |ui| next = machine_line(ui, row, true, "", None, running(&row.id), |_| ()).or(next.take()));
+            }
+        });
+        ui.a11y_name(&list, "Machines");
+        self.draw_confirm(ui);
+        next
+    }
+
+    pub(crate) fn draw_detail(&mut self, ui: &mut Ui, store: &Store, id: &str, sign_in: &mut Option<super::SignIn>) -> Option<Route> {
+        let mut next = None;
+        ledger::page(ui, "machine-detail", |ui| {
+            let row = self.rows.iter().find(|row| row.gateway.id.as_ref() == id && row.member);
+            let Some(gateway) = row.map(|row| &row.gateway).or_else(|| store.gateways.iter().find(|row| row.id.as_ref() == id)) else {
+                if !self.loaded { return kit::working_line(ui); }
+                ui.label("Not on this mesh", kit::TITLE.role(Role::Heading));
+                ui.label_fmt(format_args!("{id} isn't on this mesh."), *BODY);
+                if kit::value(ui, "back-to-machines", "Machines", *BODY, *CTL).clicked {
+                    next = Some(Route::System { query: SystemQuery::default(), anchor: Some("machines".into()) });
                 }
-                if let Some(detail) = detail {
-                    if detail.needs_update {
-                        ui.label("Needs update", Label::BODY);
+                return;
+            };
+            ui.label(&gateway.name, kit::HERO.role(Role::Heading));
+            let Some(row) = row else { return };
+            let detail = row.detail.as_ref();
+            if self.maintenance.draw_update(ui, row) {
+                next = Some(Route::System { query: SystemQuery::default(), anchor: Some("problems".into()) });
+            }
+            if let Some(low) = detail.and_then(|detail| detail.low_disk.as_ref()) {
+                ui.label(low, BODY.weight(600).grow().wrap());
+            }
+            let running = store.sessions.iter().filter(|row| row.running && row.node_id.as_ref() == id).count();
+            self.running.set(running, || format!("{running} running"));
+            let name = &row.gateway.name;
+            ledger::group(ui, "This machine", |ui| {
+                let state = if gateway.online { "Online" } else { "Offline" };
+                ledger::fact(ui, "State", detail.map_or(state, |detail| &detail.state));
+                ledger::row(ui, "Running", "", |ui| {
+                    if running == 0 {
+                        ui.label("None", BODY.color(TEXT2));
+                    } else if kit::value(ui, "running", &self.running.1, *BODY, *CTL).clicked {
+                        next = Some(Route::Sessions { filters: SessionQuery { on: Some(id.into()), ..Default::default() } });
                     }
-                    if detail.removed {
-                        ui.label("Removed from mesh", Label::CAPTION);
-                        if detail.can_change_mesh && gateway.online && ui.button("add-peer", "Add", &Button::DEFAULT).clicked
-                        {
-                            self.requested_mesh = Some((gateway.id.clone(), true));
-                        }
-                    } else if detail.can_change_mesh && ui.button("remove-peer", "Remove from mesh…", &Button::DEFAULT).clicked {
-                        self.requested_mesh = Some((gateway.id.clone(), false));
-                    }
-                    for note in [&detail.behind, &detail.schema_mismatch]
-                        .into_iter()
-                        .flatten()
-                    {
-                        ui.label(note, Label::BODY);
-                    }
-                    for (name, value) in &detail.details {
-                        ui.row(Node::row().gap(12.0), |ui| {
-                            ui.label(name, Label::BODY);
-                            ui.label(value, Label::BODY);
+                });
+                let Some(detail) = detail else { return };
+                for (label, value) in [("System", &detail.system), ("Disk", &detail.disk), ("agentpack", &detail.agentpack)] {
+                    if let Some(value) = value { ledger::fact(ui, label, value); }
+                }
+                if detail.checks_accounts && row.gateway.online {
+                    ledger::row(ui, "CLI accounts", "", |ui| {
+                        if kit::word(ui, "check-accounts", "Check").clicked { self.maintenance.queue(MachineAction::CheckAccounts(id.into())); }
+                    });
+                }
+                if row.enrolled && row.can_manage {
+                    if row.gateway.online {
+                        ledger::row(ui, "Sync", "", |ui| {
+                            if kit::word(ui, "sync-now", "Sync now").clicked { self.maintenance.queue(MachineAction::Sync(id.into())); }
                         });
                     }
-                    next = self.maintenance.draw(ui, detail).or(next.take());
+                    ledger::row(ui, "Mesh", "", |ui| {
+                        if ledger::danger_word(ui, "remove-peer", "Remove…") {
+                            self.confirming = Some(Confirm {
+                                title: format!("Remove {name} from the mesh?").into(),
+                                body: format!("Stops syncing with {name}. Both machines keep what they already have, including MCP logins: sign out of OAuth logins in Vault and rotate other credentials at their providers.").into(),
+                                action: "Remove",
+                                danger: true,
+                                then: Then::Mesh(id.into(), false),
+                            });
+                        }
+                    });
                 }
-            },
-        );
+                if row.can_stop {
+                    ledger::row(ui, "Running chats", "", |ui| {
+                        if ledger::danger_word(ui, "stop-chats", "Stop all…") {
+                            self.confirming = Some(Confirm {
+                                title: format!("Stop all chats on {name}?").into(),
+                                body: format!("{} on {name} may stop, including in-progress turns. Shells and chats owned by another device keep running.", sessions(running)).into(),
+                                action: "Stop all chats",
+                                danger: true,
+                                then: Then::Act(MachineAction::StopChats),
+                            });
+                        }
+                    });
+                    ledger::row(ui, "Gateway", "", |ui| {
+                        if ledger::danger_word(ui, "stop-gateway", "Stop…") {
+                            self.confirming = Some(Confirm {
+                                title: format!("Stop the gateway on {name}?").into(),
+                                body: format!("Browser access to {name} disconnects. {} keep running in the CLI. Run ap gateway start on {name} to reconnect.", sessions(running)).into(),
+                                action: "Stop gateway",
+                                danger: true,
+                                then: Then::Act(MachineAction::StopGateway),
+                            });
+                        }
+                    });
+                }
+            });
+            if let Some(remove) = self.maintenance.draw_worktrees(ui, row) {
+                let discard = remove.tree.dirty + remove.tree.untracked > 0;
+                self.confirming = Some(Confirm {
+                    title: remove.confirm.0.clone(),
+                    body: remove.confirm.1.clone(),
+                    action: if discard { "Discard and remove" } else { "Remove" },
+                    danger: true,
+                    then: Then::Act(MachineAction::Worktrees(id.into(), app_core::readers::machines::WorktreeAction::Remove { path: remove.tree.path.clone(), discard })),
+                });
+            }
+            let Some(detail) = detail else { return };
+            ledger::group(ui, "CLIs", |ui| {
+                for cli in &detail.clis {
+                    ui.id(key_of(0, &cli.harness), |ui| ledger::row(ui, &cli.name, &cli.note, |ui| {
+                        if !cli.methods.is_empty() && kit::word(ui, "sign-in", "Sign in").clicked {
+                            *sign_in = Some(super::SignIn::new(&cli.harness, &cli.name, Some(((!row.local).then(|| id.into()), name)), &cli.methods));
+                        }
+                        if cli.sign_out && kit::word(ui, "sign-out", "Sign out…").clicked {
+                            self.confirming = Some(Confirm {
+                                title: format!("Sign {} out on {name}?", cli.name).into(),
+                                body: format!("Signs {} out on {name} and stops future sharing from this machine. Enrolled peers keep their own copy until signed out there. Running chats keep their session until they stop.", cli.name).into(),
+                                action: "Sign out",
+                                danger: true,
+                                then: Then::Act(MachineAction::SignOut(id.into(), cli.harness.clone())),
+                            });
+                        }
+                    }));
+                }
+                if let Some(missing) = &detail.missing {
+                    ui.column(Node::column().w(Size::Grow).padding(Edges::ZERO.t(S[2])), |ui| { ui.label(missing, META.grow().wrap()); });
+                }
+            });
+        });
+        self.draw_confirm(ui);
         next
     }
 }
 
-fn machine_row(
-    ui: &mut Ui,
-    index: usize,
-    gateway: &Gateway,
-    behind: Option<&str>,
-    schema: Option<&str>,
-    needs_update: bool,
-) -> Option<Route> {
-    let mut next = None;
-    ui.row(Node::row().gap(12.0), |ui| {
-        if ui
-            .button(index as u64, &gateway.name, &Button::DEFAULT)
-            .clicked
-        {
-            next = Some(Route::Machine {
-                id: gateway.id.clone(),
-            });
-        }
-        if !gateway.online {
-            ui.label("Offline", Label::CAPTION);
-        }
-        if needs_update {
-            ui.label("Needs update", Label::CAPTION);
-        }
-        for note in [behind, schema].into_iter().flatten() {
-            ui.label(note, Label::CAPTION);
+const COLUMNS: [f32; 4] = [64.0, 72.0, 80.0, 128.0];
+
+/// The table's columns: the name takes the rest.
+fn line(ui: &mut Ui, mut cell: impl FnMut(&mut Ui, usize)) {
+    ui.row(Node::row().w(Size::Grow).min_h(*kit::ROW_LIST).gap(S[4]).align(Align::Center), |ui| {
+        ui.column(Node::column().w(Size::Grow), |ui| cell(ui, 0));
+        for (index, width) in COLUMNS.into_iter().enumerate() {
+            let end = if index == 3 { Justify::End } else { Justify::Start };
+            ui.row(Node::row().w_px(width).justify(end), |ui| cell(ui, index + 1));
         }
     });
-    next
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use pxui::ui::Role;
-    use pxui::{FrameIn, testing};
-
-    #[test]
-    fn machines_keeps_the_healthy_list_silent() {
-        let mut store = app_core::fixtures::store();
-        store.gateways.retain(|gateway| gateway.online);
-        let mut machines = Machines::default();
-        let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
-        ui.set_a11y(true);
-        ui.frame(&FrameIn::new(900.0, 620.0), &mut |ui| {
-            machines.draw(ui, &store);
-        })
-        .unwrap();
-        assert!(testing::find(&ui, Role::Label, "2 healthy").is_some());
-        assert!(testing::find(&ui, Role::Button, "Desk Mac").is_none());
-        assert!(testing::find(&ui, Role::Button, "Build Mac").is_none());
-    }
-
-    #[test]
-    fn older_machine_keeps_base_details_without_unsupported_actions() {
-        let mut machines = Machines::default();
-        let mut rows = crate::system::machines_fixture();
-        let older = rows.iter_mut().find(|row| row.gateway.id.as_ref() == "fixture-build").unwrap();
-        older.needs_update = true;
-        older.maintenance.update = None;
-        machines.replace(rows);
-        let store = Store::default();
-        let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
-        ui.set_a11y(true);
-        ui.frame(&FrameIn::new(900.0, 620.0), &mut |ui| {
-            machines.draw_detail(ui, &store, "fixture-build");
-        }).unwrap();
-        assert!(testing::find(&ui, Role::Label, "Needs update").is_some());
-        assert!(testing::find(&ui, Role::Label, "0.15.0").is_some());
-        assert!(testing::find(&ui, Role::Button, "Update Agentpack").is_none());
-    }
-
-    #[test]
-    fn machine_worktree_removal_needs_confirmation_and_keeps_discard_explicit() {
-        use app_core::readers::machines::WorktreeAction;
-        let mut machines = Machines::default();
-        machines.replace(crate::system::machines_fixture());
-        let store = Store::default();
-        let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
-        ui.set_a11y(true);
-        let mut draw = |ui: &mut Ui| {
-            machines.draw_detail(ui, &store, "fixture-build");
-        };
-        ui.frame(&FrameIn::new(900.0, 620.0), &mut draw).unwrap();
-        assert!(testing::find(&ui, Role::Button, "Update Agentpack").is_some());
-        let remove = testing::find(&ui, Role::Button, "Remove…").unwrap();
-        for kind in [pxui::Event::POINTER_PRESSED, pxui::Event::POINTER_RELEASED] {
-            let event = pxui::Event::pointer(
-                kind,
-                0,
-                f64::from(remove.x + remove.w / 2.0),
-                f64::from(remove.y + remove.h / 2.0),
-            );
-            ui.frame(&FrameIn::new(900.0, 620.0).events(&[event]), &mut draw)
-                .unwrap();
+fn machine_line(
+    ui: &mut Ui, gateway: &Gateway, member: bool, words: &str, job: Option<(&'static str, std::time::Instant)>, running: usize, mut action: impl FnMut(&mut Ui),
+) -> Option<Route> {
+    let mut open = false;
+    let color = if gateway.online { kit::TEXT } else { TEXT2 };
+    line(ui, |ui, column| match column {
+        0 => {
+            let name: Label = BODY.color(color).grow().ellipsis();
+            if member {
+                let press = ui.pressable("open", Node::row().w(Size::Grow).role(Role::Link), &Pressable::DEFAULT.look(&kit::WASH), |ui, _| { ui.label(&gateway.name, name.weight(700)); });
+                ui.a11y_name(&press.handle, &gateway.name);
+                open = press.clicked;
+            } else {
+                ui.label(&gateway.name, name);
+            }
+            if !words.is_empty() { ui.label(words, META.grow().ellipsis()); }
+            if let Some((label, since)) = job { super::working(ui, label, since); }
         }
-        assert!(machines.take_action().is_none());
-        assert_eq!(
-            machines.confirmation().unwrap().0,
-            "Discard changes and remove the worktree?"
-        );
-        machines.confirm(true);
-        assert!(
-            matches!(machines.take_action(), Some(MachineAction::Worktrees(node, WorktreeAction::Remove { path, discard: true }))
-            if node.as_ref() == "fixture-build" && path.as_ref() == "/tmp/worktrees/review")
-        );
-    }
-
-    #[test]
-    fn machines_shows_the_behind_peer_and_its_details() {
-        let mut app = crate::AppUi::new(Route::System {
-            query: SystemQuery::default(),
-            anchor: Some("machines".into()),
-        });
-        app.shell_mut()
-            .system
-            .machines
-            .replace(crate::system::machines_fixture());
-        let store = Store::default();
-        let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
-        ui.set_a11y(true);
-        ui.frame(&FrameIn::new(900.0, 620.0), &mut |ui| {
-            app.frame(ui, &store);
-        })
-        .unwrap();
-        assert!(testing::find(&ui, Role::Label, "1 healthy").is_some());
-        assert!(testing::find(&ui, Role::Label, "2 batches behind").is_some());
-        assert!(testing::find(&ui, Role::Button, "Build Mac").is_some());
-        let peer = testing::find(&ui, Role::Button, "Build Mac").unwrap();
-        let x = f64::from(peer.x + peer.w / 2.0);
-        let y = f64::from(peer.y + peer.h / 2.0);
-        for kind in [pxui::Event::POINTER_PRESSED, pxui::Event::POINTER_RELEASED] {
-            let event = pxui::Event::pointer(kind, 0, x, y);
-            ui.frame(&FrameIn::new(900.0, 620.0).events(&[event]), &mut |ui| {
-                app.frame(ui, &store);
-            })
-            .unwrap();
-        }
-        ui.frame(&FrameIn::new(900.0, 620.0), &mut |ui| {
-            app.frame(ui, &store);
-        })
-        .unwrap();
-        assert!(testing::find(&ui, Role::Label, "0.15.0").is_some());
-        assert!(testing::find(&ui, Role::Button, "Add").is_none());
-    }
-
-    #[test]
-    fn machines_add_is_available_only_for_a_removed_reachable_peer() {
-        let mut machines = Machines::default();
-        let mut rows = crate::system::machines_fixture();
-        rows[1].removed = true;
-        machines.replace(rows);
-        let store = Store::default();
-        let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
-        ui.set_a11y(true);
-        ui.frame(&FrameIn::new(900.0, 620.0), &mut |ui| {
-            machines.draw_detail(ui, &store, "fixture-build");
-        })
-        .unwrap();
-        assert!(testing::find(&ui, Role::Button, "Add").is_some());
-        machines.requested_mesh = Some(("fixture-build".into(), true));
-        machines.confirm(true);
-        assert_eq!(machines.take_mesh_change(), Some(("fixture-build".into(), true)));
-
-        machines.rows[1].gateway.online = false;
-        ui.frame(&FrameIn::new(900.0, 620.0), &mut |ui| {
-            machines.draw_detail(ui, &store, "fixture-build");
-        })
-        .unwrap();
-        assert!(testing::find(&ui, Role::Button, "Add").is_none());
-        machines.requested_mesh = Some(("fixture-build".into(), true));
-        machines.confirm(true);
-        assert!(machines.take_mesh_change().is_none());
-    }
-
-    #[test]
-    fn machines_confirms_removing_an_enrolled_peer_even_when_offline() {
-        let mut machines = Machines::default();
-        let mut rows = crate::system::machines_fixture();
-        rows[1].gateway.online = false;
-        rows[1].schema_mismatch = Some("schema 7".into());
-        machines.replace(rows);
-        let store = Store::default();
-        let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
-        ui.set_a11y(true);
-        let draw = &mut |ui: &mut Ui| { machines.draw_detail(ui, &store, "fixture-build"); };
-        testing::frame(&mut ui, &[], draw);
-        assert!(testing::find(&ui, Role::Label, "Offline").is_some());
-        assert!(testing::find(&ui, Role::Label, "schema 7").is_some());
-        let remove = testing::find(&ui, Role::Button, "Remove from mesh…").unwrap();
-        testing::click(&mut ui, f64::from(remove.x + remove.w / 2.0), f64::from(remove.y + remove.h / 2.0), draw);
-        assert!(machines.take_mesh_change().is_none());
-        assert_eq!(machines.confirmation().unwrap().0, "Remove machine from the mesh?");
-        machines.confirm(true);
-        assert_eq!(machines.take_mesh_change(), Some(("fixture-build".into(), false)));
-        assert!(!machines.rows[1].removed);
-    }
+        1 => { ui.label(if gateway.online { "Online" } else { "Offline" }, BODY.color(color)); }
+        2 => if running > 0 { ui.label_fmt(format_args!("{running}"), *BODY); },
+        3 => { ui.label(gateway.version.as_deref().unwrap_or_default(), BODY.color(TEXT2).grow().ellipsis()); }
+        _ => action(ui),
+    });
+    open.then(|| Route::Machine { id: gateway.id.clone() })
 }

@@ -286,7 +286,7 @@ impl Settings {
         }
         if let Some(key) = &form.public_key {
             ui.label("Add this key to GitLab, or your host, for push and signing.", META.color(TEXT).grow().wrap());
-            ui.column(Node::column().w(Size::Grow).pad(S[3]).look(pxui::theme::Look::NONE.fill(ink(SURFACE))), |ui| { ui.label(key, META.color(TEXT).mono().grow().wrap()); });
+            ui.column(Node::column().w(Size::Grow).pad(S[3]).look(pxui::theme::Look::NONE.fill(ink(SURFACE))), |ui| { ui.label(key, pxui::Label::MONO.size(12.0).line_height(17.4).grow().wrap()); });
             let copied = self.open.just_copied(ui, "new-key");
             let (done, copy) = ledger::sheet_foot(ui, &self.open, "Done", if copied { "Copied" } else { "Copy public key" }, true);
             if copy { self.open.copy(ui, "new-key", key); }
@@ -412,7 +412,7 @@ impl Settings {
 
     // The choices of an open sheet's value.
     pub(super) fn choice_menu(&mut self, ui: &mut Ui, key: &str, at: Rect) -> bool {
-        let mut pick = |ui: &mut Ui, items: &[MenuItem<'_>]| ledger::menu(ui, "choice-menu", at, false, "Choices", items, S[1]);
+        let pick = |ui: &mut Ui, items: &[MenuItem<'_>]| ledger::menu(ui, "choice-menu", at, false, "Choices", items, S[1]);
         let result = match &mut self.open.sheet {
             Some(Sheet::Identity(form)) if key == "key" => {
                 let items: Vec<_> = KEYS.iter().enumerate().map(|(index, name)| {
@@ -462,13 +462,13 @@ fn candidate(ui: &mut Ui, row: &GitImportCandidate, on: &mut bool) -> Option<Rec
     ui.row(Node::row().w(Size::Grow).min_h(*ROW_LIST).pad_y(S[2]).gap(S[4]).center(), |ui| {
         ui.column(Node::column().w(Size::Grow), |ui| {
             ui.row(Node::row().w(Size::Grow).gap(S[2]).center(), |ui| {
-                if kit::switch(ui, "import", &format!("Import {}", row.email), *on).clicked { *on = !*on; }
+                ui.disabled(row.known, |ui| if kit::switch(ui, "import", &format!("Import {}", row.email), *on).clicked { *on = !*on; });
                 ui.row(Node::row().gap(S[1]), |ui| {
                     ui.label(&row.name, BODY.weight(500));
                     ui.label(&row.email, BODY.color(TEXT2));
                 });
             });
-            let mut facts = row.machines.join(", ");
+            let mut facts = if row.known { "Already added · ".to_owned() } else { String::new() } + &row.machines.join(", ");
             if let Some(login) = &row.github { facts.push_str(&format!(" · @{login}")); }
             if row.key.is_none() { facts.push_str(if row.locked { " · No importable key" } else { " · No key" }); }
             ui.row(Node::row().padding(Edges::ZERO.l(32.0 + S[2])), |ui| { ui.label(&facts, *META); });
