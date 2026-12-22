@@ -7,7 +7,7 @@ pub use fixture_view::{Action, ChatView};
 mod live_rows;
 mod markdown;
 pub use markdown::{markdown_labels, MarkdownLabel};
-pub use live_rows::{sent_message, Around, LiveRows, MessageAction, helper_title};
+pub use live_rows::{helper_foot, helper_of, helper_title, sent_message, Around, LiveRows, MessageAction};
 mod panels;
 pub(crate) mod popover;
 mod requests;
@@ -54,6 +54,9 @@ fn ringed_area(ui: &mut Ui, key: &'static str, value: &str, node: pxui::Node, op
     }
     changed
 }
+
+/// A line that gives way to what shares its row, as a truncated flex item does; `f` draws a label that grows.
+fn giving(ui: &mut Ui, f: impl FnMut(&mut Ui)) { ui.column(pxui::ui::Node::column().shrink(1.0), f); }
 
 const CONTEXT_HIT: Flags = Flags::CLICKABLE.or(Flags::CAPTURE_UNCLAIMED).or(Flags::HOVER_FREE);
 

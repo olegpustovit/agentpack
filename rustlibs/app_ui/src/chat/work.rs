@@ -252,7 +252,7 @@ impl Folds {
     pub fn draw<'a>(&mut self, ui: &mut Ui, scope: &Scope<'_>, line: &str, failed: usize, steps: &[usize], at: &dyn Fn(usize) -> &'a Row, links: &mut Links) {
         let open = self.turned(scope.entry, Part::Group);
         let press = fold_row(ui, "work", line, open, |ui, _| {
-            ui.label(line, SMALL.color(TEXT2).ellipsis());
+            super::giving(ui, |ui| { ui.label(line, SMALL.color(TEXT2).grow().ellipsis()); });
             if failed > 0 { ui.label_fmt(format_args!("{failed} failed"), SMALL.weight(600).color(DANGER)); }
         });
         self.respond(ui, &press, (scope.entry, Part::Group), open, line);
@@ -428,8 +428,8 @@ fn frame(ui: &mut Ui, key: &'static str, command: Option<&Output>, output: &Outp
                     ui.column(Node::column().w(Size::Fit).pad(6.0), |ui| { ui.label(numbers, style.color(TEXT2).wrap()); });
                 }
                 if output.code {
-                    let node = ui.node("code", Node::column().w(Size::Grow).padding(pad).flags(Flags::SCROLL_X.or(Flags::CLIP)));
-                    ui.within(&node, &mut |ui| markdown::code_lines(ui, text, &output.marks, style, offset, copy));
+                    let node = ui.node("code", Node::column().w(Size::Grow).flags(Flags::SCROLL_X.or(Flags::CLIP)));
+                    ui.within(&node, &mut |ui| { ui.column(Node::column().padding(pad), |ui| markdown::code_lines(ui, text, &output.marks, style, offset, copy)); });
                 } else {
                     ui.column(Node::column().w(Size::Grow).padding(pad), |ui| markdown::code_lines(ui, text, &output.marks, style.wrap().grow(), offset, copy));
                 }

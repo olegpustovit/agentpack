@@ -8,7 +8,7 @@ use app_core::store::{LaunchStep, Request, SessionRow, Store};
 use app_ui::{
     chat::{
         Answer, Ask, Asker, Changes, ChangesAction, ChatConfig, Composer, ComposerAction, ConfigAction, ConfigView, Context, Dock, Goal, GoalAction,
-        sent_message, Around, LiveRows, MessageAction, QueueEdit, Queued, RequestAction, Review, ReviewAction, Reviewed,
+        helper_foot, helper_of, sent_message, Around, LiveRows, MessageAction, QueueEdit, Queued, RequestAction, Review, ReviewAction, Reviewed,
     },
     shell::{session_head::{harness_name, session_label, ChatHead}, ChatPart},
     kit, Route, SessionQuery,
@@ -451,8 +451,9 @@ impl LiveView {
         let request = active_request(live).filter(|_| writable(store, live));
         let progress = filters.sub.is_none() && request.is_none() && live.chat_unavailable().is_none()
             && !live.selected_start().is_some_and(|start| start.failed);
-        let step = row.filter(|row| progress && row.reachable && row.closed_at.is_none() && row.archived_at.is_none())
-            .and_then(|row| live.move_step().or_else(|| chat_step(row)));
+        let helper = filters.sub.as_deref().and_then(|id| helper_of(earlier.iter().chain(rows), id)).filter(|helper| !helper.idle && !helper.needs_you);
+        let step = if helper.is_some() { row.filter(|row| row.reachable && row.running).map(|_| "Working") } else { row.filter(|row| progress && row.reachable && row.closed_at.is_none() && row.archived_at.is_none())
+            .and_then(|row| live.move_step().or_else(|| chat_step(row))) };
         if step.is_some() {
             self.working_since.get_or_insert(now);
         } else {
@@ -597,7 +598,11 @@ impl LiveView {
                     action = Some(Action::OpenFile(path));
                 }
             }
-            if filters.sub.is_none() {
+            if let Some(id) = filters.sub.as_ref().filter(|id| editable && !id.starts_with("tool:")) {
+                if helper_of(earlier.iter().chain(rows), id).is_some_and(|helper| !helper.idle && helper.cancellable) && helper_foot(ui, agent) {
+                    action = Some(Action::Message(MessageAction::StopHelper(id.as_ref().into())));
+                }
+            } else if filters.sub.is_none() {
                 if let Some(next) = self.draw_dock(ui, store, live, agent) { action = Some(next); }
             }
         });
