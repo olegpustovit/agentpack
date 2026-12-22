@@ -9,6 +9,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+use alacritty_terminal::grid::Scroll;
 use tungstenite::Message;
 
 const INPUT_MESSAGES: usize = 8;
@@ -17,7 +18,7 @@ const PASTE_BYTES: usize = FRAME_BYTES - 12;
 enum Input {
     Key(Key, Modifiers),
     Text(Box<[u8]>, bool),
-    Scroll(i32),
+    Scroll(i32, (u16, u16), Modifiers),
     Resize(GridSize),
 }
 
@@ -75,8 +76,8 @@ impl TermWorker {
         self.send(Input::Text(text.as_bytes().into(), paste))
     }
 
-    pub fn scroll(&self, lines: i32) -> Result<(), TerminalError> {
-        self.send(Input::Scroll(lines))
+    pub fn scroll(&self, lines: i32, cell: (u16, u16), mods: Modifiers) -> Result<(), TerminalError> {
+        self.send(Input::Scroll(lines, cell, mods))
     }
 
     pub fn resize(&self, size: GridSize) -> Result<(), TerminalError> {
@@ -142,7 +143,21 @@ impl Worker {
             Ok(true) => self.set_status(TerminalStatus::Exited),
             Err(error) => self.set_status(TerminalStatus::Failed(error)),
         }
-        // If the last update is still in use, publish the final state when its buffer comes back.
+        self.publish_after_recycle();
+        if self.status == TerminalStatus::Exited {
+            while let Ok(command) = commands.recv() {
+                if let Input::Scroll(lines, _, _) = command {
+                    self.dirty |= self.terminal.scroll(Scroll::Delta(lines));
+                    if self.dirty {
+                        self.publish_after_recycle();
+                    }
+                }
+            }
+        }
+    }
+
+    fn publish_after_recycle(&mut self) {
+        // If the previous update is still in use, publish when its buffer comes back.
         if self.buffer.is_none() {
             self.buffer = self.returned.recv().ok();
         }
@@ -173,22 +188,20 @@ impl Worker {
                     Err(TryRecvError::Empty) => break,
                 };
                 out.clear();
+                let writable = self.status == TerminalStatus::Ready;
+                let typed = matches!(command, Input::Key(..) | Input::Text(..));
                 match command {
-                    Input::Scroll(lines) => {
-                        self.terminal.scroll(lines);
-                        self.dirty = true;
+                    Input::Scroll(lines, cell, mods) => {
+                        self.dirty |= self.terminal.wheel(lines, cell, mods, writable, &mut out);
                     }
                     Input::Resize(size) => *desired_size = Some(size),
-                    Input::Key(key, mods) if self.status == TerminalStatus::Ready => {
-                        self.terminal.encode_key(key, mods, &mut out)
-                    }
-                    Input::Text(text, true) if self.status == TerminalStatus::Ready => {
-                        self.terminal.encode_paste(&text, &mut out)
-                    }
-                    Input::Text(text, false) if self.status == TerminalStatus::Ready => {
-                        out.extend_from_slice(&text)
-                    }
+                    Input::Key(key, mods) if writable => self.terminal.encode_key(key, mods, &mut out),
+                    Input::Text(text, true) if writable => self.terminal.encode_paste(&text, &mut out),
+                    Input::Text(text, false) if writable => out.extend_from_slice(&text),
                     _ => (),
+                }
+                if typed && !out.is_empty() {
+                    self.dirty |= self.terminal.scroll(Scroll::Bottom);
                 }
                 send_bytes(&mut socket, &out)?;
             }
@@ -421,5 +434,48 @@ fn terminal_loopback_replays_output_before_accepting_input() {
         }
     }
     assert!(resumed);
+    peer.join().unwrap();
+}
+
+#[test]
+fn terminal_worker_returns_to_live_tail_on_input_and_preserves_exited_history() {
+    use std::{net::TcpListener, sync::Arc};
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let peer = thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let mut socket = tungstenite::accept(stream).unwrap();
+        socket.send(Message::text(r#"{"type":"attached","attachment":1}"#)).unwrap();
+        socket.send(Message::binary(b"old\r\n".repeat(30))).unwrap();
+        socket.send(Message::binary(b"live".to_vec())).unwrap();
+        socket.send(Message::text(r#"{"type":"replay_complete","state":{"shared_input":true,"running":true,"responder":1,"rows":24,"columns":80}}"#)).unwrap();
+        assert_eq!(socket.read().unwrap().into_data().as_ref(), b"x");
+        socket.send(Message::text(r#"{"type":"ended"}"#)).unwrap();
+    });
+    let target = wire::TerminalTarget::new(&origin, "fixture", None, "synthetic").unwrap();
+    let worker = TermWorker::spawn(1, target, Arc::new(|| {})).unwrap();
+    let mods = Modifiers::default();
+    let read = |wanted| loop {
+        let damage = worker.damage.recv_timeout(Duration::from_secs(2)).unwrap();
+        if damage.status == wanted {
+            break damage;
+        }
+        worker.recycle(damage);
+    };
+    worker.recycle(read(TerminalStatus::Ready));
+    worker.scroll(30, (0, 0), mods).unwrap();
+    let history = read(TerminalStatus::Ready);
+    assert!(history.cursor.is_none());
+    worker.recycle(history);
+    worker.key(Key::Character('x'), mods).unwrap();
+    let tail = read(TerminalStatus::Exited);
+    assert_eq!(tail.cursor, Some((4, 23)));
+    worker.recycle(tail);
+    worker.scroll(30, (0, 0), mods).unwrap();
+    let history = read(TerminalStatus::Exited);
+    assert!(history.cursor.is_none());
+    worker.recycle(history);
     peer.join().unwrap();
 }

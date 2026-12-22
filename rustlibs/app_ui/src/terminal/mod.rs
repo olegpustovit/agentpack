@@ -114,6 +114,10 @@ impl TerminalView {
         .expect("clamped terminal grid")
     }
 
+    fn scroll_cell(&self, x: f32, y: f32) -> (u16, u16) {
+        ((x / self.cell_width) as u16, (y / ROW_HEIGHT) as u16)
+    }
+
     pub fn pointer_selection(&self, ui: &Ui, root: &Handle) -> Option<(usize, usize)> {
         let signal = ui.signal(root);
         if self.columns == 0 || self.rows.is_empty() || signal.button != Some(0) {
@@ -253,7 +257,7 @@ impl TerminalView {
                 .w(if fill { Size::Grow } else { Size::Px(width) })
                 .h(if fill { Size::Grow } else { Size::Px(height) })
                 .role(Role::Group)
-                .flags(Flags::CLICKABLE.or(Flags::FOCUSABLE).or(Flags::CLIP)),
+                .flags(Flags::CLICKABLE.or(Flags::FOCUSABLE).or(Flags::KEEP_TAB).or(Flags::SCROLL).or(Flags::CLIP)),
             |ui| {
                 for (index, row) in self.rows.iter().enumerate() {
                     ui.view_of(index as u64, &(row.revision, width.to_bits()), |ui| {

@@ -807,9 +807,9 @@ impl Runtime {
         }
     }
 
-    pub fn terminal_input(&mut self, ui: &pxui::Ui, shell: &Shell) {
+    pub fn terminal_input(&mut self, ui: &mut pxui::Ui, shell: &mut Shell) {
         if let Err(app_core::terminal::TerminalError::InputFull) =
-            self.terminal.frame_input(ui, &shell.terminal)
+            self.terminal.frame_input(ui, &mut shell.terminal)
         {
             self.show_error(
                 ErrorKind::Unreachable.into(),

@@ -31,7 +31,7 @@ use alacritty_terminal::{
     vte::ansi::{CursorShape, Processor},
     Term,
 };
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, io::Write as _, rc::Rc};
 
 const MAX_SCROLLBACK: usize = 10_000;
 const SCROLLBACK_BYTES: usize = 32 << 20;
@@ -166,8 +166,55 @@ impl Terminal {
         }
     }
 
-    fn scroll(&mut self, lines: i32) {
-        self.term.scroll_display(Scroll::Delta(lines));
+    fn scroll(&mut self, scroll: Scroll) -> bool {
+        let before = self.term.grid().display_offset();
+        self.term.scroll_display(scroll);
+        self.term.grid().display_offset() != before
+    }
+
+    fn wheel(&mut self, lines: i32, (col, row): (u16, u16), mods: Modifiers, writable: bool, out: &mut Vec<u8>) -> bool {
+        let mode = *self.term.mode();
+        let repeats = lines.unsigned_abs().min(1000);
+        if lines == 0 {
+            return false;
+        }
+        if writable && !mods.shift && mode.intersects(TermMode::MOUSE_MODE) {
+            let button = (if lines > 0 { 64 } else { 65 }) + 8 * u8::from(mods.alt) + 16 * u8::from(mods.ctrl);
+            let col = col.min(self.size.cols - 1) + 1;
+            let row = row.min(self.size.rows - 1) + 1;
+            let start = out.len();
+            if mode.contains(TermMode::SGR_MOUSE) {
+                let _ = write!(out, "\x1b[<{button};{col};{row}M");
+            } else {
+                let utf8 = mode.contains(TermMode::UTF8_MOUSE);
+                let limit = if utf8 { 2015 } else { 223 };
+                if col > limit || row > limit {
+                    return false;
+                }
+                out.extend_from_slice(&[0x1b, b'[', b'M', button + 32]);
+                for position in [col + 32, row + 32] {
+                    if utf8 {
+                        out.extend_from_slice(char::from_u32(u32::from(position)).unwrap().encode_utf8(&mut [0; 4]).as_bytes());
+                    } else {
+                        out.push(position as u8);
+                    }
+                }
+            }
+            let end = out.len();
+            for _ in 1..repeats {
+                out.extend_from_within(start..end);
+            }
+        } else if mode.contains(TermMode::ALT_SCREEN) {
+            if writable && !mods.shift && mode.contains(TermMode::ALTERNATE_SCROLL) {
+                let arrow = if lines > 0 { b"\x1bOA" } else { b"\x1bOB" };
+                for _ in 0..repeats {
+                    out.extend_from_slice(arrow);
+                }
+            }
+        } else {
+            return self.scroll(Scroll::Delta(lines));
+        }
+        false
     }
 
     pub fn snapshot(&mut self, into: &mut TermDamage) {
@@ -277,4 +324,33 @@ fn terminal_paste_framing_keeps_embedded_escapes_out() {
     term.ingest(b"\x1b[?2004h");
     term.encode_paste(b"first\x1b[201~\nsecond", &mut out);
     assert!(out == b"\x1b[200~first[201~\nsecond\x1b[201~");
+}
+
+#[test]
+fn terminal_wheel_reaches_all_10000_lines_and_respects_full_screen_modes() {
+    let mut term = Terminal::new(GridSize::DEFAULT);
+    term.ingest(b"discarded\r\noldest\r\n");
+    term.ingest(&b"history\r\n".repeat(10_022));
+    term.ingest(b"live");
+    let mut out = Vec::new();
+    let mods = Modifiers::default();
+    assert!(term.wheel(10_000, (2, 3), mods, true, &mut out));
+    assert_eq!(term.term.grid().display_offset(), 10_000);
+    let mut damage = TermDamage::default();
+    term.snapshot(&mut damage);
+    assert!(damage.rows().next().unwrap().1.iter().take(6).map(|c| c.ch).eq("oldest".chars()));
+    assert!(term.scroll(Scroll::Bottom));
+    assert!(out.is_empty());
+
+    term.ingest(b"\x1b[?1049h\x1b[?1000h\x1b[?1006h");
+    assert!(!term.wheel(1, (2, 3), mods, true, &mut out));
+    assert_eq!(out, b"\x1b[<64;3;4M");
+    out.clear();
+    term.ingest(b"\x1b[?1000l");
+    assert!(!term.wheel(-2, (2, 3), mods, true, &mut out));
+    assert_eq!(out, b"\x1bOB\x1bOB");
+    out.clear();
+    term.ingest(b"\x1b[?1007l");
+    assert!(!term.wheel(1, (2, 3), mods, true, &mut out));
+    assert!(out.is_empty());
 }

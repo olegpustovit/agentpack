@@ -33,6 +33,8 @@ pub struct TerminalPane {
     closing: Option<usize>,
     maximized: bool,
     ratio: Option<f32>,
+    scroll_fraction: f32,
+scroll_touch: Option<(pxui::Touch, bool)>,
 }
 
 impl TerminalPane {
@@ -78,12 +80,56 @@ impl TerminalPane {
     pub fn clear_view(&mut self) {
         self.view = None;
         self.root = None;
+        self.scroll_touch = None;
+        self.scroll_fraction = 0.0;
     }
 
     pub fn grid(&self, ui: &Ui) -> Option<GridSize> {
         let bounds = ui.rect(self.root.as_ref()?);
         let view = self.view.as_ref()?;
         (bounds.w > 0.0 && bounds.h > 0.0).then(|| view.grid_for(bounds.w, bounds.h))
+    }
+
+    pub fn scroll(&mut self, ui: &mut Ui) -> Option<(i32, (u16, u16))> {
+        let root = self.root?;
+        let view = self.view.as_ref()?;
+        let bounds = ui.rect(&root);
+        let signal = ui.signal(&root);
+        let (mut x, mut y) = signal.pointer;
+        self.scroll_fraction += signal.scroll.1 * 3.0;
+        // Some hosts report trackpad motion without a companion wheel event.
+        if signal.scroll.1 == 0.0 && signal.hovered {
+            if let Ok(unclaimed) = ui.routed_input(None) {
+                for event in unclaimed.events().filter(|event| event.kind == pxui::Event::TRACKPAD_SCROLLED) {
+                    self.scroll_fraction += event.y as f32 / super::ROW_HEIGHT;
+                }
+            }
+        }
+        let input = ui.routed_input(Some(root.box_key)).ok()?;
+        for (index, _) in input.events().enumerate() {
+            let Some(touch) = input.touch(index) else { continue };
+            match touch.phase {
+                0 => self.scroll_touch = Some((touch, false)),
+                1 if let Some((previous, dragging)) = self.scroll_touch
+                    && (previous.device, previous.finger) == (touch.device, touch.finger) =>
+                {
+                    let dx = touch.x - previous.x;
+                    let dy = touch.y - previous.y;
+                    if dragging || (dy.abs() >= 8.0 && dy.abs() > dx.abs()) {
+                        self.scroll_fraction += dy as f32 / super::ROW_HEIGHT;
+                        self.scroll_touch = Some((touch, true));
+                        (x, y) = (touch.x as f32, touch.y as f32);
+                    } else if dx.abs() >= 8.0 {
+                        self.scroll_touch = None;
+                    }
+                }
+                2 | 3 => self.scroll_touch = None,
+                _ => (),
+            }
+        }
+        let lines = self.scroll_fraction as i32;
+        self.scroll_fraction -= lines as f32;
+        (lines != 0).then(|| (lines, view.scroll_cell(x - bounds.x, y - bounds.y)))
     }
 
     pub fn keys<'a>(&self, ui: &'a Ui) -> &'a [pxui::Event] {
@@ -498,4 +544,34 @@ fn terminal_session_route_draws_a_full_view_and_clears_on_navigation() {
     .unwrap();
     assert!(pxui::testing::find(&ui, Role::Label, "shell prompt").is_none());
     assert!(pxui::testing::find(&ui, Role::Label, "Terminal connection is unavailable").is_some());
+}
+
+#[test]
+fn terminal_view_routes_wheel_and_touch_to_scrollback() {
+    use app_core::terminal::Terminal;
+    use pxui::{Event, FrameIn, Str, Touch};
+
+    let mut ui = Ui::new(&pxui::UiDesc::DEFAULT).unwrap();
+    let mut pane = TerminalPane::default();
+    let mut damage = TermDamage::default();
+    Terminal::new(GridSize::DEFAULT).snapshot(&mut damage);
+    pane.apply(&mut ui, &damage).unwrap();
+    let mut frame = |events: &[Event]| {
+        ui.frame(&FrameIn::new(380.0, 500.0).events(events), &mut |ui| { pane.draw(ui, true); }).unwrap();
+        pane.scroll(&mut ui).map(|(lines, _)| lines)
+    };
+    assert_eq!(frame(&[]), None);
+    assert_eq!(frame(&[
+        Event::pointer(Event::POINTER_MOVED, 0, 90.0, 70.0),
+        Event::pointer(Event::SCROLLED, 0, 0.0, 2.0),
+    ]), Some(6));
+    let mut trackpad = Event::pointer(Event::TRACKPAD_SCROLLED, 1, 0.0, -32.0);
+    trackpad.value = 0.1;
+    assert_eq!(frame(&[trackpad]), Some(-2));
+    for (phase, y, expected) in [(0, 70.0, None), (1, 86.0, Some(1)), (2, 86.0, None)] {
+        let packet = Touch::new(1, 1, [90.0, y], phase as f64, 1.0, phase);
+        let mut event = Event::new(Event::TOUCH);
+        event.text = Str { ptr: (&packet as *const Touch).cast(), len: size_of::<Touch>() };
+        assert_eq!(frame(&[event]), expected);
+    }
 }

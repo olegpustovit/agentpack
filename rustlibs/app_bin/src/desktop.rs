@@ -1360,7 +1360,7 @@ impl App {
             runtime.visibility_actions(self.app.shell_mut(), &mut self.store);
             runtime.checkout_actions(self.app.shell_mut(), &self.platform);
             runtime.launch_actions(self.app.shell_mut(), &mut self.store, &self.platform);
-            runtime.terminal_input(&self.ui, self.app.shell_mut());
+            runtime.terminal_input(&mut self.ui, self.app.shell_mut());
             runtime.system_actions(self.app.shell_mut(), &self.platform);
             if self.app.shell_mut().alerts.take_event_retry() {
                 runtime.retry_events();

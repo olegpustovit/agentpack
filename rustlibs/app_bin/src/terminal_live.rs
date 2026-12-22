@@ -331,28 +331,29 @@ impl LiveTerminal {
         applied.map(|_| true)
     }
 
-    pub fn frame_input(&mut self, ui: &Ui, pane: &TerminalPane) -> Result<(), TerminalError> {
+    pub fn frame_input(&mut self, ui: &mut Ui, pane: &mut TerminalPane) -> Result<(), TerminalError> {
         let Some(worker) = &self.worker else {
             return Ok(());
         };
-        if matches!(
-            self.status,
-            TerminalStatus::Exited | TerminalStatus::Failed(_)
-        ) {
+        if matches!(self.status, TerminalStatus::Failed(_)) {
             return Ok(());
         }
-        if let Some(size) = pane.grid(ui).filter(|size| Some(*size) != self.grid) {
+        let size = (self.status != TerminalStatus::Exited).then(|| pane.grid(ui)).flatten();
+        if let Some(size) = size.filter(|size| Some(*size) != self.grid) {
             worker.resize(size)?;
             self.grid = Some(size);
-        }
-        if self.status != TerminalStatus::Ready {
-            return Ok(());
         }
         let mods = Modifiers {
             ctrl: ui.key_down(KeyCode::Ctrl),
             shift: ui.key_down(KeyCode::Shift),
             alt: ui.key_down(KeyCode::Alt),
         };
+        if let Some((lines, cell)) = pane.scroll(ui) {
+            worker.scroll(lines, cell, mods)?;
+        }
+        if self.status != TerminalStatus::Ready {
+            return Ok(());
+        }
         let meta = ui.key_down(KeyCode::Meta);
         let keys = pane.keys(ui);
         let committed = keys.iter().any(|event| committed_text(event).is_some());
@@ -432,4 +433,47 @@ fn terminal_input_routes_control_and_avoids_duplicate_commits() {
         terminal_key(input::Key::F12.code(), ctrl, false),
         Some(Key::Function(12))
     );
+}
+
+#[cfg(all(test, feature = "counting", target_os = "linux"))]
+#[test]
+fn terminal_wheel_frames_allocate_nothing_after_warmup() {
+    use app_core::terminal::{TermDamage, Terminal};
+    use pxui::FrameIn;
+
+    mem_sys::set_peer(pxui::library_counter);
+    let mut store = app_core::fixtures::store();
+    store.sessions[0].transport = "shell".into();
+    let mut shell = Shell::new(Route::Session {
+        machine: store.sessions[0].node_id.clone(),
+        id: store.sessions[0].id.clone(),
+        filters: Default::default(),
+    });
+    let mut ui = Ui::new(&app_ui::Theme::ui_desc()).unwrap();
+    let mut damage = TermDamage::default();
+    let mut terminal = Terminal::new(GridSize::DEFAULT);
+    terminal.ingest(b"fixture terminal\r\n");
+    terminal.snapshot(&mut damage);
+    shell.terminal.set_live_status(Some(TerminalStatus::Ready));
+    shell.terminal.apply(&mut ui, &damage).unwrap();
+    let pointer = Event::pointer(Event::POINTER_MOVED, 0, 100.0, 110.0);
+    let wheel = Event::pointer(Event::SCROLLED, 0, 0.0, 1.0);
+    let mut trackpad = Event::pointer(Event::TRACKPAD_SCROLLED, 1, 0.0, 16.0);
+    let mut allocations = 0;
+    for index in 0..182 {
+        terminal.ingest(if index % 2 == 0 { b"\x1b[Hredraw A" } else { b"\x1b[Hredraw B" });
+        terminal.snapshot(&mut damage);
+        let time = index as f64 / 60.0;
+        trackpad.value = time;
+        let events = [pointer, if index % 2 == 0 { wheel } else { trackpad }];
+        mem_sys::local_reset();
+        shell.terminal.apply(&mut ui, &damage).unwrap();
+        ui.frame(&FrameIn::new(390.0, 700.0).time(time).events(&events), &mut |ui| { shell.frame(ui, &store); }).unwrap();
+        let scroll = shell.terminal.scroll(&mut ui);
+        if index >= 82 {
+            allocations += mem_sys::local_alloc_count();
+            assert_eq!(scroll.map(|(lines, _)| lines), Some(if index % 2 == 0 { 3 } else { 1 }));
+        }
+    }
+    assert_eq!(allocations, 0);
 }
