@@ -327,7 +327,8 @@ impl BuildList {
     }
 
     fn set_query(&mut self, query: SessionQuery) {
-        self.query = query;
+        // The list's own words only: what a page shows must not come back with the next chat chosen.
+        self.query = SessionQuery { new: false, sub: None, review: false, file: None, ..query };
         if self.query.find.is_none() { self.query.find = self.query.q.clone(); }
         self.dirty = true;
     }

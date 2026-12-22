@@ -31,6 +31,9 @@ pub(super) struct App {
     platform: Platform,
     #[cfg(target_os = "macos")]
     menu: Option<MenuBar>,
+    /// The window's title bar, drawn behind by the page, and its height (0 in full screen).
+    #[cfg(target_os = "macos")]
+    title_bar: (Option<pxui_host::Chrome>, f32),
     pub(super) events: Vec<input::Event>,
     #[cfg(target_os = "linux")]
     linux_links: Option<std::sync::mpsc::Receiver<Route>>,
@@ -110,6 +113,8 @@ impl App {
                 eprintln!("Couldn't start gateway sign-out worker");
             }
         }
+        #[cfg(target_os = "macos")]
+        let chrome = window.token().ok().and_then(|layer| pxui_host::Chrome::open(layer, (480.0, 400.0)).ok());
         Ok(Self {
             graphics,
             ui,
@@ -118,6 +123,8 @@ impl App {
             platform,
             #[cfg(target_os = "macos")]
             menu: None,
+            #[cfg(target_os = "macos")]
+            title_bar: (chrome, -1.0),
             events: Vec::with_capacity(input::EVENT_RESERVE),
             #[cfg(target_os = "linux")]
             linux_links: None,
@@ -1069,6 +1076,19 @@ impl App {
             .time(now)
             .scale(window.scale() as f32)
             .events(events));
+        // Its height changes only with an event: a resize, or full screen.
+        #[cfg(target_os = "macos")]
+        if (self.title_bar.1 < 0.0 || !self.events.is_empty()) && let Some(bar) = &self.title_bar.0 {
+            let height = bar.snapshot().map_or(0.0, |state| state.top_inset as f32);
+            self.redraw |= height != self.title_bar.1;
+            self.title_bar.1 = height;
+        }
+        #[cfg(target_os = "macos")]
+        let input = {
+            let mut environment = self.platform.environment();
+            environment.safe_area[0] = self.title_bar.1.max(0.0);
+            input.environment(environment)
+        };
         // Apple systems say how scrollers look; elsewhere a thumb floats while its page moves, so no gutter shifts a column.
         #[cfg(not(any(target_os = "macos", target_os = "ios")))]
         let input = input.environment(self.platform.environment().overlay_scrollers(true));

@@ -347,9 +347,12 @@ impl Shell {
                 ui.column(Node::column().w(Size::Grow).h(Size::Grow), |ui| dirty |= pane(self, ui));
             });
         } else {
+            // Both columns run up behind a Mac's title bar; what they hold starts under its buttons.
+            let bar = ui.environment().safe_area[0];
+            let under = |top: f32| pxui::geom::Edges::ZERO.t(top.max(0.0));
             ui.row(Node::row().w(Size::Grow).h(Size::Grow), |ui| {
-                ui.column(Node::column().w_px(LIST_W).h(Size::Grow), |ui| dirty |= self.list_column(ui, store));
-                ui.column(Node::column().w(Size::Grow).h(Size::Grow), |ui| dirty |= pane(self, ui));
+                ui.column(Node::column().w_px(LIST_W).h(Size::Grow).padding(under(bar - S[2])), |ui| dirty |= self.list_column(ui, store));
+                ui.column(Node::column().w(Size::Grow).h(Size::Grow).padding(under(bar)), |ui| dirty |= pane(self, ui));
             });
         }
         if let Some(session) = self
@@ -361,8 +364,7 @@ impl Shell {
             self.navigate(Route::Session {
                 machine: session.node_id.clone(),
                 id: session.id.clone(),
-                // New chat gives way to the chat chosen.
-                filters: SessionQuery { new: false, sub: None, ..self.build.query.clone() },
+                filters: self.build.query.clone(),
             });
             dirty = true;
         }
@@ -384,7 +386,7 @@ impl Shell {
                 _ => None,
             };
             if let Some(filters) = filters {
-                *filters = self.build.query.clone();
+                *filters = SessionQuery { new: filters.new, sub: filters.sub.take(), review: filters.review, file: filters.file.take(), ..self.build.query.clone() };
             }
         }
         if let Some((index, at)) = self.build.pending_menu.take() {
@@ -1084,6 +1086,12 @@ mod frame_tests {
         let mut build = |ui: &mut pxui::Ui| { let _ = shell.frame(ui, &store); };
         doc::frames(2, &mut build);
         assert!(!shell.new_sheet.open);
+        assert!(matches!(&shell.route, Route::Session { filters, .. } if !filters.new));
+        // Finding from an open New chat keeps it open, and the chat chosen then still closes it.
+        shell.navigate(Route::Sessions { filters: SessionQuery { new: true, ..SessionQuery::default() } });
+        assert!(!shell.build.query.new);
+        shell.build.pending_open = Some(0);
+        doc::frames(2, &mut |ui| { let _ = shell.frame(ui, &store); });
         assert!(matches!(&shell.route, Route::Session { filters, .. } if !filters.new));
     }
 
