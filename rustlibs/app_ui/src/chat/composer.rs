@@ -223,7 +223,7 @@ impl Composer {
             if self.failed.is_some() && small(ui, "retry", "Retry").clicked { action = Some(Edit::Retry); }
             for (i, file) in self.files.iter().enumerate() {
                 ui.id(i as u64, |ui| {
-                    ui.row(Node::row().w(Size::Grow).pad(S[1]).padding(Edges::all(S[1]).b(S[1] * 2.0)).gap(S[1]).center(), |ui| {
+                    ui.row(Node::row().w(Size::Grow).pad(S[1]).padding(Edges::all(S[1]).b(S[1] * 2.0)).gap(S[1]).align(Align::Center), |ui| {
                         ui.label(if image(file.name()) { "Image attached · " } else { "File attached · " }, *META);
                         ui.label(file.name(), META.grow().ellipsis());
                         let remove = small(ui, "remove-file", "Remove");
@@ -265,7 +265,7 @@ impl Composer {
                     if !self.draft.is_empty() { ui.request_frame(); }
                 }
                 let looks = if ready { &kit::WASH } else { const { &pxui::ui::States::of(Look::NONE) } };
-                let word = ui.pressable("send", Node::row().h_px(*CTL).pad_x(S[1]).margin(Edges::ZERO.b(14.0 - *CTL / 2.0)).center(), &pxui::Pressable::DEFAULT.look(looks), |ui, _| {
+                let word = ui.pressable("send", kit::FIT.h_px(*CTL).pad_x(S[1]).margin(Edges::ZERO.b(14.0 - *CTL / 2.0)).align(Align::Center), &pxui::Pressable::DEFAULT.look(looks), |ui, _| {
                     ui.label("Send", BODY.weight(650).color(if ready { TEXT } else { TEXT2 }));
                 });
                 ui.a11y_name(&word.handle, "Send");
@@ -275,8 +275,8 @@ impl Composer {
                 paint.fill(pxui::Rect::new(rect.x, rect.y + rect.h - 2.0, rect.w, 2.0), pxui::Fill::new(ink(TEXT)));
             });
             field = Some(line);
-            if self.asked && !ready { ui.row(Node::row().padding(Edges::ZERO.t(S[1])), |ui| { ui.label("Write a message first.", *META); }); }
-            ui.row(Node::row().w(Size::Grow).min_h(*CTL).margin(Edges::ZERO.t(S[1])).center().gap(S[6]), |ui| {
+            if self.asked && !ready { ui.row(kit::FIT.padding(Edges::ZERO.t(S[1])), |ui| { ui.label("Write a message first.", *META); }); }
+            ui.row(Node::row().w(Size::Grow).min_h(*CTL).margin(Edges::ZERO.t(S[1])).align(Align::Center).gap(S[6]), |ui| {
                 if ask.attachments {
                     let attach = kit::quiet(ui, "attach", "Attach");
                     ui.a11y_name(&attach.handle, "Attach files");
@@ -308,7 +308,7 @@ impl Composer {
                 for (i, hint) in self.hints.iter().enumerate() {
                     if i == 0 || self.hints[i - 1].source != hint.source {
                         let heading = match hint.source { Source::Gateway => "Gateway", Source::Agent => agent, Source::Files => title };
-                        ui.id(i as u64, |ui| { ui.row(Node::row().pad_x(S[2]).pad_y(S[0]), |ui| { ui.label(heading, *META); }); });
+                        ui.id(i as u64, |ui| { ui.row(kit::FIT.pad_x(S[2]).pad_y(S[0]), |ui| { ui.label(heading, *META); }); });
                     }
                     let looks = if i == self.hint { const { &pxui::ui::States::of(Look::NONE.fill(ink(PRESS))) } } else { &kit::WASH };
                     let row = ui.pressable(i as u64, Node::column().w(Size::Grow).pad_x(S[2]).pad_y(S[1]).gap(S[0]), &pxui::Pressable::DEFAULT.look(looks).selected(i == self.hint).focus_on_click(false), |ui, _| {
@@ -340,7 +340,7 @@ impl Composer {
     pub fn queue_row(&mut self, ui: &mut Ui, row: &Queued<'_>) -> Option<QueueEdit> {
         let mut out = None;
         ui.id(row.key, |ui| {
-            ui.row(Node::row().w(Size::Grow).min_h(*CTL).center().gap(S[4]), |ui| {
+            ui.row(Node::row().w(Size::Grow).min_h(*CTL).align(Align::Center).gap(S[4]), |ui| {
                 if let Some((_, text)) = self.editing.as_mut().filter(|(key, _)| *key == row.key) {
                     let field = kit::field(ui, "edit", text, &kit::Field { name: "Edit queued message", ..Default::default() });
                     let save = field.focused && ui.key_pressed(KeyCode::Enter, Mods::NONE);
@@ -528,7 +528,7 @@ pub(crate) fn small_button<K: Into<pxui::Key>>(ui: &mut Ui, key: K, text: &str, 
         kit::Level::Edge => (&EDGE, TEXT, 2.0),
         _ => (&kit::WASH, TEXT, 0.0),
     };
-    let node = Node::row().h_px(if kit::phone() { *CTL } else { 24.0 }).pad_x(S[3] + edge).center();
+    let node = kit::FIT.h_px(if kit::phone() { *CTL } else { 24.0 }).pad_x(S[3] + edge).align(Align::Center);
     let press = ui.pressable(key, node, &pxui::Pressable::DEFAULT.look(looks).disabled(disabled), |ui, _| { ui.label(text, META.weight(600).color(color)); });
     ui.a11y_name(&press.handle, text);
     press

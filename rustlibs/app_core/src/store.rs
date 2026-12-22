@@ -140,6 +140,10 @@ pub struct SessionRow {
     pub reachable: bool,
     pub parent_id: Box<str>,
     pub origin_id: Box<str>,
+    pub started_by: Option<Actor>,
+    pub started_at: Option<Box<str>>,
+    pub last_used: Option<Box<str>>,
+    pub last_event_at: Option<Box<str>>,
     pub ended_at: Option<Box<str>>,
     pub archived_at: Option<Box<str>>,
     pub closed_at: Option<Box<str>>,
@@ -148,6 +152,13 @@ pub struct SessionRow {
     pub goal: Option<crate::conversation::Goal>,
     pub waiting: Vec<WaitItem>,
     pub agent_capabilities: Option<AgentCapabilities>,
+}
+
+/// Who started a chat; `agent` is set when another chat did.
+#[derive(Clone, Default, serde::Deserialize, serde::Serialize, PartialEq)]
+#[serde(default)]
+pub struct Actor {
+    pub agent: Option<Box<str>>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
@@ -205,7 +216,7 @@ const WAKE_GRACE_MS: i64 = 2 * 60_000;
 
 impl SessionRow {
     /// What an idle chat waits for: "2 background tasks · a reply from Ada". "now" is Unix time in milliseconds.
-    pub fn waiting_for<'a>(&self, now: i64, name: &dyn Fn(&str) -> Option<&'a str>) -> String {
+    pub fn waiting_for(&self, now: i64, name: &dyn Fn(&str) -> Option<String>) -> String {
         let open = || self.waiting.iter().filter(|item| item.until.is_none_or(|until| until == 0 || until > now));
         let mut parts = Vec::new();
         match open().filter(|item| !matches!(&*item.kind, "reply" | "wake")).count() {
@@ -213,7 +224,7 @@ impl SessionRow {
             1 => parts.push("1 background task".to_owned()),
             running => parts.push(format!("{running} background tasks")),
         }
-        parts.extend(open().filter(|item| &*item.kind == "reply").map(|item| format!("a reply from {}", name(&item.peer).unwrap_or("another chat"))));
+        parts.extend(open().filter(|item| &*item.kind == "reply").map(|item| format!("a reply from {}", name(&item.peer).as_deref().unwrap_or("another chat"))));
         if let Some(until) = open().find(|item| &*item.kind == "wake").and_then(|item| item.until).filter(|until| *until > 0) {
             // The gateway counts a wake-up as open a while after it was due.
             let minutes = ((until - WAKE_GRACE_MS - now) as f64 / 60_000.0).round().max(0.0);
@@ -251,6 +262,10 @@ impl Default for SessionRow {
             reachable: true,
             parent_id: "".into(),
             origin_id: "".into(),
+            started_by: None,
+            started_at: None,
+            last_used: None,
+            last_event_at: None,
             ended_at: None,
             archived_at: None,
             closed_at: None,

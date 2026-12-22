@@ -466,7 +466,7 @@ pub(crate) fn section(ui: &mut Ui, title: &'static str, action: impl FnMut(&mut 
 pub(crate) fn section_text(ui: &mut Ui, key: &'static str, title: &str, mut action: impl FnMut(&mut Ui), mut body: impl FnMut(&mut Ui)) {
     ui.id(key, |ui| {
         ui.column(Node::column().w(Size::Grow).pad_x(S[5]).pad_y(S[5]), |ui| {
-            ui.row(Node::row().w(Size::Grow).min_h(24.0).center().gap(S[2]), |ui| {
+            ui.row(Node::row().w(Size::Grow).min_h(24.0).align(pxui::ui::Align::Center).gap(S[2]), |ui| {
                 ui.label(title, kit::HEAD.grow().ellipsis().role(pxui::Role::Heading));
                 action(ui);
             });
@@ -477,7 +477,7 @@ pub(crate) fn section_text(ui: &mut Ui, key: &'static str, title: &str, mut acti
 
 /// A ⋯ button; reports where its menu hangs when pressed.
 pub(crate) fn more_button(ui: &mut Ui, key: &'static str, name: &str) -> Option<pxui::Rect> {
-    let press = ui.pressable(key, Node::row().w_px(*kit::CTL).h_px(*kit::CTL).center().justify(Justify::Center), &pxui::Pressable::DEFAULT.look(&kit::WASH), |ui, _| {
+    let press = ui.pressable(key, kit::FIT.w_px(*kit::CTL).h_px(*kit::CTL).align(pxui::ui::Align::Center).justify(Justify::Center), &pxui::Pressable::DEFAULT.look(&kit::WASH), |ui, _| {
         ui.label("⋯", BODY.weight(700));
     });
     ui.a11y_name(&press.handle, name);

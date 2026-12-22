@@ -74,7 +74,7 @@ fn choice(ui: &mut Ui, key: impl Into<pxui::Key>, text: &str, detail: &str, on: 
     let color = if on { SIGNAL } else { ON_SIGNAL };
     let pad = if small { S[3] } else { S[5] } + if on { 0.0 } else { 2.0 };
     let h = if small && !kit::phone() { 24.0 } else { *CTL };
-    let node = if stacked { Node::column().w(Size::Grow).min_h(h).pad_x(pad).pad_y(S[1] + if on { 0.0 } else { 2.0 }) } else { Node::row().h_px(h).pad_x(pad).center().justify(Justify::Center) };
+    let node = if stacked { Node::column().w(Size::Grow).min_h(h).pad_x(pad).pad_y(S[1] + if on { 0.0 } else { 2.0 }) } else { kit::FIT.h_px(h).pad_x(pad).align(Align::Center).justify(Justify::Center) };
     let press = ui.pressable(key, node, &Pressable::DEFAULT.look(if on { &INKED } else { &EDGE }).disabled(off), |ui, _| {
         ui.label(text, if stacked { label.color(color).wrap().grow() } else { label.color(color) });
         if !detail.is_empty() { ui.label(detail, META.color(color).wrap().grow()); }
@@ -85,7 +85,7 @@ fn choice(ui: &mut Ui, key: impl Into<pxui::Key>, text: &str, detail: &str, on: 
 
 // Answers beside each other, or one under the other.
 fn flow(ui: &mut Ui, stacked: bool, f: impl FnMut(&mut Ui)) {
-    if stacked { ui.column(Node::column().w(Size::Grow).gap(S[1]), f); } else { ui.row(Node::row().wrap().w(Size::Grow).gap(S[1]), f); }
+    if stacked { ui.column(Node::column().w(Size::Grow).gap(S[1]), f); } else { ui.row(kit::FIT.wrap().w(Size::Grow).gap(S[1]), f); }
 }
 
 // "run this command" for a tool the agent named, or its own sentence.
@@ -145,9 +145,9 @@ impl Dock {
                 let rest = || request.options.iter().enumerate().filter(move |(i, _)| Some(*i) != deny && Some(*i) != allow);
                 let wide = !kit::phone();
                 let buttons = |ui: &mut Ui, action: &mut Option<RequestAction>, more: &mut bool| {
-                    ui.row(Node::row().w(if wide { Size::Fit } else { Size::Grow }).gap(S[3]).center().justify(Justify::End), |ui| {
+                    ui.row(Node::row().w(if wide { Size::Fit } else { Size::Grow }).gap(S[3]).align(Align::Center).justify(Justify::End), |ui| {
                         if known && rest().next().is_some() {
-                            let word = ui.pressable("more-options", Node::row().h_px(*CTL).center(), &Pressable::DEFAULT.look(&QUIET), |ui, _| { ui.label("More options", ink_word(SMALL.weight(700))); });
+                            let word = ui.pressable("more-options", kit::FIT.h_px(*CTL).align(Align::Center), &Pressable::DEFAULT.look(&QUIET), |ui, _| { ui.label("More options", ink_word(SMALL.weight(700))); });
                             ui.a11y_name(&word.handle, "More options");
                             if word.clicked { *more = true; }
                         }
@@ -175,7 +175,7 @@ impl Dock {
                 };
                 let mut more = false;
                 if wide {
-                    ui.row(Node::row().w(Size::Grow).gap(S[5]).center(), |ui| {
+                    ui.row(Node::row().w(Size::Grow).gap(S[5]).align(Align::Center), |ui| {
                         ask(ui);
                         buttons(ui, &mut action, &mut more);
                     });
@@ -189,7 +189,7 @@ impl Dock {
                 if self.more && known {
                     ui.row(Node::row().w(Size::Grow).margin(Edges::ZERO.t(S[3])).gap(S[4]).justify(Justify::End).wrap(), |ui| {
                         for (i, option) in rest() {
-                            ui.column(Node::column().gap(4.0), |ui| {
+                            ui.column(Node::column().w(Size::Fit).gap(4.0), |ui| {
                                 if choice(ui, i as u64, &option.label, "", false, false, false, false, SMALL.weight(700)).clicked { action = Some(RequestAction::Choice(i)); }
                                 if option.remembered { ui.label("The CLI remembers this choice", ink_word(*META)); }
                             });
@@ -199,12 +199,12 @@ impl Dock {
                 return;
             }
             if !asker.agent.is_empty() && request.kind == RequestKind::Elicitation {
-                ui.row(Node::row().margin(Edges::ZERO.b(S[1])), |ui| { ui.label_fmt(format_args!("{} asks", asker.agent), ink_word(*SMALL)); });
+                ui.row(kit::FIT.margin(Edges::ZERO.b(S[1])), |ui| { ui.label_fmt(format_args!("{} asks", asker.agent), ink_word(*SMALL)); });
             }
             head(ui);
             if let Some(detail) = request.detail.as_ref() { ui.label(detail, ink_word(*META).wrap().grow()); }
             if request.kind == RequestKind::SignIn {
-                ui.row(Node::row().margin(Edges::ZERO.t(S[2])).gap(S[1]).wrap(), |ui| {
+                ui.row(kit::FIT.margin(Edges::ZERO.t(S[2])).gap(S[1]).wrap(), |ui| {
                     if self.more && request.options.len() > 1 {
                         for (i, option) in request.options.iter().enumerate() {
                             if choice(ui, i as u64, &option.label, "", false, false, false, false, BODY.weight(600)).clicked { action = Some(RequestAction::Choice(i)); }
@@ -220,7 +220,7 @@ impl Dock {
                 return;
             }
             if let Some(link) = &request.link {
-                ui.row(Node::row().margin(Edges::ZERO.t(S[2])).gap(S[1]).wrap(), |ui| {
+                ui.row(kit::FIT.margin(Edges::ZERO.t(S[2])).gap(S[1]).wrap(), |ui| {
                     let small = META.weight(600);
                     if let Some(host) = host(link) {
                         if choice(ui, "open", &format!("Open {host}"), "", true, true, false, false, small).clicked { action = Some(RequestAction::Open); }
@@ -274,7 +274,7 @@ impl Dock {
                 }); });
             }
             if !quick {
-                ui.row(Node::row(), |ui| {
+                ui.row(kit::FIT, |ui| {
                     if submit(ui, true, !self.valid(request)) { *action = Some(RequestAction::Submit); }
                 });
             }
@@ -378,10 +378,10 @@ fn submit(ui: &mut Ui, primary: bool, off: bool) -> bool {
     let keys = if ui.platform() == pxui::Platform::Apple { "⌘↵" } else { "Ctrl+↵" };
     let color = if primary { SIGNAL } else { ON_SIGNAL };
     let pad = S[3] + if primary { 0.0 } else { 2.0 };
-    let node = Node::row().h_px(if kit::phone() { *CTL } else { 24.0 }).pad_x(pad).gap(S[2]).center();
+    let node = kit::FIT.h_px(if kit::phone() { *CTL } else { 24.0 }).pad_x(pad).gap(S[2]).align(Align::Center);
     let press = ui.pressable("submit", node, &Pressable::DEFAULT.look(if primary { &INKED } else { &EDGE }).disabled(off), |ui, _| {
         ui.label("Submit", META.weight(600).color(color));
-        ui.row(Node::row().look(Look::NONE.opacity(0.7)), |ui| { ui.label(keys, META.color(color)); });
+        ui.row(kit::FIT.look(Look::NONE.opacity(0.7)), |ui| { ui.label(keys, META.color(color)); });
     });
     ui.a11y_name(&press.handle, "Submit");
     press.clicked && !off

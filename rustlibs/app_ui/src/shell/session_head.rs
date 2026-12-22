@@ -1,4 +1,5 @@
 //! The line over an open session: its name and place on the left, its actions on the right (web `StickyHead`, `ChatActionsMenu`).
+pub use super::build_list::{harness_name, session_label};
 use super::{palette::session_route, session_tools::GitItem, visibility, ListSwitch, Shell};
 use crate::kit::{self, quiet, text_button, word, BODY, CTL, META, S, SMALL, TEXT};
 use crate::{Route, SessionQuery};
@@ -34,26 +35,6 @@ enum Item {
     Git(GitItem),
 }
 
-/// The name a list or header shows for `row`.
-pub fn session_label(row: &SessionRow) -> &str {
-    if !row.name.is_empty() { &row.name } else if !row.title.is_empty() { &row.title } else { harness_name(&row.harness) }
-}
-
-/// An agent CLI's own name.
-pub fn harness_name(id: &str) -> &str {
-    match id {
-        "claude" => "Claude",
-        "codex" => "Codex",
-        "cursor" => "Cursor CLI",
-        "grok" => "Grok",
-        "opencode" => "OpenCode",
-        "omp" => "Oh My Pi",
-        "agy" => "Antigravity",
-        "shell" => "Shell",
-        _ => id,
-    }
-}
-
 impl Shell {
     pub(super) fn session_head(&mut self, ui: &mut Ui, store: &Store, row: &SessionRow) -> bool {
         let head = &mut self.head;
@@ -80,11 +61,11 @@ impl Shell {
         let mut reopen = false;
         let bar = ui.row(Node::row().w(Size::Grow), |ui| {
             kit::sticky_head(ui, "session-head", "", |ui| {
-                ui.row(Node::row().w(Size::Grow).h(Size::Grow).center().gap(S[4]), |ui| {
+                ui.row(Node::row().w(Size::Grow).h(Size::Grow).align(pxui::ui::Align::Center).gap(S[3]), |ui| {
                     if subagent && quiet(ui, "parent", "‹ Back").clicked {
                         next = Some(route(row, SessionQuery { sub: None, ..query(&self.route) }));
                     }
-                    ui.label(session_label(row), BODY.weight(650).ellipsis().role(pxui::Role::Heading));
+                    ui.label(&session_label(row), BODY.weight(650).ellipsis().role(pxui::Role::Heading));
                     ui.label(&head.place, META.grow().ellipsis());
                     if let Some((thread, origin)) = self.crew.build_origin(&row.id) {
                         if text_button(ui, "source-crew-thread", &origin.label, META.weight(700).color(TEXT), TEXT, *CTL, true).clicked {
@@ -132,12 +113,12 @@ impl Shell {
             let menu = kit::menu_under(ui, "chat-actions", anchor, true, "Chat actions", &items);
             if menu.dismissed || menu.chosen.is_some() { head.menu = None; }
             match menu.chosen.map(|index| rows[index].0) {
-                Some(Item::Rename) => self.row_menu.rename(row),
+                Some(Item::Rename) => self.build.begin_rename(row),
                 Some(Item::Move) => self.row_menu.move_sheet(row),
                 Some(Item::Review) => review = true,
                 Some(Item::Terminal) => toggle = true,
                 Some(Item::Details) => head.details = !head.details,
-                Some(Item::Close) => self.visibility.queue(visibility::Change::from_row(row, true)),
+                Some(Item::Close) => if let Some(change) = self.row_menu.close(store, row) { self.visibility.queue(change); },
                 Some(Item::Git(item)) => self.session_tools.choose(item),
                 None => {}
             }
@@ -146,7 +127,7 @@ impl Shell {
         if toggle { self.terminal.command(false); }
         if let Some(url) = open { self.session_tools.open(url); }
         if reopen { self.visibility.queue(visibility::Change::from_row(row, false)); }
-        if let Some(at) = context { self.row_menu.open(row, at); }
+        if let Some(at) = context { self.row_menu.open(row, super::build_list::MenuAt::Point(at)); }
         if review { next = Some(route(row, SessionQuery { review: true, file: None, ..query(&self.route) })); }
         if let Some(next) = next {
             if matches!(next, Route::Thread { .. }) { self.list = ListSwitch::Agents; }

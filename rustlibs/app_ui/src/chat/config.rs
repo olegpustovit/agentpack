@@ -136,7 +136,7 @@ impl Config {
                     ui.column(Node::column().w(Size::Grow).gap(S[3]), |ui| {
                         ui.column(Node::column().w(Size::Grow).align(pxui::ui::Align::Center), |ui| {
                             if let Some((_, at, choices)) = effort { ui.label(level_label(&choices[at].name), BODY.weight(600).line_height(17.5)); }
-                            let word = ui.pressable("model", Node::row().h_px(24.0).pad_x(S[1]).gap(S[0]).center(), &Pressable::DEFAULT.look(&kit::WASH).selected(models), |ui, _| {
+                            let word = ui.pressable("model", kit::FIT.h_px(24.0).pad_x(S[1]).gap(S[0]).align(pxui::ui::Align::Center), &Pressable::DEFAULT.look(&kit::WASH).selected(models), |ui, _| {
                                 ui.label(if model.is_some() { model_name } else { "Options" }, META.weight(600));
                                 let icon = ui.node("chevron", Node::DEFAULT.w_px(14.0).h_px(14.0));
                                 chevron(ui, &icon);
@@ -246,7 +246,7 @@ impl Config {
         let at = Point::new((anchor.x + anchor.w - 240.0).max(S[3]), anchor.y - 6.0 - h);
         let popup = ui.popup("context-menu", &Overlay::DEFAULT.name("Context").at(at).w_px(240.0).h_px(h).padding(S[4]), |ui| {
             ui.column(Node::column().w(Size::Grow).gap(S[3]), |ui| {
-                ui.row(Node::row().w(Size::Grow).center().gap(S[2]), |ui| {
+                ui.row(Node::row().w(Size::Grow).align(pxui::ui::Align::Center).gap(S[2]), |ui| {
                     ui.label("Context", BODY.weight(600).grow());
                     ui.label_fmt(format_args!("{} of {}", tokens(context.used), tokens(context.limit)), *META);
                 });
@@ -264,7 +264,7 @@ impl Config {
                     let free = ("Free", SURFACE, context.limit.saturating_sub(context.used));
                     for (i, (name, color, count)) in parts.iter().copied().chain([free]).enumerate() {
                         let last = i == parts.len();
-                        ui.row(Node::row().w(Size::Grow).h_px(24.0).center().gap(S[2]), |ui| {
+                        ui.row(Node::row().w(Size::Grow).h_px(24.0).align(pxui::ui::Align::Center).gap(S[2]), |ui| {
                             ui.id(i as u64, |ui| { ui.node("swatch", Node::DEFAULT.w_px(8.0).h_px(8.0).look(Look::NONE.fill(ink(color)))); });
                             ui.label(name, META.color(if last { TEXT2 } else { TEXT }).grow());
                             ui.label_fmt(format_args!("{}{}", if split.is_some() && !last { "≈ " } else { "" }, tokens(count)), *META);
@@ -272,9 +272,9 @@ impl Config {
                     }
                 });
                 ui.label(note, META.wrap().grow());
-                ui.row(Node::row().gap(S[2]), |ui| {
+                ui.row(kit::FIT.gap(S[2]), |ui| {
                     if context.report && small_edge(ui, "report", "Run /context").clicked { action = Some(ConfigAction::Report); }
-                    let compact = ui.row(Node::row().look(if context.compact { Look::NONE } else { Look::NONE.opacity(0.4) }), |ui| {
+                    let compact = ui.row(kit::FIT.look(if context.compact { Look::NONE } else { Look::NONE.opacity(0.4) }), |ui| {
                         if small_edge(ui, "compact", "Compact").clicked && context.compact { action = Some(ConfigAction::Compact); }
                     });
                     let _ = compact;
@@ -297,7 +297,7 @@ impl Config {
 
 /// A changeable value under the composer: 13 px words, each underlined.
 fn chosen(ui: &mut Ui, key: &'static str, words: &[&str], color: ColorToken) -> Response {
-    let press = ui.pressable(key, Node::row().h_px(*CTL).gap(S[6]).center(), &Pressable::DEFAULT.look(&kit::WASH), |ui, _| {
+    let press = ui.pressable(key, kit::FIT.h_px(*CTL).gap(S[6]).align(pxui::ui::Align::Center), &Pressable::DEFAULT.look(&kit::WASH), |ui, _| {
         for (i, word) in words.iter().enumerate() {
             let label = SMALL.color(color).ellipsis();
             let text = ui.label(word, label);
@@ -413,7 +413,7 @@ fn menu(ui: &mut Ui, key: &'static str, name: &str, at: Point, along: f32, min_w
     let popup = ui.popup(key, &overlay, |ui| {
         for (i, row) in rows.iter().enumerate() {
             match row {
-                Row::Head(text) => { ui.row(Node::row().h_px(row.height()).pad_x(11.0).padding(pxui::ui::Edges::new(11.0, S[1], 11.0, S[0])), |ui| { ui.label(text, META.weight(600)); }); }
+                Row::Head(text) => { ui.row(kit::FIT.h_px(row.height()).pad_x(11.0).padding(pxui::ui::Edges::new(11.0, S[1], 11.0, S[0])), |ui| { ui.label(text, META.weight(600)); }); }
                 Row::Gap => { ui.id(i as u64, |ui| { ui.node("gap", Node::DEFAULT.h_px(row.height())); }); }
                 Row::Item { text, note, danger, off, .. } => {
                     let press = menu_row(ui, i, *lit == Some(i), *danger, *off, false, |ui, color| {
@@ -444,7 +444,7 @@ fn menu_row(ui: &mut Ui, key: usize, lit: bool, danger: bool, off: bool, keep: b
     let _ = keep;
     let ground = if danger { kit::DANGER } else { TEXT };
     let look = if off { Look::NONE.opacity(0.4) } else if lit { Look::NONE.fill(ink(ground)) } else { Look::NONE };
-    ui.pressable(key as u64, Node::row().w(Size::Grow).h_px(*CTL).pad_x(S[4]).gap(S[3]).center().justify(Justify::Start), &Pressable::DEFAULT.look(&States::of(look)).disabled(off), |ui, _| {
+    ui.pressable(key as u64, Node::row().w(Size::Grow).h_px(*CTL).pad_x(S[4]).gap(S[3]).align(pxui::ui::Align::Center).justify(Justify::Start), &Pressable::DEFAULT.look(&States::of(look)).disabled(off), |ui, _| {
         f(ui, if lit && !off { kit::BG } else { ground });
     })
 }

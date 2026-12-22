@@ -1608,42 +1608,12 @@ fn crew_activity(turns: &[threads::Turn], now: u64) -> Option<crew::TurnActivity
         .or_else(|| turns.last().filter(|turn| turn.status.as_deref() == Some("completed")))?;
     let done = turn.status.as_deref() == Some("completed");
     let timestamp = if done { &turn.ended_at } else { &turn.started_at };
-    let elapsed = timestamp.as_deref().and_then(utc_time_ms)
+    let elapsed = timestamp.as_deref().and_then(app_core::time::utc_time_ms)
         .map(|time| now.saturating_sub(time) as f64 / 1000.0);
     if done && elapsed.is_none_or(|age| age >= 2.4) {
         return None;
     }
     Some(crew::TurnActivity { id: turn.id.clone(), agent: turn.agent_id.clone(), elapsed, done, ..Default::default() })
-}
-
-// Gateway timestamps are UTC, with an optional fractional second.
-pub(crate) fn utc_time_ms(timestamp: &str) -> Option<u64> {
-    let utc = timestamp.strip_suffix('Z').or_else(|| timestamp.strip_suffix("+00:00"))?;
-    let (date, time) = utc.split_once('T')?;
-    let (year, date) = date.split_once('-')?;
-    let (month, day) = date.split_once('-')?;
-    let year = u64::from(year.parse::<u16>().ok()?);
-    let month = month.parse::<usize>().ok()?.checked_sub(1)?;
-    let day = u64::from(day.parse::<u8>().ok()?);
-    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
-    let months = [31, 28 + u64::from(leap), 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-    if !(1970..=9999).contains(&year) || !(1..=*months.get(month)?).contains(&day) {
-        return None;
-    }
-    let leap_years = |year| year / 4 - year / 100 + year / 400;
-    let days = (year - 1970) * 365 + (leap_years(year - 1) - leap_years(1969))
-        + months[..month].iter().sum::<u64>() + day - 1;
-
-    let (hour, time) = time.split_once(':')?;
-    let (minute, second) = time.split_once(':')?;
-    let (second, fraction) = second.split_once('.').unwrap_or((second, ""));
-    let (hour, minute, second) = (hour.parse::<u8>().ok()?, minute.parse::<u8>().ok()?, second.parse::<u8>().ok()?);
-    if hour >= 24 || minute >= 60 || second >= 60 || !fraction.bytes().all(|digit| digit.is_ascii_digit()) {
-        return None;
-    }
-    let millis = fraction.bytes().chain(std::iter::repeat(b'0')).take(3)
-        .fold(0_u64, |value, digit| value * 10 + u64::from(digit - b'0'));
-    Some((days * 86_400 + u64::from(hour) * 3_600 + u64::from(minute) * 60 + u64::from(second)) * 1000 + millis)
 }
 
 fn receipt_facts(detail: &system_panes::ReceiptDetail, rows: &[crew_read::Memory]) -> Vec<crew::ReceiptFact> {
@@ -1960,11 +1930,4 @@ fn crew_receipts_follow_fact_revisions_and_live_activity_uses_the_turn_clock() {
     turn.ended_at = Some("1970-01-01T00:00:19Z".into());
     assert!(crew_activity(std::slice::from_ref(&turn), 19_500).unwrap().done);
     assert!(crew_activity(std::slice::from_ref(&turn), 22_000).is_none());
-}
-
-#[test]
-fn crew_turn_clock_accepts_utc_and_rejects_an_invalid_day() {
-    assert_eq!(utc_time_ms("2000-02-29T00:00:00.045+00:00"), Some(951_782_400_045));
-    assert_eq!(utc_time_ms("2100-02-29T00:00:00Z"), None);
-    assert_eq!(utc_time_ms("2026-01-01T25:00:00Z"), None);
 }

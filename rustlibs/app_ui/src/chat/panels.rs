@@ -134,11 +134,12 @@ impl Goal {
                     if let Some(text) = super::area(ui, "checks", "Done when", "go test ./... passes; the PR description is updated", &self.checks, 49.0, false) { self.checks = text; }
                 });
                 ui.column(Node::column().w(Size::Grow).gap(S[2]), |ui| {
-                    let toggle = ui.pressable("limits", Node::row().center().gap(S[2]), &Pressable::DEFAULT, |ui, _| {
+                    let toggle = ui.pressable("limits", kit::FIT.align(pxui::ui::Align::Center).gap(S[2]), &Pressable::DEFAULT, |ui, _| {
                         ui.label(if self.limited { "▾" } else { "▸" }, *META);
                         ui.label("Optional limits", *META);
                     });
                     ui.a11y_name(&toggle.handle, "Optional limits");
+                    kit::expandable(ui, &toggle.handle, self.limited);
                     if toggle.clicked {
                         self.limited = !self.limited;
                         action = Some(GoalAction::Redraw);
@@ -171,8 +172,8 @@ impl Goal {
         let mut action = None;
         let done = plan.iter().filter(|step| step.state == StepState::Completed).count();
         super::column(ui, Edges::ZERO, |ui| {
-            ui.row(Node::row().w(Size::Grow).min_h(*CTL).center().gap(S[4]), |ui| {
-                let line = ui.pressable("goal-details", Node::row().w(Size::Grow).min_h(*CTL).center().gap(S[2]), &Pressable::DEFAULT, |ui, _| {
+            ui.row(Node::row().w(Size::Grow).min_h(*CTL).align(pxui::ui::Align::Center).gap(S[4]), |ui| {
+                let line = ui.pressable("goal-details", Node::row().w(Size::Grow).min_h(*CTL).align(pxui::ui::Align::Center).gap(S[2]), &Pressable::DEFAULT, |ui, _| {
                     if let Some(goal) = goal {
                         if let Some(words) = state_words(goal, now) { ui.label(&words, META.weight(500)); }
                         ui.label(&goal.objective, META.grow().ellipsis());
@@ -184,13 +185,14 @@ impl Goal {
                     }
                 });
                 ui.a11y_name(&line.handle, if goal.is_some() { "Goal" } else { "Plan" });
+                kit::expandable(ui, &line.handle, self.open);
                 if line.clicked {
                     self.open = !self.open;
                     action = Some(GoalAction::Redraw);
                 }
                 let Some(goal) = goal.filter(|_| editable) else { return };
                 if matches!(&*goal.state, "paused" | "blocked") && small(ui, "goal-resume", "Resume").clicked { action = Some(GoalAction::Resume); }
-                let more = ui.pressable("goal-actions", Node::row().h_px(*CTL).center(), &Pressable::DEFAULT, |ui, _| { ui.label("More", META.weight(600).color(TEXT)); });
+                let more = ui.pressable("goal-actions", kit::FIT.h_px(*CTL).align(pxui::ui::Align::Center), &Pressable::DEFAULT, |ui, _| { ui.label("More", META.weight(600).color(TEXT)); });
                 ui.a11y_name(&more.handle, "Goal actions");
                 if more.clicked {
                     self.menu = if self.menu.is_some() { None } else { Some(ui.rect(&more.handle)) };
@@ -215,7 +217,7 @@ impl Goal {
                             StepState::Pending => ("Pending", *META),
                         };
                         ui.id(i as u64, |ui| {
-                            let row = ui.row(Node::row().w(Size::Grow).min_h(*kit::ROW).center().role(pxui::Role::ListItem), |ui| {
+                            let row = ui.row(Node::row().w(Size::Grow).min_h(*kit::ROW).align(pxui::ui::Align::Center).role(pxui::Role::ListItem), |ui| {
                                 let text = ui.label(&step.text, label.wrap().grow());
                                 if step.state == StepState::Completed {
                                     let span = pxui::TextSpan::new(0, step.text.len() as u32).strikethrough();
@@ -306,7 +308,7 @@ impl Changes {
         }, |ui| {
             ui.column(Node::column().w(Size::Grow).margin(Edges::ZERO.l(-S[1]).r(-S[1])), |ui| {
                 for (i, file) in files.iter().enumerate() {
-                    let row = ui.pressable(i as u64, Node::row().w(Size::Grow).min_h(*CTL).pad_x(S[1]).center().gap(S[1]), &Pressable::DEFAULT.look(&kit::WASH), |ui, _| {
+                    let row = ui.pressable(i as u64, Node::row().w(Size::Grow).min_h(*CTL).pad_x(S[1]).align(pxui::ui::Align::Center).gap(S[1]), &Pressable::DEFAULT.look(&kit::WASH), |ui, _| {
                         let (add, del) = file.summary.split_once(' ').unwrap_or((&file.summary, ""));
                         ui.label(&file.name, *SMALL);
                         // The folder is context: cut from the start, because its end tells more.
@@ -332,12 +334,12 @@ impl Changes {
             }
         }
         if self.confirm {
-            let mut body = String::from("Restores these files. If they changed since this turn, review the diff before trying again.");
-            for file in files.iter().filter(|file| file.lines.iter().any(|line| line.turn == last)) {
-                body.push('\n');
-                body.push_str(&file.path);
-            }
-            let answer = kit::confirm(ui, "revert", &format!("Revert turn {last}?"), &body, "Revert", true);
+            let body = "Restores these files. If they changed since this turn, review the diff before trying again.";
+            let answer = kit::confirm_with(ui, "revert", &format!("Revert turn {last}?"), body, "Revert", true, |ui| {
+                ui.scroll_view("paths", Node::column().w(Size::Grow).max_h(ui.view_size().height / 4.0), |ui| {
+                    for file in files.iter().filter(|file| file.lines.iter().any(|line| line.turn == last)) { ui.label(&file.path, kit::BODY.color(kit::TEXT2).wrap().grow()); }
+                });
+            });
             if answer != kit::Answer::Open {
                 self.confirm = false;
                 action = Some(if answer == kit::Answer::Confirmed { ChangesAction::Revert(last) } else { ChangesAction::Redraw });

@@ -11,6 +11,8 @@ pub struct Dispatch<'a> {
 pub struct BuildOrigin {
     pub session: Box<str>,
     pub label: Box<str>,
+    /// The agent that started the build, empty when unknown.
+    pub agent: Box<str>,
 }
 
 #[derive(Default)]
@@ -71,6 +73,11 @@ impl Crew {
                 .find(|build| build.session.as_ref() == session)
                 .map(|build| (thread, build))
         })
+    }
+
+    /// Each build's session and the agent that started it.
+    pub(crate) fn build_owners(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.threads.iter().flat_map(|thread| &thread.builds).map(|build| (build.session.as_ref(), build.agent.as_ref()))
     }
 
     pub fn composer_dispatch(&self, text: &str, session: &str) -> Option<Dispatch<'_>> {
@@ -166,6 +173,7 @@ pub fn build_origin(session: Box<str>, agent: Option<&Agent>, thread: &str) -> B
     BuildOrigin {
         session,
         label: label.into_boxed_str(),
+        agent: agent.map(|agent| agent.name.clone()).unwrap_or_default(),
     }
 }
 

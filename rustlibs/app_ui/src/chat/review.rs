@@ -107,7 +107,7 @@ impl Review {
         self.top = self.top.min(files.len().saturating_sub(1));
         let pane = Node::column().w(Size::Grow).h(Size::Grow).look(Look::NONE.fill(ink(kit::BG))).flags(super::CONTEXT_HIT).role(pxui::Role::Group);
         let pane = ui.column(pane, |ui| {
-            super::column(ui, Edges::ZERO, |ui| { ui.row(Node::row().w(Size::Grow).min_h(40.0).center().gap(S[5]), |ui| {
+            super::column(ui, Edges::ZERO, |ui| { ui.row(Node::row().w(Size::Grow).min_h(40.0).align(Align::Center).gap(S[5]), |ui| {
                 ui.row(Node::row().w(Size::Grow).align(Align::Baseline).gap(S[4]), |ui| {
                     ui.label_fmt(format_args!("{} {} changed", files.len(), if files.len() == 1 { "file" } else { "files" }), kit::HEAD.ellipsis().role(pxui::Role::Heading));
                     if !files.is_empty() {
@@ -198,17 +198,17 @@ impl Review {
     // A file's line: its name, folder and counts. Folds the diff under it.
     fn head(&mut self, ui: &mut Ui, files: &[DiffFile], file: usize, action: &mut Option<ReviewAction>) {
         let at = &files[file];
-        let press = ui.pressable("file", Node::row().w(Size::Grow).h_px(*CTL).center().gap(S[4]), &Pressable::DEFAULT, |ui, _| {
+        let press = ui.pressable("file", Node::row().w(Size::Grow).h_px(*CTL).align(Align::Center).gap(S[4]), &Pressable::DEFAULT, |ui, _| {
             ui.label(&at.name, BODY.weight(500));
             ui.label(&at.folder, BODY.color(TEXT2).grow().ellipsis());
             let (add, del) = at.summary.split_once(' ').unwrap_or((&at.summary, ""));
-            ui.row(Node::row(), |ui| {
+            ui.row(kit::FIT, |ui| {
                 ui.label(add, META.font(kit::MONO));
                 ui.label_fmt(format_args!(" {del}"), META.font(kit::MONO).color(kit::DANGER));
             });
         });
         ui.a11y_name(&press.handle, &at.path);
-        ui.set_role(&press.handle, pxui::Role::Button, if self.folded.contains(&at.path) { pxui::A11yStates::EXPANDABLE } else { pxui::A11yStates::EXPANDED });
+        kit::expandable(ui, &press.handle, !self.folded.contains(&at.path));
         if press.clicked { *action = Some(ReviewAction::Fold(file)); }
         if let Some(point) = super::context_point(ui, &press.handle) { self.context = Some((file, None, point)); }
     }
@@ -224,8 +224,8 @@ impl Review {
             let (fill, strong, text) = if line.deleted { (kit::DEL, kit::DEL_STRONG, kit::DANGER) } else { (kit::ADD, kit::ADD_STRONG, TEXT2) };
             let mono = META.font(kit::MONO);
             let row = ui.row(Node::row().w(Size::Grow).pad_x(S[1]).pad_y(1.0).gap(S[1]).look(Look::NONE.fill(ink(fill))).flags(super::CONTEXT_HIT), |ui| {
-                ui.row(Node::row().w_px(40.0).justify(Justify::End), |ui| { ui.label_fmt(format_args!("{}", line.number), mono); });
-                ui.row(Node::row().w_px(16.0), |ui| { ui.label(if line.deleted { "−" } else { "+" }, mono.color(text)); });
+                ui.row(kit::FIT.w_px(40.0).justify(Justify::End), |ui| { ui.label_fmt(format_args!("{}", line.number), mono); });
+                ui.row(kit::FIT.w_px(16.0), |ui| { ui.label(if line.deleted { "−" } else { "+" }, mono.color(text)); });
                 let content = &line.text[2..];
                 let style = mono.color(text).wrap().grow();
                 let words = selectable_label(ui, content, style, Some(2), &mut self.selection);
@@ -236,7 +236,7 @@ impl Review {
             });
             if let Some(point) = super::context_point(ui, &row) { self.context = Some((file, Some(at), point)); }
             if !writable { return; }
-            let add = ui.pressable("comment", Node::row().at(0.0, 0.0).w_px(S[4]).h_px(18.0).center().justify(Justify::Center), &Pressable::DEFAULT.look(&ADD_LOOK), |ui, state| {
+            let add = ui.pressable("comment", kit::FIT.at(0.0, 0.0).w_px(S[4]).h_px(18.0).align(Align::Center).justify(Justify::Center), &Pressable::DEFAULT.look(&ADD_LOOK), |ui, state| {
                 ui.label("+", META.color(if state.hovered || state.focused { kit::BG } else { fill }));
             });
             ui.a11y_name(&add.handle, &format!("Comment on line {}", line.number));
