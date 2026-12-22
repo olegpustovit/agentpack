@@ -24,6 +24,9 @@ pub struct DiffLine {
     pub text: Box<str>,
     pub turn: usize,
     pub row: u64,
+    pub number: usize,
+    pub deleted: bool,
+    pub edit: usize,
 }
 
 // The log records old and new ACP text blocks. Prepare lines on ingest so views only borrow text.
@@ -49,6 +52,7 @@ pub fn files(blocks: &[DiffBlock<'_>], project: &str) -> Vec<DiffFile> {
             index
         });
         let file = &mut files[index];
+        let edit = file.lines.last().filter(|line| line.row == block.row).map_or(0, |line| line.edit + 1);
         let (add, del) = &mut counts[index];
         *add += block.after.lines().count();
         *del += block.before.lines().count();
@@ -65,6 +69,9 @@ pub fn files(blocks: &[DiffBlock<'_>], project: &str) -> Vec<DiffFile> {
                     .into_boxed_str(),
                 turn: block.turn,
                 row: block.row,
+                number: change.new_index().or(change.old_index()).unwrap_or_default() + 1,
+                deleted: sign == '-',
+                edit,
             });
         }
     }

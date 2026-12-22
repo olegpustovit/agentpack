@@ -109,6 +109,15 @@ impl Composer {
         self.hints.clear();
     }
 
+    pub fn append_review(&mut self, review: &str, commands: &[Box<str>], paths: &[Box<str>]) {
+        if !self.draft.trim().is_empty() {
+            self.draft.push_str("\n\n");
+        }
+        self.draft.push_str(review);
+        self.caret.set(self.draft.len());
+        self.refresh_hints(commands, paths);
+    }
+
     pub fn edit(&mut self, edit: Edit, commands: &[Box<str>], paths: &[Box<str>]) {
         debug_assert!(!matches!(
             edit,

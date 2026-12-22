@@ -1,8 +1,9 @@
-use app_core::review::DiffFile;
+use app_core::review::{DiffFile, DiffLine};
 use pxui::{
     ui::{Align, Node, Overlay, Size},
-    Button, Handle, KeyCode, Label, Mods, Ui,
+    AreaCallbacks, Button, Handle, KeyCode, Label, Mods, TextArea, Ui,
 };
+use std::fmt::Write;
 
 pub(super) const LINE_HEIGHT: f32 = 20.0;
 
@@ -12,12 +13,41 @@ pub enum ReviewAction {
     Select(usize),
     Close,
     Retry,
+    Comment(usize, usize),
+    SaveComment,
+    RemoveComment,
+    CancelComment,
+    AddToComposer,
 }
 
 #[derive(Default)]
 pub struct Review {
     pub selected: Option<usize>,
     pub list: Option<Handle>,
+    comments: Vec<Comment>,
+    editing: Option<Comment>,
+}
+
+struct Comment {
+    path: Box<str>,
+    row: u64,
+    number: usize,
+    deleted: bool,
+    edit: usize,
+    context: Box<str>,
+    text: String,
+}
+
+impl Comment {
+    fn matches(&self, file: &DiffFile, line: &DiffLine) -> bool {
+        self.path == file.path && self.row == line.row && self.number == line.number
+            && self.deleted == line.deleted && self.edit == line.edit
+    }
+
+    fn same_line(&self, other: &Self) -> bool {
+        self.path == other.path && self.row == other.row && self.number == other.number
+            && self.deleted == other.deleted && self.edit == other.edit
+    }
 }
 
 impl Review {
@@ -27,6 +57,7 @@ impl Review {
         files: &[DiffFile],
         empty: &str,
         retry: bool,
+        writable: bool,
     ) -> Option<ReviewAction> {
         let selected = self.selected?.min(files.len().saturating_sub(1));
         let size = ui.view_size();
@@ -44,6 +75,11 @@ impl Review {
                     |ui| {
                         ui.row(Node::row().gap(8.0).align(Align::Center), |ui| {
                             ui.label("Review changes", Label::TITLE.grow());
+                            if writable && !self.comments.is_empty()
+                                && ui.button("review-compose", "Add comments to composer", &Button::DEFAULT).clicked
+                            {
+                                action = Some(ReviewAction::AddToComposer);
+                            }
                             if ui.button("done", "Done", &Button::DEFAULT).clicked {
                                 action = Some(ReviewAction::Close);
                             }
@@ -95,24 +131,56 @@ impl Review {
                                         LINE_HEIGHT,
                                         &|i| file.lines[i].id as i64,
                                         |ui, i| {
-                                            ui.label(
-                                                &file.lines[i].text,
-                                                Label::MONO.ellipsis().grow(),
-                                            );
+                                            let line = &file.lines[i];
+                                            if writable {
+                                                ui.row(Node::row().h_px(LINE_HEIGHT).gap(8.0).align(Align::Center), |ui| {
+                                                    ui.label(&line.text, Label::MONO.ellipsis().grow());
+                                                    let comment = self.comments.iter().find(|comment| comment.matches(file, line));
+                                                    if ui.button("line-comment", if comment.is_some() { "Edit comment" } else { "Comment" }, &Button::DEFAULT).clicked {
+                                                        action = Some(ReviewAction::Comment(selected, i));
+                                                    }
+                                                });
+                                            } else {
+                                                ui.label(&line.text, Label::MONO.ellipsis().grow());
+                                            }
                                         },
                                     );
                                     self.list = Some(list.handle);
                                 });
+                                if let Some(editor) = self.editing.as_mut().filter(|_| writable) {
+                                    ui.label(&editor.context, Label::CAPTION);
+                                    let response = ui.text_area(
+                                        "line-comment-text", &editor.text, Node::column().w(Size::Grow).h_px(66.0),
+                                        &TextArea::DEFAULT.name("Review comment"), &AreaCallbacks::DEFAULT,
+                                    );
+                                    if let Some(text) = response.changed {
+                                        editor.text.clear();
+                                        editor.text.push_str(text);
+                                    }
+                                    ui.row(Node::row().gap(8.0), |ui| {
+                                        if ui.button("save-review-comment", "Save comment", &Button::DEFAULT.disabled(editor.text.trim().is_empty())).clicked {
+                                            action = Some(ReviewAction::SaveComment);
+                                        }
+                                        if self.comments.iter().any(|comment| comment.same_line(editor))
+                                            && ui.button("remove-review-comment", "Remove comment", &Button::DEFAULT).clicked
+                                        {
+                                            action = Some(ReviewAction::RemoveComment);
+                                        }
+                                        if ui.button("cancel-review-comment", "Cancel", &Button::DEFAULT).clicked {
+                                            action = Some(ReviewAction::CancelComment);
+                                        }
+                                    });
+                                }
                             });
                         });
                     },
                 );
             },
         );
-        if !overlay.open || ui.key_pressed(KeyCode::Escape, Mods::NONE) {
+        if !overlay.open || (self.editing.is_none() && ui.key_pressed(KeyCode::Escape, Mods::NONE)) {
             action = Some(ReviewAction::Close);
         }
-        if !files.is_empty() {
+        if !files.is_empty() && self.editing.is_none() {
             if ui.key_pressed(KeyCode::Char('j'), Mods::NONE)
                 || ui.key_pressed(KeyCode::Char(']'), Mods::NONE)
             {
@@ -133,8 +201,97 @@ impl Review {
                 Some(i.min(files.len().saturating_sub(1)))
             }
             ReviewAction::Close => None,
-            ReviewAction::Retry => return,
+            ReviewAction::Comment(file, line) => {
+                if let Some((file, line)) = files.get(file).and_then(|file| file.lines.get(line).map(|line| (file, line))) {
+                    let mut text = String::with_capacity(1024);
+                    if let Some(comment) = self.comments.iter().find(|comment| comment.matches(file, line)) {
+                        text.push_str(&comment.text);
+                    }
+                    self.editing = Some(Comment {
+                        path: file.path.clone(), row: line.row, number: line.number, deleted: line.deleted, edit: line.edit,
+                        context: format!("{}:{}", file.name, line.number).into(), text,
+                    });
+                }
+                return;
+            }
+            ReviewAction::SaveComment | ReviewAction::RemoveComment => {
+                if let Some(editor) = self.editing.take() {
+                    let existing = self.comments.iter().position(|comment| comment.same_line(&editor));
+                    if matches!(action, ReviewAction::SaveComment) && !editor.text.trim().is_empty() {
+                        if let Some(index) = existing { self.comments[index] = editor; }
+                        else { self.comments.push(editor); }
+                    } else if let Some(index) = existing {
+                        self.comments.remove(index);
+                    }
+                }
+                return;
+            }
+            ReviewAction::CancelComment => { self.editing = None; return; }
+            ReviewAction::Retry | ReviewAction::AddToComposer => return,
         };
         self.list = None;
     }
+
+    pub fn take_prompt(&mut self) -> String {
+        let mut prompt = String::new();
+        for comment in self.comments.drain(..) {
+            if !prompt.is_empty() { prompt.push('\n'); }
+            let _ = write!(prompt, "{}:{}: ", comment.path, comment.number);
+            for (index, line) in comment.text.trim().lines().map(str::trim).filter(|line| !line.is_empty()).enumerate() {
+                if index > 0 { prompt.push(' '); }
+                prompt.push_str(line);
+            }
+        }
+        self.editing = None;
+        prompt
+    }
+}
+
+#[test]
+fn review_line_comments_fill_the_composer_in_order_and_are_hidden_when_read_only() {
+    use app_core::review::{DiffBlock, files};
+    use pxui::{FrameIn, Role, testing};
+
+    let files = files(&[DiffBlock { path: "test.rs", before: "first\nold\n", after: "first\nnew\n", turn: 1, row: 5 }], "");
+    let mut review = Review::default();
+    review.apply(ReviewAction::Open(0), &files);
+    let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
+    ui.set_a11y(true);
+    let frame = FrameIn::new(700.0, 480.0);
+    let render = |ui: &mut Ui, review: &mut Review, writable| {
+        ui.frame(&frame, &mut |ui| { review.draw(ui, &files, "", false, writable); }).unwrap();
+    };
+    for _ in 0..3 { render(&mut ui, &mut review, true); }
+    let comment = testing::find(&ui, Role::Button, "Comment").unwrap();
+    let mut action = None;
+    for kind in [pxui::Event::POINTER_PRESSED, pxui::Event::POINTER_RELEASED] {
+        let event = pxui::Event { kind, x: (comment.x + comment.w / 2.) as f64, y: (comment.y + comment.h / 2.) as f64, ..Default::default() };
+        ui.frame(&FrameIn::new(700.0, 480.0).events(&[event]), &mut |ui| {
+            action = review.draw(ui, &files, "", false, true);
+        }).unwrap();
+    }
+    review.apply(action.expect("clicking a changed line opens its comment"), &files);
+    review.editing.as_mut().unwrap().text.push_str(" Verify this.\n Use a fixture. ");
+    review.apply(ReviewAction::SaveComment, &files);
+    review.apply(ReviewAction::Comment(0, 1), &files);
+    review.editing.as_mut().unwrap().text.push_str("Keep both cases.");
+    review.apply(ReviewAction::SaveComment, &files);
+    render(&mut ui, &mut review, true);
+    assert!(testing::find(&ui, Role::Button, "Add comments to composer").is_some());
+    render(&mut ui, &mut review, false);
+    assert!(testing::find(&ui, Role::Button, "Edit comment").is_none());
+    assert!(testing::find(&ui, Role::Button, "Add comments to composer").is_none());
+    render(&mut ui, &mut review, true);
+    let node = ui.a11y_nodes().iter().find(|row| row.is_role(Role::Button) && ui.a11y_name_of(row) == "Add comments to composer").unwrap().id;
+    ui.inject_a11y(&[pxui::A11yAction { id: node, action_code: 1, ..Default::default() }]);
+    ui.frame(&FrameIn::new(700.0, 480.0).time(ui.now() + 0.1), &mut |ui| {
+        action = review.draw(ui, &files, "", false, true);
+    }).unwrap();
+    assert!(matches!(action, Some(ReviewAction::AddToComposer)));
+
+    let mut composer = crate::chat::Composer::default();
+    composer.restore_draft(app_core::intents::Draft { text: "Existing draft".into(), attachments: Vec::new() });
+    composer.append_review(&review.take_prompt(), &[], &[]);
+    assert_eq!(composer.input().0, "Existing draft\n\ntest.rs:2: Verify this. Use a fixture.\ntest.rs:2: Keep both cases.");
+    assert!(review.take_prompt().is_empty());
 }

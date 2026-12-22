@@ -47,25 +47,36 @@ impl Client {
         node: &str,
         id: &str,
         project: &str,
+        review_history: bool,
     ) -> Result<Details, Error> {
         if !valid_id(id) {
             return Err(ErrorKind::InvalidResponse.into());
         }
-        let body = self.read(
-            &format!("/api/sessions/{id}/conversation"),
-            Some(node),
-            Timeout::Minute,
-        )?;
-        let events: Vec<Value> = body
-            .bytes
-            .split(|&byte| byte == b'\n')
-            .filter(|line| !line.is_empty())
-            .map(serde_json::from_slice)
-            .collect::<Result<_, _>>()
-            .map_err(|_| Error {
-                kind: ErrorKind::InvalidResponse,
-                trace: body.trace,
-            })?;
+        let endpoint = format!("/api/sessions/{id}/conversation");
+        let mut pages = Vec::new();
+        let mut before = None;
+        loop {
+            let page = self.history_page(&endpoint, node, before, Timeout::Minute)?;
+            let mut events = page.events;
+            if before.is_some() {
+                // Older pages contribute turn boundaries and diffs. The latest page supplies inspector context.
+                events.retain_mut(|event| {
+                    if parent_prompt(event) {
+                        *event = serde_json::json!({"kind":"prompt"});
+                        true
+                    } else if let Some(content) = event["payload"]["content"].as_array_mut() {
+                        content.retain(|block| block["type"] == "diff");
+                        !content.is_empty()
+                    } else {
+                        false
+                    }
+                });
+            }
+            pages.push(events);
+            let Some(cursor) = page.before.filter(|_| review_history) else { break; };
+            before = Some(cursor);
+        }
+        let events: Vec<_> = pages.into_iter().rev().flatten().collect();
         Ok(details(&events, project))
     }
 

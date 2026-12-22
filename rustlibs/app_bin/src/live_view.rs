@@ -35,6 +35,7 @@ pub(super) struct LiveView {
     review_open: bool,
     earlier_cursor: Option<u64>,
     details_seq: Option<u64>,
+    details_include_history: bool,
     working_since: Option<f64>,
 }
 
@@ -75,6 +76,7 @@ pub(super) enum Action {
     OpenFile(Box<str>),
     CloseFile,
     Message(MessageAction),
+    Review(ReviewAction),
 }
 
 impl LiveView {
@@ -126,6 +128,7 @@ impl LiveView {
         self.review_open = false;
         self.earlier_cursor = None;
         self.details_seq = None;
+        self.details_include_history = false;
         self.working_since = None;
     }
 
@@ -386,7 +389,7 @@ impl LiveView {
         self.review_open = filters.review && store.auth == Auth::SignedIn;
         let row = session(store, live);
         if store.auth == Auth::SignedIn && self.refresh_details(row, live.chat_reads.details_pending) {
-            live.load_chat_details(row.map_or("", |row| row.directory.as_ref()));
+            live.load_chat_details(row.map_or("", |row| row.directory.as_ref()), self.review_open);
         }
         let earlier_cursor = live.chat_earlier_cursor();
         let (revision, commands) = live.commands();
@@ -426,14 +429,16 @@ impl LiveView {
         }
         let seq = row.map_or(0, |row| row.last_seq);
         // Details reads fetch a history page. Wait for a turn boundary before replacing an open panel.
-        if pending || self.details_seq.is_some_and(|old| {
+        let expand = self.review_open && !self.details_include_history;
+        if pending || (!expand && self.details_seq.is_some_and(|old| {
             seq <= old || row.is_none_or(|row| {
                 !row.reachable || matches!(row.conversation_state.as_ref(), "starting" | "working")
             })
-        }) {
+        })) {
             return false;
         }
         self.details_seq = Some(seq);
+        self.details_include_history = self.review_open;
         true
     }
 
@@ -689,7 +694,7 @@ impl LiveView {
             } else {
                 "No changes."
             };
-            if let Some(change) = self.review.draw(ui, files, empty, reads.details_failed && reads.details_unavailable != Some("Needs update")) {
+            if let Some(change) = self.review.draw(ui, files, empty, reads.details_failed && reads.details_unavailable != Some("Needs update"), editable) {
                 match change {
                     ReviewAction::Close => {
                         action = Some(Action::Navigate(review_route(
@@ -708,6 +713,7 @@ impl LiveView {
                         }
                     }
                     ReviewAction::Retry => action = Some(Action::ReloadDetails),
+                    comment => action = Some(Action::Review(comment)),
                 }
             }
         }
@@ -721,6 +727,11 @@ impl LiveView {
         store: &mut Store,
         shell: &mut app_ui::shell::Shell,
     ) {
+        if matches!(&action, Action::Compose(ComposerAction::Submit(_)) | Action::Queue(..)
+            | Action::Answer(_) | Action::Retry(_) | Action::Review(_)) && !writable(store, runtime)
+        {
+            return;
+        }
         match action {
             Action::Earlier(before) => runtime.load_chat_earlier(before),
             Action::OpenFile(path) => runtime.load_chat_file(path),
@@ -745,7 +756,23 @@ impl LiveView {
             Action::Message(_) => {}
             Action::ReloadDetails => runtime.load_chat_details(
                 session(store, runtime).map_or("", |row| row.directory.as_ref()),
+                self.review_open,
             ),
+            Action::Review(ReviewAction::AddToComposer) => {
+                let Some(i) = self.draft else { return };
+                let prompt = self.review.take_prompt();
+                if prompt.is_empty() { return; }
+                let slot = &mut self.drafts[i];
+                slot.composer.append_review(&prompt, runtime.commands().1, runtime.file_hints());
+                if !slot.save(store, runtime) { runtime.draft_failed(); }
+                if let Route::Session { machine, id, filters } = &shell.route {
+                    shell.navigate(review_route(machine, id, filters, false, None));
+                }
+            }
+            Action::Review(comment) => {
+                let files = runtime.chat_reads.details.as_ref().map_or(&[][..], |details| details.files.as_slice());
+                self.review.apply(comment, files);
+            }
             Action::Inspector(open) => self.inspector_open = open,
             Action::OpenGoal if writable(store, runtime) => {
                 self.goal

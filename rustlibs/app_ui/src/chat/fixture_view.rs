@@ -236,7 +236,7 @@ impl ChatView {
             }
             _ => {}
         }
-        if let Some(review) = self.review.draw(ui, &chat.diffs, "No changes.", false) {
+        if let Some(review) = self.review.draw(ui, &chat.diffs, "No changes.", false, !state.unavailable()) {
             action = Some(Action::Review(review));
         }
         action
@@ -395,7 +395,13 @@ impl ChatView {
             }
             Action::Review(action) => {
                 self.panel = None;
-                self.review.apply(action, &store.chats[self.chat].diffs);
+                if matches!(action, ReviewAction::AddToComposer) {
+                    let prompt = self.review.take_prompt();
+                    self.composers[self.chat].append_review(&prompt, &store.chats[self.chat].commands, &[]);
+                    self.review.apply(ReviewAction::Close, &store.chats[self.chat].diffs);
+                } else {
+                    self.review.apply(action, &store.chats[self.chat].diffs);
+                }
                 return;
             }
             Action::Select(index) => {

@@ -51,7 +51,7 @@ pub(super) enum Command {
     Checkpoint(CachedChat),
     System(SystemRequest),
     History(Option<Box<str>>),
-    ChatDetails(u64, ChatKey, Box<str>),
+    ChatDetails(u64, ChatKey, Box<str>, bool),
     ChatFile(u64, ChatKey, Box<str>),
     ChatEarlier(u64, ChatKey, u64),
     LaunchRead(u64, Box<str>, app_ui::shell::new_session::Read),
@@ -485,10 +485,10 @@ impl Network {
                 };
                 publish(Message::Started(input.id, result));
             }
-            Command::ChatDetails(generation, key, directory) => publish(Message::ChatDetails(
+            Command::ChatDetails(generation, key, directory, review_history) => publish(Message::ChatDetails(
                 generation,
                 self.client
-                    .conversation_details(&key.node, &key.session, &directory),
+                    .conversation_details(&key.node, &key.session, &directory, review_history),
             )),
             Command::ChatFile(generation, key, path) => {
                 let content = self.client.conversation_file(&key.node, &key.session, &path).map(TextFile::new);
@@ -764,12 +764,19 @@ mod tests {
     const TRACE: &str = "0123456789abcdef0123456789abcdef";
 
     fn incoming(server: &TcpListener, path: &str) -> (TcpStream, Option<String>, String) {
+        incoming_method(server, path, None)
+    }
+
+    fn incoming_method(server: &TcpListener, path: &str, method: Option<&str>) -> (TcpStream, Option<String>, String) {
         let (mut wire, _) = server.accept().unwrap();
         wire.set_read_timeout(Some(Duration::from_secs(10)))
             .unwrap();
         let mut reader = BufReader::new(&mut wire);
         let mut line = String::new();
         reader.read_line(&mut line).unwrap();
+        if let Some(method) = method {
+            assert_eq!(line.split_whitespace().next(), Some(method));
+        }
         assert_eq!(line.split_whitespace().nth(1), Some(path));
         let mut length = 0;
         let mut key = None;
@@ -1004,6 +1011,33 @@ mod tests {
         assert_eq!(first.failure(), "Couldn't change coding agent");
         assert!(matches!(first.run(&mut client).unwrap().as_slice(), [SystemData::CrewHarness(_, "codex", Err(error))] if error.kind == ErrorKind::Status(503)));
         assert!(matches!(retry.run(&mut client).unwrap().as_slice(), [SystemData::CrewHarness(_, "codex", Ok(row))] if row.rev == 8));
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn linked_review_groups_changes_across_gateway_history_pages() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let gateway = Gateway::new(&format!("http://{}", server.local_addr().unwrap()), "", "test").unwrap();
+        let worker = thread::spawn(move || {
+            let latest = concat!(
+                r#"{"seq":10,"kind":"prompt","payload":{"text":"Later turn"}}"#, "\n",
+                r#"{"seq":11,"kind":"tool_call","payload":{"content":[{"type":"diff","path":"/work/a.rs","oldText":"","newText":"new"}]}}"#, "\n",
+            );
+            let (mut wire, _, _) = incoming_method(&server, "/api/sessions/chat/conversation?node=peer", Some("GET"));
+            write!(wire, "HTTP/1.1 200 OK\r\nX-Agentpack-Truncated: true\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{latest}", latest.len()).unwrap();
+            let ab = concat!(
+                r#"{"seq":1,"kind":"prompt","payload":{"text":"Earlier turn"}}"#, "\n",
+                r#"{"seq":2,"kind":"tool_call","payload":{"content":[{"type":"diff","path":"/work/a.rs","oldText":"","newText":"first"},{"type":"diff","path":"/work/linked.rs","oldText":"old","newText":"linked"}]}}"#, "\n",
+            );
+            answer(incoming_method(&server, "/api/sessions/chat/conversation?before=10&node=peer", Some("GET")).0, "200 OK", ab);
+        });
+        let mut client = Client::new(gateway, TokenStorage {
+            save: |_, _| Ok(()), load: |_| Ok(Some(format!("app-{}", "a".repeat(64)))),
+        }).unwrap();
+        let details = client.conversation_details("peer", "chat", "/work", true).unwrap();
+        let [file, linked] = details.files.as_slice() else { panic!("expected both files") };
+        assert_eq!(linked.path.as_ref(), "/work/linked.rs");
+        assert_eq!(file.lines.iter().map(|line| (line.turn, line.row)).collect::<Vec<_>>(), [(1, 2), (2, 11)]);
         worker.join().unwrap();
     }
 

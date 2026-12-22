@@ -1762,7 +1762,7 @@ impl Runtime {
         self.chat_reads = ChatReads::default();
     }
 
-    pub fn load_chat_details(&mut self, directory: &str) {
+    pub fn load_chat_details(&mut self, directory: &str, review_history: bool) {
         let Some(key) = self.selected.clone() else {
             return;
         };
@@ -1775,6 +1775,7 @@ impl Runtime {
             self.chat_read_generation,
             key,
             directory.into(),
+            review_history,
         ));
         if !self.chat_reads.details_pending {
             self.chat_reads.details_failed = true;
