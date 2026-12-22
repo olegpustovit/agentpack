@@ -1411,9 +1411,9 @@ impl Runtime {
                     Err(error) => self.show_system_error(error, "Couldn't update the worktrees", retry.take()),
                 }
             }
-            SystemData::Settings(machine, agents, network) => {
+            SystemData::Agents(rows) => shell.system.settings.agents = Some(rows),
+            SystemData::Settings(machine, network) => {
                 shell.system.settings.machine = machine;
-                shell.system.settings.agents = agents;
                 shell.system.settings.network_needs_update = network.is_none();
                 shell.system.settings.network = network;
             }

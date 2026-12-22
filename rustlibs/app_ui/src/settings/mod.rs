@@ -515,13 +515,13 @@ impl Notifications {
             event(ui, "notify-limit", "A limit drops below 20%", self.system_preferences[SystemKind::Limit as usize], |on| Action::SystemNotificationEvent(SystemKind::Limit, on));
             event(ui, "notify-offline", "A machine goes offline", self.system_preferences[SystemKind::Offline as usize], |on| Action::SystemNotificationEvent(SystemKind::Offline, on));
         }
-        ledger.plain(ui, "", |ui| {
+        ledger.inset(ui, |ui| { ui.row(FIT.gap(S[3]), |ui| {
             if kit::word(ui, "notify-more", if *more { "Less" } else { "More" }).clicked { *more = !*more; }
             if self.can_test {
                 let text = match self.test { NotificationTest::Idle => "Send test", NotificationTest::Pending => "Sending test", NotificationTest::Sent => "Test sent" };
                 if kit::word(ui, "notify-test", text).clicked && self.test != NotificationTest::Pending { *action = Some(Action::TestNotification); }
             }
-        });
+        }); });
     }
 }
 
