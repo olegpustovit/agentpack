@@ -11,6 +11,13 @@ use ureq::http::{Method, Uri};
 #[serde(default)]
 pub struct PeerStatus {
     pub contacts: Option<BTreeMap<Box<str>, Contact>>,
+    pub peers: Option<Vec<Peer>>,
+}
+
+#[derive(Deserialize)]
+pub struct Peer {
+    pub node: Box<str>,
+    pub mesh: bool,
 }
 
 #[derive(Default, Deserialize)]
@@ -479,11 +486,23 @@ impl Client {
     }
 
     pub fn add_removed_peer(&mut self, id: &str) -> Result<(), Error> {
+        let id = id_component(id)?;
         let body = json!({"peer":id}).to_string();
         self.request(
             Method::POST,
             "/api/library/replication/peers",
             Some(body.as_bytes()),
+            write_options(),
+        )?;
+        Ok(())
+    }
+
+    pub fn remove_peer(&mut self, id: &str) -> Result<(), Error> {
+        let id = id_component(id)?;
+        self.request(
+            Method::DELETE,
+            &format!("/api/library/replication/peers/{id}"),
+            None,
             write_options(),
         )?;
         Ok(())

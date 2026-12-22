@@ -864,8 +864,8 @@ impl Runtime {
                 action => self.send_system(SystemRequest::Settings(action)),
             }
         }
-        if let Some(peer) = shell.system.machines.take_add() {
-            self.send_system(SystemRequest::AddPeer(peer));
+        if let Some((peer, add)) = shell.system.machines.take_mesh_change() {
+            self.send_system(SystemRequest::ChangePeer(peer, add));
         }
         if let Some(action) = shell.system.problems.take_action() {
             use app_ui::system::problems::Action;

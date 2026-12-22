@@ -9,6 +9,7 @@ pub fn machines_fixture() -> Vec<Machine> {
             let behind =
                 (gateway.id.as_ref() == "fixture-build").then(|| "2 batches behind".into());
             Machine {
+                can_change_mesh: behind.is_some(),
                 gateway,
                 behind,
                 schema_mismatch: None,

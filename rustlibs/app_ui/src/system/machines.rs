@@ -10,8 +10,8 @@ use crate::{Route, SystemQuery};
 pub struct Machines {
     rows: Vec<Machine>,
     loaded: bool,
-    requested_add: Option<Box<str>>,
-    add: Option<Box<str>>,
+    requested_mesh: Option<(Box<str>, bool)>,
+    mesh: Option<(Box<str>, bool)>,
     maintenance: MaintenanceUi,
     show_healthy: bool,
 }
@@ -22,6 +22,7 @@ pub struct Machine {
     pub behind: Option<Box<str>>,
     pub schema_mismatch: Option<Box<str>>,
     pub removed: bool,
+    pub can_change_mesh: bool,
     pub details: Vec<(Box<str>, Box<str>)>,
     pub maintenance: Maintenance,
 }
@@ -70,10 +71,25 @@ impl Machines {
     }
 
     pub(crate) fn confirmation(&self) -> Option<(&'static str, &'static str)> {
+        if let Some((_, add)) = &self.requested_mesh {
+            return Some(if *add {
+                ("Add machine to the mesh?", "The machine receives shared accounts, chat history and Vault connections. Add this machine on that peer to start syncing.")
+            } else {
+                ("Remove machine from the mesh?", "Sync stops and both machines keep their copies, including Vault connections. Sign out of OAuth logins and rotate other credentials at their providers.")
+            });
+        }
         self.maintenance.confirmation()
     }
 
     pub(crate) fn confirm(&mut self, confirmed: bool) {
+        if let Some((id, add)) = self.requested_mesh.take() {
+            if confirmed && self.rows.iter().any(|row| {
+                row.gateway.id == id && row.can_change_mesh && row.removed == add && (!add || row.gateway.online)
+            }) {
+                self.mesh = Some((id, add));
+            }
+            return;
+        }
         self.maintenance.confirm(&self.rows, confirmed);
     }
 
@@ -86,23 +102,8 @@ impl Machines {
         }
     }
 
-    pub fn take_add(&mut self) -> Option<Box<str>> {
-        self.add.take()
-    }
-
-    pub(crate) fn pending_add(&self) -> bool {
-        self.requested_add.is_some()
-    }
-
-    pub(crate) fn confirm_add(&mut self, confirmed: bool) {
-        let requested = self.requested_add.take();
-        if confirmed {
-            self.add = requested.filter(|id| {
-                self.rows
-                    .iter()
-                    .any(|row| row.gateway.id == *id && row.removed && row.gateway.online)
-            });
-        }
+    pub fn take_mesh_change(&mut self) -> Option<(Box<str>, bool)> {
+        self.mesh.take()
     }
 
     pub(super) fn draw(&mut self, ui: &mut Ui, store: &Store) -> Option<Route> {
@@ -206,10 +207,12 @@ impl Machines {
                 if let Some(detail) = detail {
                     if detail.removed {
                         ui.label("Removed from mesh", Label::CAPTION);
-                        if gateway.online && ui.button("add-peer", "Add", &Button::DEFAULT).clicked
+                        if detail.can_change_mesh && gateway.online && ui.button("add-peer", "Add", &Button::DEFAULT).clicked
                         {
-                            self.requested_add = Some(gateway.id.clone());
+                            self.requested_mesh = Some((gateway.id.clone(), true));
                         }
+                    } else if detail.can_change_mesh && ui.button("remove-peer", "Remove from mesh…", &Button::DEFAULT).clicked {
+                        self.requested_mesh = Some((gateway.id.clone(), false));
                     }
                     for note in [&detail.behind, &detail.schema_mismatch]
                         .into_iter()
@@ -368,9 +371,9 @@ mod tests {
         })
         .unwrap();
         assert!(testing::find(&ui, Role::Button, "Add").is_some());
-        machines.requested_add = Some("fixture-build".into());
-        machines.confirm_add(true);
-        assert_eq!(machines.take_add().as_deref(), Some("fixture-build"));
+        machines.requested_mesh = Some(("fixture-build".into(), true));
+        machines.confirm(true);
+        assert_eq!(machines.take_mesh_change(), Some(("fixture-build".into(), true)));
 
         machines.rows[1].gateway.online = false;
         ui.frame(&FrameIn::new(900.0, 620.0), &mut |ui| {
@@ -378,8 +381,31 @@ mod tests {
         })
         .unwrap();
         assert!(testing::find(&ui, Role::Button, "Add").is_none());
-        machines.requested_add = Some("fixture-build".into());
-        machines.confirm_add(true);
-        assert!(machines.take_add().is_none());
+        machines.requested_mesh = Some(("fixture-build".into(), true));
+        machines.confirm(true);
+        assert!(machines.take_mesh_change().is_none());
+    }
+
+    #[test]
+    fn machines_confirms_removing_an_enrolled_peer_even_when_offline() {
+        let mut machines = Machines::default();
+        let mut rows = crate::system::machines_fixture();
+        rows[1].gateway.online = false;
+        rows[1].schema_mismatch = Some("schema 7".into());
+        machines.replace(rows);
+        let store = Store::default();
+        let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
+        ui.set_a11y(true);
+        let draw = &mut |ui: &mut Ui| { machines.draw_detail(ui, &store, "fixture-build"); };
+        testing::frame(&mut ui, &[], draw);
+        assert!(testing::find(&ui, Role::Label, "Offline").is_some());
+        assert!(testing::find(&ui, Role::Label, "schema 7").is_some());
+        let remove = testing::find(&ui, Role::Button, "Remove from mesh…").unwrap();
+        testing::click(&mut ui, f64::from(remove.x + remove.w / 2.0), f64::from(remove.y + remove.h / 2.0), draw);
+        assert!(machines.take_mesh_change().is_none());
+        assert_eq!(machines.confirmation().unwrap().0, "Remove machine from the mesh?");
+        machines.confirm(true);
+        assert_eq!(machines.take_mesh_change(), Some(("fixture-build".into(), false)));
+        assert!(!machines.rows[1].removed);
     }
 }

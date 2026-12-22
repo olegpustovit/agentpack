@@ -99,7 +99,7 @@ pub(super) enum Request {
     ConnectionStatus(Box<str>),
     Problems(system::problems::Action),
     LoginStatus(settings::AgentTarget, Box<str>, Option<Box<str>>),
-    AddPeer(Box<str>),
+    ChangePeer(Box<str>, bool),
     Machine(system::MachineAction),
     MachinePoll(Box<str>),
     SaveAgent(crew::Draft),
@@ -179,9 +179,9 @@ impl Request {
                 });
                 vec![Data::LoginChecked(target, id, checked)]
             }
-            Self::AddPeer(id) => {
-                client.add_removed_peer(&id)?;
-                collect(client, &Page::Machines)?
+            Self::ChangePeer(id, add) => {
+                if add { client.add_removed_peer(&id)?; } else { client.remove_peer(&id)?; }
+                collect(client, &Page::Machine(id))?
             }
             Self::Machine(system::MachineAction::Update(id)) => {
                 let result = client.start_machine_update(&id);
@@ -530,13 +530,19 @@ fn usage(client: &mut Client) -> Result<system::UsageReport, Error> {
 fn machines(client: &mut Client, detail: Option<&str>) -> Result<Vec<system::Machine>, Error> {
     let mut local = client.identity()?.node;
     local.online = true;
-    let contacts = client.replication_status()?.contacts.unwrap_or_default();
+    let status = client.replication_status()?;
+    let contacts = status.contacts.unwrap_or_default();
+    let peers = status.peers.unwrap_or_default();
+    let settings = client.settings()?;
     let schema = local.schema_version;
     let local_id = local.id.clone();
     let mut rows: Vec<_> = std::iter::once(local)
         .chain(client.nodes()?.into_iter().filter(|row| row.id != local_id))
-        .map(|gateway| {
+        .map(|mut gateway| {
             let contact = contacts.get(gateway.id.as_ref());
+            gateway.online &= contact.and_then(|row| row.reachable) != Some(false);
+            let can_change_mesh = settings.can_manage && gateway.id != local_id
+                && peers.iter().any(|peer| peer.mesh && peer.node == gateway.id);
             let theirs = contact
                 .and_then(|row| row.schema_version)
                 .or(gateway.schema_version);
@@ -571,6 +577,7 @@ fn machines(client: &mut Client, detail: Option<&str>) -> Result<Vec<system::Mac
                 behind,
                 schema_mismatch,
                 removed: false,
+                can_change_mesh,
                 details,
                 maintenance: Default::default(),
             }
@@ -583,11 +590,13 @@ fn machines(client: &mut Client, detail: Option<&str>) -> Result<Vec<system::Mac
         }
         Err(error) => return Err(error),
     };
+    rows.retain(|row| !removed.iter().any(|gateway| gateway.id == row.gateway.id));
     rows.extend(removed.into_iter().map(|gateway| system::Machine {
         gateway,
         behind: None,
         schema_mismatch: None,
         removed: true,
+        can_change_mesh: settings.can_manage && settings.sharing_enabled,
         details: Vec::new(),
         maintenance: Default::default(),
     }));
@@ -619,7 +628,7 @@ fn machines(client: &mut Client, detail: Option<&str>) -> Result<Vec<system::Mac
         }
         let key = row.gateway.id.as_ref();
         row.maintenance = system::Maintenance {
-            can_manage: client.settings()?.can_manage,
+            can_manage: settings.can_manage,
             update: client.machine_update(key).ok(),
             worktrees: client.machine_worktrees(key).ok(),
             settings: client.machine_worktree_settings(key).ok(),
