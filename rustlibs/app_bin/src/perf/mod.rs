@@ -767,6 +767,20 @@ impl Scenario {
             return store;
         }
         let mut store = app_core::fixtures::store();
+        if self == Self::ComposerHints {
+            use app_core::store::{ConfigChoice, ConfigKind, ConfigRole, ConfigSetting};
+            for (id, name, role, choices) in [
+                ("model", "Model", ConfigRole::Model, ["Fast", "Thorough"]),
+                ("effort", "Reasoning effort", ConfigRole::Effort, ["High", "Extra high"]),
+            ] {
+                store.chats[0].config.push(ConfigSetting {
+                    id: id.into(), name: name.into(), role,
+                    kind: ConfigKind::Choice { selected: 0, choices: choices.into_iter().map(|name| ConfigChoice {
+                        id: name.into(), name: name.into(), group: "".into(), unavailable: false, dangerous: false,
+                    }).collect() },
+                });
+            }
+        }
         if matches!(self, Self::Requests | Self::Inspector) {
             return store;
         }

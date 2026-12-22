@@ -364,9 +364,9 @@ impl RowMenu {
         }
     }
 
-    fn submit(&mut self, row: &SessionRow, change: SessionChange) {
+    pub(super) fn submit(&mut self, row: &SessionRow, change: SessionChange) -> bool {
         if self.pending || !change.allowed(row) {
-            return;
+            return false;
         }
         let prompt = match change {
             SessionChange::Stop => Some((
@@ -386,5 +386,6 @@ impl RowMenu {
         } else {
             self.command = Some(command);
         }
+        true
     }
 }

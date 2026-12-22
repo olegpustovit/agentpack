@@ -44,6 +44,9 @@ pub enum Kind {
         session: Box<str>,
         action: GoalMethod,
     },
+    Configure {
+        session: Box<str>,
+    },
     Close {
         session: Box<str>,
     },
@@ -99,6 +102,11 @@ impl Kind {
             Self::Permission { session } if valid_id(session) => (
                 Method::POST,
                 format!("/api/sessions/{session}/conversation/permission"),
+                seconds(30),
+            ),
+            Self::Configure { session } if valid_id(session) => (
+                Method::POST,
+                format!("/api/sessions/{session}/conversation/config"),
                 seconds(30),
             ),
             Self::Elicitation { session } if valid_id(session) => (

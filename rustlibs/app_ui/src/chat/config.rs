@@ -1,4 +1,4 @@
-use app_core::store::{Chat, ConfigKind, ConfigRole};
+use app_core::store::{ConfigKind, ConfigRole, ConfigSetting};
 use pxui::{
     ui::{Node, Overlay, Pick},
     Button, PickRow, Picker, Segment, Segmented, Slider, Toggle, Ui,
@@ -10,26 +10,41 @@ pub enum ConfigAction {
     Menu(Option<usize>),
 }
 
-pub(super) struct Config {
+#[derive(Default)]
+pub struct Config {
     choices: Vec<Option<usize>>,
-    menu: Option<usize>,
+    menu: Option<Box<str>>,
 }
 
 impl Config {
-    pub(super) fn new(chat: &Chat) -> Self {
+    #[cfg(any(test, feature = "fixtures"))]
+    pub(super) fn new(chat: &app_core::store::Chat) -> Self {
         Self {
             choices: vec![None; chat.config.len()],
             menu: None,
         }
     }
 
-    pub(super) fn draw(&self, ui: &mut Ui, chat: &Chat) -> Option<ConfigAction> {
+    pub fn draw(
+        &self,
+        ui: &mut Ui,
+        options: &[ConfigSetting],
+        context: Option<(&str, Option<f32>)>,
+        pending: &dyn Fn(&ConfigSetting) -> Option<usize>,
+    ) -> Option<ConfigAction> {
         let mut action = None;
+        if options.is_empty() {
+            if let Some((text, fraction)) = context {
+                super::context_meter(ui, text, fraction);
+            }
+            return None;
+        }
         ui.row(Node::row().gap(8.0).pad_x(16.0).wrap(), |ui| {
-            for (i, option) in chat.config.iter().enumerate() {
-                ui.id(i as u64, |ui| match &option.kind {
+            for (i, option) in options.iter().enumerate() {
+                let choice = pending(option).or_else(|| self.choices.get(i).copied().flatten());
+                ui.id(pxui::ui::key_of(0, &option.id), |ui| match &option.kind {
                     ConfigKind::Toggle(on) => {
-                        let on = self.choices[i].map_or(*on, |value| value != 0);
+                        let on = choice.map_or(*on, |value| value != 0);
                         if ui
                             .toggle("setting", &option.name, on, &Toggle::DEFAULT)
                             .changed
@@ -38,7 +53,10 @@ impl Config {
                         }
                     }
                     ConfigKind::Choice { selected, choices } => {
-                        let selection = self.choices[i].unwrap_or(*selected);
+                        let selection = choice.filter(|&index| index < choices.len()).unwrap_or(*selected);
+                        if selection >= choices.len() {
+                            return;
+                        }
                         let simple = choices.iter().all(|choice| {
                             !choice.unavailable && !choice.dangerous && choice.group.is_empty()
                         });
@@ -82,7 +100,7 @@ impl Config {
                             if choices[selection].dangerous {
                                 ui.label("Skips approvals", pxui::Label::CAPTION);
                             }
-                            if self.menu == Some(i) {
+                            if self.menu.as_deref() == Some(option.id.as_ref()) {
                                 let overlay = ui.modal(
                                     "config-menu",
                                     &Overlay::DEFAULT.name(&option.name),
@@ -124,20 +142,22 @@ impl Config {
                     }
                 });
             }
-            if let Some(text) = &chat.context {
-                super::context_meter(ui, text, chat.context_fraction);
+            if let Some((text, fraction)) = context {
+                super::context_meter(ui, text, fraction);
             }
         });
         action
     }
 
-    pub(super) fn apply(&mut self, action: ConfigAction) {
+    pub fn apply(&mut self, options: &[ConfigSetting], action: ConfigAction) {
         match action {
             ConfigAction::Choose(index, value) => {
-                self.choices[index] = Some(value);
+                if let Some(choice) = self.choices.get_mut(index) {
+                    *choice = Some(value);
+                }
                 self.menu = None;
             }
-            ConfigAction::Menu(menu) => self.menu = menu,
+            ConfigAction::Menu(menu) => self.menu = menu.and_then(|index| options.get(index)).map(|option| option.id.clone()),
         }
     }
 }
@@ -163,4 +183,22 @@ fn composer_level_labels_preserve_agent_words() {
     assert_eq!(short_mode("Full access"), "Full access");
     assert_eq!(level_label("Xhigh"), "Extra high");
     assert_eq!(level_label("Max"), "Max");
+}
+
+#[test]
+fn live_configuration_frame_shows_gateway_options_and_the_pending_choice() {
+    use app_core::store::ConfigChoice;
+    use pxui::{Role, testing};
+
+    let options = [ConfigSetting {
+        id: "model".into(), name: "Model".into(), role: ConfigRole::Model,
+        kind: ConfigKind::Choice { selected: 0, choices: ["Fast", "Thorough"].into_iter().map(|name| ConfigChoice {
+            id: name.into(), name: name.into(), group: "".into(), unavailable: false, dangerous: false,
+        }).collect() },
+    }];
+    let config = Config::default();
+    let mut ui = pxui::doc::frames(2, &mut |ui| { config.draw(ui, &options, None, &|_| None); });
+    assert!(testing::find(&ui, Role::Button, "Fast").is_some());
+    testing::frame(&mut ui, &[], &mut |ui| { config.draw(ui, &options, None, &|_| Some(1)); });
+    assert!(testing::find(&ui, Role::Button, "Thorough").is_some());
 }

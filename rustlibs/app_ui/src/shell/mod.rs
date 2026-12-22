@@ -708,6 +708,10 @@ impl Shell {
         self.row_menu.receive_move(preview);
     }
 
+    pub fn fork_session(&mut self, row: &app_core::store::SessionRow) -> bool {
+        self.row_menu.submit(row, app_core::readers::session_actions::SessionChange::Fork)
+    }
+
     pub fn warm_build_list(&mut self, ui: &mut Ui, store: &Store) {
         self.build.warm_scroll_frame(ui, store);
     }

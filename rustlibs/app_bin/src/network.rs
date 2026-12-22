@@ -1138,6 +1138,7 @@ mod tests {
                     "elicitation",
                     &[r#""elicitation_id":"question-1""#, r#""value":"Yes""#][..],
                 ),
+                ("config", &[r#""key":"model""#, r#""value":"large""#][..]),
             ] {
                 let (wire, key, body) = incoming(
                     &server,
@@ -1251,6 +1252,10 @@ mod tests {
             Operation::Elicitation {
                 request_id: "question-1".into(),
                 value: "Yes".into(),
+            },
+            Operation::Configure {
+                key: "model".into(),
+                value: app_core::chat_config::Selection::Choice("large".into()),
             },
         ]
         .into_iter()

@@ -217,6 +217,7 @@ pub enum Input {
 #[derive(Clone)]
 pub enum Operation {
     Goal(GoalChange),
+    Configure { key: Box<str>, value: crate::chat_config::Selection },
     Prompt {
         text: Box<str>,
         files: Vec<Attachment>,
@@ -324,6 +325,7 @@ impl Operation {
                 };
                 (kind, body)
             }
+            Self::Configure { key, value } => (Kind::Configure { session }, json!({"key": key, "value": value})),
             Self::Goal(change) => {
                 let (action, body) = match change {
                     GoalChange::Save {

@@ -2,12 +2,12 @@ use app_core::drafts::Target as DraftTarget;
 use crate::network::ChatKey;
 use crate::runtime::{Runtime, SendState, Sending};
 use app_core::auth::Auth;
-use app_core::chat_controls::{Operation, QueuedPrompt};
+use app_core::chat_controls::{GoalChange, Operation, QueuedPrompt};
 use app_core::conversation::Row;
 use app_core::store::{Request, SessionRow, Store};
 use app_ui::{
     chat::{
-        inspector, live_goal_header, Answer, Composer, ComposerAction, Dock, Goal, GoalAction,
+        inspector, live_goal_header, Answer, ChatConfig, Composer, ComposerAction, ConfigAction, Dock, Goal, GoalAction,
         Inspection, LiveRows, RequestAction, Review, ReviewAction,
     },
     Route, SessionQuery,
@@ -25,6 +25,7 @@ pub(super) struct LiveView {
     crew_ask_submitted: bool,
     pub rows: LiveRows,
     commands_revision: Option<u64>,
+    configuration: ChatConfig,
     loading: app_ui::LoadingRows,
     earlier_loading: app_ui::LoadingRows,
     pub inspector_open: bool,
@@ -60,6 +61,7 @@ impl DraftSlot {
 
 pub(super) enum Action {
     Compose(ComposerAction),
+    Configure(ConfigAction),
     Queue(usize, bool),
     Answer(RequestAction),
     RetryCrewAnswer,
@@ -109,6 +111,7 @@ impl LiveView {
         });
         self.rows = LiveRows::default();
         self.commands_revision = None;
+        self.configuration = ChatConfig::default();
         self.shown_request = None;
         self.loading = Default::default();
         self.earlier_loading = Default::default();
@@ -228,7 +231,7 @@ impl LiveView {
             Action::Compose(edit) => {
                 if let Some(i) = self.draft {
                     let slot = &mut self.drafts[i];
-                    slot.composer.edit(edit, &[]);
+                    slot.composer.edit(edit, &[], &[]);
                     if matches!(edit, ComposerAction::Changed | ComposerAction::RemoveFile(_) | ComposerAction::Hint(_))
                         && !slot.save(store, runtime) {
                         runtime.draft_failed();
@@ -355,7 +358,7 @@ impl LiveView {
                     if let Some(slot) = slots.iter_mut().find(|slot| slot.target == target && !slot.touched) {
                         slot.composer.restore_draft(draft);
                         if matches!(slot.target, DraftTarget::Session { .. }) {
-                            slot.composer.refresh_commands(live.commands().1);
+                            slot.composer.refresh_hints(live.commands().1, live.file_hints());
                         }
                         changed = true;
                     }
@@ -387,7 +390,7 @@ impl LiveView {
         if commands_changed {
             self.commands_revision = Some(revision);
             if let Some(i) = self.draft {
-                self.drafts[i].composer.refresh_commands(commands);
+                self.drafts[i].composer.refresh_hints(commands, live.file_hints());
             }
         }
         let redraw = self.earlier_cursor != earlier_cursor || commands_changed;
@@ -596,11 +599,12 @@ impl LiveView {
                         if let Some(error) = &send.error {
                             ui.label(if error.kind == app_core::client::ErrorKind::NeedsUpdate {
                                 "Needs update"
-                            } else { "Couldn't send a message" }, Label::CAPTION);
+                            } else { send.operation().map_or("Couldn't send a message", crate::runtime::failure_text) }, Label::CAPTION);
                             app_ui::shell::copy_trace(ui, error.trace.as_deref());
                         }
                         if editable
                             && send.state == SendState::Retry
+                            && send.error.as_ref().is_none_or(|error| error.kind != app_core::client::ErrorKind::NeedsUpdate)
                             && ui.button("retry", "Retry", &Button::DEFAULT).clicked
                         {
                             action = Some(Action::Retry(send.tag));
@@ -609,8 +613,9 @@ impl LiveView {
                 });
             }
             if editable {
-                if let Some((percent, label)) = live.context() {
-                    app_ui::chat::context_meter(ui, label, Some(f32::from(percent) / 100.0));
+                let context = live.context().map(|(percent, label)| (label, Some(f32::from(percent) / 100.0)));
+                if let Some(edit) = self.configuration.draw(ui, live.configuration(), context, &|option| live.pending_configuration(option)) {
+                    action = Some(Action::Configure(edit));
                 }
                 if let Some(composer) = self.draft.map(|i| &mut self.drafts[i].composer) {
                     if let Some(edit) = composer.draw_with_attachments(ui) {
@@ -693,7 +698,7 @@ impl LiveView {
         &mut self,
         action: Action,
         runtime: &mut Runtime,
-        store: &Store,
+        store: &mut Store,
         shell: &mut app_ui::shell::Shell,
     ) {
         match action {
@@ -716,11 +721,51 @@ impl LiveView {
                 }
             }
             Action::Goal(_) | Action::OpenGoal => {}
+            Action::Configure(edit) if writable(store, runtime) => {
+                let options = runtime.configuration();
+                let operation = match edit {
+                    ConfigAction::Choose(index, value) => options.get(index).and_then(|option| {
+                        app_core::chat_config::Selection::from_option(option, value).map(|value| Operation::Configure {
+                            key: option.id.clone(), value,
+                        })
+                    }),
+                    ConfigAction::Menu(_) => None,
+                };
+                self.configuration.apply(options, edit);
+                if let Some(operation) = operation {
+                    runtime.send(operation);
+                }
+            }
+            Action::Configure(_) => {}
             Action::Compose(ComposerAction::Submit(interrupt)) => {
                 let Some(i) = self.draft else { return };
                 let composer = &mut self.drafts[i].composer;
                 let (text, files) = composer.input();
                 let session = session(store, runtime);
+                if let Some(slash) = gateway_command(text).filter(|_| files.is_empty() && writable(store, runtime)) {
+                    let accepted = match slash {
+                        GatewayCommand::GoalSheet => {
+                            self.goal.begin(session.and_then(|row| row.goal.as_ref()));
+                            self.goal_open = true;
+                            true
+                        }
+                        GatewayCommand::SetGoal(objective) => runtime.send(Operation::Goal(GoalChange::Save {
+                            edit: false, objective: objective.into(), checks: "".into(), limits: Default::default(),
+                        })),
+                        GatewayCommand::Goal(change) => runtime.send(Operation::Goal(change)),
+                        GatewayCommand::Fork => session.is_some_and(|row| shell.fork_session(row)),
+                        GatewayCommand::Terminal => session.and_then(terminal_switch).is_some_and(|(node, input)| {
+                            runtime.start_session(shell, store, node, input)
+                        }),
+                    };
+                    if accepted {
+                        composer.sent_live();
+                        if !self.drafts[i].save(store, runtime) {
+                            runtime.draft_failed();
+                        }
+                    }
+                    return;
+                }
                 let waiting = session
                     .is_some_and(|row| row.conversation_state.as_ref() == "needs_you")
                     || active_request(runtime).is_some();
@@ -777,7 +822,7 @@ impl LiveView {
             Action::Compose(edit) => {
                 if let Some(i) = self.draft {
                     let slot = &mut self.drafts[i];
-                    slot.composer.edit(edit, runtime.commands().1);
+                    slot.composer.edit(edit, runtime.commands().1, runtime.file_hints());
                     if matches!(edit, ComposerAction::Changed | ComposerAction::RemoveFile(_) | ComposerAction::Hint(_))
                         && !slot.save(store, runtime) {
                         runtime.draft_failed();
@@ -850,6 +895,42 @@ fn review_route(
     }
 }
 
+enum GatewayCommand<'a> {
+    GoalSheet,
+    SetGoal(&'a str),
+    Goal(GoalChange),
+    Fork,
+    Terminal,
+}
+
+fn gateway_command(text: &str) -> Option<GatewayCommand<'_>> {
+    let text = text.trim();
+    let (name, rest) = text.split_once(char::is_whitespace).map_or((text, ""), |(name, rest)| (name, rest.trim()));
+    match (name, rest) {
+        ("/goal", "") => Some(GatewayCommand::GoalSheet),
+        ("/goal", "pause") => Some(GatewayCommand::Goal(GoalChange::Pause)),
+        ("/goal", "resume") => Some(GatewayCommand::Goal(GoalChange::Resume)),
+        ("/goal", "clear") => Some(GatewayCommand::Goal(GoalChange::Clear)),
+        ("/goal", objective) => Some(GatewayCommand::SetGoal(objective)),
+        ("/fork", "") => Some(GatewayCommand::Fork),
+        ("/terminal", "") => Some(GatewayCommand::Terminal),
+        _ => None,
+    }
+}
+
+fn terminal_switch(row: &SessionRow) -> Option<(Box<str>, app_core::readers::launch::Start)> {
+    if row.directory.is_empty()
+        || matches!(row.conversation_state.as_ref(), "working" | "needs_you")
+        || (row.conversation_state.as_ref() == "starting" && row.ended_at.is_none())
+    {
+        return None;
+    }
+    Some((row.node_id.clone(), app_core::readers::launch::Start {
+        directory: row.directory.clone(), harness: row.harness.clone(), mode: row.mode.clone(),
+        transport: "terminal", agent_session_id: row.agent_session_id.clone(), ..Default::default()
+    }))
+}
+
 fn active_request(live: &Runtime) -> Option<&Request> {
     live.sign_in_request().or_else(|| {
         live.controls()?.requests.iter().find(|request| {
@@ -905,6 +986,30 @@ pub(super) fn selected_rows<'a>(store: &'a Store, live: &Runtime) -> &'a [Row] {
                 .find(|chat| chat.node == key.node && chat.session == key.session)
         })
         .map_or(&[], |chat| &chat.rows)
+}
+
+#[cfg(test)]
+#[test]
+fn gateway_slash_commands_keep_agent_text_and_preserve_the_terminal_session() {
+    assert!(matches!(gateway_command("/goal"), Some(GatewayCommand::GoalSheet)));
+    assert!(matches!(gateway_command("/goal pause"), Some(GatewayCommand::Goal(GoalChange::Pause))));
+    assert!(matches!(gateway_command("/goal  Ship the fix"), Some(GatewayCommand::SetGoal("Ship the fix"))));
+    assert!(matches!(gateway_command("/fork"), Some(GatewayCommand::Fork)));
+    assert!(matches!(gateway_command("/terminal"), Some(GatewayCommand::Terminal)));
+    assert!(gateway_command("/compact").is_none());
+    assert!(gateway_command("/goalpost").is_none());
+
+    let mut row = SessionRow {
+        node_id: "desk".into(), directory: "/work/app".into(),
+        agent_session_id: Some("resume-this-agent".into()), conversation_state: "working".into(),
+        ..Default::default()
+    };
+    assert!(terminal_switch(&row).is_none());
+    row.conversation_state = "idle".into();
+    let (node, start) = terminal_switch(&row).unwrap();
+    assert_eq!(&*node, "desk");
+    assert_eq!(start.transport, "terminal");
+    assert_eq!(start.agent_session_id.as_deref(), Some("resume-this-agent"));
 }
 
 #[cfg(test)]

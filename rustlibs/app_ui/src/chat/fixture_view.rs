@@ -120,7 +120,7 @@ impl ChatView {
     pub fn perf_show_composer_hints(&mut self) {
         let composer = &mut self.composers[self.chat];
         composer.restore_draft(app_core::intents::Draft { text: "/co".into(), ..Default::default() });
-        composer.refresh_commands(&["/commit".into()]);
+        composer.refresh_hints(&["/commit".into()], &[]);
     }
 
     pub fn frame(&mut self, ui: &mut Ui, store: &Store) -> Option<Action> {
@@ -201,7 +201,9 @@ impl ChatView {
                 if let Some(edit) = self.composers[self.chat].draw(ui) {
                     action = Some(Action::Compose(edit));
                 }
-                if let Some(edit) = self.configurations[self.chat].draw(ui, chat) {
+                if let Some(edit) = self.configurations[self.chat].draw(
+                    ui, &chat.config, chat.context.as_deref().map(|text| (text, chat.context_fraction)), &|_| None,
+                ) {
                     action = Some(Action::Config(edit));
                 }
             }
@@ -370,7 +372,7 @@ impl ChatView {
                 return;
             }
             Action::Config(edit) => {
-                self.configurations[self.chat].apply(edit);
+                self.configurations[self.chat].apply(&store.chats[self.chat].config, edit);
                 return;
             }
             Action::Answer(answer) => {

@@ -1,5 +1,4 @@
 mod composer;
-#[cfg(any(test, feature = "fixtures"))]
 mod config;
 #[cfg(any(test, feature = "fixtures"))]
 mod fixture_view;
@@ -17,8 +16,7 @@ pub use state::working;
 pub(crate) use state::working_detail;
 
 pub use composer::{Composer, Edit as ComposerAction};
-#[cfg(any(test, feature = "fixtures"))]
-pub use config::ConfigAction;
+pub use config::{Config as ChatConfig, ConfigAction};
 pub use panels::{inspector, live_goal_header, Goal, GoalAction, Inspection, Panel};
 use pxui::Label;
 

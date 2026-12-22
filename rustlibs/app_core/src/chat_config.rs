@@ -1,5 +1,73 @@
 use crate::store::{ConfigChoice, ConfigKind, ConfigRole, ConfigSetting};
+use serde::Serialize;
 use serde_json::Value;
+
+#[derive(Clone, Serialize)]
+#[serde(untagged)]
+pub enum Selection {
+    Choice(Box<str>),
+    Toggle(bool),
+}
+
+impl Selection {
+    pub fn from_option(option: &ConfigSetting, index: usize) -> Option<Self> {
+        match &option.kind {
+            ConfigKind::Toggle(on) if index <= 1 && *on != (index != 0) => Some(Self::Toggle(index != 0)),
+            ConfigKind::Choice { selected, choices } if *selected != index => choices.get(index)
+                .filter(|choice| !choice.unavailable).map(|choice| Self::Choice(choice.id.clone())),
+            _ => None,
+        }
+    }
+
+    pub fn index(&self, option: &ConfigSetting) -> Option<usize> {
+        match (self, &option.kind) {
+            (Self::Toggle(on), ConfigKind::Toggle(_)) => Some(usize::from(*on)),
+            (Self::Choice(id), ConfigKind::Choice { choices, .. }) => choices.iter().position(|choice| choice.id == *id),
+            _ => None,
+        }
+    }
+
+    pub fn apply(&self, option: &mut ConfigSetting) {
+        if let Some(index) = self.index(option) {
+            match &mut option.kind {
+                ConfigKind::Toggle(on) => *on = index != 0,
+                ConfigKind::Choice { selected, .. } => *selected = index,
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct LiveConfig {
+    config: Value,
+    mode: Option<Box<str>>,
+}
+
+impl LiveConfig {
+    pub(crate) fn update(&mut self, kind: &str, payload: &Value) -> bool {
+        match kind {
+            "agent_configuration" if payload.is_object() => {
+                self.config = payload.clone();
+                self.mode = None;
+            }
+            "config_option_update" => {
+                if let Some(options) = payload.get("configOptions") {
+                    self.config["configOptions"] = options.clone();
+                } else if let Some(data) = self.config.as_object_mut() {
+                    data.remove("configOptions");
+                }
+                self.mode = None;
+            }
+            "current_mode_update" => self.mode = payload["currentModeId"].as_str().map(Box::from),
+            _ => return false,
+        }
+        true
+    }
+
+    pub(crate) fn options(&self) -> Vec<ConfigSetting> {
+        resolve_config_options(&self.config, &Value::Null, self.mode.as_deref())
+    }
+}
 
 pub fn resolve_config_options(
     current: &Value,

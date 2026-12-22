@@ -16,7 +16,7 @@ use app_core::intents::Id;
 use app_core::notify::Kind;
 use app_core::readers::session_actions::{ActionResult, SessionChange, SessionCommand};
 use app_core::snapshot::CachedChat;
-use app_core::store::Store;
+use app_core::store::{ConfigSetting, Store};
 use app_ui::shell::Shell;
 use app_ui::{crew, settings, Route};
 use pxui::Ui;
@@ -45,6 +45,8 @@ pub(super) struct ChatInbox {
     context: Option<(u8, Box<str>)>,
     commands: Vec<Box<str>>,
     commands_revision: u64,
+    file_hints: Vec<Box<str>>,
+    configuration: Vec<ConfigSetting>,
     sign_in: Option<app_core::store::Request>,
 }
 
@@ -58,6 +60,8 @@ impl ChatInbox {
             context: None,
             commands: Vec::new(),
             commands_revision: 0,
+            file_hints: Vec::new(),
+            configuration: Vec::new(),
             sign_in: None,
         }
     }
@@ -72,6 +76,8 @@ impl ChatInbox {
             context: None,
             commands: Vec::new(),
             commands_revision: 0,
+            file_hints: Vec::new(),
+            configuration: Vec::new(),
             sign_in: None,
         }
     }
@@ -137,6 +143,14 @@ impl ChatInbox {
                     self.commands_revision = self.commands_revision.wrapping_add(1);
                     count += 1;
                     continue;
+                }
+                if let Patch::Configuration(configuration) = change.patch {
+                    self.configuration = configuration;
+                    count += 1;
+                    continue;
+                }
+                if let Patch::Insert(row) | Patch::Update(row) = &change.patch {
+                    note_file_hints(&mut self.file_hints, &mut self.commands_revision, row);
                 }
                 match &mut change.patch {
                     Patch::Insert(row) | Patch::Update(row)
@@ -709,16 +723,28 @@ impl Runtime {
             }
         }
         if let Some((node, input)) = shell.new_sheet.take_start() {
-            match crate::launch::Starting::begin(&self.net, shell, store, node, input) {
-                Ok(starting) => self.starting = Some(starting),
-                Err(error) => self.show_error(error, "Couldn't start session"),
-            }
+            self.start_session(shell, store, node, input);
         }
         if shell.new_sheet.take_start_retry() {
             if let Some(starting) = &self.starting {
                 if let Err(error) = starting.send(&self.net, true) {
                     shell.new_sheet.finish_start(Err(error));
                 }
+            }
+        }
+    }
+
+    pub fn start_session(
+        &mut self, shell: &mut Shell, store: &mut Store, node: Box<str>, input: app_core::readers::launch::Start,
+    ) -> bool {
+        match crate::launch::Starting::begin(&self.net, shell, store, node, input) {
+            Ok(starting) => {
+                self.starting = Some(starting);
+                true
+            }
+            Err(error) => {
+                self.show_error(error, "Couldn't start session");
+                false
             }
         }
     }
@@ -1760,8 +1786,25 @@ impl Runtime {
         self.chat.as_ref().map_or((0, &[]), |chat| (chat.commands_revision, chat.commands.as_slice()))
     }
 
+    pub fn file_hints(&self) -> &[Box<str>] {
+        self.chat.as_ref().map_or(&[], |chat| &chat.file_hints)
+    }
+
     pub fn context(&self) -> Option<(u8, &str)> {
         self.chat.as_ref()?.context.as_ref().map(|(percent, label)| (*percent, label.as_ref()))
+    }
+
+    pub fn configuration(&self) -> &[ConfigSetting] {
+        self.chat.as_ref().map_or(&[], |chat| &chat.configuration)
+    }
+
+    pub fn pending_configuration(&self, option: &ConfigSetting) -> Option<usize> {
+        self.sends.iter().rev().filter(|send| {
+            Some(&send.key) == self.selected.as_ref() && send.state == SendState::Pending
+        }).find_map(|send| match send.operation() {
+            Some(Operation::Configure { key, value }) if key == &option.id => value.index(option),
+            _ => None,
+        })
     }
 
     pub fn controls(&self) -> Option<&Controls> {
@@ -2061,6 +2104,11 @@ impl Runtime {
                     self.chat_reads.earlier_pending = false;
                     match outcome {
                         Ok(mut page) => {
+                            if let Some(chat) = &mut self.chat {
+                                for row in &page.rows {
+                                    note_file_hints(&mut chat.file_hints, &mut chat.commands_revision, row);
+                                }
+                            }
                             self.chat_reads.before = Some(page.before);
                             page.rows.append(&mut self.chat_reads.earlier);
                             self.chat_reads.earlier = page.rows;
@@ -2175,6 +2223,10 @@ impl Runtime {
                                 if let Some(chat) = &mut self.chat {
                                     if let Some(Operation::Queue { id, .. }) = send.operation() {
                                         chat.controls.queue.retain(|entry| entry.id != *id);
+                                    } else if let Some(Operation::Configure { key, value }) = send.operation() {
+                                        if let Some(option) = chat.configuration.iter_mut().find(|option| option.id == *key) {
+                                            value.apply(option);
+                                        }
                                     } else if let Some(id) =
                                         send.operation().and_then(Operation::request_id)
                                     {
@@ -2466,15 +2518,28 @@ impl Runtime {
     }
 }
 
-fn failure_text(operation: &Operation) -> &'static str {
+pub(super) fn failure_text(operation: &Operation) -> &'static str {
     match operation {
         Operation::Prompt { .. } => "Couldn't send a message",
         Operation::Goal(_) => "Couldn't update the goal",
+        Operation::Configure { .. } => "Couldn't change the chat setting",
         Operation::Queue { send_now: true, .. } => "Couldn't send the queued message",
         Operation::Queue {
             send_now: false, ..
         } => "Couldn't remove the queued message",
         _ => "Couldn't send the answer",
+    }
+}
+
+fn note_file_hints(paths: &mut Vec<Box<str>>, revision: &mut u64, row: &Row) {
+    let before = paths.len();
+    for path in &row.diffs {
+        if !path.is_empty() && !paths.contains(path) {
+            paths.push(path.clone());
+        }
+    }
+    if before != paths.len() {
+        *revision = revision.wrapping_add(1);
     }
 }
 

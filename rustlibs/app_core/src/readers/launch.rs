@@ -35,6 +35,8 @@ pub struct Start {
     pub harness: Box<str>,
     pub mode: Box<str>,
     pub transport: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_session_id: Option<Box<str>>,
     #[serde(skip_serializing_if = "str::is_empty")]
     pub first_message: Box<str>,
     #[serde(skip_serializing_if = "Vec::is_empty")]

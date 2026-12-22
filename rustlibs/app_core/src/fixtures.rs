@@ -1,4 +1,4 @@
-use crate::chat_config::resolve_config_options;
+use crate::chat_config::LiveConfig;
 use crate::chat_controls::request;
 use crate::review::{self, DiffBlock};
 use crate::store::{Chat, ChatItem, Gateway, SessionRow, Store};
@@ -89,8 +89,7 @@ pub fn store() -> Store {
             let mut diffs = Vec::new();
             let mut turn = 0;
             let mut move_step = None;
-            let mut agent_config = serde_json::Map::new();
-            let mut agent_mode = None;
+            let mut configuration = LiveConfig::default();
             let mut context = None;
             let mut context_fraction = None;
             let mut used_tokens = None;
@@ -140,6 +139,7 @@ pub fn store() -> Store {
                     }
                 }
                 if payload["_subagent"].is_null() {
+                    configuration.update(kind, payload);
                     if let Some(id) = payload["agentSessionId"].as_str() {
                         agent_session_id = Some(id.into());
                     }
@@ -158,19 +158,6 @@ pub fn store() -> Store {
                                 .map(|name| format!("/{name}").into_boxed_str())
                                 .collect()
                         }
-                        "agent_configuration" => {
-                            agent_config = payload.as_object().cloned().unwrap_or_default();
-                            agent_mode = None;
-                        }
-                        "config_option_update" => {
-                            if let Some(options) = payload.get("configOptions") {
-                                agent_config.insert("configOptions".into(), options.clone());
-                            } else {
-                                agent_config.remove("configOptions");
-                            }
-                            agent_mode = None;
-                        }
-                        "current_mode_update" => agent_mode = payload["currentModeId"].as_str(),
                         "usage_update"
                             if let (Some(used), Some(limit)) =
                                 (payload["used"].as_f64(), payload["size"].as_f64())
@@ -277,7 +264,7 @@ pub fn store() -> Store {
                 steering: session.harness.as_ref() == "codex",
                 commands,
                 file_hints: diffs.iter().map(|file| file.path.clone()).collect(),
-                config: resolve_config_options(&Value::Object(agent_config), &Value::Null, agent_mode),
+                config: configuration.options(),
                 context,
                 context_fraction,
                 context_detail: used_tokens.map(|used| {

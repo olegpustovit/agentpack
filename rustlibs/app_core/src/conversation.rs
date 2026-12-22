@@ -82,6 +82,7 @@ pub enum Patch {
     SignIn(crate::store::Request),
     Context(u8, Box<str>),
     Commands(Vec<Box<str>>),
+    Configuration(Vec<crate::store::ConfigSetting>),
 }
 
 pub struct RowsChanged {
@@ -109,7 +110,7 @@ impl RowsChanged {
                     ..Row::default()
                 })
             }
-            Patch::SignIn(_) | Patch::Context(..) | Patch::Commands(_) => None,
+            Patch::SignIn(_) | Patch::Context(..) | Patch::Commands(_) | Patch::Configuration(_) => None,
             Patch::Controls(_, row) => row.map(|row| std::mem::replace(&mut rows[self.first], row)),
             Patch::Update(row) => Some(std::mem::replace(&mut rows[self.first], row)),
         }
@@ -125,6 +126,7 @@ pub struct Conversation {
     queue: Vec<QueuedPrompt>,
     requests_open: bool,
     context_percent: Option<u8>,
+    configuration: crate::chat_config::LiveConfig,
     after_prompt: bool,
     current: Option<usize>,
     current_capacity: usize,
@@ -154,6 +156,11 @@ impl Conversation {
         self.reducer.apply(event);
         let kind = field(event, "kind");
         let payload = &event["payload"];
+        if payload["_subagent"].is_null() && self.configuration.update(kind, payload) {
+            return Ok(Some(RowsChanged {
+                first: self.rows.len(), count: 0, patch: Patch::Configuration(self.configuration.options()),
+            }));
+        }
         if kind == "notice" && payload["code"] == "auth_required" && payload["_subagent"].is_null()
         {
             if let Some(request) = chat_controls::sign_in(payload) {
@@ -766,6 +773,27 @@ fn update_row(row: &mut Row, payload: &Value, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parent_configuration_patches_carry_the_current_values_and_block_unavailable_choices() {
+        use crate::chat_config::Selection;
+        let mut conversation = Conversation::default();
+        let payload = br#"{"seq":1,"kind":"agent_configuration","payload":{"configOptions":[{"id":"model","name":"Model","type":"select","category":"model","currentValue":"small","options":[{"value":"small","name":"Small"},{"value":"large","name":"Large"},{"value":"missing","name":"Needs sign-in","disabledReason":"No sign-in"}]}]}}"#;
+        let patch = conversation.ingest(payload).unwrap().unwrap().patch;
+        let Patch::Configuration(mut options) = patch else { panic!("expected chat configuration"); };
+        let [model] = options.as_mut_slice() else { panic!("expected one model setting"); };
+        assert!(Selection::from_option(model, 0).is_none());
+        assert!(Selection::from_option(model, 2).is_none());
+        let selected = Selection::from_option(model, 1).unwrap();
+        assert_eq!(serde_json::to_value(&selected).unwrap(), "large");
+        selected.apply(model);
+        assert!(Selection::from_option(model, 1).is_none());
+        assert!(conversation.ingest(br#"{"seq":2,"kind":"config_option_update","payload":{"_subagent":"helper","configOptions":[]}}"#).unwrap().is_none());
+        let patch = conversation.ingest(br#"{"seq":3,"kind":"config_option_update","payload":{"configOptions":[{"type":"boolean","id":"verbose","currentValue":false}]}}"#).unwrap().unwrap().patch;
+        let Patch::Configuration(options) = patch else { panic!("expected replacement options"); };
+        let [toggle] = options.as_slice() else { panic!("expected one toggle"); };
+        assert_eq!(serde_json::to_value(Selection::from_option(toggle, 1).unwrap()).unwrap(), true);
+    }
 
     #[test]
     fn command_patches_carry_the_latest_parent_list_and_accept_an_empty_replacement() {

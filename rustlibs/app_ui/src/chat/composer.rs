@@ -95,16 +95,16 @@ impl Composer {
         self.hints.clear();
     }
 
-    pub fn edit(&mut self, edit: Edit, commands: &[Box<str>]) {
+    pub fn edit(&mut self, edit: Edit, commands: &[Box<str>], paths: &[Box<str>]) {
         debug_assert!(!matches!(
             edit,
             Edit::Submit(_) | Edit::Retry | Edit::RemoveMessage(_)
         ));
-        self.apply(edit, false, false, false, true, commands, &[]);
+        self.apply(edit, false, false, false, true, commands, paths);
     }
 
-    pub fn refresh_commands(&mut self, commands: &[Box<str>]) {
-        self.update_hints(commands, &[]);
+    pub fn refresh_hints(&mut self, commands: &[Box<str>], paths: &[Box<str>]) {
+        self.update_hints(commands, paths);
         self.hint = 0;
     }
 
@@ -433,16 +433,30 @@ mod tests {
         use pxui::{Role, testing};
         let mut composer = Composer::default();
         composer.restore_draft(app_core::intents::Draft { text: "/co".into(), ..Default::default() });
-        composer.refresh_commands(&["/commit".into()]);
+        composer.refresh_hints(&["/commit".into()], &[]);
         let ui = pxui::doc::frames(2, &mut |ui| { composer.draw_with_attachments(ui); });
         assert!(testing::find(&ui, Role::Button, "/commit").is_some());
-        composer.refresh_commands(&["/continue".into()]);
+        composer.refresh_hints(&["/continue".into()], &[]);
         let ui = pxui::doc::frames(2, &mut |ui| { composer.draw_with_attachments(ui); });
         assert!(testing::find(&ui, Role::Button, "/commit").is_none());
         assert!(testing::find(&ui, Role::Button, "/continue").is_some());
         let hint = composer.hints.iter().position(|name| name.as_ref() == "/continue").unwrap();
-        composer.edit(Edit::Hint(hint), &[]);
+        composer.edit(Edit::Hint(hint), &[], &[]);
         assert_eq!(composer.input().0, "/continue");
+    }
+
+    #[test]
+    fn live_composer_uses_files_from_the_selected_chat() {
+        use pxui::{Role, testing};
+        let mut composer = Composer::default();
+        composer.restore_draft(app_core::intents::Draft { text: "Review @net".into(), ..Default::default() });
+        let paths = ["src/network.rs".into(), "README.md".into()];
+        composer.refresh_hints(&[], &paths);
+        let ui = pxui::doc::frames(2, &mut |ui| { composer.draw_with_attachments(ui); });
+        assert!(testing::find(&ui, Role::Button, "@src/network.rs").is_some());
+        assert!(testing::find(&ui, Role::Button, "@README.md").is_none());
+        composer.edit(Edit::Hint(0), &[], &paths);
+        assert_eq!(composer.input().0, "Review @src/network.rs");
     }
 
     #[test]

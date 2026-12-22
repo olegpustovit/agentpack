@@ -1270,7 +1270,7 @@ impl App {
                     }
                     action => {
                         self.live_view
-                            .apply(action, runtime, &self.store, self.app.shell_mut())
+                            .apply(action, runtime, &mut self.store, self.app.shell_mut())
                     }
                 }
                 self.redraw = true;
