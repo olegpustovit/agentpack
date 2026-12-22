@@ -227,8 +227,9 @@ impl Panes {
         let Some(edit) = &mut self.memory_edit else { return };
         let grab = !edit.held;
         let mut focused = false;
-        ui.stack(Node::stack().w(Size::Grow).h_px(*CTL).look(pxui::theme::Look::NONE.fill(kit::ink(kit::SURFACE))), |ui| {
-            let field = kit::field(ui, "edit-memory", &edit.text, &kit::Field { name: "Memory", underlined: true, grab, h: Some(if kit::phone() { 28.0 } else { 22.0 }), ..Default::default() });
+        let h = if kit::phone() { 28.0 } else { 22.0 };
+        ui.stack(Node::stack().w(Size::Grow).h_px(h).look(pxui::theme::Look::NONE.fill(kit::ink(kit::SURFACE))), |ui| {
+            let field = kit::field(ui, "edit-memory", &edit.text, &kit::Field { name: "Memory", underlined: true, grab, h: Some(h), ..Default::default() });
             if let Some(text) = field.changed { edit.text = text.chars().take(LONGEST).collect(); }
             focused = field.focused;
         });
