@@ -161,7 +161,7 @@ fn crew_owner_sees_agents_and_a_thread_while_guest_opens_build() {
         app.frame(ui, &store);
     })
     .unwrap();
-    assert!(testing::find(&ui, Role::Radio, "Agents").is_some());
+    assert!(testing::find(&ui, Role::Button, "Agents").is_some());
     assert!(testing::find(&ui, Role::Button, "Build review").is_some());
     app.shell_mut().navigate(Route::Thread {
         id: "fixture-thread".into(),
@@ -197,7 +197,7 @@ fn crew_owner_sees_agents_and_a_thread_while_guest_opens_build() {
         app.frame(ui, &store);
     })
     .unwrap();
-    assert!(testing::find(&ui, Role::Radio, "Agents").is_none());
+    assert!(testing::find(&ui, Role::Button, "Agents").is_none());
     assert!(testing::find(&ui, Role::Button, "Build review").is_none());
     assert_eq!(
         app.shell_mut().route,
@@ -542,12 +542,12 @@ fn crew_search_matches_names_titles_and_latest_words_and_receipt_targets_the_liv
     ui.set_a11y(true);
     let frame = FrameIn::new(740.0, 960.0);
     for query in ["REVIEW", "dana", "compiler", "review dana"] {
-        crew.thread_search = query.into();
+        crew.find = Some(query.into());
         crew.filter_threads();
         ui.frame(&frame, &mut |ui| { crew.draw_threads(ui); }).unwrap();
         assert!(testing::find(&ui, Role::Button, "Build review").is_some());
     }
-    crew.thread_search = "absent".into();
+    crew.find = Some("absent".into());
     crew.filter_threads();
     ui.frame(&frame, &mut |ui| { crew.draw_threads(ui); }).unwrap();
     assert!(testing::find(&ui, Role::Button, "Build review").is_none());

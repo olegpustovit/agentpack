@@ -526,6 +526,9 @@ impl App {
             .time(now)
             .scale(window.scale() as f32)
             .events(events));
+        // Apple systems say how scrollers look; elsewhere a thumb floats while its page moves, so no gutter shifts a column.
+        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+        let input = input.environment(self.platform.environment().overlay_scrollers(true));
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         self.accessibility.frame(&mut self.ui, input.wire.surface);
         if !(force
@@ -1138,7 +1141,7 @@ impl App {
                     build_passes += 1;
                 }
                 if let Some(connection) = self.connection.as_mut().filter(|connection| connection.visible) {
-                    if let Some(action) = connection.form.draw(ui, !self.store.sessions.is_empty()) {
+                    if let Some(action) = connection.form.draw(ui, !self.store.sessions.is_empty(), connection.destination.as_ref()) {
                         gateway_action = Some(action);
                     }
                     return;

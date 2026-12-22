@@ -1,7 +1,9 @@
 //! Feedback for Build close and reopen actions.
 use app_core::client::{Error, ErrorKind};
 use app_core::store::SessionRow;
-use pxui::{ui::Node, Button, Label, Ui};
+use pxui::Ui;
+
+use super::alerts::activity;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Change {
@@ -72,61 +74,35 @@ impl Visibility {
     }
 
     pub(super) fn draw(&mut self, ui: &mut Ui) -> bool {
-        if self.pending {
-            ui.label("Pending", Label::CAPTION);
-            return false;
-        }
-        let mut dismiss = false;
-        match self.feedback.as_mut() {
+        let pressed = match self.feedback.as_mut() {
             Some(Feedback::Closed(undo, deadline)) => {
                 let until = *deadline.get_or_insert_with(|| ui.now() + 4.0);
-                if ui.now() >= until {
-                    dismiss = true;
-                } else {
+                if ui.now() < until {
                     ui.repaint_after(until - ui.now());
-                    ui.row(Node::row().gap(8.0), |ui| {
-                        ui.label("Closed chat", Label::CAPTION);
-                        if ui.button("undo-close", "Undo", &Button::DEFAULT).clicked {
-                            self.next = Some(undo.clone());
-                            dismiss = true;
-                        }
-                    });
+                    let pressed = activity(ui, "Closed chat", false, &[("Undo", true)]);
+                    if pressed.is_some() { self.next = Some(undo.clone()); }
+                    pressed
+                } else {
+                    Some("")
                 }
             }
             Some(Feedback::Failed(action, error)) => {
-                ui.row(Node::row().gap(8.0).wrap(), |ui| {
-                    let outdated = matches!(error.kind, ErrorKind::NeedsUpdate);
-                    ui.label(
-                        if outdated {
-                            "Needs update"
-                        } else if action.closed {
-                            "Couldn't close chat"
-                        } else {
-                            "Couldn't reopen chat"
-                        },
-                        Label::CAPTION,
-                    );
-                    if let Some(trace) = &error.trace {
-                        ui.label(trace, Label::CAPTION);
+                let outdated = matches!(error.kind, ErrorKind::NeedsUpdate);
+                let message = if outdated { "Needs update" } else if action.closed { "Couldn't close chat" } else { "Couldn't reopen chat" };
+                let pressed = activity(ui, message, true, &[("Retry", !outdated), ("Copy trace", error.trace.is_some()), ("Dismiss", true)]);
+                match pressed {
+                    Some("Copy trace") => {
+                        let _ = ui.request_clipboard_write(error.trace.as_deref().unwrap_or_default());
+                        return false;
                     }
-                    if !outdated
-                        && ui
-                            .button("retry-visibility", "Retry", &Button::DEFAULT)
-                            .clicked
-                    {
-                        self.next = Some(action.clone());
-                        dismiss = true;
-                    }
-                    dismiss |= ui
-                        .button("dismiss-visibility", "Dismiss", &Button::DEFAULT)
-                        .clicked;
-                });
+                    Some("Retry") => self.next = Some(action.clone()),
+                    _ => {}
+                }
+                pressed
             }
-            None => {}
-        }
-        if dismiss {
-            self.feedback = None;
-        }
-        dismiss
+            None => None,
+        };
+        if pressed.is_some() { self.feedback = None; }
+        pressed.is_some()
     }
 }
