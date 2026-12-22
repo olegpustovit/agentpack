@@ -1416,7 +1416,7 @@ fn build_route() -> Route {
     Route::Sessions { filters: Default::default() }
 }
 
-fn deep_link(url: &str) -> Option<Route> {
+pub(super) fn deep_link(url: &str) -> Option<Route> {
     let path = url.strip_prefix("agentpack://")?.split(['?', '#']).next()?;
     if path.trim_matches('/').is_empty() {
         return None;
@@ -1496,6 +1496,7 @@ pub(super) fn run(
     store: Store,
     setup: Option<crate::startup::Setup>,
     fixtures: bool,
+    initial_route: Option<Route>,
 ) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     let warmup = MetalWarmup::start();
@@ -1510,6 +1511,10 @@ pub(super) fn run(
     }
     if !fixtures {
         app.app.shell_mut().project.connect();
+    }
+    if let Some(route) = initial_route {
+        app.app.shell_mut().navigate(route);
+        app.sync_session();
     }
     let mut setup = setup;
     // Let an occluded launch start its workers even if it cannot present.
@@ -1547,6 +1552,7 @@ pub(super) fn run(
     store: Store,
     setup: Option<crate::startup::Setup>,
     fixtures: bool,
+    mut initial_route: Option<Route>,
 ) -> Result<(), String> {
     use pxui_sdl::ios::{Schedule, Signal};
 
@@ -1564,6 +1570,10 @@ pub(super) fn run(
                 if setup.is_none() {
                     shell.navigate(Route::Login { return_to: None });
                 }
+            }
+            if let Some(route) = initial_route.take() {
+                instance.app.shell_mut().navigate(route);
+                instance.sync_session();
             }
             app = Some(instance);
             return Ok(Schedule::NextFrame);

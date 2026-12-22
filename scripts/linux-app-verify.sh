@@ -31,6 +31,13 @@ fi
 
 printf '%s\n' '=== smoke default ==='
 timeout 15 "$products/agentpack-app" --smoke
+printf '%s\n' '=== session link argument ==='
+timeout 15 "$products/agentpack-app" --smoke 'agentpack://sessions/fixture-node/fixture-session'
+if out=$(timeout 15 "$products/agentpack-app" --smoke 'agentpack://sessions/fixture-node/..' 2>&1); then
+  printf '%s\n' 'the app accepted an invalid Agentpack link' >&2
+  exit 1
+fi
+grep -q 'Invalid Agentpack link' <<<"$out"
 printf '%s\n' '=== shipping build excludes fixtures ==='
 # Fixtures are a development feature since S2b; the shipping binary must refuse them.
 if out=$(timeout 15 "$products/agentpack-app" --fixtures --smoke 2>&1); then

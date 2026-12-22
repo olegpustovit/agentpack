@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Agentpack
+Exec=agentpack-app %u
+Terminal=false
+MimeType=x-scheme-handler/agentpack;

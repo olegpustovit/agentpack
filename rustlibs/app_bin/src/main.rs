@@ -31,6 +31,7 @@ mod system_data;
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "linux"))]
 fn run() -> Result<(), String> {
     let mut smoke = false;
+    let mut initial_route = None;
     #[cfg(feature = "fixtures")]
     let mut fixtures = false;
     #[cfg(not(feature = "fixtures"))]
@@ -40,6 +41,9 @@ fn run() -> Result<(), String> {
     for arg in std::env::args_os().skip(1) {
         match arg.to_str() {
             Some("--smoke") => smoke = true,
+            Some(url) if url.starts_with("agentpack://") => {
+                initial_route = Some(desktop::deep_link(url).ok_or("Invalid Agentpack link")?);
+            }
             #[cfg(feature = "fixtures")]
             Some("--fixtures") => fixtures = true,
             #[cfg(not(feature = "fixtures"))]
@@ -147,7 +151,7 @@ fn run() -> Result<(), String> {
     };
     #[cfg(not(feature = "fixtures"))]
     let (store, setup) = startup::restore();
-    desktop::run(smoke, store, setup, fixtures)
+    desktop::run(smoke, store, setup, fixtures, initial_route)
 }
 
 fn main() -> std::process::ExitCode {
