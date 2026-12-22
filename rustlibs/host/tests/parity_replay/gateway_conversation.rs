@@ -55,9 +55,13 @@ fn replay_conversation(group: &str) {
         sql(&mut db, &format!("INSERT INTO blob_locations(sha,node_id,session_id,size) VALUES('{digest}','fixture-cancel-node','{HOLDER}',{})", bytes.len()));
     }
     let mut command = replay.command();
-    command
-        .args(["gateway", "serve", "--listen", "127.0.0.1:0"])
-        .env("TS_SOCKET", root.join("offline.sock"));
+    if group == "live-file" {
+        // This replay opens a real worker stream. Mesh startup does not participate in it.
+        command.args(["serve-browser", "127.0.0.1:0"]);
+    } else {
+        command.args(["gateway", "serve", "--listen", "127.0.0.1:0"]);
+    }
+    command.env("TS_SOCKET", root.join("offline.sock"));
     let (gateway, address) = serve(command);
     if group == "starting" {
         let health = HttpObservation {
@@ -184,7 +188,6 @@ fn replay_conversation(group: &str) {
 }
 
 #[test]
-#[ignore = "fails once run (skipped silently before 2026-12-21): ureq global timeout in the stream step"]
 fn recorded_gateway_conversation_file_and_stream() {
     replay_conversation("live-file");
 }

@@ -304,7 +304,6 @@ fn recorded_integration_mcp_code_catalogue() {
 }
 
 #[test]
-#[ignore = "fails once run (skipped silently before 2026-12-21): code mode: Could not start script runtime"]
 fn recorded_integration_mcp_code_connected() {
     replay_code(4..9, true, false);
 }
@@ -315,7 +314,6 @@ fn recorded_integration_mcp_code_guest() {
 }
 
 #[test]
-#[ignore = "fails once run (skipped silently before 2026-12-21): code mode: Could not start script runtime"]
 fn recorded_integration_mcp_code_cells() {
     replay_code(15..21, true, false);
 }

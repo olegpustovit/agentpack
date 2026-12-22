@@ -57,6 +57,7 @@ pub(super) fn init_db(replay: &Replay, library: &Path) -> libraries::Handle {
         };
         fs::DirBuilder::new()
             .mode(0o700)
+            .recursive(true)
             .create(&replay.home)
             .unwrap();
         fs::OpenOptions::new()
