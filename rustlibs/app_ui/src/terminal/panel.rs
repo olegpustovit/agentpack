@@ -1,6 +1,6 @@
 use super::TerminalView;
 use app_core::store::SessionRow;
-use app_core::terminal::{GridSize, TermDamage, TerminalError, TerminalStatus};
+use app_core::terminal::{GridSize, Key, TermDamage, TerminalError, TerminalStatus};
 use pxui::{Button, Dialog, DialogButton, Handle, KeyCode, Label, Mods, Size, Split, Ui, ui::{Axis, Node}};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,7 +34,9 @@ pub struct TerminalPane {
     maximized: bool,
     ratio: Option<f32>,
     scroll_fraction: f32,
-scroll_touch: Option<(pxui::Touch, bool)>,
+    scroll_touch: Option<(pxui::Touch, bool)>,
+    accessory_key: Option<Key>,
+    accessory_ctrl: bool,
 }
 
 impl TerminalPane {
@@ -82,6 +84,8 @@ impl TerminalPane {
         self.root = None;
         self.scroll_touch = None;
         self.scroll_fraction = 0.0;
+        self.accessory_key = None;
+        self.accessory_ctrl = false;
     }
 
     pub fn grid(&self, ui: &Ui) -> Option<GridSize> {
@@ -130,6 +134,44 @@ impl TerminalPane {
         let lines = self.scroll_fraction as i32;
         self.scroll_fraction -= lines as f32;
         (lines != 0).then(|| (lines, view.scroll_cell(x - bounds.x, y - bounds.y)))
+    }
+
+    pub fn take_accessory_key(&mut self) -> Option<Key> {
+        self.accessory_key.take()
+    }
+
+    pub fn accessory_ctrl(&self) -> bool {
+        self.accessory_ctrl
+    }
+
+    pub fn clear_accessory_ctrl(&mut self) {
+        self.accessory_ctrl = false;
+    }
+
+    fn draw_accessory(&mut self, ui: &mut Ui) -> bool {
+        let mut clicked = false;
+        ui.row(Node::row().gap(4.0).wrap(), |ui| {
+            for (id, label, name, key) in [
+                ("esc", "Esc", "Escape", Some(Key::Escape)),
+                ("tab", "Tab", "Tab", Some(Key::Tab)),
+                ("ctrl", "Ctrl", "Control", None),
+                ("left", "←", "Left arrow", Some(Key::Left)),
+                ("up", "↑", "Up arrow", Some(Key::Up)),
+                ("down", "↓", "Down arrow", Some(Key::Down)),
+                ("right", "→", "Right arrow", Some(Key::Right)),
+            ] {
+                let button = Button::DEFAULT.name(name).selected(key.is_none() && self.accessory_ctrl);
+                if ui.button(id, label, &button).clicked {
+                    if let Some(key) = key {
+                        self.accessory_key = Some(key);
+                    } else {
+                        self.accessory_ctrl = !self.accessory_ctrl;
+                    }
+                    clicked = true;
+                }
+            }
+        });
+        clicked
     }
 
     pub fn keys<'a>(&self, ui: &'a Ui) -> &'a [pxui::Event] {
@@ -271,9 +313,16 @@ impl TerminalPane {
             });
             chat_panel(ui, self.open, self.view.as_ref(), child_ready)
         };
-        let mut redraw = false;
+        let accessory = self.live_status == Some(TerminalStatus::Ready)
+            && panel.terminal.is_some()
+            && ui.content_rect().w < crate::shell::COMPACT_WIDTH
+            && self.draw_accessory(ui);
+        let mut redraw = accessory;
         if let Some((view, root)) = self.view.as_mut().zip(panel.terminal.as_ref()) {
-            redraw = view.set_selection(view.pointer_selection(ui, root));
+            if accessory {
+                ui.focus_box(root);
+            }
+            redraw |= view.set_selection(view.pointer_selection(ui, root));
             view.platform_input(
                 ui,
                 root,
@@ -573,5 +622,32 @@ fn terminal_view_routes_wheel_and_touch_to_scrollback() {
         let mut event = Event::new(Event::TOUCH);
         event.text = Str { ptr: (&packet as *const Touch).cast(), len: size_of::<Touch>() };
         assert_eq!(frame(&[event]), expected);
+    }
+}
+
+#[test]
+fn compact_terminal_key_bar_latches_control_and_emits_keys() {
+    use app_core::terminal::Terminal;
+    use pxui::{Event, FrameIn, Role, testing};
+
+    let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
+    ui.set_a11y(true);
+    let mut pane = TerminalPane::default();
+    let mut damage = TermDamage::default();
+    Terminal::new(GridSize::DEFAULT).snapshot(&mut damage);
+    pane.set_live_status(Some(TerminalStatus::Ready));
+    pane.apply(&mut ui, &damage).unwrap();
+    let frame = |pane: &mut TerminalPane, ui: &mut Ui, events: &[Event]| {
+        ui.frame(&FrameIn::new(390.0, 500.0).events(events), &mut |ui| { pane.draw(ui, true); }).unwrap();
+    };
+    frame(&mut pane, &mut ui, &[]);
+    for (name, key) in [("Control", None), ("Escape", Some(Key::Escape)), ("Tab", Some(Key::Tab)), ("Left arrow", Some(Key::Left)), ("Up arrow", Some(Key::Up)), ("Down arrow", Some(Key::Down)), ("Right arrow", Some(Key::Right))] {
+        let target = testing::find(&ui, Role::Button, name).unwrap();
+        for kind in [Event::POINTER_PRESSED, Event::POINTER_RELEASED] {
+            let event = Event::pointer(kind, 0, (target.x + target.w / 2.0).into(), (target.y + target.h / 2.0).into());
+            frame(&mut pane, &mut ui, &[event]);
+        }
+        assert_eq!(pane.take_accessory_key(), key);
+        assert!(pane.accessory_ctrl());
     }
 }

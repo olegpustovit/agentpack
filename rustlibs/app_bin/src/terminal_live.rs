@@ -343,7 +343,7 @@ impl LiveTerminal {
             worker.resize(size)?;
             self.grid = Some(size);
         }
-        let mods = Modifiers {
+        let mut mods = Modifiers {
             ctrl: ui.key_down(KeyCode::Ctrl),
             shift: ui.key_down(KeyCode::Shift),
             alt: ui.key_down(KeyCode::Alt),
@@ -354,12 +354,21 @@ impl LiveTerminal {
         if self.status != TerminalStatus::Ready {
             return Ok(());
         }
+        let mut control = pane.accessory_ctrl();
+        let physical_ctrl = mods.ctrl;
+        if let Some(key) = pane.take_accessory_key() {
+            mods.ctrl |= std::mem::take(&mut control);
+            worker.key(key, mods)?;
+        }
         let meta = ui.key_down(KeyCode::Meta);
         let keys = pane.keys(ui);
         let committed = keys.iter().any(|event| committed_text(event).is_some());
         for event in keys {
             if let Some((text, paste)) = committed_text(event) {
-                if !text.is_empty() {
+                if let Some(key) = control_character(text, paste, control) {
+                    worker.key(key, Modifiers { ctrl: true, ..mods })?;
+                    control = false;
+                } else if !text.is_empty() {
                     worker.text(text, paste)?;
                 }
             } else if event.kind == Event::KEY_PRESSED && !meta && !pane.composing_keys() {
@@ -368,13 +377,23 @@ impl LiveTerminal {
                 {
                     continue;
                 }
-                if let Some(key) = terminal_key(event.code, mods, committed) {
+                if let Some(key) = terminal_key(event.code, Modifiers { ctrl: physical_ctrl, ..mods }, committed) {
+                    mods.ctrl = physical_ctrl | std::mem::take(&mut control);
                     worker.key(key, mods)?;
                 }
             }
         }
+        if !control {
+            pane.clear_accessory_ctrl();
+        }
         Ok(())
     }
+}
+
+fn control_character(text: &str, paste: bool, ctrl: bool) -> Option<Key> {
+    let mut chars = text.chars();
+    let ch = chars.next()?;
+    (ctrl && !paste && ch.is_ascii() && chars.next().is_none()).then_some(Key::Character(ch))
 }
 
 fn terminal_key(code: u32, mods: Modifiers, committed: bool) -> Option<Key> {
@@ -429,6 +448,8 @@ fn terminal_input_routes_control_and_avoids_duplicate_commits() {
     );
     assert_eq!(terminal_key('x' as u32, Modifiers::default(), true), None);
     assert_eq!(terminal_key(96, ctrl, false), None);
+    assert_eq!(control_character("c", false, true), Some(Key::Character('c')));
+    assert_eq!(control_character("c", true, true), None);
     assert_eq!(
         terminal_key(input::Key::F12.code(), ctrl, false),
         Some(Key::Function(12))

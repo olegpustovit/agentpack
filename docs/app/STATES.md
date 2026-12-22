@@ -13,7 +13,7 @@
 | **Unavailable** | Read-only, Offline, Needs update or Exited. A missing route on an older peer reads Needs update (Apps included). A pack snapshot shows apps and variables read-only. A crew thread write to a machine that is down reads “This thread's machine is offline”. Gateway boot shows “Couldn’t reach the gateway” and Retry after 10 s. A live-events disconnect shows “live updates paused” after 10 s, with Retry and controls still available. |
 
 The native foundation window uses the Ready labels “Agentpack”, “Ready” and “Switch label”.
-The native chat terminal uses “Terminal”, “New”, “Hide” and “Open as session”.
+The native chat terminal uses “Terminal”, “New”, “Hide” and “Open as session”. The compact terminal key bar offers Esc, Tab, Ctrl and four arrows. Ctrl modifies the next key.
 
 First-run gateway setup uses “Connect to a gateway”, “Gateway address”, “Connect” and “Use local gateway”. Account access uses “Claim your gateway”, “Claim gateway”, “Sign in to Agentpack”, “Sign in”, “Email”, “Email for the owner account”, “Password”, “Current gateway password” and “Confirm password”. “Account recovery” shows the recovery commands. A local owner can also run ap gateway claim EMAIL. “Go to Sessions” opens cached history after a connection fails.
 
