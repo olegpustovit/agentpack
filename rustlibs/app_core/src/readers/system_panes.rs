@@ -358,8 +358,14 @@ pub struct AgentDraft<'a> {
     pub instructions: &'a str,
     pub builds: &'a str,
     pub builds_max: u32,
-    pub harness: &'a str,
-    pub model: &'a str,
+    pub seed: i64,
+    pub traits: &'a crew::Traits,
+    pub handles: Vec<&'a str>,
+    pub hands_off: &'a str,
+    pub done_when: &'a str,
+    pub projects: &'a [crew::AgentProject],
+    pub exclude_projects: &'a [Box<str>],
+    pub exclude_machines: &'a [Box<str>],
 }
 
 pub enum GitHubLogin<'a> {
@@ -754,17 +760,20 @@ impl Client {
     }
 
     pub fn save_crew_agent(&mut self, draft: &AgentDraft<'_>) -> Result<crew::Agent, Error> {
-        let mut body = json!({
-            "name":draft.name.trim(), "job":draft.job.trim(), "instructions":draft.instructions,
-            "harness":draft.harness, "model":draft.model.trim(), "builds":draft.builds,
-            "builds_max":draft.builds_max,
-        });
-        let (method, path) = if let Some(id) = draft.id {
+        let (method, path, body) = if let Some(id) = draft.id {
             let id = id_component(id)?;
-            body["rev"] = json!(draft.rev);
-            (Method::PATCH, format!("/api/crew/agents/{id}"))
+            (Method::PATCH, format!("/api/crew/agents/{id}"), json!({
+                "name":draft.name.trim(), "seed":draft.seed, "traits":draft.traits, "instructions":draft.instructions,
+                "job":draft.job.trim(), "handles":draft.handles, "hands_off":draft.hands_off, "done_when":draft.done_when,
+                "builds":draft.builds, "builds_max":draft.builds_max, "projects":draft.projects,
+                "exclude_projects":draft.exclude_projects, "exclude_machines":draft.exclude_machines, "rev":draft.rev,
+            }))
         } else {
-            (Method::POST, "/api/crew/agents".to_owned())
+            // An empty name is chosen by the gateway, which also picks the coding agent.
+            let name = Some(draft.name.trim()).filter(|name| !name.is_empty());
+            let mut body = json!({"job":draft.job.trim(), "seed":draft.seed, "traits":draft.traits});
+            if let Some(name) = name { body["name"] = json!(name); }
+            (Method::POST, "/api/crew/agents".to_owned(), body)
         };
         decode(self.request(
             method,
