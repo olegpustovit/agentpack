@@ -38,14 +38,26 @@ make app-install VERSION="$version"
 
 The bundle goes to `rustlibs/target/bundle/Agentpack.app`, or under the supplied `CARGO_TARGET_DIR`. The install defaults to `/Applications/Agentpack.app` and requires `FORCE=1` to replace an existing bundle. Set `MACOS_APP_INSTALL_DIR` to use a separate applications folder. Set `MACOS_ARCHIVES` if the archives are outside `dist/`.
 
-For a local signed build, import the Developer ID Application identity and store Apple notarization credentials with `xcrun notarytool store-credentials agentpack`.
+For a local signed build, keep every Apple credential in one Agentpack Vault secret labelled `Apple` and reuse it for every app. Leave it off "Give to agents on every machine". Each value is one line; files are base64 (`base64 -i FILE | pbcopy`):
+
+| Variable | Value |
+| --- | --- |
+| `APPLE_TEAM_ID` | Apple Developer Team ID |
+| `ASC_KEY_ID`, `ASC_ISSUER_ID`, `ASC_KEY_P8` | App Store Connect API team key (Admin role) and base64 of its `.p8`: notarization, TestFlight upload and provisioning profiles |
+| `APPLE_DEVELOPER_ID_P12`, `APPLE_DEVELOPER_ID_P12_PASSWORD` | Base64 `.p12` with the Developer ID Application certificate and key, and its password |
+| `APPLE_DISTRIBUTION_P12`, `APPLE_DISTRIBUTION_P12_PASSWORD` | Optional: the same for Apple Distribution (App Store and TestFlight) |
+| `APNS_KEY_ID`, `APNS_KEY_P8` | APNs auth key ID and base64 of its `.p8` |
+| `SPARKLE_ED_PRIVATE_KEY` | Sparkle EdDSA private key export (`generate_keys --account space.microapps.agentpack -x FILE`) |
+
+Begin your message in the release chat with "use my Apple secret", then:
 
 ```sh
-MACOS_SIGNING_IDENTITY='Developer ID Application: NAME (TEAMID)' \
-MACOS_NOTARY_TEAM_ID=TEAMID \
-MACOS_NOTARY_PROFILE=agentpack \
-  make dmg VERSION="$version"
+scripts/with-apple.sh make dmg VERSION="$version"
+scripts/with-apple.sh make testflight VERSION="$version" BUILD=N ASC_APP_ID=APP_APPLE_ID
+make apns-key   # on the Main gateway's machine
 ```
+
+`scripts/with-apple.sh` imports the identities into a temporary keychain placed ahead of your own keychains, decodes the API key to a private temporary file, notarizes with the API key, and on exit restores your keychain search list and deletes both. The GitHub workflow keeps its `MACOS_*` repository secrets; a notarytool keychain profile (`MACOS_NOTARY_PROFILE`) still works when no API key is set.
 
 Use `make dmg VERSION="$version" MACOS_DMG_MODE=--unsigned` to run the disk image checks without signing credentials.
 

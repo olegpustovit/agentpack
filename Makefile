@@ -46,7 +46,7 @@ EXE := .exe
 endif
 
 .PHONY: help all build release install uninstall check-clean fmt fmt-check lint test ci ci-full ci-full-run gate hotfix hotfix-rollout check-release-targets hooks release-check artifact dev-deploy local-release public-smoke host-smoke rust-release ship-minor ship-patch ship-dev
-.PHONY: app-lib app-build app-run app-perf check-app-counting app-bundle app-install dmg
+.PHONY: app-lib app-build app-run app-perf check-app-counting app-bundle app-install dmg apns-key
 .DEFAULT_GOAL := help
 
 help:
@@ -110,6 +110,12 @@ app-install:
 dmg:
 	CARGO_TARGET_DIR="$(abspath $(CARGO_TARGET_DIR))" PYTHON="$(PYTHON)" MACOS_NOTARY_PROFILE="$(MACOS_NOTARY_PROFILE)" \
 	    ./scripts/build-macos-dmg.sh "$(MACOS_DMG_MODE)" "$(VERSION)" "$(MACOS_ARCHIVES)" "$(MACOS_DMG_DIR)"
+
+# Installs the Vault "Apple" secret's APNs key on this machine's gateway (run it on Main).
+apns-key:
+	@test -n "$APNS_KEY_ID" && test -n "$APNS_KEY_P8" && test -n "$APPLE_TEAM_ID" || \
+	    { echo 'APNS_KEY_ID, APNS_KEY_P8 and APPLE_TEAM_ID are not set: name the Vault secret "Apple" in this chat first.' >&2; exit 1; }
+	@printf '%s' "$APNS_KEY_P8" | base64 --decode | ap gateway push apns-key "$APNS_KEY_ID" "$APPLE_TEAM_ID" space.microapps.agentpack
 
 app-perf: override APP_PROFILE = release
 app-perf: override COUNTING = 1

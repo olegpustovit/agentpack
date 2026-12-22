@@ -226,5 +226,44 @@ class RustReleaseTest(unittest.TestCase):
                 qualifier['validate_archive'](archive, target, self.pins, signed=True)
 
 
+
+class SigningKeychainTest(unittest.TestCase):
+    """setup-macos-signing.sh must keep and restore the user's keychain search list on a local Mac."""
+
+    def test_temporary_keychain_keeps_and_restores_search_list(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            fakes, log = root / 'bin', root / 'calls.log'
+            fakes.mkdir()
+            scripts = {
+                'security': f'''#!/bin/sh
+echo "$*" >> "{log}"
+case "$1 $*" in
+  "list-keychains list-keychains -d user") printf '    "/Users/me/Library/Keychains/login.keychain-db"\\n    "/Users/me/other keychain.keychain-db"\\n' ;;
+  find-identity*) printf '  1) 0123456789ABCDEF0123456789ABCDEF01234567 "Developer ID Application: Test (ABCDEFGHIJ)"\\n     1 valid identities found\\n' ;;
+  find-certificate*) echo 'SHA-256 hash: F16CD3C54C7F83CEA4BF1A3E6A0819C8AAA8E4A1528FD144715F350643D2DF3A' ;;
+esac
+''',
+                'curl': '#!/bin/sh\nwhile [ $# -gt 0 ]; do [ "$1" = -fsSLo ] && : > "$2"; shift; done\n',
+                'shasum': '#!/bin/sh\ncat >/dev/null\n',
+                'openssl': '#!/bin/sh\necho 00\n',
+            }
+            for name, body in scripts.items():
+                (fakes / name).write_text(body)
+                (fakes / name).chmod(0o755)
+            env = dict(os.environ, PATH=f'{fakes}:{os.environ["PATH"]}', TMPDIR=directory,
+                       MACOS_SIGNING_CERTIFICATE='eA==', MACOS_SIGNING_PASSWORD='p')
+            env.pop('MACOS_SIGNING_IDENTITY', None)
+            env.pop('RUNNER_TEMP', None)
+            result = subprocess.run(['bash', '-c', 'set -euo pipefail; source scripts/setup-macos-signing.sh; echo "ID=$MACOS_SIGNING_IDENTITY KC=$MACOS_SIGNING_KEYCHAIN"'],
+                                    cwd=Path(__file__).resolve().parent.parent, env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('ID=0123456789ABCDEF0123456789ABCDEF01234567', result.stdout)
+            keychain = result.stdout.split('KC=')[1].strip()
+            searches = [line for line in log.read_text().splitlines() if line.startswith('list-keychains -d user -s')]
+            user = '/Users/me/Library/Keychains/login.keychain-db /Users/me/other keychain.keychain-db'
+            self.assertEqual(searches, [f'list-keychains -d user -s {keychain} {user}', f'list-keychains -d user -s {user}'])
+            self.assertFalse(Path(keychain).parent.exists())
+
 if __name__ == '__main__':
     unittest.main()

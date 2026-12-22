@@ -28,10 +28,15 @@ if $signed; then
     if [[ -n ${MACOS_SIGNING_KEYCHAIN:-} ]]; then
         signing+=(--keychain "$MACOS_SIGNING_KEYCHAIN")
     fi
-    : "${MACOS_NOTARY_PROFILE:?Set MACOS_NOTARY_PROFILE to a notarytool keychain profile}"
-    notary=(--keychain-profile "$MACOS_NOTARY_PROFILE")
-    if [[ -n ${MACOS_NOTARY_KEYCHAIN:-} ]]; then
-        notary+=(--keychain "$MACOS_NOTARY_KEYCHAIN")
+    if [[ -n ${ASC_KEY_PATH:-} ]]; then
+        : "${ASC_KEY_ID:?Set ASC_KEY_ID with ASC_KEY_PATH}" "${ASC_ISSUER_ID:?Set ASC_ISSUER_ID with ASC_KEY_PATH}"
+        notary=(--key "$ASC_KEY_PATH" --key-id "$ASC_KEY_ID" --issuer "$ASC_ISSUER_ID")
+    else
+        : "${MACOS_NOTARY_PROFILE:?Set MACOS_NOTARY_PROFILE to a notarytool keychain profile, or ASC_KEY_PATH, ASC_KEY_ID and ASC_ISSUER_ID}"
+        notary=(--keychain-profile "$MACOS_NOTARY_PROFILE")
+        if [[ -n ${MACOS_NOTARY_KEYCHAIN:-} ]]; then
+            notary+=(--keychain "$MACOS_NOTARY_KEYCHAIN")
+        fi
     fi
 fi
 
