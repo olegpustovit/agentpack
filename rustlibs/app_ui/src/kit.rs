@@ -105,6 +105,8 @@ const RED: States = States::of(PLAIN.fill(ink(DANGER))).disabled(PLAIN.fill(ink(
 pub fn press<K: Into<Key>>(ui: &mut Ui, key: K, name: &str, node: Node, options: &Pressable<'_>, f: impl FnMut(&mut Ui, State)) -> Response {
     let press = ui.pressable(key, node.role(pxui::Role::Button), options, f);
     ui.a11y_name(&press.handle, name);
+    // What a press changes may have been drawn already.
+    if press.clicked { ui.request_frame(); }
     press
 }
 
@@ -197,12 +199,14 @@ pub fn words<K: Into<Key>>(ui: &mut Ui, key: K, name: &str, items: &[&str], curr
 /// `words` in a row of the caller's: one with a width wraps them.
 pub fn words_in<K: Into<Key>>(ui: &mut Ui, key: K, name: &str, items: &[&str], current: Option<usize>, label: Label, row: Node) -> Option<usize> {
     let mut chosen = None;
+    // A wrapped row's lines touch: each word brings the gap under it, and the last line's is taken back.
+    let under = if row.w.is_grow() { S[5] } else { 0.0 };
     ui.id(key, |ui| {
-        let row = ui.row(row.gap(S[5]).align(Align::Center).role(pxui::Role::TabList), |ui| {
+        let row = ui.row(row.gap(S[5]).margin(Edges::ZERO.b(-under)).align(Align::Center).role(pxui::Role::TabList), |ui| {
             for (index, text) in items.iter().enumerate() {
                 let on = current == Some(index);
                 let style = if on { label.weight(700).color(TEXT) } else { label.color(TEXT2) };
-                let node = FIT.h_px(*CTL).min_w(*CTL).align(Align::Center).justify(Justify::Center);
+                let node = FIT.h_px(*CTL).min_w(*CTL).margin(Edges::ZERO.b(under)).align(Align::Center).justify(Justify::Center);
                 let press = press(ui, index as i64, text, node, &Pressable::DEFAULT.selected(on), |ui, state| {
                     ui.label(text, if state.hovered { style.color(TEXT) } else { style });
                 });
@@ -243,6 +247,10 @@ pub struct Field<'a> {
     pub literal: bool,
     /// Its text was refused: a red edge.
     pub invalid: bool,
+    /// A setting's value beside its name: quiet ink.
+    pub quiet: bool,
+    /// The width of a quiet field whose text ends at its right edge: a number.
+    pub number: Option<f32>,
     /// Takes the keyboard this frame.
     pub grab: bool,
     /// Its height in place of a control's: an edit in a line of text.
@@ -269,7 +277,9 @@ pub fn labelled_field<K: Into<Key>>(ui: &mut Ui, key: K, value: &str, field: &Fi
 
 /// A one-line text field as wide as its parent. Enter is the caller's (`ui.key_pressed` while `focused`).
 pub fn field<K: Into<Key>>(ui: &mut Ui, key: K, value: &str, field: &Field<'_>) -> FieldResponse {
-    let mut options = TextField::DEFAULT.name(field.name).action(ReturnKey::Done).secure(field.secure).email_keyboard(field.email).variant(if field.underlined { 1 } else if field.invalid { 2 } else { 0 });
+    // The editor only starts text at the left, so a number's starts where it ends at the right: the points go in the variant.
+    let lead = field.number.map_or(0, |w| (w - 2.0 * S[4] - 4.0 - ui.text_service().width(value, *BODY, None).unwrap_or(0.0)).max(0.0) as u16);
+    let mut options = TextField::DEFAULT.name(field.name).action(ReturnKey::Done).secure(field.secure).email_keyboard(field.email).variant(if field.underlined { 1 } else if field.invalid { 2 } else if field.quiet { QUIET + lead } else { 0 });
     if field.email || field.literal { options = options.autocorrect(false).capitalization(Capitalize::None); }
     if field.grab { options = options.grab(false); }
     let mut out = None;
@@ -304,25 +314,29 @@ const RULED: States = States::of(PLAIN.border(ink(TEXT), 2.0).sides(pxui::draw::
 // centre in at body and title size.
 const EDIT_LIFT: f32 = 4.0;
 
-fn editor(ui: &mut Ui, row: &Handle, variant: u16, state: State) -> Handle {
+// The variant of a quiet field, plus how far in its text starts.
+const QUIET: u16 = 3;
+
+fn editor(ui: &mut Ui, row: &Handle, variant: u16, state: State, lift: f32) -> Handle {
     let ruled = variant == 1;
     let pad = if ruled { 0.0 } else { S[4] };
     ui.set_node_layout(row, &Node::row().w(Size::Grow).h(Size::Grow).padding(Edges::xy(pad, 0.0)));
-    ui.style(row, match variant { 0 => &FILLED, 1 => &RULED, _ => &REFUSED }, State::default().focused(state.focused));
-    let margin = if ruled { Edges::ZERO.l(-2.0).b(EDIT_LIFT + 2.0) } else { Edges::ZERO.b(EDIT_LIFT) };
-    ui.part(Part::EDITOR, Node::DEFAULT.w(Size::Grow).h(Size::Grow).margin(margin).inset(Edges::ZERO.l(2.0)).look(*FIELD_TEXT))
+    ui.style(row, match variant { 1 => &RULED, 2 => &REFUSED, _ => &FILLED }, State::default().focused(state.focused));
+    let margin = if ruled { Edges::ZERO.l(-2.0).b(lift + 2.0) } else { Edges::ZERO.l(f32::from(variant.saturating_sub(QUIET))).b(lift) };
+    let look = if variant >= QUIET { FIELD_TEXT.text(ink(TEXT2)) } else { *FIELD_TEXT };
+    ui.part(Part::EDITOR, Node::DEFAULT.w(Size::Grow).h(Size::Grow).margin(margin).inset(Edges::ZERO.l(2.0)).look(look))
 }
 
 fn text_field_body(ui: &mut Ui, config: &TextFieldConfig) {
     let state = State::from(config.state);
-    let part = editor(ui, &config.row, config.variant, state);
+    let part = editor(ui, &config.row, config.variant, state, EDIT_LIFT);
     if !state.focused { ui.text(&part, config.text_of(&config.value)); }
 }
 
 fn search_field_body(ui: &mut Ui, config: &SearchFieldConfig) {
     ui.set_node_layout(&config.line, &Node::row().w(Size::Grow).h_px(*CTL));
-    editor(ui, &config.well, config.variant, State::from(config.state));
-    ui.slot(config.editor);
+    let part = editor(ui, &config.well, config.variant, State::from(config.state), EDIT_LIFT + 4.0);
+    if !ui.slot(config.editor) { ui.style(&part, &States::of(FIELD_TEXT.text(ink(TEXT2))), State::default()); }
 }
 
 // A menu's row: 12 px in, the shortcut in quiet 12 px at the end, inked while highlighted.
@@ -515,6 +529,11 @@ pub fn scroll<K: Into<Key>>(ui: &mut Ui, key: K, mut node: Node, f: impl FnMut(&
     let pad = &mut node.padding;
     *pad = Edges::new(pad.l - 1.0, pad.t - 1.0, pad.r - 1.0, pad.b - 1.0);
     ui.scroll_view(key, node, f)
+}
+
+/// The margin title of a wide group, `y` under the group's top. It stays 12 px under the page's top while the group scrolls by.
+pub fn pinned(w: f32, y: f32) -> Node {
+    Node::column().w_px(w).flags(Flags::STICKY).margin(Edges::ZERO.t(y - S[4])).padding(Edges::ZERO.t(S[4]))
 }
 
 /// A page: one scrolling pane with the centred 760 px column every work screen shares, 24 px from the top.

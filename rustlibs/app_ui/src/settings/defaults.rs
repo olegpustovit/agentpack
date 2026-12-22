@@ -49,7 +49,7 @@ impl Defaults {
         }
         if let Some(value) = self.shown() {
             if let Some(never) = value.bypass_permissions {
-                ledger.lead(ui, "Permissions", never.then_some(&"Run commands and edit files without asking." as &dyn fmt::Display), false, First::Word, |ui| {
+                ledger.lead(ui, "Permissions", never.then_some(&"Run commands and edit files without asking." as &dyn fmt::Display), false, if mine { First::Word } else { First::Text }, |ui| {
                     let text = if never { "Never ask" } else { "Ask first" };
                     if mine { menu = ledger::value(ui, "permissions", "Permissions", text); } else { ui.label(text, BODY.color(TEXT2)); }
                 });
@@ -63,7 +63,7 @@ impl Defaults {
                 ("remote-default", "Commands on other machines", "", true, DefaultSetting::RemoteCommands, value.remote_commands.filter(|_| tools && value.code_mode == Some(true))),
             ] {
                 let Some(on) = on else { continue };
-                ledger.lead(ui, name, (!note.is_empty()).then_some(&note as &dyn fmt::Display), indent, First::Switch, |ui| {
+                ledger.lead(ui, name, (!note.is_empty()).then_some(&note as &dyn fmt::Display), indent, if mine { First::Switch } else { First::Text }, |ui| {
                     if ledger::toggle(ui, ledger, key, name, on, mine) && self.pending.is_none() { *action = Some(Action::ChangeDefault(setting, !on)); }
                 });
             }

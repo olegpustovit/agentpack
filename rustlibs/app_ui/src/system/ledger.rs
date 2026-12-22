@@ -32,28 +32,31 @@ impl Line {
     fn head(self) -> f32 { match self { Self::Plain => 0.0, Self::Fact => 0.5, Self::Acts => 5.0 } }
 }
 
-/// Lines under one head, the first of them of kind `first`. Returns the head, to scroll to.
+/// Lines under one head, the first of them of kind `first`. Returns the group, to scroll to.
 pub(crate) fn group(ui: &mut Ui, title: &str, first: Line, f: impl FnMut(&mut Ui)) -> Handle { group_with(ui, title, first, |_| {}, f) }
 
 /// `group` with an action beside its head.
 pub(crate) fn group_with(ui: &mut Ui, title: &str, first: Line, mut action: impl FnMut(&mut Ui), mut f: impl FnMut(&mut Ui)) -> Handle {
     let wide = wide(ui);
-    let mut head = None;
+    let mut group = None;
     let node = if wide { Node::row().gap(S[5]) } else { Node::column() };
     ui.id(key_of(0, title), |ui| {
         let section = ui.node("group", node.w(Size::Grow).max_w(*MEASURE).padding(Edges::ZERO.t(S[7])).role(Role::Group));
         ui.within(&section, &mut |ui| {
-            let margin = if wide { Node::row().w_px(MARGIN_HEAD).gap(S[4]).padding(Edges::ZERO.t(first.head())) } else { Node::row().align(Align::Center) };
-            ui.row(margin, |ui| {
-                let title_style = if wide { HEAD.line_height(*CTL) } else { GROUP.grow() };
-                head = Some(ui.label(title, title_style.role(Role::Heading)));
-                action(ui);
+            let margin = if wide { kit::pinned(MARGIN_HEAD, first.head()) } else { Node::column() };
+            ui.column(margin, |ui| {
+                ui.row(Node::row().gap(S[4]).align(Align::Center), |ui| {
+                    let style = if wide { HEAD.line_height(*CTL) } else { GROUP.grow() };
+                    ui.label(title, style.role(Role::Heading));
+                    action(ui);
+                });
             });
             ui.column(Node::column().w(Size::Grow), |ui| f(ui));
         });
         ui.a11y_name(&section, title);
+        group = Some(section);
     });
-    head.expect("a row runs its content")
+    group.expect("an id scope runs its content")
 }
 
 /// One line: the subject with an optional quiet note under it, then what `line` says it holds.
