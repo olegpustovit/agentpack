@@ -165,7 +165,7 @@ impl EventStream {
             if !kind.is_empty() && kind != "state" {
                 continue;
             }
-            let message: Message = serde_json::from_str(data)?;
+            let message: Message = serde_json::from_slice(data.as_bytes())?;
             let queries = match message.topic.as_ref() {
                 "state" => state_queries(message.tables.as_deref()),
                 "nodes" => Queries::NODES,

@@ -267,7 +267,7 @@ fn omp_value(kind: &str, input: &str) -> Result<Value, ErrorKind> {
     if matches!(kind, "string" | "enum") {
         return Ok(json!(input));
     }
-    let value: Value = serde_json::from_str(input).map_err(|_| ErrorKind::InvalidResponse)?;
+    let value: Value = serde_json::from_slice(input.as_bytes()).map_err(|_| ErrorKind::InvalidResponse)?;
     let matches_kind = match kind {
         "number" => value.is_number(),
         "boolean" => value.is_boolean(),

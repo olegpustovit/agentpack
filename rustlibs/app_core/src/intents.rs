@@ -204,7 +204,7 @@ impl Intent {
             Kind::Prompt { session } | Kind::PromptImages { session } | Kind::PreparePrompt { session } => session,
             _ => return None,
         };
-        let body: serde_json::Value = serde_json::from_str(&self.body).ok()?;
+        let body: serde_json::Value = serde_json::from_slice(self.body.as_bytes()).ok()?;
         let mut files = self.display_files.clone();
         files.extend(body["files"].as_array().into_iter().flatten()
             .filter_map(|file| file.as_str().and_then(|path| Path::new(path).file_name()?.to_str()))
@@ -443,7 +443,7 @@ impl Queue {
             return Err(ErrorKind::SignedOut.into());
         }
         if let Kind::PreparePrompt { session } = &intent.kind {
-            let draft: PromptDraft = serde_json::from_str(&intent.body).map_err(|_| ErrorKind::InvalidResponse)?;
+            let draft: PromptDraft = serde_json::from_slice(intent.body.as_bytes()).map_err(|_| ErrorKind::InvalidResponse)?;
             let operation = crate::chat_controls::Operation::Prompt {
                 text: draft.text, files: draft.files.into_iter().map(Into::into).collect(), steer: draft.steer, image_supported: draft.image_supported,
             };
@@ -455,7 +455,7 @@ impl Queue {
         }
         let key = id_hex(id);
         if let Kind::CreateCrewThread { members } = &intent.kind {
-            let fields: serde_json::Value = serde_json::from_str(&intent.body)
+            let fields: serde_json::Value = serde_json::from_slice(intent.body.as_bytes())
                 .map_err(|_| ErrorKind::InvalidResponse)?;
             let title: String = fields["text"].as_str().ok_or(ErrorKind::InvalidResponse)?
                 .lines().next().unwrap_or_default().chars().take(48).collect();
@@ -472,7 +472,7 @@ impl Queue {
         let intent = &self.pending[index];
         let crew_body = if matches!(intent.kind, Kind::CrewMessage { .. }) {
             let mut fields: serde_json::Map<String, serde_json::Value> =
-                serde_json::from_str(&intent.body).map_err(|_| ErrorKind::InvalidResponse)?;
+                serde_json::from_slice(intent.body.as_bytes()).map_err(|_| ErrorKind::InvalidResponse)?;
             fields.insert("op_id".into(), serde_json::json!(key));
             Some(serde_json::Value::Object(fields).to_string())
         } else {

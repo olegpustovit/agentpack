@@ -1,9 +1,7 @@
 use pxui::{FontData, ThemeHandle, Ui, UiDesc};
 
-pub const REGULAR: &[u8] = include_bytes!("../fonts/SourceSans3-Regular.otf");
-pub const SEMIBOLD: &[u8] = include_bytes!("../fonts/SourceSans3-Semibold.otf");
-
-const FONT_DATA: [FontData<'static>; 2] = [FontData(REGULAR), FontData(SEMIBOLD)];
+// The collection shares identical tables between the regular and semibold faces.
+const FONT_DATA: [FontData<'static>; 1] = [FontData(include_bytes!("../fonts/SourceSans3.ttc"))];
 
 const LIGHT: &str = r#"tokens.panel = #ffffff
 tokens.foreground = #0a0a0a
@@ -62,6 +60,22 @@ mod tests {
     fn theme_source_parses() {
         Theme::open(false).unwrap();
         Theme::open(true).unwrap();
+    }
+
+    #[test]
+    fn bundled_collection_supplies_both_font_weights() {
+        let mut ui = Ui::new(&Theme::ui_desc()).unwrap();
+        let mut text = ui.text_service();
+        let sample = "Checkout fiancée — 0123";
+        let mut semibold = pxui::TextSpan::new(0, sample.len() as u32);
+        semibold.weight = 600;
+        let [regular_width, semibold_width] = [&[][..], &[semibold][..]].map(|spans| {
+            text.measure_spans(sample, pxui::Label::BODY, None, spans)
+                .unwrap()
+                .width
+        });
+        assert!(regular_width > 0.0 && semibold_width > 0.0);
+        assert_ne!(regular_width, semibold_width);
     }
 }
 

@@ -2,7 +2,6 @@ use app_core::events::Update;
 use app_core::notify::SystemKind;
 use app_core::readers::limits::Limit;
 use app_core::store::Store;
-use std::collections::BTreeMap;
 
 pub(super) struct SystemNotice {
     pub kind: SystemKind,
@@ -13,7 +12,7 @@ pub(super) struct SystemNotice {
 
 #[derive(Default)]
 pub(super) struct SystemNotices {
-    limits: BTreeMap<Box<str>, f64>,
+    limits: Vec<(Box<str>, f64)>,
     seen_nodes: bool,
 }
 
@@ -27,9 +26,13 @@ impl SystemNotices {
     ) {
         match update {
             Update::Limits(Ok(limits)) => {
-                let mut next = BTreeMap::new();
+                let mut next = Vec::new();
                 for (provider, left) in remaining(limits, now_ms) {
-                    if left <= 20.0 && self.limits.get(provider).is_some_and(|prior| *prior > 20.0)
+                    if left <= 20.0
+                        && self
+                            .limits
+                            .iter()
+                            .any(|(name, prior)| name.as_ref() == provider && *prior > 20.0)
                     {
                         publish(SystemNotice {
                             kind: SystemKind::Limit,
@@ -42,7 +45,7 @@ impl SystemNotices {
                             body: format!("{}% left", left.round()).into(),
                         });
                     }
-                    next.insert(provider.into(), left);
+                    next.push((provider.into(), left));
                 }
                 self.limits = next;
             }
@@ -81,7 +84,7 @@ impl SystemNotices {
 
 fn remaining(rows: &[Limit], now_ms: u64) -> impl Iterator<Item = (&str, f64)> {
     use crate::system_data::utc_time_ms;
-    let mut selected = BTreeMap::new();
+    let mut selected: Vec<(&str, u64, Option<f64>)> = Vec::new();
     for row in rows.iter().filter(|row| row.state.as_ref() == "available") {
         let mut active = row
             .windows
@@ -108,16 +111,18 @@ fn remaining(rows: &[Limit], now_ms: u64) -> impl Iterator<Item = (&str, f64)> {
             .min_by(f64::total_cmp)
             .map(|left| left.clamp(0.0, 100.0));
         let observed_at = utc_time_ms(&row.observed_at).unwrap_or_default();
-        let entry = selected
-            .entry(row.harness.as_ref())
-            .or_insert((observed_at, left));
-        if observed_at > entry.0 {
-            *entry = (observed_at, left);
+        let provider = row.harness.as_ref();
+        match selected.binary_search_by_key(&provider, |(name, _, _)| *name) {
+            Ok(index) if observed_at > selected[index].1 => {
+                selected[index] = (provider, observed_at, left)
+            }
+            Ok(_) => {}
+            Err(index) => selected.insert(index, (provider, observed_at, left)),
         }
     }
     selected
         .into_iter()
-        .filter_map(|(provider, (_, left))| left.map(|left| (provider, left)))
+        .filter_map(|(provider, _, left)| left.map(|left| (provider, left)))
 }
 
 #[test]
@@ -205,6 +210,20 @@ fn alerts_remember_baselines_and_only_report_new_crossings() {
     let (Update::Limits(Ok(mut limits)), _) = rows(25.0, true) else {
         unreachable!()
     };
+    limits.push(Limit {
+        harness: "claude".into(),
+        state: "available".into(),
+        windows: Some(vec![Window {
+            remaining_percent: Some(50.0),
+            ..Default::default()
+        }]),
+        ..Default::default()
+    });
+    assert_eq!(
+        remaining(&limits, 5_000).collect::<Vec<_>>(),
+        [("claude", 50.0), ("codex", 25.0)]
+    );
+    limits.pop();
     limits[1].windows.as_mut().unwrap()[1].used_percent = None;
     assert_eq!(remaining(&limits, 5_000).count(), 0);
 }

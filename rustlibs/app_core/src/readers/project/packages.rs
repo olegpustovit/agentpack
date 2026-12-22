@@ -52,7 +52,7 @@ impl ServerSpec {
     }
 
     pub fn parse_args(input: &str) -> Option<Vec<Box<str>>> {
-        if input.trim().is_empty() { Some(Vec::new()) } else { serde_json::from_str(input).ok() }
+        if input.trim().is_empty() { Some(Vec::new()) } else { serde_json::from_slice(input.as_bytes()).ok() }
     }
 }
 

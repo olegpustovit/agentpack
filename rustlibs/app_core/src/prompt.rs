@@ -119,7 +119,7 @@ impl RecordedFiles {
 
     pub(crate) fn prepare(&self, session: Box<str>, text: &str) -> Result<(crate::intents::Kind, Value), crate::client::ErrorKind> {
         use crate::intents::Kind;
-        let mut body: Value = serde_json::from_str(&self.body).map_err(|_| crate::client::ErrorKind::InvalidResponse)?;
+        let mut body: Value = serde_json::from_slice(self.body.as_bytes()).map_err(|_| crate::client::ErrorKind::InvalidResponse)?;
         let fields = body.as_object_mut().ok_or(crate::client::ErrorKind::InvalidResponse)?;
         fields.insert("text".into(), json!(text));
         Ok((if self.many { Kind::PromptImages { session } } else { Kind::Prompt { session } }, body))

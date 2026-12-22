@@ -1,6 +1,6 @@
 use super::{attachment, field, update_row, Row, ScriptCell};
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
 const PREFIX: &str = "script-cell-";
 
@@ -18,6 +18,11 @@ struct Response {
     text: Box<str>,
 }
 
+struct Projection<'a> {
+    row: Row,
+    responses: Vec<&'a Response>,
+}
+
 struct Call {
     row: Row,
     tool: Tool,
@@ -30,7 +35,7 @@ struct Call {
 }
 
 #[derive(Default)]
-pub(super) struct Cells(BTreeMap<usize, Call>);
+pub(super) struct Cells(Vec<(usize, Call)>);
 
 impl Cells {
     pub(super) fn ingest(
@@ -44,10 +49,11 @@ impl Cells {
     ) -> bool {
         let id = field(payload, "toolCallId");
         let owner = field(payload, "_cell");
-        let (tool, args) = script_call(payload);
-        let call = match self.0.entry(index) {
-            std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
-            std::collections::btree_map::Entry::Vacant(entry) => {
+        let mut decoded_args = Value::Null;
+        let (tool, args) = script_call(payload, &mut decoded_args);
+        let position = match self.0.binary_search_by_key(&index, |(key, _)| *key) {
+            Ok(position) => position,
+            Err(position) => {
                 let tool = if !owner.is_empty() {
                     Some(Tool::Child)
                 } else if id.starts_with(PREFIX) {
@@ -56,32 +62,40 @@ impl Cells {
                     tool
                 };
                 let Some(tool) = tool else { return false };
-                entry.insert(Call {
-                    row: row.clone(),
-                    tool,
-                    turn,
-                    id: id.into(),
-                    source: None,
-                    owner: owner.into(),
-                    responses: Vec::new(),
-                    refused: false,
-                })
+                self.0.insert(
+                    position,
+                    (
+                        index,
+                        Call {
+                            row: row.clone(),
+                            tool,
+                            turn,
+                            id: id.into(),
+                            source: None,
+                            owner: owner.into(),
+                            responses: Vec::new(),
+                            refused: false,
+                        },
+                    ),
+                );
+                position
             }
         };
+        let call = &mut self.0[position].1;
         update_row(&mut call.row, payload, text);
         if call.tool == Tool::Execute {
             let args = if id.starts_with(PREFIX) {
                 &payload["rawInput"]
             } else {
-                &args
+                args
             };
             if let Some(code) = args["code"].as_str() {
                 call.source = Some(code.into());
             }
             call.refused |= payload["_codeModeRefused"] == true;
         }
-        if call.tool == Tool::Wait && !field(&args, "cell_id").is_empty() {
-            call.owner = field(&args, "cell_id").into();
+        if call.tool == Tool::Wait && !field(args, "cell_id").is_empty() {
+            call.owner = field(args, "cell_id").into();
         }
         if call.tool != Tool::Child {
             if let Some(result) = ["rawOutput", "content", "output"]
@@ -123,10 +137,10 @@ impl Cells {
     }
 
     pub(super) fn project(&self, rows: &[Row]) -> Vec<(usize, Row)> {
-        let mut projected = BTreeMap::new();
+        let mut projected = Vec::with_capacity(self.0.len());
         let mut owners = HashMap::new();
         let mut echoes = HashMap::new();
-        for (&index, call) in &self.0 {
+        for (index, (_, call)) in self.0.iter().enumerate() {
             let mut row = call.row.clone();
             row.hidden = call.refused;
             let scope = call.row.subagent.as_str();
@@ -152,19 +166,21 @@ impl Cells {
                     }));
                 }
             }
-            projected.insert(index, row);
+            projected.push(Projection {
+                row,
+                responses: Vec::new(),
+            });
         }
         for (recorded, native) in echoes.into_values() {
             if recorded == native.len() {
                 for index in native {
-                    projected.get_mut(&index).unwrap().hidden = true;
+                    projected[index].row.hidden = true;
                 }
             }
         }
-        let mut output: BTreeMap<usize, Vec<&Response>> = BTreeMap::new();
         let mut guesses = HashMap::new();
-        for (&index, call) in &self.0 {
-            if projected[&index].hidden || call.refused {
+        for (index, (_, call)) in self.0.iter().enumerate() {
+            if projected[index].row.hidden || call.refused {
                 continue;
             }
             let scope = call.row.subagent.as_str();
@@ -173,8 +189,8 @@ impl Cells {
             let mut attach = None;
             match call.tool {
                 Tool::Execute => {
-                    output.entry(index).or_default().extend(&call.responses);
-                    if projected[&index].cell.is_some()
+                    projected[index].responses.extend(&call.responses);
+                    if projected[index].row.cell.is_some()
                         && response.is_none()
                         && !call.id.starts_with(PREFIX)
                     {
@@ -203,14 +219,15 @@ impl Cells {
                     attach = exact(name, true).map(|owner| (owner, true)).or_else(|| {
                         let entry = response?;
                         let owner = exact(&entry.cell, false)?;
-                        output.entry(owner).or_default().push(entry);
+                        projected[owner].responses.push(entry);
                         Some((owner, false))
                     });
                 }
             }
-            if let Some((owner, nested)) = attach.filter(|(owner, _)| !projected[owner].hidden) {
-                projected.get_mut(&index).unwrap().hidden = true;
-                let row = projected.get_mut(&owner).unwrap();
+            if let Some((owner, nested)) = attach.filter(|(owner, _)| !projected[*owner].row.hidden)
+            {
+                projected[index].row.hidden = true;
+                let row = &mut projected[owner].row;
                 if nested {
                     if let Some(cell) = row.cell.as_mut() {
                         cell.calls.push((call.id.clone(), call.row.clone()));
@@ -227,40 +244,40 @@ impl Cells {
                 }
             }
         }
-        for (index, entries) in &mut output {
-            if let Some(cell) = projected.get_mut(index).unwrap().cell.as_mut() {
-                entries.sort_unstable_by_key(|entry| (!entry.running, entry.seq));
+        let mut changes = Vec::new();
+        for (
+            (index, _),
+            Projection {
+                mut row,
+                mut responses,
+            },
+        ) in self.0.iter().zip(projected)
+        {
+            if row.hidden {
+                // Keep the keyed slot and file hints. The owner carries the visible content.
+                row = Row {
+                    id: row.id,
+                    ts: row.ts,
+                    kind: row.kind,
+                    subagent: row.subagent,
+                    diffs: row.diffs,
+                    hidden: true,
+                    ..Row::default()
+                };
+            } else if let Some(cell) = row.cell.as_mut() {
+                responses.sort_unstable_by_key(|entry| (!entry.running, entry.seq));
                 cell.responses.extend(
-                    entries
+                    responses
                         .iter()
                         .filter(|entry| !entry.text.is_empty())
                         .map(|entry| entry.text.clone()),
                 );
             }
+            if rows.get(*index) != Some(&row) {
+                changes.push((*index, row));
+            }
         }
-        projected
-            .into_iter()
-            .map(|(index, row)| {
-                if row.hidden {
-                    // Keep the keyed slot and file hints. The owner carries the visible content.
-                    (
-                        index,
-                        Row {
-                            id: row.id,
-                            ts: row.ts,
-                            kind: row.kind,
-                            subagent: row.subagent,
-                            diffs: row.diffs,
-                            hidden: true,
-                            ..Row::default()
-                        },
-                    )
-                } else {
-                    (index, row)
-                }
-            })
-            .filter(|(index, row)| rows.get(*index) != Some(row))
-            .collect()
+        changes
     }
 }
 
@@ -268,7 +285,7 @@ fn pending(row: &Row) -> bool {
     matches!(row.status.as_str(), "" | "pending" | "in_progress")
 }
 
-fn script_call(payload: &Value) -> (Option<Tool>, Value) {
+fn script_call<'a>(payload: &'a Value, decoded_args: &'a mut Value) -> (Option<Tool>, &'a Value) {
     let input = &payload["rawInput"];
     let air = &payload["_meta"]["jetbrains"]["air"]["mcp"];
     let name = |server, tool| {
@@ -279,17 +296,15 @@ fn script_call(payload: &Value) -> (Option<Tool>, Value) {
         }
     };
     if let Some(server) = air["server"].as_str() {
-        return (name(server, field(air, "tool")), input.clone());
+        return (name(server, field(air, "tool")), input);
     }
     let direct = field(&payload["_meta"]["claudeCode"], "toolName");
     if !direct.is_empty() {
-        return (tool_title(direct), input.clone());
+        return (tool_title(direct), input);
     }
     if let Some(path) = field(input, "path").strip_prefix("xd://") {
-        return (
-            tool_title(path),
-            serde_json::from_str(field(input, "content")).unwrap_or_default(),
-        );
+        *decoded_args = serde_json::from_slice(field(input, "content").as_bytes()).unwrap_or_default();
+        return (tool_title(path), decoded_args);
     }
     for (server, tool, args) in [
         ("server", "tool", "arguments"),
@@ -297,17 +312,17 @@ fn script_call(payload: &Value) -> (Option<Tool>, Value) {
         ("providerIdentifier", "toolName", "args"),
     ] {
         if let Some(server_name) = input[server].as_str() {
-            return (name(server_name, field(input, tool)), input[args].clone());
+            return (name(server_name, field(input, tool)), &input[args]);
         }
     }
     if let Some((server, tool)) = field(input, "tool_name").split_once("__") {
-        return (name(server, tool), input["tool_input"].clone());
+        return (name(server, tool), &input["tool_input"]);
     }
     let tool = tool_title(field(payload, "title"));
     let args = if tool.is_some() {
-        input.get("arguments").unwrap_or(input).clone()
+        input.get("arguments").unwrap_or(input)
     } else {
-        Value::Null
+        &Value::Null
     };
     (tool, args)
 }
@@ -344,7 +359,7 @@ fn result(value: &Value, depth: usize) -> Option<Value> {
         .as_str()
         .filter(|text| text.trim_start().starts_with('{'))
     {
-        return result(&serde_json::from_str(text).ok()?, depth + 1);
+        return result(&serde_json::from_slice(text.as_bytes()).ok()?, depth + 1);
     }
     if let Some(content) = value.as_array() {
         return result_content(content, depth);
@@ -397,6 +412,22 @@ mod tests {
     use super::*;
     use crate::conversation::Conversation;
     use serde_json::json;
+
+    #[test]
+    fn late_cell_discovery_keeps_original_row_indices() {
+        let rows = [Row::default(), Row::default(), Row::default()];
+        let mut cells = Cells::default();
+        for (index, id, seq) in [(2, "script-cell-later", 3), (0, "script-cell-earlier", 4)] {
+            let payload = json!({"toolCallId":id,"rawInput":{"code":"return 1"}});
+            assert!(cells.ingest(index, seq, 0, &payload, &rows[index], ""));
+        }
+        let changes = cells.project(&rows);
+        assert_eq!(
+            changes.iter().map(|(index, _)| *index).collect::<Vec<_>>(),
+            [0, 2]
+        );
+        assert!(changes.iter().all(|(_, row)| row.cell.is_some()));
+    }
 
     #[test]
     fn legacy_waits_reassign_calls_and_keep_final_results_last() {
@@ -468,11 +499,16 @@ mod tests {
             json!({"tool_name":"agentpack__execute", "tool_input":{"code":"return 1"}}),
             json!({"path":"xd://mcp__agentpack_execute", "content":"{\"code\":\"return 1\"}"}),
         ] {
-            let (tool, args) = script_call(&json!({"rawInput":raw}));
+            let payload = json!({"rawInput":raw});
+            let mut decoded_args = Value::Null;
+            let (tool, args) = script_call(&payload, &mut decoded_args);
             assert!(tool == Some(Tool::Execute));
             assert_eq!(args["code"], "return 1");
         }
-        assert!(script_call(&json!({"title":"execute", "rawInput":{"providerIdentifier":"other","toolName":"execute"}})).0.is_none());
+        assert!(script_call(
+            &json!({"title":"execute", "rawInput":{"providerIdentifier":"other","toolName":"execute"}}),
+            &mut Value::Null,
+        ).0.is_none());
         let mut chat = Conversation::default();
         for event in [
             r#"{"seq":1,"kind":"tool_call","payload":{"toolCallId":"native-a","title":"agentpack_execute","rawInput":{"code":"return 1"}}}"#,

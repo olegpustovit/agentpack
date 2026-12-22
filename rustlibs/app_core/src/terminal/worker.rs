@@ -216,7 +216,7 @@ impl Worker {
                 }
                 Ok(Message::Text(data)) => {
                     let notice: wire::Notice =
-                        serde_json::from_str(&data).map_err(|_| TerminalError::Protocol)?;
+                        serde_json::from_slice(data.as_bytes()).map_err(|_| TerminalError::Protocol)?;
                     if notice.attachment != 0 {
                         attached = notice.attachment;
                     }
