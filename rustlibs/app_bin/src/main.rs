@@ -16,7 +16,7 @@ mod linux_links;
 mod live_view;
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "linux"))]
 mod network;
-#[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "counting"))]
+#[cfg(all(any(target_os = "macos", target_os = "ios", target_os = "linux"), feature = "counting"))]
 mod perf_chat;
 #[cfg(all(target_os = "macos", feature = "counting"))]
 mod perf;
@@ -62,6 +62,8 @@ fn run() -> Result<(), String> {
             }
             #[cfg(all(target_os = "ios", feature = "counting"))]
             Some("--performance-long-chat") => return perf_chat::run_ios(),
+            #[cfg(all(target_os = "linux", feature = "counting"))]
+            Some("--performance-chat-stream") => return perf_chat::chat_stream::run(),
             Some(flag) if flag.starts_with("--performance-") => {
                 #[cfg(all(target_os = "macos", feature = "counting"))]
                 {
