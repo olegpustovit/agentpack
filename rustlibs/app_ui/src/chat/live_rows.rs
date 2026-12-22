@@ -615,8 +615,8 @@ impl LiveRows {
             Kind::Rich => self.rich(ui, row, source, &mut links),
             Kind::Goal => {
                 ui.row(Node::row().w(Size::Grow).gap(6.0), |ui| {
-                    ui.label(&row.title, markdown::meta().ellipsis());
-                    if !row.text.is_empty() { ui.label_fmt(format_args!("· {}", row.text), markdown::meta().ellipsis()); }
+                    super::giving(ui, |ui| { ui.label(&row.title, markdown::meta().grow().ellipsis()); });
+                    if !row.text.is_empty() { super::giving(ui, |ui| { ui.label_fmt(format_args!("· {}", row.text), markdown::meta().grow().ellipsis()); }); }
                 });
             }
             Kind::Permission | Kind::Elicitation => {
@@ -721,8 +721,8 @@ impl LiveRows {
                 if !helper.idle && !helper.needs_you {
                     ui.row(Node::row().w(Size::Grow).gap(6.0).align(Align::Center), |ui| {
                         kit::working_line(ui);
-                        if helper.last_tool.is_empty() { ui.label_fmt(format_args!("{}{}working", name[0], name[1]), markdown::meta().ellipsis()); }
-                        else { ui.label_fmt(format_args!("{}{}now: {}", name[0], name[1], helper.last_tool), markdown::meta().ellipsis()); }
+                        let (doing, tool) = if helper.last_tool.is_empty() { ("working", "") } else { ("now: ", helper.last_tool.as_ref()) };
+                        super::giving(ui, |ui| { ui.label_fmt(format_args!("{}{}{doing}{tool}", name[0], name[1]), markdown::meta().grow().ellipsis()); });
                         elapsed(ui, helper.started);
                     });
                 } else {
@@ -792,7 +792,7 @@ impl LiveRows {
         ui.column(Node::column().w(Size::Grow).gap(4.0), |ui| {
             let row = ui.row(Node::row().w(Size::Grow).min_h(*CTL).gap(12.0).align(Align::Center), |ui| {
                 kit::working_line(ui);
-                ui.label(&label, markdown::meta().ellipsis());
+                super::giving(ui, |ui| { ui.label(&label, markdown::meta().grow().ellipsis()); });
                 // The web counts from the report while the label counts down.
                 elapsed(ui, since.unwrap_or(reported));
             });
@@ -827,7 +827,7 @@ impl LiveRows {
         let (label, at) = match &self.phase { Some((label, at)) if turn => (label.as_str(), *at), _ => (self.progress_step.as_str(), 0) };
         let row = ui.row(Node::row().w(Size::Grow).min_h(*CTL).gap(12.0).align(Align::Center), |ui| {
             kit::working_line(ui);
-            ui.label(label, markdown::meta().ellipsis());
+            super::giving(ui, |ui| { ui.label(label, markdown::meta().grow().ellipsis()); });
             if at > 0 { elapsed(ui, at); } else { super::state::seconds(ui, ui.now() - since); }
         });
         ui.set_role(&row, pxui::Role::StatusBar, pxui::A11yStates::default());
@@ -873,7 +873,7 @@ fn elapsed(ui: &mut Ui, at: i64) { super::state::seconds(ui, (app_core::time::no
 fn sender_line(ui: &mut Ui, sender: &Sender) -> Option<Route> {
     let mut route = None;
     ui.row(Node::row().w(Size::Grow).gap(4.0).align(Align::Center), |ui| {
-        ui.label(&sender.label, markdown::meta().weight(500));
+        super::giving(ui, |ui| { ui.label(&sender.label, markdown::meta().weight(500).grow().wrap()); });
         if sender.session.is_empty() { return; }
         let press = kit::press(ui, "chat", "Open chat", FIT.pad_x(2.0), &Pressable::DEFAULT.look(&WASH), |ui, _| { ui.label("Open chat", markdown::meta().weight(600).color(TEXT)); });
         ui.a11y_name(&press.handle, &format!("Open {}", sender.label));
