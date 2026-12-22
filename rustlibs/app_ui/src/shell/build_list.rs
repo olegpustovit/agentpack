@@ -12,6 +12,7 @@ use std::fmt::Write;
 use super::history::Paging;
 use crate::crew::Crew;
 use crate::kit::{self, BODY, CTL, GROUP, LIST_PAD, MARGIN, META, PRESS, ROW, ROW_LIST, S, SIGNAL, SMALL, TEXT, TEXT2, WASH, ink};
+use crate::motion::{self, Rows};
 use crate::route::{Route, SessionQuery};
 
 pub const MAX_VISIBLE: usize = 1024;
@@ -283,6 +284,9 @@ pub struct BuildList {
     roots: HashMap<usize, usize>,
     history: Paging,
     query_changed: bool,
+    motion: Rows,
+    /// How many times the list was shown: each time its rows arrive.
+    shown: u64,
     pub(super) pending_open: Option<usize>,
     pub(super) pending_menu: Option<(usize, MenuAt)>,
     /// The chat whose row stays washed under its menu.
@@ -312,6 +316,8 @@ impl BuildList {
             roots: HashMap::new(),
             history: Paging::default(),
             query_changed: false,
+            motion: Rows::default(),
+            shown: 0,
             pending_open: None,
             pending_menu: None,
             menu: None,
@@ -343,6 +349,9 @@ impl BuildList {
     }
 
     fn finding(&self) -> &str { self.query.find.as_deref().unwrap_or_default().trim() }
+
+    /// The list comes back into its column.
+    pub(super) fn arrive(&mut self) { self.shown += 1; self.dirty = true; }
 
     pub(super) fn query_changed(&mut self) -> bool { std::mem::take(&mut self.query_changed) }
 
@@ -391,12 +400,12 @@ impl BuildList {
         Some((root, short_title(root, None)))
     }
 
-    fn rebuild(&mut self, store: &Store, now: u64) {
+    fn rebuild(&mut self, store: &Store, now: u64) -> bool {
         if !store.gateways.iter().map(|peer| (&peer.id, &peer.name, peer.online)).eq(self.machines.iter().map(|(id, name, online)| (id, name, *online))) {
             self.machines = store.gateways.iter().map(|peer| (peer.id.clone(), peer.name.clone(), peer.online)).collect();
             self.dirty = true;
         }
-        if !std::mem::take(&mut self.dirty) { return; }
+        if !std::mem::take(&mut self.dirty) { return false; }
         self.rows_revision = self.rows_revision.wrapping_add(1);
         self.rows.clear();
         let find = self.query.find.as_deref().unwrap_or_default().trim();
@@ -478,11 +487,20 @@ impl BuildList {
         rows.truncate(MAX_VISIBLE);
         if !find.is_empty() { rows.push(Listed::Paging); }
         self.rows = rows;
+        true
     }
 
     pub fn draw(&mut self, ui: &mut Ui, store: &Store, crew: &Crew) -> bool {
         let now = now_ms();
-        self.rebuild(store, now);
+        if self.rebuild(store, now) {
+            let mut top = 0.0;
+            let mut rows = std::mem::take(&mut self.motion);
+            rows.sync(ui.now(), self.shown, (0..self.rows.len()).map(|at| {
+                let h = match &self.rows[at] { Listed::Chat(row) if row.child.is_none() => *ROW_LIST, Listed::Heading { .. } => *ROW + S[3], _ => *ROW };
+                (self.row_key(store, at) as u64, { top += h; top - h })
+            }));
+            self.motion = rows;
+        }
         if store.sessions.is_empty() && store.status.is_none() && self.finding().is_empty() {
             ui.column(Node::column().w(Size::Grow).pad_x(*MARGIN), |ui| { self.loading.draw(ui, true, "Loading chats"); });
             return false;
@@ -579,9 +597,10 @@ impl BuildList {
 
     fn draw_rows(&self, ui: &mut Ui, store: &Store, crew: &Crew, now: u64, mut paging: Option<&mut dyn FnMut(&mut Ui)>, act: &mut dyn FnMut(RowAction)) {
         let list = SectionList::new(self.rows.len()).row_h(*ROW_LIST).measured().trail(S[5]).overlay_scrollbar();
+        let mut first = None;
         let list = ui.section_list("build-sessions", &list, &|at| self.row_key(store, at), &mut |ui, part, _| {
             let SectionPart::Row(at) = part else { return };
-            match &self.rows[at] {
+            let row = motion::group(ui, "row", |ui| match &self.rows[at] {
                 Listed::Filter => {
                     ui.row(Node::row().w(Size::Grow).pad_x(*LIST_PAD).gap(S[3]).align(Align::Center), |ui| {
                         let mut text = String::new();
@@ -626,7 +645,9 @@ impl BuildList {
                 Listed::Paging => {
                     ui.column(Node::column().w(Size::Grow).pad_x(*MARGIN), |ui| if let Some(paging) = &mut paging { paging(ui); });
                 }
-            }
+            });
+            let first = first.get_or_insert(at);
+            self.motion.draw(ui, &row, self.row_key(store, at) as u64, at - *first);
         });
         if let Some(at) = self.step { ui.reveal(&list.handle, at); }
     }

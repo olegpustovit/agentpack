@@ -99,19 +99,28 @@ impl System {
         let node = if phone { Node::row().gap(S[5]) } else { Node::column() };
         let nav = ui.node("system-nav", node.w(Size::Grow).role(Role::TabList));
         ui.within(&nav, &mut |ui| {
+            let (mut mark, mut places) = (None, 0);
             for (index, (id, name)) in SECTIONS.into_iter().enumerate().filter(|(index, _)| *index != 2 || self.memory_available) {
                 let on = index == selected;
                 let row = if phone { kit::FIT.min_h(*CTL).padding(Edges::ZERO.b(3.0)) } else { Node::row().w(Size::Grow).min_h(*kit::ROW_LIST).pad_x(S[4]) };
                 let press = ui.pressable(id, row.align(Align::Center).role(Role::Tab), &Pressable::DEFAULT.look(&kit::WASH).selected(on), |ui, _| {
-                    ui.label(name, BODY.weight(if on { 700 } else { 500 }));
+                    if on { kit::chosen_word(ui, name, BODY.weight(700)); } else { ui.label(name, BODY.weight(500)); }
                 });
                 ui.a11y_name(&press.handle, name);
                 if on && phone {
                     ui.canvas_over(&press.handle, |paint, rect| paint.fill(Rect::new(rect.x, rect.y + rect.h - 3.0, rect.w, 3.0), Fill::new(kit::ink(TEXT))));
                 } else if on {
-                    kit::left_bar(ui, &press.handle, 3.0, TEXT, 0.0);
+                    mark = Some(places as f32 * *kit::ROW_LIST);
                 }
+                places += 1;
                 if press.clicked { next = Some(Route::System { query: SystemQuery::default(), anchor: Some(id.into()) }); }
+            }
+            // The bar beside the chosen section travels to the next one.
+            if let Some(top) = mark {
+                ui.column(Node::column().at(0.0, top).w_px(3.0).h_px(*kit::ROW_LIST), |ui| {
+                    let bar = crate::motion::group(ui, "mark", |ui| { ui.node("bar", Node::DEFAULT.w_px(3.0).h_px(*kit::ROW_LIST).look(pxui::theme::Look::NONE.fill(kit::ink(TEXT)))); });
+                    crate::motion::slide(ui, &bar, top);
+                });
             }
         });
         ui.a11y_name(&nav, "System");
@@ -166,7 +175,7 @@ impl System {
         let selected = self.section(&route);
         let mut next = None;
         let mut linked = None;
-        let content = kit::page(ui, SECTIONS[selected].0, |ui| {
+        let content = kit::page_of_parts(ui, SECTIONS[selected].0, |ui| {
             if kit::phone() {
                 ui.row(Node::row().w(Size::Grow).margin(Edges::new(0.0, S[4] - S[7], 0.0, S[5])), |ui| next = self.draw_nav(ui, &route));
             }

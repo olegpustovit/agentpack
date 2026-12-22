@@ -44,9 +44,12 @@ for file in "$binary" "$pxui"; do
 done
 install_name_tool -id @rpath/libpxui.2.dylib "$pxui" 2>/dev/null
 install_name_tool -add_rpath @executable_path/../Frameworks "$binary" 2>/dev/null
-identity=$(security find-identity -v -p codesigning | sed -n 's/^ *[0-9]*) \([0-9A-F]*\) "Developer ID Application:.*/\1/p' | head -1)
+# The key scripts/with-apple.sh unlocked never asks; the login keychain's asks at the screen the first time.
+identity=${MACOS_SIGNING_IDENTITY:-$(security find-identity -v -p codesigning | sed -n 's/^ *[0-9]*) \([0-9A-F]*\) "Developer ID Application:.*/\1/p' | head -1)}
 [[ -n $identity ]] || { echo 'No Developer ID Application identity to sign with.' >&2; exit 1; }
-for file in "$pxui" "$binary" "$app"; do codesign --force --options runtime --timestamp=none --sign "$identity" "$file" 2>/dev/null; done
+keychain=${MACOS_SIGNING_KEYCHAIN:+--keychain $MACOS_SIGNING_KEYCHAIN}
+# shellcheck disable=SC2086 # two words or none
+for file in "$pxui" "$binary" "$app"; do codesign --force --options runtime --timestamp=none $keychain --sign "$identity" "$file" 2>/dev/null; done
 codesign --verify --deep --strict "$app"
 mkdir "$work/home"
 HOME=$work/home AGENTPACK_HOME=$work/home/agentpack "$binary" --smoke >/dev/null

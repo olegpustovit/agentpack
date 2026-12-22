@@ -5,7 +5,7 @@ use super::field::{area, error, line, Area};
 use super::list::primary;
 use super::pick::{picker, Choice};
 use super::{machine_name, project_label, Action, Agent, Builds, Crew, Draft};
-use crate::kit::{self, BODY, CTL, HERO, META, S};
+use crate::kit::{self, BODY, CTL, META, S};
 use crate::Route;
 use app_core::readers::crew::Traits;
 use app_core::store::Store;
@@ -83,7 +83,7 @@ fn head(ui: &mut Ui, back: &str, title: &str) -> bool {
     let mut left = false;
     ui.column(Node::column().w(Size::Grow).gap(S[1]), |ui| {
         left = kit::word(ui, "back", back).clicked;
-        ui.label(title, HERO.role(Role::Heading));
+        kit::headline(ui, title, false);
     });
     left
 }

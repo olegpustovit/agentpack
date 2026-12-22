@@ -69,12 +69,34 @@ pub struct Shell {
     compact_requested: bool,
     find_grab: bool,
     find_focused: bool,
+    /// What the column shows: System, else Agents or Build.
+    column: (bool, bool),
+}
+
+/// The page a route shows, whatever is chosen on it.
+fn page_of(route: &Route) -> u64 {
+    pxui::hash_of(&match route {
+        Route::Sessions { filters } => (1, "", if filters.new { "new" } else { "" }),
+        Route::Session { filters, .. } if filters.new => (1, "", "new"),
+        Route::Session { machine, id, .. } => (2, &**machine, &**id),
+        Route::Project { machine, folder, .. } => (3, &**machine, &**folder),
+        Route::Thread { id, .. } => (4, "", &**id),
+        Route::NewThread { .. } => (5, "", ""),
+        Route::Agents => (6, "", ""),
+        Route::Crew { .. } => (7, "", ""),
+        Route::CrewAgent { id, .. } => (8, "", &**id),
+        Route::CrewEdit { id } => (9, "", &**id),
+        Route::Machine { id } => (10, "", &**id),
+        Route::System { .. } => (11, "", ""),
+        Route::Login { .. } => (12, "", ""),
+    })
 }
 
 /// One of the two big words that switch the list.
 fn view_word(ui: &mut Ui, key: &'static str, text: &str, current: bool) -> bool {
     let press = kit::press(ui, key, text, kit::FIT, &pxui::Pressable::DEFAULT.selected(current), |ui, state| {
-        ui.label(text, if current { *HERO } else { HERO.weight(600).color(if state.hovered { kit::TEXT } else { kit::TEXT2 }) });
+        if current { return kit::chosen_word(ui, text, *HERO); }
+        ui.label(text, HERO.weight(600).color(if state.hovered { kit::TEXT } else { kit::TEXT2 }));
     });
     press.clicked
 }
@@ -127,6 +149,7 @@ impl Shell {
             compact_requested: false,
             find_grab: false,
             find_focused: false,
+            column: (false, false),
         };
         shell.sync_route_bits();
         shell
@@ -163,6 +186,8 @@ impl Shell {
         self.build.sync_route(&self.route);
         self.new_sheet.sync(&self.route);
         self.project.sync(&self.route);
+        let column = |route: &Route, list| (matches!(route, Route::System { .. } | Route::Machine { .. }), list == ListSwitch::Agents);
+        let before = self.column;
         self.list = match self.route {
             Route::Sessions { .. } | Route::Session { .. } | Route::Project { .. } => {
                 ListSwitch::Build
@@ -175,6 +200,9 @@ impl Shell {
             | Route::Thread { .. } => ListSwitch::Agents,
             _ => self.list,
         };
+        self.column = column(&self.route, self.list);
+        // What the column shows arrives when it changes.
+        if self.column != before { self.build.arrive(); self.crew.shown += 1; }
     }
 
     pub fn shortcuts(&mut self, ui: &mut Ui) -> bool {
@@ -297,6 +325,7 @@ impl Shell {
             });
             dirty = true;
         }
+        crate::motion::page(ui, page_of(&self.route));
         let content = ui.content_rect();
         if !kit::phone() && self.route == Route::Agents && self.crew.available() {
             let route = self.crew.threads.iter()
@@ -329,7 +358,8 @@ impl Shell {
             {
                 dirty |= self.compact_back();
             }
-            ui.within(&page, &mut |ui| {
+            let over = self.new_sheet.open || !matches!(self.route, Route::Agents | Route::Sessions { .. } | Route::System { .. } | Route::Login { .. });
+            ui.within(&page, &mut |ui| crate::motion::pushed(ui, over, |ui| {
                 match self.route {
                     _ if self.new_sheet.open => dirty |= self.back_word(ui),
                     Route::Agents | Route::Sessions { .. } => {
@@ -345,7 +375,7 @@ impl Shell {
                 }
                 dirty |= self.alerts.draw_connection(ui) | self.alerts.draw_activity(ui) | self.visibility.draw(ui, store);
                 ui.column(Node::column().w(Size::Grow).h(Size::Grow), |ui| dirty |= pane(self, ui));
-            });
+            }));
         } else {
             // Both columns run up behind a Mac's title bar; what they hold starts under its buttons.
             let bar = ui.environment().safe_area[0];

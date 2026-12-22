@@ -43,8 +43,8 @@ pub(crate) fn menu_width<A>(ui: &mut Ui, rows: &[Row<'_, A>], min_w: f32) -> f32
 }
 
 /// A ringed sheet, "pad" inside. The stroke only picks the theme's popup look over its panel look.
-pub(crate) fn popover(ui: &mut Ui, key: &'static str, overlay: &Overlay<'_>, pad: f32, mut f: impl FnMut(&mut Ui)) -> pxui::OverlayResponse {
-    ui.popup(key, &overlay.stroke(ink(TEXT)), |ui| { ui.column(Node::column().w(Size::Grow).pad(pad - 1.0), |ui| f(ui)); })
+pub(crate) fn popover(ui: &mut Ui, key: &'static str, overlay: &Overlay<'_>, up: bool, pad: f32, mut f: impl FnMut(&mut Ui)) -> pxui::OverlayResponse {
+    kit::popup(ui, key, &overlay.stroke(ink(TEXT)), up, |ui| { ui.column(Node::column().w(Size::Grow).pad(pad - 1.0), |ui| f(ui)); })
 }
 
 /// Where a popover "w" wide over "anchor" starts: it ends with the anchor, or starts with it where the window has no room.
@@ -74,7 +74,7 @@ pub(crate) fn menu<A: Copy>(ui: &mut Ui, key: &'static str, name: &str, at: Poin
     let at = Point::new((at.x - w * along).min(ui.content_rect().w - w - S[3]).max(S[3]), at.y - h);
     let overlay = Overlay::DEFAULT.name(name).at(at).w_px(w).h_px(h).max_h_px(h);
     let overlay = if attached { overlay.attached() } else { overlay };
-    let popup = popover(ui, key, &overlay, S[0], |ui| {
+    let popup = popover(ui, key, &overlay, true, S[0], |ui| {
         for (i, row) in rows.iter().enumerate() {
             match row {
                 Row::Head { text, pad, weight } => { ui.id(i as u64, |ui| { ui.row(kit::FIT.h_px(row.height()).padding(*pad), |ui| { ui.label(text, META.weight(*weight)); }); }); }

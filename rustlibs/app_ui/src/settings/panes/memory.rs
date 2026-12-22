@@ -21,7 +21,7 @@ impl Panes {
         let old = self.memory.as_ref().is_some_and(|rows| rows.iter().any(Fact::historical));
         self.history &= old;
         ui.row(Node::row().w(Size::Grow).justify(Justify::SpaceBetween).gap(S[3]).align(Align::Center), |ui| {
-            ui.label("Memory", kit::HERO.role(Role::Heading));
+            kit::headline(ui, "Memory", false);
             if self.history {
                 if kit::word(ui, "memory-history", "Back").clicked {
                     self.history = false;

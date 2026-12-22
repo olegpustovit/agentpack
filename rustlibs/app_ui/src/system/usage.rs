@@ -271,7 +271,7 @@ impl Usage {
     pub(super) fn draw(&mut self, ui: &mut Ui, range: Range) -> Option<Request> {
         self.read_limits(ui);
         let mut request = None;
-        if !kit::phone() { ui.label("Usage", kit::HERO.role(Role::Heading)); }
+        if !kit::phone() { kit::headline(ui, "Usage", false); }
         let Some(report) = &self.report else { return None };
         if !report.signed_out.is_empty() {
             ui.column(Node::column().padding(Edges::ZERO.t(S[3])), |ui| {
@@ -443,6 +443,7 @@ fn amounts(ui: &mut Ui, color: Option<ColorToken>, name: &str, amount: &str, sha
 /// Stacked bars: how much, and by whom, on one scale. The number above and the rows below read the bar under the pointer.
 fn chart(ui: &mut Ui, period: &Period, shown: Option<usize>, pinned: &mut Option<usize>) -> Option<usize> {
     let mut next = None;
+    crate::motion::part(ui, "columns", 1, crate::motion::Move::Rise, |ui| {
     let group = ui.row(Node::row().w(Size::Grow).h_px(CHART).gap(S[1]).margin(Edges::ZERO.t(S[5])).role(Role::Group), |ui| {
         for (index, bar) in period.bars.iter().enumerate() {
             let press = kit::press(ui, index as i64, &period.spoken[index], Node::DEFAULT.w(Size::Grow).h(Size::Grow), &Pressable::DEFAULT, |_, _| ());
@@ -466,6 +467,7 @@ fn chart(ui: &mut Ui, period: &Period, shown: Option<usize>, pinned: &mut Option
         }
     });
     ui.a11y_name(&group, "Output tokens by CLI over the period");
+    });
     ui.row(Node::row().w(Size::Grow).gap(S[1]).padding(Edges::ZERO.t(S[1])), |ui| {
         for (index, (label, _)) in period.labels.iter().enumerate() {
             // A name may run past its own bar: the ones beside it are empty.

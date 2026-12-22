@@ -15,22 +15,24 @@ pub enum Panel {
     Goal,
 }
 
+/// The widest a picture opens, in points; the transcript loads it as sharp, so that it opens at its full size at once.
+pub(super) const PICTURE: f32 = 960.0;
+
+/// A picture at its own size over the scrim, made smaller where the window has no room for it (web "quick-look.tsx").
 pub(super) fn quick_look(ui: &mut Ui, image: Option<&Image>) -> bool {
     let size = ui.view_size();
-    let response = ui.modal(
-        "quick-look",
-        &Overlay::DEFAULT
-            .name("Attached image")
-            .w_px((size.width * 0.9).min(960.0))
-            .h_px(size.height * 0.85),
-        |ui| {
-            if let Some(image) = image {
-                let _ = ui.image("image", "Attached image", image, &ImageStyle::DEFAULT);
-            } else {
-                ui.label("Attached image", Label::BODY);
-            }
-        },
-    );
+    let (w, h) = image.map_or((160.0, *CTL), |image| (image.width.max(1) as f32, image.height.max(1) as f32));
+    let scale = ((size.width * 0.9).min(PICTURE) / w).min(size.height * 0.85 / h).min(1.0);
+    let (w, h) = ((w * scale).round(), (h * scale).round());
+    let response = kit::modal(ui, "quick-look", &Overlay::DEFAULT.name("Attached image").w_px(w).padding(0.0), |ui| {
+        // Sized by hand: a dialog is as high as what it holds, and an image that grows holds nothing.
+        let picture = ui.column(kit::FIT.w_px(w).h_px(h), |ui| if image.is_none() { ui.label("Attached image", Label::BODY); });
+        if let Some(image) = image.copied() {
+            ui.set_role(&picture, pxui::Role::Image, pxui::A11yStates::NONE);
+            ui.a11y_name(&picture, "Attached image");
+            ui.canvas(&picture, move |paint, rect| { let _ = paint.image(rect, &image, &ImageStyle::DEFAULT); });
+        }
+    });
     !response.open
         || ui.key_pressed(KeyCode::Escape, Mods::NONE)
         || ui.key_pressed(KeyCode::Space, Mods::NONE)
@@ -357,6 +359,18 @@ fn positive(text: &str) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_picture_opens_at_its_size_and_never_larger_than_its_room() {
+        for (size, wanted) in [((300, 200), (300.0, 200.0)), ((3000, 1500), (960.0, 480.0))] {
+            let image = Image { width: size.0, height: size.1, ..Image::default() };
+            let ui = crate::doc::frames(3, &mut |ui: &mut Ui| { quick_look(ui, Some(&image)); });
+            let rect = pxui::testing::find(&ui, pxui::Role::Image, "Attached image").unwrap();
+            let view = ui.view_size();
+            let scale = f32::min(1.0, f32::min(view.width * 0.9 / wanted.0, view.height * 0.85 / wanted.1));
+            assert!((rect.w - wanted.0 * scale).abs() < 1.0 && (rect.h - wanted.1 * scale).abs() < 1.0, "{size:?}: {rect:?}");
+        }
+    }
 
     #[test]
     fn a_goal_line_says_what_stopped_it_and_counts_the_running_stretch() {

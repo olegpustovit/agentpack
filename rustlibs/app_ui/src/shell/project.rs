@@ -19,11 +19,10 @@ use app_core::readers::{
     system_panes::Connection,
 };
 pub(super) use places::Open;
-use crate::kit::{self, BODY, CTL, HERO, META, S};
+use crate::kit::{self, BODY, CTL, META, S};
 use crate::system::ledger::{self, Line};
 use pxui::geom::Edges;
 use pxui::ui::{Align, Node, Size, int_key};
-use pxui::Role;
 
 /// The row under a section's lines that adds one.
 fn adder(ui: &mut Ui, gap: f32, f: impl FnMut(&mut Ui)) {
@@ -461,7 +460,7 @@ impl ProjectPage {
         let chats = self.places.chats(store, target, row);
         let (mut dirty, mut open) = (false, None);
         ui.column(Node::column().w(Size::Grow).gap(S[2]).margin(Edges::ZERO.t(if kit::phone() { -S[4] } else { 0.0 })).padding(Edges::ZERO.b(11.0)), |ui| {
-            ui.label(name, HERO.role(Role::Heading));
+            kit::headline(ui, name, false);
             ui.label_fmt(format_args!("{machine} · {}", target.directory), META.grow().wrap());
             if let Some(row) = row { self.snapshots.draw_pack(ui, row, self.busy); }
             if ready && peer.is_none_or(|peer| peer.online) {

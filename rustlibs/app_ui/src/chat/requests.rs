@@ -125,8 +125,11 @@ impl Dock {
         let title = title(request, asker.agent);
         let slab = |ui: &mut Ui, f: &mut dyn FnMut(&mut Ui)| {
             let node = Node::column().w(Size::Grow).pad(S[5]).look(Look::NONE.fill(ink(SIGNAL))).role(Role::Group);
-            let slab = ui.column(node, |ui| f(ui));
-            ui.a11y_name(&slab, &title);
+            let news = crate::motion::news(ui);
+            crate::motion::live(ui, pxui::ui::key_of(0, &title), crate::motion::Move::Card, news, |ui| {
+                let slab = ui.column(node, |ui| f(ui));
+                ui.a11y_name(&slab, &title);
+            });
         };
         let ink_word = |label: Label| label.color(ON_SIGNAL);
         let mut body = |ui: &mut Ui| {

@@ -4,7 +4,7 @@ use super::field::{tagged_area, Area};
 use super::list::{landing, primary};
 use super::pick::{picker, Choice};
 use super::{harness_name, Action, Agent, Confirming, Crew, Draft, Thread, TurnActivity};
-use crate::kit::{self, BODY, CTL, HERO, META, S, SMALL, TEXT2};
+use crate::kit::{self, BODY, CTL, META, S, SMALL, TEXT2};
 use crate::settings::{MemoryChange, Panes};
 use crate::shell::build_list::{self, Glyph};
 use crate::Route;
@@ -406,7 +406,7 @@ impl Crew {
                 ui.row(kit::FIT, |ui| match step {
                     Some(step) => {
                         ui.label(name, ASIDE.weight(600).color(kit::TEXT));
-                        ui.label_fmt(format_args!(" · {step}"), *ASIDE);
+                        crate::motion::arrive(ui, key_of(0, step), crate::motion::Move::Fill, 0.0, |ui| { ui.label_fmt(format_args!(" · {step}"), *ASIDE); });
                     }
                     None if running.is_some() => { ui.label_fmt(format_args!("{name} is working"), *ASIDE); }
                     None if !who.is_empty() => { ui.label_fmt(format_args!("Waiting for {name} to start"), *ASIDE); }
@@ -557,7 +557,7 @@ impl Crew {
         let mut submit = false;
         let (ready, named) = (!text.trim().is_empty() && count > 0, self.named(text, &members));
         kit::page(ui, "crew-pane", |ui| { ui.column(Node::column().w(Size::Grow).gap(S[5]), |ui| {
-            ui.label("New thread", HERO.role(Role::Heading));
+            kit::headline(ui, "New thread", false);
             ui.row(Node::row().w(Size::Grow).gap(S[3]).wrap(), |ui| {
                 let big = BODY.size(20.0).line_height(34.0).tracking(-0.015);
                 ui.label("With", big.color(TEXT2));

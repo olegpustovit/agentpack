@@ -1078,7 +1078,7 @@ impl App {
             .events(events));
         // Its height changes only with an event: a resize, or full screen.
         #[cfg(target_os = "macos")]
-        if (self.title_bar.1 < 0.0 || !self.events.is_empty()) && let Some(bar) = &self.title_bar.0 {
+        if let Some(bar) = self.title_bar.0.as_ref().filter(|_| self.title_bar.1 < 0.0 || !self.events.is_empty()) {
             let height = bar.snapshot().map_or(0.0, |state| state.top_inset as f32);
             self.redraw |= height != self.title_bar.1;
             self.title_bar.1 = height;

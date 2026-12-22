@@ -265,7 +265,7 @@ impl Settings {
         let mut target = None;
         let ledger = Ledger { wide: ui.box_of_key("ledger").map_or(!phone(), |b| ui.rect(&b).w >= 600.0) };
         // A phone's section words already name the page.
-        if !phone() { ui.label("Settings", HERO.role(pxui::Role::Heading)); }
+        if !phone() { kit::headline(ui, "Settings", false); }
         let column = ui.node("ledger", Node::column().w(pxui::ui::Size::Grow));
         ui.within(&column, &mut |ui| {
             self.draw_browser(ui, ledger);

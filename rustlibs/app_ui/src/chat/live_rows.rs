@@ -10,6 +10,7 @@ use pxui::{Flags, Handle, ImageStyle, Label, Point, Pressable, Ui};
 
 use super::work::{self, Folds, Scope};
 use super::{markdown, panels, reply_text, END_LINE, END_TOLERANCE, ROW_ESTIMATE};
+use crate::motion::{self, Move};
 use crate::kit::{self, ink, left_bar, phone, word, BODY, CTL, FIT, MEASURE, META, ORIGIN, ROW, ROW_LIST, WASH};
 use crate::theme::{DANGER, SURFACE, TEXT, TEXT2};
 use crate::{Route, SessionQuery};
@@ -87,11 +88,13 @@ pub struct Around<'a> {
 
 /// A message on its way, which looks as it will once recorded.
 pub fn sent_message<'a>(ui: &mut Ui, text: &str, mut files: impl Iterator<Item = &'a str>) {
-    let bar = ui.column(Node::column().w(Size::Grow).gap(8.0).padding(Edges::ZERO.l(19.0)), |ui| {
-        for name in &mut files { chip(ui, name); }
-        if !text.is_empty() { ui.label(text, user_text()); }
+    motion::sent(ui, |ui| {
+        let bar = ui.column(Node::column().w(Size::Grow).gap(8.0).padding(Edges::ZERO.l(19.0)), |ui| {
+            for name in &mut files { chip(ui, name); }
+            if !text.is_empty() { ui.label(text, user_text()); }
+        });
+        left_bar(ui, &bar, 3.0, TEXT, 0.0);
     });
-    left_bar(ui, &bar, 3.0, TEXT, 0.0);
 }
 
 fn user_text() -> Label { BODY.weight(600).line_height(if phone() { 26.35 } else { 21.7 }).wrap().grow() }
@@ -150,6 +153,10 @@ pub struct LiveRows {
     meta: (u64, String),
     /// A thread of agents: its replies have no actions under them.
     thread: bool,
+    /// The newest entry there when the chat was shown: later ones arrive, history holds still.
+    shown: u64,
+    /// When a message was last on its way: its record takes its place without moving.
+    sent: f64,
 }
 
 impl Default for LiveRows {
@@ -196,6 +203,8 @@ impl Default for LiveRows {
             time_of_day: None,
             meta: (0, String::new()),
             thread: false,
+            shown: 0,
+            sent: f64::NEG_INFINITY,
         }
     }
 }
@@ -380,6 +389,10 @@ impl LiveRows {
         }
         let mut entries = std::mem::take(&mut self.entries);
         let count = entries.len();
+        let news = motion::news(ui);
+        if !news { self.shown = entries[count - 1].id; }
+        if around.sending.is_some() { self.sent = ui.now(); }
+        let (shown, taken) = (self.shown, ui.now() - self.sent < 2.0);
         self.mounted = count..0;
         self.tail = None;
         let mut route = None;
@@ -390,7 +403,9 @@ impl LiveRows {
         let keys = std::cell::RefCell::new(&mut entries);
         let pane = ui.node("pane", Node::column().w(Size::Grow).h(Size::Grow).flags(super::CONTEXT_HIT));
         let mut list = None;
-        ui.within(&pane, &mut |ui| list = Some(ui.section_list(
+        let rect = ui.rect(&pane);
+        motion::floor(rect.y + rect.h);
+        ui.within(&pane, &mut |ui| { motion::part(ui, "transcript", 0, Move::Fresh, |ui| list = Some(ui.section_list(
             "thread",
             &SectionList {
                 leading_height: 12.0 + if around.earlier.is_some() { *ROW + 12.0 } else { 0.0 },
@@ -417,7 +432,10 @@ impl LiveRows {
                     ui.row(Node::row().w(Size::Grow).justify(Justify::Center).pad_x(*ORIGIN), |ui| {
                         let column = ui.column(node, |ui| {
                             let drawn = match (&mut around.row, &entry.body) { (Some(draw), Body::Row(_)) => draw(ui, entry.id), _ => true };
-                            if drawn { next = self.entry(ui, entry, &source).or(next.take()); }
+                            if drawn && entry.id > shown {
+                                let mine = matches!(&entry.body, Body::Row(i) if source.at(*i).kind == Kind::User);
+                                motion::live(ui, "arriving", Move::Lift, !(mine && taken), |ui| next = self.entry(ui, entry, &source).or(next.take()));
+                            } else if drawn { next = self.entry(ui, entry, &source).or(next.take()); }
                             if more { ui.column(Node::column().w(Size::Grow).padding(Edges::ZERO.t(gap)), |ui| self.draw_end(ui, &source, &mut around)); }
                         });
                         self.width = ui.rect(&column).w;
@@ -427,7 +445,7 @@ impl LiveRows {
                 SectionPart::Trailing => { self.tail = Some(ui.node("end", Node::DEFAULT.h_px(END_LINE))); }
                 _ => {}
             },
-        )));
+        ))); });
         let list = list.expect("the pane is drawn");
         if let Some(at) = self.helpers.take() { ui.reveal(&list.handle, at); }
         self.entries = entries;
@@ -469,16 +487,17 @@ impl LiveRows {
         self.list = Some(list.handle);
         if let Some((id, index)) = self.preview {
             let file = source.earlier.iter().chain(rows).find(|row| row.id == id).and_then(|row| row.image.iter().chain(&row.attachments).nth(index));
-            let pixels = file.and_then(|file| pixels(images, file, ui.view_size().width.max(126.0)));
+            let pixels = file.and_then(|file| pixels(images, file, panels::PICTURE));
             if file.is_none() || panels::quick_look(ui, pixels.as_ref()) { self.preview = None; }
         }
         route
     }
 
     fn draw_end(&mut self, ui: &mut Ui, source: &Source<'_>, around: &mut Around<'_>) {
-        if let Some(draw) = &mut around.card { draw(ui); }
+        let news = motion::news(ui);
+        if let Some(draw) = &mut around.card { motion::live(ui, "card", Move::Card, news, draw); }
         if let Some(draw) = &mut around.sending { draw(ui); }
-        if let Some(since) = self.progress_since { self.draw_progress(ui, source, since, around.model); }
+        if let Some(since) = self.progress_since { motion::live(ui, "progress", Move::Set, news, |ui| self.draw_progress(ui, source, since, around.model)); }
     }
 
     // A thread with nothing in it yet.
@@ -756,7 +775,7 @@ impl LiveRows {
                         chip(ui, &file.name);
                         return;
                     }
-                    let Some(image) = pixels(source.images, file, width) else { return };
+                    let Some(image) = pixels(source.images, file, panels::PICTURE) else { return };
                     let (w, h) = (image.width.max(1) as f32, image.height.max(1) as f32);
                     let scale = (width / w).min(320.0 / h).min(1.0);
                     let (w, h) = (w * scale, h * scale);

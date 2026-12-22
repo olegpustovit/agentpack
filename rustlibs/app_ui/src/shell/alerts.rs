@@ -192,6 +192,7 @@ impl Alerts {
 /// One line of words in the column: what happened, then what can be done about it. Returns the word pressed.
 pub(super) fn activity(ui: &mut Ui, message: &str, failed: bool, words: &[(&'static str, bool)]) -> Option<&'static str> {
     let mut pressed = None;
+    crate::motion::arrive(ui, pxui::ui::key_of(0, message), crate::motion::Move::Set, 0.0, |ui| {
     let line = ui.row(Node::row().w(Size::Grow).pad_x(*MARGIN).gap(S[3]).wrap().align(Align::Center).role(Role::StatusBar), |ui| {
         ui.row(kit::FIT.pad_y(S[0]), |ui| { ui.label(message, if failed { META.weight(600).color(DANGER).wrap() } else { META.color(TEXT).wrap() }); });
         for &(word, _) in words.iter().filter(|(_, shown)| *shown) {
@@ -201,6 +202,7 @@ pub(super) fn activity(ui: &mut Ui, message: &str, failed: bool, words: &[(&'sta
         }
     });
     ui.a11y_name(&line, message);
+    });
     pressed
 }
 

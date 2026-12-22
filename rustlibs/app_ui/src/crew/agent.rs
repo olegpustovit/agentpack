@@ -3,7 +3,7 @@ use super::face::{face, Mood};
 use super::list::MenuOf;
 use crate::shell::build_list::press_point;
 use super::{harness_name, machine_name, project_label, Action, Agent, Builds, Crew};
-use crate::kit::{self, BODY, CTL, HERO, META, S, SMALL, TEXT, TEXT2};
+use crate::kit::{self, BODY, CTL, META, S, SMALL, TEXT, TEXT2};
 use crate::settings::Panes;
 use crate::system::ledger::{self, group, group_with, wide, Line, SUBJECT};
 use crate::Route;
@@ -34,14 +34,14 @@ impl Crew {
             if kit::word(ui, "back", "‹ Crew").clicked { next = Some(Route::Crew { saved: None }); }
             ui.node("gap", Node::DEFAULT.h_px(S[1]));
             let Some(agent) = self.agent(id) else {
-                ui.label("No such agent", HERO.role(Role::Heading));
+                kit::headline(ui, "No such agent", false);
                 return;
             };
             let editable = !agent.retired;
             ui.row(Node::row().w(Size::Grow).gap(S[3]).align(Align::Center).padding(Edges::ZERO.b(S[6])), |ui| {
                 face(ui, "face", &agent.look, "", 48.0, Mood::Idle);
                 ui.column(Node::column().w(Size::Grow), |ui| {
-                    ui.label(&agent.name, HERO.role(Role::Heading));
+                    kit::headline(ui, &agent.name, false);
                     ui.label(&agent.job, BODY.grow().wrap());
                 });
                 // The words stand at the top of the line, beside the name.

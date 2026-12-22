@@ -77,7 +77,7 @@ pub(crate) fn picker_foot<'a, K: Into<Key>>(ui: &mut Ui, key: K, open: &mut Open
         if ui.key_pressed(code, Mods::NONE) { open.at = Some(open.at.map_or(first, |at| (at + step) % count.max(1))); }
     }
     if ui.key_pressed(KeyCode::Enter, Mods::NONE) && !open.fresh { pick = matched().nth(open.at.unwrap_or(0)).map(|(index, _)| index); }
-    let still = popover(ui, "choices", &overlay, 1.0, |ui| {
+    let still = popover(ui, "choices", &overlay, false, 1.0, |ui| {
         ui.column(Node::column().w(Size::Grow).pad_y(S[1] - 1.0).margin(Edges::new(-1.0, 0.0, -1.0, 0.0)), |ui| {
             if many {
                 ui.column(Node::column().w(Size::Grow).pad_x(S[3]).padding(Edges::new(S[3], 0.0, S[3], S[1])), |ui| {

@@ -300,7 +300,7 @@ impl TerminalPane {
         if self.open && kit::phone() {
             let view = ui.content_rect();
             let overlay = Overlay::DEFAULT.name("Terminal").w_px(view.w).max_h_px(view.h).present(Presentation::Bottom);
-            let sheet = ui.modal("terminal-sheet", &overlay, |ui| {
+            let sheet = kit::modal(ui, "terminal-sheet", &overlay, |ui| {
                 ui.column(Node::column().w(Size::Grow).h_px((view.h * 0.6).round()), |ui| dirty |= self.draw_shells(ui, host));
             });
             if !sheet.open { self.command(false); dirty = true; }

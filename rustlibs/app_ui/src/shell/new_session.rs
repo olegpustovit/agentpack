@@ -17,14 +17,14 @@ use pxui::{
 use crate::chat::{ChatConfig, ConfigAction, ConfigView};
 use crate::crew::field::{area, Area};
 use crate::crew::pick::{picker_foot, Choice, Open};
-use crate::kit::{self, BODY, HERO, META, S};
+use crate::kit::{self, BODY, META, S};
 use crate::route::Route;
 use super::build_list::harness_name;
 use pxui::geom::Edges;
 use app_core::readers::session_git::CommitsAs;
 use crate::crew::{face::Look, Crew};
 use pxui::ui::{Align, MenuItem};
-use pxui::{Point, Rect, Role};
+use pxui::{Point, Rect};
 
 #[derive(Clone, Debug)]
 pub enum Read {
@@ -707,7 +707,7 @@ impl NewSheet {
         let mut dirty = false;
         let mut picking = std::mem::take(&mut self.picking);
         ui.row(Node::row().w(Size::Grow).gap(S[3]).align(Align::Center), |ui| {
-            ui.label("New chat", HERO.grow().role(Role::Heading));
+            kit::headline(ui, "New chat", true);
             if !kit::phone() { ui.row(kit::FIT.padding(Edges::ZERO.t(4.0)), |ui| if kit::quiet(ui, "cancel-start", "Close").clicked { self.dismissed = true; dirty = true; }); }
         });
         ui.row(Node::row().w(Size::Grow).wrap().gap(4.0).padding(Edges::ZERO.t(17.0)), |ui| dirty |= self.draw_sentence(ui, store, crew, &mut picking));
@@ -891,7 +891,7 @@ impl NewSheet {
         let below = anchor.y + anchor.h + S[1];
         let overlay = Overlay::DEFAULT.name("Folders").w_px(384.0f32.min(window.w - S[6])).max_h_px((window.h - below - S[3]).min(480.0)).padding(0.0).at(Point::new(anchor.x, below));
         let chosen = self.directory().to_owned();
-        let open = ui.popup("folder-source", &overlay, |ui| {
+        let open = kit::popup(ui, "folder-source", &overlay, false, |ui| {
             ui.column(Node::column().w(Size::Grow).pad_x(S[3]).pad_y(S[2]).gap(S[1]), |ui| {
                 if self.reading { ui.label(if self.source == Source::Github { "Loading repositories" } else { "Loading folders" }, *META); }
                 match self.source {

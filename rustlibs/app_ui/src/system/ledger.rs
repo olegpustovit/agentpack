@@ -42,7 +42,7 @@ pub(crate) fn group_with(ui: &mut Ui, title: &str, first: Line, mut action: impl
     let wide = wide(ui);
     let mut group = None;
     let node = if wide { Node::row().gap(S[5]) } else { Node::column() };
-    ui.id(key_of(0, title), |ui| {
+    crate::motion::next(ui, key_of(0, title), |ui| {
         let section = ui.node("group", node.w(Size::Grow).max_w(*MEASURE).padding(Edges::ZERO.t(S[7])).role(Role::Group));
         ui.within(&section, &mut |ui| {
             let margin = if wide { kit::pinned(MARGIN_HEAD, first.head()) } else { Node::column().w(Size::Grow) };

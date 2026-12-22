@@ -47,6 +47,8 @@ pub(super) struct Folds {
     turned: Vec<(u64, Part)>,
     views: Vec<View>,
     pub menu: Option<FoldMenu>,
+    /// The line a person just opened or closed.
+    by_hand: Option<(u64, Part)>,
     /// The newest row of the transcript as first shown. A diff or terminal that arrives later starts open.
     pub settled: u64,
     pub redraw: bool,
@@ -240,9 +242,13 @@ fn fold_row(ui: &mut Ui, key: &'static str, name: &str, open: bool, held: bool, 
     press
 }
 
+/// What a line opened shows: opened `by_hand` it unrolls.
+fn unrolled(ui: &mut Ui, by_hand: bool, f: impl FnMut(&mut Ui)) { crate::motion::live(ui, "body", crate::motion::Move::Unfold, by_hand, f); }
+
 impl Folds {
     pub fn turn(&mut self, key: (u64, Part)) {
         self.redraw = true;
+        self.by_hand = Some(key);
         match self.turned.iter().position(|turned| *turned == key) {
             Some(i) => { self.turned.swap_remove(i); }
             None => self.turned.push(key),
@@ -263,9 +269,10 @@ impl Folds {
         });
         self.respond(ui, &press, (scope.entry, Part::Group), open, line);
         if !open { return; }
+        let by_hand = self.by_hand.take_if(|key| *key == (scope.entry, Part::Group)).is_some();
         for view in self.views.iter_mut().filter(|view| view.entry == scope.entry) { view.offset = None; }
         let offset = Cell::new(0);
-        ui.column(Node::column().w(Size::Grow).padding(Edges::ZERO.l(16.0)), |ui| {
+        unrolled(ui, by_hand, |ui| { ui.column(Node::column().w(Size::Grow).padding(Edges::ZERO.l(16.0)), |ui| {
             let mut i = 0;
             while i < steps.len() {
                 let row = at(steps[i]);
@@ -274,7 +281,7 @@ impl Folds {
                 if run > 1 { self.explored(ui, scope, &steps[i..i + run], at, &offset, links); } else { self.step(ui, scope, row, &offset, links); }
                 i += run.max(1);
             }
-        });
+        }); });
     }
 
     fn respond(&mut self, ui: &mut Ui, press: &Response, key: (u64, Part), open: bool, line: &str) {
@@ -295,9 +302,10 @@ impl Folds {
             });
             self.respond(ui, &press, (id, Part::Explored), open, &format!("Explored {names}"));
             if open {
-                ui.column(Node::column().w(Size::Grow).padding(Edges::ZERO.l(12.0)), |ui| {
+                let by_hand = self.by_hand.take_if(|key| *key == (id, Part::Explored)).is_some();
+                unrolled(ui, by_hand, |ui| { ui.column(Node::column().w(Size::Grow).padding(Edges::ZERO.l(12.0)), |ui| {
                     for step in steps { self.step(ui, scope, at(*step), offset, links); }
-                });
+                }); });
             }
         });
     }
@@ -373,7 +381,8 @@ impl Folds {
         let all = self.turned(row.id, Part::Lines);
         let mut more = false;
         let place = &|text: &str| offset.replace(offset.get() + text.len() + 1);
-        match &view.body {
+        let by_hand = self.by_hand.take_if(|key| *key == (row.id, Part::Step)).is_some();
+        unrolled(ui, by_hand, |ui| match &view.body {
             Body::Closed | Body::Thought { .. } => {}
             Body::Script { source, results } => {
                 ui.column(Node::column().w(Size::Grow).padding(Edges::ZERO.l(12.0).b(4.0)), |ui| {
@@ -395,7 +404,7 @@ impl Folds {
                     if let Some(output) = output { more = frame(ui, "output", None, output, all, place, &mut links.copy); }
                 });
             }
-        }
+        });
         if more { self.turn((row.id, Part::Lines)); }
     }
 

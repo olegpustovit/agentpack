@@ -146,7 +146,7 @@ impl Config {
                 let h = 16.0 + word_h + if effort.is_some() { line } else { 0.0 } + if slider { S[3] + 28.0 } else { 0.0 };
                 let at = Point::new(super::popover::over(ui, anchor, 272.0), anchor.y - 6.0 - h);
                 let mut toggle = false;
-                let popup = popover(ui, "model-effort-menu", &Overlay::DEFAULT.name("Model and effort").at(at).w_px(272.0).h_px(h), S[3], |ui| {
+                let popup = popover(ui, "model-effort-menu", &Overlay::DEFAULT.name("Model and effort").at(at).w_px(272.0).h_px(h), true, S[3], |ui| {
                     ui.column(Node::column().w(Size::Grow).gap(S[3]), |ui| {
                         ui.column(Node::column().w(Size::Grow).align(pxui::ui::Align::Center), |ui| {
                             if let Some((_, at, choices)) = effort { ui.label(level_label(&choices[at].name), BODY.weight(600).line_height(line)); }
@@ -258,7 +258,7 @@ impl Config {
         let (head, button) = if kit::phone() { (25.0, *CTL) } else { (19.0, 24.0) };
         let h = 24.0 + head + 6.0 + (parts.len() + 1) as f32 * 24.0 - 4.0 + lines + button + 4.0 * S[3];
         let at = Point::new(super::popover::over(ui, anchor, 240.0), anchor.y - 6.0 - h);
-        let popup = popover(ui, "context-menu", &Overlay::DEFAULT.name("Context").at(at).w_px(240.0).h_px(h), S[4], |ui| {
+        let popup = popover(ui, "context-menu", &Overlay::DEFAULT.name("Context").at(at).w_px(240.0).h_px(h), true, S[4], |ui| {
             ui.column(Node::column().w(Size::Grow).gap(S[3]), |ui| {
                 ui.row(Node::row().w(Size::Grow).h_px(head).align(pxui::ui::Align::Center).gap(S[2]), |ui| {
                     ui.label("Context", kit::HEAD.grow());

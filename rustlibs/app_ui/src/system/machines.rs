@@ -142,7 +142,7 @@ impl Machines {
         self.update_all.set(outdated, || format!("Update all ({outdated})"));
         ui.row(Node::row().w(Size::Grow).gap(S[3]).align(Align::Center), |ui| {
             // A phone names the section in the words above it.
-            if kit::phone() { ui.node("space", Node::DEFAULT.w(Size::Grow)); } else { ui.label("Machines", kit::HERO.grow().role(Role::Heading)); }
+            if kit::phone() { ui.node("space", Node::DEFAULT.w(Size::Grow)); } else { kit::headline(ui, "Machines", true); }
             if outdated > 0 {
                 if kit::word(ui, "update-all", &self.update_all.1).clicked {
                     // This gateway goes last: updating it interrupts the others' requests.
@@ -191,7 +191,7 @@ impl Machines {
 
     pub(crate) fn draw_detail(&mut self, ui: &mut Ui, store: &Store, id: &str, sign_in: &mut Option<super::SignIn>) -> Option<Route> {
         let mut next = None;
-        kit::page(ui, "machine-detail", |ui| {
+        kit::page_of_parts(ui, "machine-detail", |ui| {
             let row = self.rows.iter().find(|row| row.gateway.id.as_ref() == id && row.member);
             let Some(gateway) = row.map(|row| &row.gateway).or_else(|| store.gateways.iter().find(|row| row.id.as_ref() == id)) else {
                 if !self.loaded { return kit::working_line(ui); }
@@ -202,7 +202,7 @@ impl Machines {
                 }
                 return;
             };
-            ui.label(&gateway.name, kit::HERO.role(Role::Heading));
+            kit::headline(ui, &gateway.name, false);
             let Some(row) = row else { return };
             let detail = row.detail.as_ref();
             if self.maintenance.draw_update(ui, row) {

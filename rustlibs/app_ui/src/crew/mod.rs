@@ -29,6 +29,9 @@ pub use fixtures::crew_fixture;
 
 #[derive(Default)]
 pub struct Crew {
+    motion: crate::motion::Rows,
+    /// How many times the thread list was shown.
+    pub(crate) shown: u64,
     available: Option<bool>,
     pub agents: Vec<Agent>,
     /// Retired agents: they keep their name and face in what they wrote.

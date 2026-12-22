@@ -4,7 +4,7 @@
 Reads ASC_KEY_ID, ASC_ISSUER_ID and the key (ASC_KEY_PATH or ~/.appstoreconnect/private_keys/AuthKey_<id>.p8).
 Signs the ES256 token with openssl, so it needs no third-party modules. Never prints the key or token.
 
-  asc.py versions                       (app ASC_APP_ID env, no default) latest App Store versions and TestFlight builds per platform
+  asc.py versions                       latest App Store versions and TestFlight builds per platform
   asc.py certificates                   list signing certificates (type, name, expiry)
   asc.py create-certificate TYPE        DISTRIBUTION or MAC_INSTALLER_DISTRIBUTION: CSR from a new login-keychain key
   asc.py enable-push                    enable push notifications for the Agentpack bundle ID
@@ -74,10 +74,14 @@ def call(method, path, body=None, query=None):
 
 
 def app_id():
-    """The owner's App Store Connect app (ASC_APP_ID, default 6830623498); refuses it unless its bundle ID is ours."""
+    """The App Store Connect app with our bundle ID; ASC_APP_ID names one, refused unless its bundle ID is ours."""
     app = os.environ.get("ASC_APP_ID")
     if not app:
-        sys.exit("Set ASC_APP_ID.")
+        found = [record["id"] for record in call("GET", "apps", query={"filter[bundleId]": BUNDLE_ID})["data"]
+                 if record["attributes"]["bundleId"] == BUNDLE_ID]
+        if len(found) != 1:
+            sys.exit(f"No App Store Connect app has the bundle ID {BUNDLE_ID}: create it at https://appstoreconnect.apple.com/apps")
+        return found[0]
     bundle = call("GET", f"apps/{app}")["data"]["attributes"]["bundleId"]
     if bundle != BUNDLE_ID:
         sys.exit(f"App {app} has bundle ID {bundle}, not {BUNDLE_ID}; refusing to release into it.")

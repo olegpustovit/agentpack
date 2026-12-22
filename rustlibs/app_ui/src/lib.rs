@@ -7,6 +7,7 @@ mod doc;
 pub mod gateway;
 pub mod kit;
 mod loading;
+mod motion;
 mod route;
 pub mod settings;
 pub mod shell;

@@ -64,9 +64,11 @@ impl Ledger {
         let (head_y, body_y) = match first { First::Switch => (SWITCH_Y, 0.0), First::Word => (WORD_Y, 0.0), First::Text => (0.0, 0.0), First::Heading => (0.0, S[2]) };
         let (axis, head_y, body_y) = if self.wide { (Node::row(), head_y, body_y) } else { (Node::column(), 0.0, 0.0) };
         let node = axis.w(Size::Grow).gap(if self.wide { S[5] } else { 0.0 }).padding(Edges::ZERO.t(S[7]));
-        let group = ui.node(pxui::ui::key_of(0, title), node.role(Role::Group));
-        ui.a11y_name(&group, title);
-        ui.within(&group, &mut |ui| {
+        let mut group = None;
+        crate::motion::next(ui, pxui::ui::key_of(0, title), |ui| {
+        let section = ui.node("group", node.role(Role::Group));
+        ui.a11y_name(&section, title);
+        ui.within(&section, &mut |ui| {
             let head = if self.wide { kit::pinned(HEAD_W, head_y) } else { Node::column().w(Size::Grow) };
             ui.column(head, |ui| { ui.row(Node::row().w(Size::Grow).min_h(if self.wide { *CTL } else { 0.0 }).gap(S[3]).align(Align::Center), |ui| {
                 ui.label(title, if self.wide { HEAD.line_height(28.0) } else { *GROUP }.role(Role::Heading));
@@ -75,7 +77,9 @@ impl Ledger {
             }); });
             ui.column(Node::column().w(Size::Grow).margin(Edges::ZERO.t(body_y)), |ui| body(ui));
         });
-        group
+        group = Some(section);
+        });
+        group.expect("a view runs its content")
     }
 
     /// A state and what it governs: `control` is a switch when `first` says so, else a word.

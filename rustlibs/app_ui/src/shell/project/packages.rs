@@ -200,7 +200,7 @@ impl Packages {
         if !self.find.trim().is_empty() { self.draw_results(ui, row, write, enabled); }
         if let Some(review) = &self.draft_review {
             let mut cancel = false;
-            let overlay = ui.modal("review-install-draft", &Overlay::DEFAULT.name("Review pending install"), |ui| {
+            let overlay = kit::modal(ui, "review-install-draft", &Overlay::DEFAULT.name("Review pending install"), |ui| {
                 ui.label(&review.draft.item, Label::TITLE);
                 if self.draft_changed {
                     ui.label("Changed since you reviewed. Check the updated changes below and confirm again.", Label::CAPTION);
@@ -223,7 +223,7 @@ impl Packages {
         }
         if let Some(editor) = &mut self.editor {
             let mut cancel = false;
-            let result = ui.modal("edit-mcp-server", &Overlay::DEFAULT.name("Edit MCP server"), |ui| {
+            let result = kit::modal(ui, "edit-mcp-server", &Overlay::DEFAULT.name("Edit MCP server"), |ui| {
                 ui.label("Edit MCP server", Label::TITLE);
                 field(ui, "edit-name", "Server name", &mut editor.name);
                 if let Some(url) = &mut editor.url {

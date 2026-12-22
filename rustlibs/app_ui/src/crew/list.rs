@@ -2,7 +2,7 @@
 //! Agents screen.
 use super::face::{face, Mood};
 use super::{clipped, Action, Agent, Confirming, Crew, Thread};
-use crate::kit::{self, Answer, BODY, CTL, HERO, LIST_PAD, LIST_W, META, S, TEXT, TEXT2, WASH};
+use crate::kit::{self, Answer, BODY, CTL, LIST_PAD, LIST_W, META, S, TEXT, TEXT2, WASH};
 use crate::shell::build_list::press_point;
 use crate::Route;
 use app_core::store::Store;
@@ -131,15 +131,23 @@ impl Crew {
         let open = if let Route::Thread { id, .. } = route { Some(id) } else { None };
         let now = now_ms();
         if count > 0 { ui.repaint_after(60.0); }
-        ui.list("crew-threads", count, if kit::phone() { 72.0 } else { 60.0 }, &|index| key_of(0, &row(index).id), |ui, index| {
+        let row_h = if kit::phone() { 72.0 } else { 60.0 };
+        let mut motion = std::mem::take(&mut self.motion);
+        motion.sync(ui.now(), self.shown, (0..count).map(|index| (key_of(0, &row(index).id) as u64, index as f32 * row_h)));
+        let mut first = None;
+        ui.list("crew-threads", count, row_h, &|index| key_of(0, &row(index).id), |ui, index| {
             let thread = row(index);
-            let link = self.draw_row(ui, store, thread, open == Some(&thread.id), now);
+            let mut link = None;
+            let view = crate::motion::group(ui, "row", |ui| link = Some(self.draw_row(ui, store, thread, open == Some(&thread.id), now)));
+            motion.draw(ui, &view, key_of(0, &thread.id) as u64, index - *first.get_or_insert(index));
+            let link = link.expect("a view runs its content");
             if link.secondary || ui.gesture(&link.handle, &pxui::GestureOpts::DEFAULT.long_press()).long_pressed {
                 menu = Some((MenuOf::Thread(thread.id.clone()), press_point(ui, &link.handle)));
             } else if link.clicked {
                 next = Some(Route::Thread { id: thread.id.clone(), context: None });
             }
         });
+        self.motion = motion;
         if menu.is_some() { self.menu = menu; }
         let chosen = self.draw_menu(ui);
         self.draw_confirm(ui, true).or(chosen).or(next)
@@ -150,7 +158,7 @@ impl Crew {
         let (mut next, mut menu) = (None, None);
         kit::page(ui, "crew-pane", |ui| {
             ui.row(Node::row().w(Size::Grow).justify(Justify::SpaceBetween).align(Align::Center).gap(S[3]).padding(Edges::ZERO.b(S[4])), |ui| {
-                ui.label("Crew", HERO.role(Role::Heading));
+                kit::headline(ui, "Crew", false);
                 if primary(ui, "create-agent", "New agent", false).clicked { next = Some(Route::CrewEdit { id: "new".into() }); }
             });
             if self.agents.is_empty() { ui.label("No agents yet.", *META); }

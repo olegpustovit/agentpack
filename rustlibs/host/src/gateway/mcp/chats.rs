@@ -170,23 +170,17 @@ fn reserve(
             }
             return Ok(());
         }
-        let mut root = parent;
+        let mut chat = parent;
         for depth in 0..=MAX_DEPTH {
             if depth == MAX_DEPTH { return Err(format!("helpers can be at most {MAX_DEPTH} levels deep")); }
             let mut next = None;
-            bound_rows(g.db,DB_PREPARE,b"SELECT parent_id FROM sessions WHERE id=?",&[&text_param(&root)],1,|row| {
+            bound_rows(g.db,DB_PREPARE,b"SELECT parent_id FROM sessions WHERE id=?",&[&text_param(&chat)],1,|row| {
                 next = Some(db_string(row)?);
                 Ok(())
             }).map_err(|_|"session start unavailable")?;
             let next = next.ok_or("parent session not found")?;
             if next.is_empty() { break; }
-            root = next;
-        }
-        let count = integer_query(g.db, b"WITH RECURSIVE tree(id) AS (
-          SELECT id FROM sessions WHERE parent_id=? UNION SELECT sessions.id FROM sessions JOIN tree ON sessions.parent_id=tree.id)
-          SELECT count(*) FROM sessions WHERE id IN (SELECT id FROM tree) AND ended_at=0 AND archived_at=0 AND conversation_state<>'idle'", &[&text_param(&root)]).map_err(|_|"session start unavailable")?;
-        if count.unwrap_or_default() >= MAX_RUNNING {
-            return Err(format!("this chat already runs {MAX_RUNNING} helpers; stop one first"));
+            chat = next;
         }
         Ok(())
     })??;

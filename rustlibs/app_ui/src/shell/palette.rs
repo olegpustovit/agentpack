@@ -227,7 +227,7 @@ impl Palette {
         let view = ui.content_rect();
         let overlay = Overlay::DEFAULT.name("Command palette").w_px(680f32.min(view.w - 32.0)).at(Point::new(0.0, (view.h * 0.12).round())).present(Presentation::Top);
         // A modal insets what it holds by 1 px.
-        let open = ui.modal("command-palette", &overlay, |ui| { ui.column(Node::column().w(Size::Grow).margin(Edges::xy(-1.0, -1.0)), |ui| {
+        let open = kit::modal(ui, "command-palette", &overlay, |ui| { ui.column(Node::column().w(Size::Grow).margin(Edges::xy(-1.0, -1.0)), |ui| {
             let result = kit::picker_pad(S[7], || ui.picker("commands", "Find a chat or command", &self.query, &Picker::DEFAULT.slash(false).limit(17), &mut |_, rows| {
                 let mut group = "";
                 for entry in &self.entries {

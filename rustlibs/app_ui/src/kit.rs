@@ -5,10 +5,11 @@ use pxui::geom::{Edges, Rect, Rgba};
 use pxui::theme::{ColorToken, Font, Look, State, States};
 use pxui::ui::{Align, Justify, Node, Size};
 use pxui::{
-    Capitalize, Chosen, Fill, Flags, Handle, Key, Keyframes, Label, Menu, MenuContext, MenuPlacement, MenuItem, Overlay, Part, Point, Presentation,
+    Capitalize, Chosen, Fill, Flags, Handle, Key, Keyframes, Label, Menu, MenuContext, MenuPlacement, MenuItem, Overlay, OverlayResponse, Part, Point, Presentation,
     Pressable, Repeat, Response, ReturnKey, SearchField, TextField, Ui,
 };
 
+use crate::motion::{self, Move};
 pub use crate::theme::*;
 
 /// The web's spacing steps `--s1`..`--s9`.
@@ -215,7 +216,8 @@ pub fn words_in<K: Into<Key>>(ui: &mut Ui, key: K, name: &str, items: &[&str], c
                 let style = if on { label.weight(700).color(TEXT) } else { label.color(TEXT2) };
                 let node = FIT.h_px(*CTL).min_w(*CTL).margin(Edges::ZERO.b(under)).align(Align::Center).justify(Justify::Center);
                 let press = press(ui, index as i64, text, node, &Pressable::DEFAULT.selected(on), |ui, state| {
-                    ui.label(text, if state.hovered { style.color(TEXT) } else { style });
+                    let style = if state.hovered { style.color(TEXT) } else { style };
+                    if on && name == "System" { chosen_word(ui, text, style); } else { ui.label(text, style); }
                 });
                 if press.clicked { chosen = Some(index); }
             }
@@ -223,6 +225,15 @@ pub fn words_in<K: Into<Key>>(ui: &mut Ui, key: K, name: &str, items: &[&str], c
         ui.a11y_name(&row, name);
     });
     chosen
+}
+
+/// The chosen word is set again.
+pub fn chosen_word(ui: &mut Ui, text: &str, style: Label) { motion::arrive(ui, "chosen", Move::Fill, 0.0, |ui| { ui.label(text, style); }); }
+
+/// A page's title, typeset as the page arrives; with `grow` it takes the room of its row.
+pub fn headline(ui: &mut Ui, text: &str, grow: bool) {
+    let row = if grow { Node::row().w(Size::Grow) } else { FIT };
+    ui.row(row, |ui| { motion::part(ui, "headline", 0, Move::Set, |ui| { ui.label(text, if grow { HERO.grow() } else { *HERO }.role(pxui::Role::Heading)); }); });
 }
 
 /// A switch is a word, On or Off, 28 px square at least, its text at the end.
@@ -465,11 +476,14 @@ pub fn menu<K: Into<Key>>(ui: &mut Ui, key: K, at: Point, name: &str, items: &[M
     menu_at(ui, key.into(), at, name, items, MenuContext { group_gap: S[1], by_key: !phone(), ..MenuContext::DEFAULT })
 }
 
+thread_local!(static MENU_OPENED: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) });
+
 fn menu_at(ui: &mut Ui, key: Key, at: Point, name: &str, items: &[MenuItem<'_>], context: MenuContext) -> Chosen {
     let w = menu_width(ui, items);
     let opening = ui.box_of_key(key).is_none();
+    if opening { MENU_OPENED.set(ui.now()); }
     // The press that opened it is still in this frame's events.
-    let context = MenuContext { margin: 5.0, clearance: 5.0, input_from: if opening { usize::MAX } else { 0 }, ..context };
+    let context = MenuContext { opened_at: motion::moving(ui).then(|| MENU_OPENED.get()), enter: motion::DUR[1].into(), shift: S[1], margin: 5.0, clearance: 5.0, input_from: if opening { usize::MAX } else { 0 }, ..context };
     ui.menu(key, at, items, &Menu::DEFAULT.name(name).w_px(w).row_h(*CTL).padding(2.0).context(context))
 }
 
@@ -489,6 +503,30 @@ pub fn menu_grouped<K: Into<Key>>(ui: &mut Ui, key: K, anchor: Rect, end: bool, 
     menu_at(ui, key.into(), Point::new(x, y), name, items, MenuContext { group_gap, placement, ..MenuContext::DEFAULT })
 }
 
+/// `ui.modal`, arriving soft.
+pub fn modal<K: Into<Key>>(ui: &mut Ui, key: K, overlay: &Overlay<'_>, mut f: impl FnMut(&mut Ui)) -> OverlayResponse {
+    let mut body = None;
+    let response = ui.modal(key, overlay, |ui| body = Some(motion::group(ui, "arriving", &mut f)));
+    arrive_over(ui, &response, body, Move::Sheet);
+    response
+}
+
+/// `ui.popup`, coming out of its word: from over it with `up`.
+pub fn popup<K: Into<Key>>(ui: &mut Ui, key: K, overlay: &Overlay<'_>, up: bool, mut f: impl FnMut(&mut Ui)) -> OverlayResponse {
+    let mut body = None;
+    let response = ui.popup(key, overlay, |ui| body = Some(motion::group(ui, "arriving", &mut f)));
+    arrive_over(ui, &response, body, if up { Move::Over } else { Move::Drop });
+    response
+}
+
+/// The sheet's own paint and what it holds move as one.
+fn arrive_over(ui: &mut Ui, response: &OverlayResponse, body: Option<Handle>, how: Move) {
+    let Some(body) = body.filter(|_| response.open) else { return };
+    if ui.state(&body, 0) != 0 { return; }
+    motion::once(ui, &body, 1, how, 0.0);
+    motion::play(ui, &response.handle, how, 0.0);
+}
+
 /// A dialog 12 % from the top over the scrim, on a phone a sheet on the bottom edge; 24 px padded, its parts 16 px apart. Returns
 /// whether it is still open.
 pub fn sheet<K: Into<Key>>(ui: &mut Ui, key: K, name: &str, w: f32, mut f: impl FnMut(&mut Ui)) -> bool {
@@ -499,7 +537,7 @@ pub fn sheet<K: Into<Key>>(ui: &mut Ui, key: K, name: &str, w: f32, mut f: impl 
     } else {
         overlay.w_px(w.min(view.w - 48.0)).max_h_px(view.h * 0.76).at(Point::new(0.0, (view.h * 0.12).round())).present(Presentation::Top)
     };
-    ui.modal(key, &overlay, |ui| {
+    modal(ui, key, &overlay, |ui| {
         let body = ui.column(Node::column().w(Size::Grow).pad(S[7] - 1.0).gap(S[5]), |ui| f(ui));
         settle(ui, &body);
     }).open
@@ -543,7 +581,7 @@ pub fn confirm<K: Into<Key>>(ui: &mut Ui, key: K, title: &str, body: &str, actio
 pub fn confirm_with<K: Into<Key>>(ui: &mut Ui, key: K, title: &str, body: &str, action: &str, danger: bool, mut detail: impl FnMut(&mut Ui)) -> Answer {
     let mut answer = Answer::Open;
     let w = if phone() { 320.0 } else { 384.0 };
-    let open = ui.modal(key, &Overlay::DEFAULT.name(title).w_px(w), |ui| {
+    let open = modal(ui, key, &Overlay::DEFAULT.name(title).w_px(w), |ui| {
         let body = ui.column(Node::column().w(Size::Grow).pad(S[7] - 1.0).gap(S[2]), |ui| {
             let title = whole_words(ui, title, *TITLE, w - 2.0 * S[7], 2);
             ui.label(&title, TITLE.grow().wrap().role(pxui::Role::Heading));
@@ -573,6 +611,12 @@ pub fn pinned(w: f32, y: f32) -> Node {
 
 /// A page: one scrolling pane with the centred 760 px column every work screen shares, 24 px from the top.
 pub fn page<K: Into<Key>>(ui: &mut Ui, key: K, mut f: impl FnMut(&mut Ui)) -> Handle {
+    page_of_parts(ui, key, |ui| { motion::part(ui, "pane", 0, Move::Feed, &mut f); })
+}
+
+/// A `page` whose groups arrive one after the other.
+pub fn page_of_parts<K: Into<Key>>(ui: &mut Ui, key: K, mut f: impl FnMut(&mut Ui)) -> Handle {
+    motion::first();
     scroll(ui, key, Node::column().w(Size::Grow).h(Size::Grow).align(Align::Center).flags(Flags::OVER_THUMB), |ui| {
         ui.column(Node::column().w(Size::Grow).max_w(*MEASURE + 2.0 * *ORIGIN).padding(Edges::new(*ORIGIN, S[7], *ORIGIN, S[8])), |ui| f(ui));
     })
@@ -589,7 +633,7 @@ pub fn sticky_head<K: Into<Key>>(ui: &mut Ui, key: K, back: &str, mut f: impl Fn
                 let word = press(ui, "back", back, FIT.h_px(*CTL).min_w(24.0).align(Align::Center), &Pressable::DEFAULT.look(&WASH), |ui, _| { ui.label("‹", HEAD.weight(700)); });
                 pressed = word.clicked;
             }
-            f(ui);
+            motion::part(ui, "head", 0, Move::Fade, |ui| { ui.row(Node::row().w(Size::Grow).min_h(if phone { 44.0 } else { 40.0 }).align(Align::Center).gap(S[4]), &mut f); });
         }); });
     });
     if phone { rule(ui, &head, false); }
@@ -604,7 +648,8 @@ pub fn rule(ui: &mut Ui, node: &Handle, top: bool) {
 /// A one-line navigation row, 32 px, the current one bold beside a 3 px ink bar.
 pub fn nav_row<K: Into<Key>>(ui: &mut Ui, key: K, text: &str, selected: bool, pad: f32) -> Response {
     let press = press(ui, key, text, Node::row().w(Size::Grow).h_px(*ROW).pad_x(pad).align(Align::Center), &Pressable::DEFAULT.look(&WASH).selected(selected), |ui, _| {
-        ui.label(text, BODY.weight(if selected { 600 } else { 400 }).grow().ellipsis());
+        let style = BODY.weight(if selected { 600 } else { 400 }).grow().ellipsis();
+        if selected { chosen_word(ui, text, style); } else { ui.label(text, style); }
     });
     if selected { left_bar(ui, &press.handle, 3.0, TEXT, 0.0); }
     press
@@ -630,8 +675,11 @@ pub fn working_line(ui: &mut Ui) {
 
 /// A limit bar: `h` px high on the surface, filled to `fraction` in `color`.
 pub fn meter<K: Into<Key>>(ui: &mut Ui, key: K, fraction: f32, h: f32, color: ColorToken) -> Handle {
-    let node = ui.node(key, Node::DEFAULT.w(Size::Grow).h_px(h).look(PLAIN.fill(ink(SURFACE))));
-    ui.canvas(&node, move |paint, rect| paint.fill(Rect::new(rect.x, rect.y, rect.w * fraction.clamp(0.0, 1.0), rect.h), Fill::new(ink(color))));
+    let node = ui.node(key, Node::DEFAULT.w(Size::Grow).h_px(h));
+    ui.within(&node, &mut |ui| { motion::arrive(ui, "bar", Move::Meter, motion::DUR[0], |ui| {
+        let bar = ui.node("fill", Node::DEFAULT.w(Size::Grow).h_px(h).look(PLAIN.fill(ink(SURFACE))));
+        ui.canvas(&bar, move |paint, rect| paint.fill(Rect::new(rect.x, rect.y, rect.w * fraction.clamp(0.0, 1.0), rect.h), Fill::new(ink(color))));
+    }); });
     node
 }
 
@@ -646,7 +694,7 @@ pub enum Tone {
 /// A sentence and its action: no box, no icon, 24 px margins.
 pub fn banner<K: Into<Key>>(ui: &mut Ui, key: K, tone: Tone, text: &str, action: &str) -> bool {
     let mut pressed = false;
-    ui.id(key, |ui| {
+    ui.id(key, |ui| { motion::arrive(ui, "line", Move::Set, 0.0, |ui| {
         let role = if tone == Tone::Info { pxui::Role::StatusBar } else { pxui::Role::Label };
         let row = ui.row(Node::row().w(Size::Grow).pad_x(*MARGIN).pad_y(S[2]).gap(S[4]).align(Align::Center).role(role), |ui| {
             let (weight, color) = match tone { Tone::Info => (400, TEXT2), Tone::Warn => (600, TEXT), Tone::Danger => (600, DANGER) };
@@ -654,7 +702,7 @@ pub fn banner<K: Into<Key>>(ui: &mut Ui, key: K, tone: Tone, text: &str, action:
             pressed = !action.is_empty() && button(ui, "action", action, Level::Ghost).clicked;
         });
         ui.a11y_name(&row, text);
-    });
+    }); });
     pressed
 }
 

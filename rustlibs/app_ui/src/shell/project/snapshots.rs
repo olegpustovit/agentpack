@@ -259,7 +259,7 @@ impl Snapshots {
         let mut redraw = false;
         if let Some((conflict, choices)) = &mut self.conflict {
             let mut cancel = false;
-            let overlay = ui.modal("resolve-pack", &Overlay::DEFAULT.name("Resolve saved revisions"), |ui| {
+            let overlay = kit::modal(ui, "resolve-pack", &Overlay::DEFAULT.name("Resolve saved revisions"), |ui| {
                 ui.label("Choose a revision for each conflicting field", Label::TITLE);
                 for (field, selected) in conflict.fields.iter().zip(choices.iter_mut()) {
                     ui.id(pxui::ui::key_of(0, &field.path), |ui| {
