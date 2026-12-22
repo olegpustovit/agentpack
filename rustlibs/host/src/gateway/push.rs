@@ -127,7 +127,7 @@ fn subscribers(
 pub(super) fn test(g: &mut Gateway, mut request: Request, call: &Call) {
     let subscription = (|| {
         let email = email(g, call)?;
-        let Endpoint { endpoint } = read_input(&mut request)?;
+        let endpoint = read_apns_endpoint(&mut request)?;
         subscribers(g.db, &endpoint, &email, "", None)
             .map_err(|_| SUBSCRIPTIONS)?
             .into_iter()
