@@ -250,6 +250,26 @@ impl Attachment {
         }
     }
 
+    /// Names this file's thumbnail, as a number and as a path; no gateway file starts with "draft:".
+    pub fn preview_key(&self) -> (usize, String) {
+        // Its size and its middle tell one picture from another without reading all of it every frame.
+        let sample = match self {
+            Self::Path(_) => &[][..],
+            Self::Bytes { contents, .. } => &contents[contents.len() / 2..contents.len().min(contents.len() / 2 + 64)],
+        };
+        let path = match self { Self::Path(path) => path, Self::Bytes { name, .. } => &**name };
+        let mut hash = std::hash::DefaultHasher::new();
+        std::hash::Hash::hash(&(path, self.resident_bytes(), sample), &mut hash);
+        let id = std::hash::Hasher::finish(&hash);
+        ((id as usize).max(1), format!("draft:{id:016x}"))
+    }
+
+    /// The file as a small picture, read and decoded here.
+    pub fn thumbnail(&self, max_side: usize) -> Option<Image> {
+        let side = max_side.min(1024);
+        decode_bounded(&self.read(ATTACHMENT_LIMIT).ok()?, side * side, side)
+    }
+
     pub fn resident_bytes(&self) -> u64 {
         match self {
             Self::Path(_) => 0,
@@ -376,6 +396,20 @@ fn dimensions(bytes: &[u8], mime: &str) -> Option<(u32, u32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn attached_pictures_have_their_own_thumbnails() {
+        let mut bytes = Vec::new();
+        let mut encoder = png::Encoder::new(&mut bytes, 200, 100);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder.write_header().unwrap().write_image_data(&[90; 200 * 100 * 3]).unwrap();
+        let file = |contents: Vec<u8>| Attachment::Bytes { name: "a.png".into(), contents: Arc::new(contents) };
+        let small = file(bytes.clone()).thumbnail(64).unwrap();
+        assert_eq!((small.width, small.height), (64, 32));
+        assert_eq!(file(bytes.clone()).preview_key(), file(bytes.clone()).preview_key());
+        assert_ne!(file(bytes.clone()).preview_key(), file(vec![1; bytes.len()]).preview_key());
+        assert!(file(b"notes".to_vec()).thumbnail(64).is_none());
+    }
 
     #[test]
     fn images_large_jpeg_respects_requested_pixels() {

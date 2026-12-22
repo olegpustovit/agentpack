@@ -23,6 +23,8 @@ pub struct Ask<'a> {
     pub attachments: bool,
     /// Enter on an empty field sends a queued message.
     pub queued: bool,
+    /// Where the attached pictures' thumbnails are.
+    pub images: Option<&'a pxui::images::Images>,
 }
 
 struct Hint {
@@ -271,6 +273,13 @@ impl Composer {
             for (i, file) in self.files.iter().enumerate() {
                 ui.id(i as u64, |ui| {
                     ui.row(Node::row().w(Size::Grow).pad(S[1]).padding(Edges::all(S[1]).b(S[1] * 2.0)).gap(S[1]).align(Align::Center), |ui| {
+                        let thumbnail = ask.images.filter(|_| image(file.name())).and_then(|images| {
+                            let (id, key) = file.preview_key();
+                            images.get(id, &key, 64.0, None)
+                        });
+                        if let Some(picture) = thumbnail {
+                            let _ = ui.image("thumbnail", "", &picture, &pxui::ImageStyle::DEFAULT.fit(pxui::draw::Fit::Cover).w_px(64.0).h_px(48.0));
+                        }
                         ui.label(if image(file.name()) { "Image attached · " } else { "File attached · " }, *META);
                         ui.label(file.name(), META.grow().ellipsis());
                         let remove = small(ui, "remove-file", "Remove");

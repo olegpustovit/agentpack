@@ -13,6 +13,8 @@ struct Job {
     generation: u64,
     chat: ChatKey,
     request: Request,
+    /// The composer's files, for thumbnails.
+    drafts: Vec<Attachment>,
 }
 
 struct Batch {
@@ -99,9 +101,16 @@ impl Images {
                     };
                     let mut images = std::array::from_fn(|_| None);
                     let mut error = None;
-                    if let Ok(client) = client.get_or_insert_with(|| Client::new(gateway.clone(), storage)) {
+                    for (i, want) in job.request.wants().iter().enumerate() {
+                        images[i] = job.drafts.iter().find(|file| file.preview_key().1 == job.request.path(i))
+                            .and_then(|file| file.thumbnail(want.max_pixels() as usize)).map(|image| Preview::Image(Arc::new(image)));
+                    }
+                    if job.request.wants().iter().enumerate().all(|(i, _)| job.request.path(i).starts_with("draft:")) {
+                        // Nothing to ask the gateway for.
+                    } else if let Ok(client) = client.get_or_insert_with(|| Client::new(gateway.clone(), storage)) {
                         for (i, want) in job.request.wants().iter().enumerate() {
                             let path = job.request.path(i);
+                            if path.starts_with("draft:") { continue; }
                             let sha = path.rsplit('/').next().unwrap_or(path);
                             match cache.preview(
                                 client,
@@ -167,7 +176,7 @@ impl Images {
         self.channels.as_ref()?.attachments.try_recv().ok()
     }
 
-    pub fn request(&mut self, generation: u64, chat: &ChatKey, graphics: &Graphics, ui: &pxui::Ui) -> Result<(), Error> {
+    pub fn request(&mut self, generation: u64, chat: &ChatKey, drafts: &[Attachment], graphics: &Graphics, ui: &pxui::Ui) -> Result<(), Error> {
         if self.pending {
             return Ok(());
         }
@@ -176,7 +185,8 @@ impl Images {
             return Ok(());
         }
         let request = std::mem::take(&mut self.request);
-        self.pending = self.send(Work::Preview(Job { generation, chat: chat.clone(), request }))?;
+        let drafts = drafts.to_vec();
+        self.pending = self.send(Work::Preview(Job { generation, chat: chat.clone(), request, drafts }))?;
         Ok(())
     }
 

@@ -181,7 +181,7 @@ impl ChatView {
                 if let Some(answer) = self.requests[self.chat].draw(ui, &chat.requests, &asker) {
                     action = Some(Action::Answer(answer));
                 }
-                let ask = Ask { placeholder: "Message", agent: harness_name(harness), attachments: true, queued: !composer.queue.is_empty() };
+                let ask = Ask { placeholder: "Message", agent: harness_name(harness), attachments: true, queued: !composer.queue.is_empty(), images: None };
                 let configuration = &mut self.configurations[self.chat];
                 let mut configured = None;
                 if let Some(edit) = composer.draw(ui, &ask, &mut |ui| {

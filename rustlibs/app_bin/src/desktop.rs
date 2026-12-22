@@ -1336,7 +1336,8 @@ impl App {
                 runtime.retry_hud(retry);
             }
             self.redraw |= runtime.show_failure(self.app.shell_mut());
-            runtime.request_images(&self.graphics, &self.ui, open_thread(&self.app.shell().route));
+            let view = if crew_route { &self.crew_view } else { &self.live_view };
+            runtime.request_images(view.attached(), &self.graphics, &self.ui, open_thread(&self.app.shell().route));
         } else if self.connection.is_some() && self.store.status.is_none() {
             self.redraw |= self.live_view.rows.finish(&self.ui);
         }

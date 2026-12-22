@@ -277,11 +277,16 @@ impl LiveView {
             if !writable { return; }
             if let Some(answer) = crew.draw_ask(ui, log.asks, store, log.ask_failed) { action = Some(Action::CrewAnswer(log.asks[0].seq, answer)); }
             let Some(i) = self.draft else { return };
-            if let Some(edit) = self.drafts[i].composer.draw(ui, &Ask { placeholder: "Message", attachments: true, ..Ask::default() }, &mut |ui| crew.draw_to(ui, id)) {
+            if let Some(edit) = self.drafts[i].composer.draw(ui, &Ask { placeholder: "Message", attachments: true, images: Some(images), ..Ask::default() }, &mut |ui| crew.draw_to(ui, id)) {
                 action = Some(Action::Compose(edit));
             }
         });
         action
+    }
+
+    /// The files waiting in the composer.
+    pub fn attached(&self) -> &[app_core::images::Attachment] {
+        self.draft.map_or(&[], |index| self.drafts[index].composer.input().1)
     }
 
     pub fn crew_input(&self) -> &str {
@@ -639,7 +644,7 @@ impl LiveView {
                     action = Some(Action::Message(MessageAction::StopHelper(id.as_ref().into())));
                 }
             } else if filters.sub.is_none() {
-                if let Some(next) = self.draw_dock(ui, store, live, agent) { action = Some(next); }
+                if let Some(next) = self.draw_dock(ui, store, live, images, agent) { action = Some(next); }
             }
         });
         if let Some((path, file)) = &reads.file {
@@ -654,7 +659,7 @@ impl LiveView {
     }
 
     // Everything under the transcript: waiting messages, the goal, requests, the message field.
-    fn draw_dock(&mut self, ui: &mut Ui, store: &Store, live: &Runtime, agent: &str) -> Option<Action> {
+    fn draw_dock(&mut self, ui: &mut Ui, store: &Store, live: &Runtime, images: &Images, agent: &str) -> Option<Action> {
         let mut action = None;
         let session = session(store, live);
         let editable = writable(store, live);
@@ -697,7 +702,7 @@ impl LiveView {
         let held = state == "needs_you" || request.is_some();
         let steering = session.and_then(|row| row.agent_capabilities.as_ref()).is_some_and(|caps| caps.steering);
         let placeholder = if held || next || (state == "working" && !steering) { "Message · sends after this turn" } else { "Message" };
-        let ask = Ask { placeholder, agent, attachments: true, queued: next && !held && session.is_some_and(|row| row.reachable) };
+        let ask = Ask { placeholder, agent, attachments: true, queued: next && !held && session.is_some_and(|row| row.reachable), images: Some(images) };
         let configuration = &mut self.configuration;
         let commands = live.commands().1;
         let parts = live.chat_reads.details.as_ref().and_then(|details| details.parts);
