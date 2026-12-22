@@ -176,6 +176,16 @@ class RustReleaseTest(unittest.TestCase):
         for dependency in ('Vulkan', 'Wayland', 'libxkbcommon'):
             self.assertIn(dependency, notes)
 
+    def test_linux_desktop_release_notes_register_a_user_local_handler(self):
+        notes = builder['release_notes']('1.2.3', 'example/agentpack')
+        name = 'space.microapps.agentpack.desktop'
+        template = (SCRIPTS.parent / 'linux' / name).read_text()
+        entry = template.replace('Exec=agentpack-app %u', 'Exec="$HOME/.local/share/agentpack-app/agentpack-app" %u')
+        self.assertIn('applications_dir="${XDG_DATA_HOME:-$HOME/.local/share}/applications"', notes)
+        self.assertIn('mkdir -p "$applications_dir" "${XDG_CONFIG_HOME:-$HOME/.config}"', notes)
+        self.assertIn(f'cat > "$applications_dir/{name}" <<EOF &&\n{entry}EOF\n', notes)
+        self.assertIn(f'xdg-mime default {name} x-scheme-handler/agentpack', notes)
+
     def test_cli_build_can_write_checksums_without_desktop_assets(self):
         output = self.root / 'cli-dist'
         output.mkdir()
