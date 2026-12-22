@@ -377,12 +377,17 @@ impl Composer {
                     self.editing = None;
                     return;
                 }
-                ui.row(Node::row().w(Size::Grow).look(Look::NONE.opacity(0.6)), |ui| {
-                    ui.label(if row.steering { "Steering next: " } else { "Next: " }, *META);
-                    if !row.text.is_empty() { ui.label(row.text, META.color(TEXT).ellipsis()); }
+                ui.row(Node::row().w(Size::Grow), |ui| {
+                    let state = ui.label(if row.steering { "Steering next: " } else { "Next: " }, *META);
+                    super::fade(ui, &state, TEXT2, 0.6);
+                    if !row.text.is_empty() {
+                        let text = ui.label(row.text, META.color(TEXT).ellipsis());
+                        super::fade(ui, &text, TEXT, 0.6);
+                    }
                     if row.images > 0 {
                         let word = if row.images == 1 { "image" } else { "images" };
-                        ui.label_fmt(format_args!("{}{} {word}", if row.text.is_empty() { "" } else { " · " }, row.images), *META);
+                        let images = ui.label_fmt(format_args!("{}{} {word}", if row.text.is_empty() { "" } else { " · " }, row.images), *META);
+                        super::fade(ui, &images, TEXT2, 0.6);
                     }
                 });
                 if !row.editable { return; }
@@ -559,7 +564,7 @@ pub(crate) fn small_edge<K: Into<pxui::Key>>(ui: &mut Ui, key: K, text: &str) ->
 
 pub(crate) fn small_button<K: Into<pxui::Key>>(ui: &mut Ui, key: K, text: &str, level: kit::Level, disabled: bool) -> pxui::Response {
     use pxui::ui::States;
-    const EDGE: States = States::of(Look::NONE.border(ink(TEXT), 2.0)).hover(Look::NONE.fill(ink(PRESS)).border(ink(TEXT), 2.0));
+    const EDGE: States = States::of(Look::NONE.border(ink(TEXT), 2.0)).hover(Look::NONE.fill(ink(PRESS)).border(ink(TEXT), 2.0)).disabled(Look::NONE.border(ink(TEXT), 2.0).opacity(0.4));
     const INKED: States = States::of(Look::NONE.fill(ink(TEXT))).hover(Look::NONE.fill(ink(TEXT)).opacity(0.85)).disabled(Look::NONE.fill(ink(TEXT)).opacity(0.4));
     let (looks, color, edge) = match level {
         kit::Level::Primary => (&INKED, kit::BG, 0.0),
@@ -567,7 +572,10 @@ pub(crate) fn small_button<K: Into<pxui::Key>>(ui: &mut Ui, key: K, text: &str, 
         _ => (&kit::WASH, TEXT, 0.0),
     };
     let node = kit::FIT.h_px(if kit::phone() { *CTL } else { 24.0 }).pad_x(S[3] + edge).align(Align::Center);
-    let press = ui.pressable(key, node, &pxui::Pressable::DEFAULT.look(looks).disabled(disabled), |ui, _| { ui.label(text, META.weight(600).color(color)); });
+    let press = ui.pressable(key, node, &pxui::Pressable::DEFAULT.look(looks).disabled(disabled), |ui, _| {
+        let text = ui.label(text, META.weight(600).color(color));
+        if disabled && level != kit::Level::Primary { super::fade(ui, &text, color, 0.4); }
+    });
     ui.a11y_name(&press.handle, text);
     press
 }

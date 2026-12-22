@@ -56,6 +56,8 @@ pub struct SessionTools {
     inspected: bool,
     dialog: Option<Confirmation>,
     message: String,
+    /// Give the message the keyboard once its sheet shows.
+    grab: bool,
     title: Box<str>,
 }
 
@@ -312,6 +314,7 @@ impl SessionTools {
                 self.message.clear();
                 self.message.push_str(&self.title);
                 self.dialog = Some(Confirmation::Commit);
+                self.grab = true;
             }
             GitItem::PullRequest => self.request_pull_request(),
             GitItem::Merge => self.dialog = Some(Confirmation::Merge),
@@ -474,7 +477,7 @@ impl SessionTools {
                         ui.label_fmt(format_args!("Commit {changed} {}", if changed == 1 { "file" } else { "files" }), kit::TITLE.role(pxui::Role::Heading));
                         ui.label_fmt(format_args!("Stages every change in the worktree and commits it on {}.", git.branch), META.wrap().grow());
                     });
-                    text = crate::chat::area(ui, "commit-message", "Commit message", "", &self.message, 91.0, false);
+                    text = crate::chat::area(ui, "commit-message", "Commit message", "", &self.message, 91.0, std::mem::take(&mut self.grab));
                     answer = kit::sheet_actions(ui, "Commit", self.message.trim().is_empty());
                 });
                 if answer == kit::Answer::Confirmed { accepted = Some(GitAction::Commit(self.message.trim().into())); }
