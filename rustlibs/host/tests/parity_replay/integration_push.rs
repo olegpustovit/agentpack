@@ -48,6 +48,9 @@ fn apns_subscription_and_key_use_existing_tables() {
         0
     );
     assert_eq!(call("/api/push/test").status, 502);
+    for invalid in ["{}", r#"{"endpoint":"apns:development:invalid"}"#] {
+        assert_eq!(request("POST", "/api/push/test", invalid).status, 400);
+    }
 
     let rng = SystemRandom::new();
     let key =
