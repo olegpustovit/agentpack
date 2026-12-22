@@ -148,7 +148,7 @@ impl Settings {
                     for (index, (id, label)) in agent.methods.iter().enumerate() {
                         let level = if index == 0 { Level::Primary } else { Level::Edge };
                         let text = if agent.methods.len() == 1 { format!("Sign in with {label}") } else { label.to_string() };
-                        if ledger::pending(ui, self.open.busy, |ui| ledger::small(ui, index as i64, &text, level, false).clicked) { start = Some(Action::Start(agent.target(), id.clone())); }
+                        if ledger::pending(ui, self.open.busy, *ledger::SMALL_CTL, |ui| ledger::small(ui, index as i64, &text, level, false).clicked) { start = Some(Action::Start(agent.target(), id.clone())); }
                     }
                 });
             }
@@ -216,7 +216,7 @@ impl Settings {
                                 let input = kit::field(ui, "paste-login", &self.pasted, &Field { name: hint, placeholder, secure: true, ..Field::default() });
                                 if let Some(text) = input.changed { self.pasted = text; }
                                 let ready = !self.pasted.trim().is_empty();
-                                let sent = ledger::pending(ui, self.open.busy, |ui| ledger::small(ui, "submit-login", "Continue", Level::Primary, !ready).clicked)
+                                let sent = ledger::pending(ui, self.open.busy, *ledger::SMALL_CTL, |ui| ledger::small(ui, "submit-login", "Continue", Level::Primary, !ready).clicked)
                                     || input.focused && ready && ui.key_pressed(pxui::KeyCode::Enter, pxui::Mods::NONE);
                                 if sent && !self.open.busy {
                                     (self.open.busy, self.open.error) = (true, None);

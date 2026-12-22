@@ -92,13 +92,15 @@ struct Open {
     busy: bool,
     /// Why the sheet's last request was refused.
     error: Option<Error>,
+    /// The sheet has not been drawn yet: its first field takes the keyboard.
+    fresh: bool,
     ask: Option<Ask>,
     /// What was copied last, and when (frame-clock seconds).
     copied: Option<(Box<str>, f64)>,
 }
 
 impl Open {
-    fn sheet(&mut self, sheet: Sheet) { (self.sheet, self.busy, self.error) = (Some(sheet), false, None); }
+    fn sheet(&mut self, sheet: Sheet) { (self.sheet, self.busy, self.error, self.fresh) = (Some(sheet), false, None, true); }
 
     fn copy(&mut self, ui: &mut Ui, id: &str, text: &str) {
         let _ = ui.request_clipboard_write(text);
@@ -390,7 +392,13 @@ impl Settings {
         }
         if let Some(ask) = &mut self.open.ask {
             let answer = match &mut ask.remove_key {
-                Some(on) => ledger::ask_with(ui, &ask.title, &ask.body, ask.action, "Also remove the key from GitHub", on),
+                Some(on) => kit::confirm_with(ui, "settings-ask", &ask.title, &ask.body, ask.action, true, |ui| {
+                    let option = "Also remove the key from GitHub";
+                    ui.row(Node::row().w(pxui::ui::Size::Grow).justify(pxui::ui::Justify::Center).gap(S[1]).align(Align::Center), |ui| {
+                        if kit::switch(ui, "option", option, *on).clicked { *on = !*on; }
+                        ui.label(option, BODY.color(TEXT2));
+                    });
+                }),
                 None => kit::confirm(ui, "settings-ask", &ask.title, &ask.body, ask.action, ask.danger),
             };
             if answer != Answer::Open {
@@ -433,6 +441,7 @@ impl Settings {
                 Sheet::Model(form) => self.model_sheet(ui, form),
             };
         });
+        self.open.fresh = false;
         if open && !close {
             self.open.sheet = Some(sheet);
             return;

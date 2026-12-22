@@ -231,14 +231,16 @@ impl Settings {
 
     fn github_start(&mut self, ui: &mut Ui, target: GitHubLoginPurpose, scopes: &mut Scopes) -> bool {
         if self.login.is_some() { return self.draw_login(ui); }
-        scopes.draw(ui);
         let mut cancel = false;
-        ui.row(Node::row().w(Size::Grow).gap(S[1]).justify(pxui::ui::Justify::End), |ui| {
-            cancel = ledger::small(ui, "cancel", "Cancel", Level::Edge, false).clicked;
-            if ledger::pending(ui, self.open.busy, |ui| ledger::small(ui, "github", "Sign in with GitHub", Level::Primary, false).clicked) {
-                (self.open.busy, self.open.error) = (true, None);
-                self.action = Some(Action::Pane(PaneAction::GitHubStart { target: target.clone(), scopes: scopes.chosen() }));
-            }
+        ui.column(Node::column().w(Size::Grow).gap(S[2]), |ui| {
+            scopes.draw(ui);
+            ui.row(Node::row().w(Size::Grow).gap(S[1]).justify(pxui::ui::Justify::End), |ui| {
+                cancel = ledger::small(ui, "cancel", "Cancel", Level::Edge, false).clicked;
+                if ledger::pending(ui, self.open.busy, *ledger::SMALL_CTL, |ui| ledger::small(ui, "github", "Sign in with GitHub", Level::Primary, false).clicked) {
+                    (self.open.busy, self.open.error) = (true, None);
+                    self.action = Some(Action::Pane(PaneAction::GitHubStart { target: target.clone(), scopes: scopes.chosen() }));
+                }
+            });
         });
         if let Some(error) = &self.open.error { ledger::refusal(ui, "Couldn't sign GitHub in.", error); }
         cancel
@@ -268,7 +270,7 @@ impl Settings {
 
     pub(super) fn aliases_sheet(&mut self, ui: &mut Ui, identity: &str, text: &mut String) -> bool {
         ledger::sheet_head(ui, "GitHub SSH aliases", "Save host aliases once so agents can use them on every enrolled machine.");
-        let enter = ledger::form_field(ui, "aliases", text, &Field { name: "Host names separated by commas", placeholder: "github-cx2", grab: true, ..Field::default() });
+        let enter = ledger::form_field(ui, "aliases", text, &Field { name: "Host names separated by commas", placeholder: "github-cx2", grab: self.open.fresh, ..Field::default() });
         if let Some(error) = &self.open.error { ledger::refusal(ui, "Couldn't save SSH aliases.", error); }
         let (cancel, save) = ledger::sheet_foot(ui, &self.open, "Cancel", "Save aliases", true);
         if save || enter { self.send(PaneAction::GitAliases(identity.into(), text.split([',', ' ', '\n', '\t']).filter(|name| !name.is_empty()).map(Into::into).collect())); }
@@ -277,7 +279,7 @@ impl Settings {
 
     pub(super) fn identity_sheet(&mut self, ui: &mut Ui, form: &mut IdentityForm) -> bool {
         ledger::sheet_head(ui, "Add git identity", "CLIs on every machine commit, push and sign as this identity wherever it applies.");
-        if let Some(host) = kit::words(ui, "host", "Host", &["GitHub", "Other host"], Some(usize::from(form.other)), *SMALL) {
+        if let Some(host) = kit::words(ui, "host", "Host", &["GitHub", "Other host"], Some(usize::from(form.other)), *BODY) {
             if form.other != (host == 1) {
                 self.drop_login();
                 form.other = host == 1;

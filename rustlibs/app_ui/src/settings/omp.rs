@@ -237,7 +237,7 @@ impl Panes {
 impl Settings {
     pub(super) fn value_sheet(&mut self, ui: &mut Ui, form: &mut ValueForm) -> bool {
         ledger::sheet_head(ui, &form.label, &form.sentence);
-        ledger::area(ui, "omp-value", &mut form.text, &form.label, if form.kind.as_ref() == "lines" { "One item per line" } else { "" }, 8.0, true);
+        ledger::area(ui, "omp-value", &mut form.text, &form.label, if form.kind.as_ref() == "lines" { "One item per line" } else { "" }, 8.0, self.open.fresh);
         if let Some(error) = &self.open.error {
             if matches!(error.kind, ErrorKind::InvalidResponse) { ledger::problem(ui, "Enter valid JSON."); } else { ledger::refusal(ui, "Couldn't save this setting.", error); }
         }

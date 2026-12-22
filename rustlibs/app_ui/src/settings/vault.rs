@@ -285,53 +285,60 @@ impl Settings {
         ledger::sheet_head(ui, "Add connection", "Choose how agents on the mesh can use this server.");
         let address = form.address.trim().trim_end_matches('/').to_owned();
         let taken: Vec<_> = self.panes.connections.iter().flatten().flatten().filter(|row| !address.is_empty() && row.kind != ConnectionKind::Env && row.address.as_deref() == Some(&address)).map(|row| row.label.clone()).collect();
-        let mut enter = false;
-        ui.column(Node::column().w(Size::Grow).gap(if phone() { S[5] } else { S[4] }), |ui| {
-            let alias = match form.method { 2 => "Name used by local servers", 0 if !taken.is_empty() => "e.g. Client workspace", _ => "Defaults to the host" };
-            enter |= ledger::form_field(ui, "alias", &mut form.label, &Field { name: "Alias", placeholder: alias, grab: true, ..Field::default() });
-            if let Some(method) = kit::words(ui, "method", "Connection method", &["Sign in", "Token header", "Variable"], Some(form.method), *SMALL) { form.method = method; }
-            if form.method != 2 {
-                let hint = if self.panes.installed.is_empty() { "https://api.githubcopilot.com/mcp/" } else { "Pick an installed server or paste a URL" };
-                enter |= ledger::form_field(ui, "address", &mut form.address, &Field { name: "Server URL", placeholder: hint, ..Field::default() });
-                // The browser's datalist: the installed servers that match what is typed.
-                if !self.panes.installed.iter().any(|server| *server.address == *form.address) {
-                    let mut picked = None;
-                    for server in self.panes.installed.iter().filter(|server| form.method == 0 && server.address.contains(form.address.trim())) {
-                        if kit::quiet(ui, pxui::ui::key_of(2, &server.address), &server.address).clicked { picked = Some(server.address.to_string()); }
-                    }
-                    form.address = picked.unwrap_or(std::mem::take(&mut form.address));
-                }
-            }
-            match form.method {
-                0 => {
-                    if ledger::disclosure(ui, "advanced", "Advanced OAuth settings", form.advanced) { form.advanced = !form.advanced; }
-                    if form.advanced {
-                        enter |= ledger::form_field(ui, "client", &mut form.client_id, &Field { name: "Client ID", placeholder: "Optional. Otherwise registered automatically.", ..Field::default() });
-                        if !form.client_id.is_empty() {
-                            enter |= ledger::form_field(ui, "client-secret", &mut form.client_secret, &Field { name: "Client secret", placeholder: "Only for confidential clients", secure: true, ..Field::default() });
-                            if !self.panes.callback.is_empty() { ledger::note(ui, format_args!("Register {} as the redirect URL with the OAuth app.", self.panes.callback)); }
+        let (mut enter, mut cancel, mut save, mut duplicate, mut filled, mut label) = (false, false, false, false, false, String::new());
+        ui.column(Node::column().w(Size::Grow).gap(S[3]), |ui| {
+            ui.column(Node::column().w(Size::Grow).gap(if phone() { S[5] } else { S[4] }), |ui| {
+                let alias = match form.method { 2 => "Name used by local servers", 0 if !taken.is_empty() => "e.g. Client workspace", _ => "Defaults to the host" };
+                enter |= ledger::form_field(ui, "alias", &mut form.label, &Field { name: "Alias", placeholder: alias, grab: self.open.fresh, ..Field::default() });
+                if let Some(method) = kit::words(ui, "method", "Connection method", &["Sign in", "Token header", "Variable"], Some(form.method), *BODY) { form.method = method; }
+                if form.method != 2 {
+                    let hint = if self.panes.installed.is_empty() { "https://api.githubcopilot.com/mcp/" } else { "Pick an installed server or paste a URL" };
+                    enter |= ledger::form_field(ui, "address", &mut form.address, &Field { name: "Server URL", placeholder: hint, ..Field::default() });
+                    // The browser's datalist: once the field is used, the installed servers that match what is typed.
+                    form.listed |= ui.box_of_key("address").is_some_and(|field| ui.focused(&field));
+                    if form.listed && !self.panes.installed.iter().any(|server| *server.address == *form.address) {
+                        let mut picked = None;
+                        for server in self.panes.installed.iter().filter(|server| server.address.contains(form.address.trim())) {
+                            if kit::quiet(ui, pxui::ui::key_of(2, &server.address), &server.address).clicked { picked = Some(server.address.to_string()); }
                         }
+                        form.address = picked.unwrap_or(std::mem::take(&mut form.address));
                     }
                 }
-                1 => {
-                    enter |= ledger::form_field(ui, "header", &mut form.header, &Field { name: "Header", ..Field::default() });
-                    enter |= ledger::form_field(ui, "value", &mut form.value, &Field { name: "Value", placeholder: "Bearer …", secure: true, ..Field::default() });
+                match form.method {
+                    0 => {
+                        // Its parts are 6 px apart, and the summary keeps that space under it when closed.
+                        ui.column(Node::column().w(Size::Grow).gap(S[2]).padding(Edges::ZERO.b(if form.advanced { 0.0 } else { S[2] })), |ui| {
+                            if ledger::disclosure(ui, "advanced", "Advanced OAuth settings", form.advanced) { form.advanced = !form.advanced; }
+                            if form.advanced {
+                                enter |= ledger::form_field(ui, "client", &mut form.client_id, &Field { name: "Client ID", placeholder: "Optional. Otherwise registered automatically.", ..Field::default() });
+                                if !form.client_id.is_empty() {
+                                    enter |= ledger::form_field(ui, "client-secret", &mut form.client_secret, &Field { name: "Client secret", placeholder: "Only for confidential clients", secure: true, ..Field::default() });
+                                    if !self.panes.callback.is_empty() { ledger::note(ui, format_args!("Register {} as the redirect URL with the OAuth app.", self.panes.callback)); }
+                                }
+                            }
+                        });
+                    }
+                    1 => {
+                        enter |= ledger::form_field(ui, "header", &mut form.header, &Field { name: "Header", ..Field::default() });
+                        enter |= ledger::form_field(ui, "value", &mut form.value, &Field { name: "Value", placeholder: "Bearer …", secure: true, ..Field::default() });
+                    }
+                    _ => {
+                        enter |= ledger::form_field(ui, "variable", &mut form.variable, &Field { name: "Variable", placeholder: "GITHUB_PERSONAL_ACCESS_TOKEN", ..Field::default() });
+                        enter |= ledger::form_field(ui, "value", &mut form.value, &Field { name: "Value", secure: true, ..Field::default() });
+                    }
                 }
-                _ => {
-                    enter |= ledger::form_field(ui, "variable", &mut form.variable, &Field { name: "Variable", placeholder: "GITHUB_PERSONAL_ACCESS_TOKEN", ..Field::default() });
-                    enter |= ledger::form_field(ui, "value", &mut form.value, &Field { name: "Value", secure: true, ..Field::default() });
-                }
+            });
+            label = form.label.trim().to_owned();
+            duplicate = form.method == 0 && !taken.is_empty() && (label.is_empty() || taken.iter().any(|name| **name == *label));
+            if form.tried && duplicate {
+                let text = if label.is_empty() { "Name this login so you can tell it apart from the others.".into() } else { format!("A login named {label} exists. Choose another name.") };
+                ledger::problem(ui, &text);
             }
+            if let Some(error) = &self.open.error { ledger::refusal(ui, if form.method == 0 { "Couldn't open sign-in:" } else { "Couldn't save the connection:" }, error); }
+            filled = match form.method { 0 => !address.is_empty(), 1 => !address.is_empty() && !form.header.trim().is_empty() && !form.value.is_empty(), _ => !label.is_empty() && valid_env_name(form.variable.trim()) && !form.value.is_empty() };
+            if form.tried && !filled { ledger::problem(ui, "Fill in every field."); }
+            (cancel, save) = ledger::sheet_foot(ui, &self.open, "Cancel", if form.method == 0 { "Sign in…" } else { "Save" }, true);
         });
-        let label = form.label.trim().to_owned();
-        let duplicate = form.method == 0 && !taken.is_empty() && (label.is_empty() || taken.iter().any(|name| **name == *label));
-        if form.tried && duplicate {
-            let text = if label.is_empty() { "Name this login so you can tell it apart from the others.".into() } else { format!("A login named {label} exists. Choose another name.") };
-            ledger::problem(ui, &text);
-        }
-        if let Some(error) = &self.open.error { ledger::refusal(ui, if form.method == 0 { "Couldn't open sign-in:" } else { "Couldn't save the connection:" }, error); }
-        let filled = match form.method { 0 => !address.is_empty(), 1 => !address.is_empty() && !form.header.trim().is_empty() && !form.value.is_empty(), _ => !label.is_empty() && valid_env_name(form.variable.trim()) && !form.value.is_empty() };
-        let (cancel, save) = ledger::sheet_foot(ui, &self.open, "Cancel", if form.method == 0 { "Sign in…" } else { "Save" }, true);
         if (save || enter) && !self.open.busy {
             form.tried = true;
             if filled && !duplicate {
@@ -348,7 +355,6 @@ impl Settings {
                 self.send(action);
             }
         }
-        if form.tried && !filled { ledger::problem(ui, "Fill in every field."); }
         cancel
     }
 
@@ -387,6 +393,8 @@ pub(super) struct ConnectionForm {
     label: String,
     address: String,
     advanced: bool,
+    /// The address field was used: it lists the installed servers.
+    listed: bool,
     client_id: String,
     client_secret: String,
     header: String,
@@ -397,7 +405,7 @@ pub(super) struct ConnectionForm {
 
 impl Default for ConnectionForm {
     fn default() -> Self {
-        Self { method: 0, label: String::new(), address: String::new(), advanced: false, client_id: String::new(), client_secret: String::new(),
+        Self { method: 0, label: String::new(), address: String::new(), advanced: false, listed: false, client_id: String::new(), client_secret: String::new(),
             header: "Authorization".into(), variable: String::new(), value: String::new(), tried: false }
     }
 }
@@ -436,14 +444,14 @@ impl SecretForm {
             let mut enter = false;
             if self.id.is_none() {
                 ui.column(Node::column().w(Size::Grow).gap(S[1]), |ui| {
-                    enter |= ledger::form_field(ui, "secret-label", &mut self.label, &Field { name: "Name", placeholder: "e.g. cloudflare", grab: true, ..Field::default() });
+                    enter |= ledger::form_field(ui, "secret-label", &mut self.label, &Field { name: "Name", placeholder: "e.g. cloudflare", grab: open.fresh, ..Field::default() });
                     if self.tried && taken { ledger::problem(ui, &format!("A secret named {} exists. Choose another name.", self.label.trim())); }
                 });
             }
             let repeated = self.fields.iter().enumerate().any(|(i, (_, name, _))| self.fields[..i].iter().any(|(_, known, _)| known.trim() == name.trim()));
             let refused: Vec<_> = self.fields.iter().map(|(_, name, _)| name.trim().to_owned()).filter(|name| self.share && !can_share_with_agents(name)).collect();
             ui.column(Node::column().w(Size::Grow).gap(S[2]), |ui| {
-                ui.row(FIT.padding(Edges::ZERO.b(S[2])), |ui| { ui.label("Variables", *META); });
+                ui.label("Variables", *META);
                 let (mut remove, several) = (None, self.fields.len() > 1);
                 for (index, (id, name, value)) in self.fields.iter_mut().enumerate() {
                     ui.id(*id, |ui| { ui.row(Node::row().w(Size::Grow).gap(S[2]).align(Align::Center), |ui| {
@@ -451,7 +459,7 @@ impl SecretForm {
                         ui.within(&pair, &mut |ui| {
                             for (key, text, hint, secure) in [("name", &mut *name, "NAME", false), ("value", &mut *value, "Value", true)] {
                                 let label = format!("{} {}", if secure { "Value" } else { "Variable" }, index + 1);
-                                let input = kit::field(ui, key, text, &Field { name: &label, placeholder: hint, secure, ..Field::default() });
+                                let input = kit::field(ui, key, text, &Field { name: &label, placeholder: hint, secure, grab: open.fresh && self.id.is_some() && index == 0 && !secure, ..Field::default() });
                                 enter |= input.focused && ui.key_pressed(pxui::KeyCode::Enter, pxui::Mods::NONE);
                                 if let Some(edited) = input.changed { *text = edited; }
                             }
@@ -463,10 +471,10 @@ impl SecretForm {
                 if self.tried && repeated { ledger::problem(ui, "Give each variable its own name."); }
                 if self.tried && !refused.is_empty() { ledger::problem(ui, &format!("{} can’t be given to agents. Rename it or turn the switch off.", refused.join(", "))); }
                 if let Some(error) = &open.error { ledger::refusal(ui, "Couldn't save the secret:", error); }
-                if ledger::small_with(ui, "add-variable", "Add variable", Level::Edge, false, ledger::plus).clicked {
+                ui.row(FIT.padding(Edges::ZERO.b(1.0)), |ui| if ledger::small_with(ui, "add-variable", "Add variable", Level::Edge, false, ledger::plus).clicked {
                     self.fields.push((self.next_id, String::new(), String::new()));
                     self.next_id += 1;
-                }
+                });
             });
             ledger::form_row(ui, None, "Give to agents on every machine", Some(&"CLIs can read these values and may print them into the chat."), |ui| {
                 if kit::switch(ui, "secret-agents", "Give to agents on every machine", self.share).clicked { self.share = !self.share; }
