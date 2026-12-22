@@ -56,8 +56,11 @@ HOME=$work/home AGENTPACK_HOME=$work/home/agentpack "$binary" --smoke >/dev/null
 tar czf "$work/app.tgz" -C "$work" Agentpack.app
 log "signed"
 
+swap=scripts/hotfix/swap-app-macos.sh
+# Encoded for SSH: the login shell there may be fish, which would read the script before bash does.
+remote="bash -c 'eval \"\$(echo $(base64 < $swap | tr -d '\n') | base64 -d)\"'"
 for host in local "$@"; do
-    if [[ $host == local ]]; then run=(bash -c); else run=(ssh -o BatchMode=yes -o ConnectTimeout=8 "$host"); fi
-    if "${run[@]}" "$(cat scripts/hotfix/swap-app-macos.sh)" <"$work/app.tgz"; then log "LIVE on $host: reopen Agentpack"; else log "FAILED on $host"; failed=1; fi
+    if [[ $host == local ]]; then run=(bash "$swap"); else run=(ssh -o BatchMode=yes -o ConnectTimeout=8 "$host" "$remote"); fi
+    if "${run[@]}" <"$work/app.tgz"; then log "LIVE on $host: reopen Agentpack"; else log "FAILED on $host"; failed=1; fi
 done
 exit "${failed:-0}"
