@@ -266,7 +266,7 @@ pub(super) fn usage(client: &mut Client) -> Result<system::UsageReport, Error> {
             let methods: Vec<_> = accounts.iter().find(|row| row.harness == *harness).and_then(|row| row.methods.as_deref()).unwrap_or_default().iter()
                 .map(|method| (method.id.clone(), method.label.clone())).collect();
             let name = harness_name(harness);
-            (format!("{name} is signed out").into(), system::SignIn::new(harness, name, None, &methods))
+            (format!("{name} is signed out").into(), system::SignIn::new(harness, name, &local_node.name, None, false, &methods))
         }).collect(),
         limits: Some(Box::new(move |now| agent_limits(&limits, &signed_out, now))),
         reporting,

@@ -290,7 +290,7 @@ impl Machines {
                 for cli in &detail.clis {
                     ui.id(key_of(0, &cli.harness), |ui| ledger::row(ui, &cli.name, &cli.note, line(cli), |ui| {
                         if !cli.methods.is_empty() && kit::word(ui, "sign-in", "Sign in").clicked {
-                            *sign_in = Some(super::SignIn::new(&cli.harness, &cli.name, Some(((!row.local).then(|| id.into()), name)), &cli.methods));
+                            *sign_in = Some(super::SignIn::new(&cli.harness, &cli.name, name, (!row.local).then(|| id.into()), true, &cli.methods));
                         }
                         if cli.sign_out && kit::word(ui, "sign-out", "Sign out…").clicked {
                             self.confirming = Some(Confirm {

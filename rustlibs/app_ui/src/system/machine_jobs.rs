@@ -297,7 +297,7 @@ impl MaintenanceUi {
         });
         if editing {
             let mut done = false;
-            ui.row(Node::row().w(Size::Grow).gap(S[0]).align(Align::Center).padding(Edges::ZERO.b(S[2])), |ui| {
+            ui.row(Node::row().w(Size::Grow).gap(S[1]).align(Align::Center).padding(Edges::ZERO.b(S[2])), |ui| {
                 let Some((_, folder)) = &mut self.folder else { return };
                 let opening = ui.box_of_key("worktree-folder").is_none();
                 let field = kit::field(ui, "worktree-folder", folder, &kit::Field { name: "Folder", grab: opening, ..Default::default() });
@@ -321,7 +321,7 @@ impl MaintenanceUi {
             if press.clicked { self.cleanup = Some(ui.rect(&press.handle)); }
         });
         if let Some(anchor) = self.cleanup {
-            let items = CHOICES.map(|(_, text)| MenuItem::new(text));
+            let items = std::array::from_fn::<_, { CHOICES.len() }, _>(|index| MenuItem::new(CHOICES[index].1).selected(Some(index) == current));
             let pick = kit::menu_under(ui, "worktree-cleanup-menu", anchor, true, "Clean up idle worktrees", &items);
             if let Some(index) = pick.chosen.filter(|index| Some(*index) != current) { self.change(node, WorktreeAction::SetCleanup(CHOICES[index].0)); }
             if pick.chosen.is_some() || pick.dismissed { self.cleanup = None; }
