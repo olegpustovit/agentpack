@@ -25,6 +25,7 @@ pub(super) enum Page {
     Pane(settings::Pane),
     Project(Target),
     Crew,
+    CrewEditor,
     Thread(Box<str>, Option<Box<str>>),
 }
 
@@ -40,7 +41,8 @@ impl Page {
             },
             Route::Machine { id } => Self::Machine(id.clone()),
             Route::Project { machine, folder, .. } => Self::Project(Target { machine: machine.clone(), directory: folder.clone() }),
-            Route::Agents | Route::Crew | Route::CrewEdit { .. } | Route::NewThread { .. } => {
+            Route::CrewEdit { .. } => Self::CrewEditor,
+            Route::Agents | Route::Crew | Route::NewThread { .. } => {
                 Self::Crew
             }
             Route::Thread { id, context } => Self::Thread(id.clone(), context.clone()),
@@ -63,7 +65,11 @@ pub(super) enum Data {
     Login(Option<settings::Login>),
     PublicVerified(Box<str>, Box<str>),
     OpenBrowser(Box<str>),
-    CrewSaved(Box<str>),
+    CrewSaved(Option<Box<str>>, crew::Agent),
+    CrewRetired(Box<str>),
+    Wakes(Vec<crew_read::Wake>),
+    WakeSaved(crew_read::Wake),
+    WakeDeleted(Box<str>),
     CrewHarness(Box<str>, Result<threads::Thread, Error>),
     Project(Target, Result<ProjectReply, Error>, &'static str),
     SignedOut,
@@ -75,6 +81,9 @@ pub(super) enum Request {
     LoginStatus(settings::AgentTarget, Box<str>),
     AddPeer(Box<str>),
     SaveAgent(crew::Draft),
+    RetireAgent(Box<str>),
+    SaveWake(crew_read::WakeDraft),
+    DeleteWake(Box<str>, u64),
     CrewHarness { thread: Box<str>, rev: u64, harness: &'static str },
     Project(Target, ProjectAction),
 }
@@ -143,8 +152,20 @@ impl Request {
                         crew::Builds::Ask => "ask",
                         crew::Builds::Auto => "auto",
                     },
+                    builds_max: draft.builds_max.trim().parse().map_err(|_| ErrorKind::InvalidResponse)?,
+                    harness: &draft.harness,
+                    model: &draft.model,
                 })?;
-                vec![crew(client)?, Data::CrewSaved(row.id)]
+                vec![Data::CrewSaved(draft.id, crew_agent(row))]
+            }
+            Self::RetireAgent(id) => {
+                client.retire_crew_agent(&id)?;
+                vec![Data::CrewRetired(id)]
+            }
+            Self::SaveWake(draft) => vec![Data::WakeSaved(client.save_crew_wake(&draft)?)],
+            Self::DeleteWake(id, rev) => {
+                client.delete_crew_wake(&id, rev)?;
+                vec![Data::WakeDeleted(id)]
             }
             Self::Settings(action) => match action {
                 settings::Action::SignOut => {
@@ -282,6 +303,18 @@ pub(super) fn collect(client: &mut Client, page: &Page) -> Result<Vec<Data>, Err
         Page::Pane(settings::Pane::Omp) => vec![Data::Omp(omp(client)?)],
         Page::Pane(settings::Pane::Memory) => vec![Data::Memory(memory(client)?)],
         Page::Crew => vec![crew(client)?],
+        Page::CrewEditor => {
+            let crew = crew(client)?;
+            let mut rows = vec![crew];
+            if matches!(rows[0], Data::Crew(..)) {
+                match client.crew_wakes() {
+                    Ok(wakes) => rows.push(Data::Wakes(wakes.wakes.unwrap_or_default())),
+                    Err(error) if error.kind == ErrorKind::SignedOut => return Err(error),
+                    Err(_) => (),
+                }
+            }
+            rows
+        }
         Page::Thread(id, context) => {
             let crew = crew(client)?;
             if let Data::Crew(agents, _) = &crew {
@@ -768,6 +801,11 @@ fn crew_agent(row: crew_read::Agent) -> crew::Agent {
         job: row.job,
         instructions: row.instructions,
         builds,
+        builds_max: row.builds_max,
+        harness: row.harness,
+        model: row.model,
+        workspace: row.workspace.filter(|workspace| valid_id(&workspace.node) && !workspace.path.is_empty())
+            .map(|workspace| Target { machine: workspace.node, directory: workspace.path }),
     }
 }
 

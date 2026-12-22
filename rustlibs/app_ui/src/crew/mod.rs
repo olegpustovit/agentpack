@@ -1,6 +1,9 @@
 pub mod dispatch;
+mod wakes;
 
 use crate::Route;
+use app_core::readers::crew::{Wake, WakeDraft};
+use app_core::readers::project::Target;
 use app_core::store::Store;
 use pxui::ui::{Keyframe, Node, Segment, Size, key_of};
 use pxui::{
@@ -24,8 +27,13 @@ pub struct Crew {
     recipient: Option<(Box<str>, Box<str>)>,
     harness_pending: Option<Box<str>>,
     new_members: Option<Vec<Box<str>>>,
+    retire: Option<Box<str>>,
+    pub wakes: Option<Vec<Wake>>,
+    wake_draft: Option<WakeDraft>,
+    delete_wake: Option<(Box<str>, u64)>,
 }
 
+#[derive(Default)]
 pub struct Agent {
     pub id: Box<str>,
     pub rev: u64,
@@ -34,12 +42,16 @@ pub struct Agent {
     pub job: Box<str>,
     pub instructions: Box<str>,
     pub builds: Builds,
+    pub builds_max: Option<u32>,
+    pub harness: Box<str>,
+    pub model: Box<str>,
+    pub workspace: Option<Target>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum Builds {
-    #[default]
     Never,
+    #[default]
     Ask,
     Auto,
 }
@@ -78,10 +90,16 @@ pub struct Draft {
     pub job: String,
     pub instructions: String,
     pub builds: Builds,
+    pub builds_max: String,
+    pub harness: Box<str>,
+    pub model: String,
 }
 
 pub enum Action {
     SaveAgent(Draft),
+    RetireAgent(Box<str>),
+    SaveWake(WakeDraft),
+    DeleteWake(Box<str>, u64),
     ThreadHarness {
         thread: Box<str>,
         rev: u64,
@@ -129,6 +147,47 @@ impl Crew {
 
     pub fn take_action(&mut self) -> Option<Action> {
         self.action.take()
+    }
+
+    pub(crate) fn confirmation(&self) -> Option<(&'static str, &'static str)> {
+        if self.delete_wake.is_some() {
+            Some((
+                "Delete this wake?",
+                "Its schedule stops. Earlier runs stay in the thread.",
+            ))
+        } else if self.retire.is_some() {
+            Some((
+                "Retire this Crew agent?",
+                "Its history stays available. It can no longer join turns or run wakes.",
+            ))
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn confirm(&mut self, confirmed: bool) {
+        if let Some((id, rev)) = self.delete_wake.take() {
+            if confirmed {
+                self.action = Some(Action::DeleteWake(id, rev));
+            }
+        } else if let Some(id) = self.retire.take().filter(|_| confirmed) {
+            self.action = Some(Action::RetireAgent(id));
+        }
+    }
+
+    pub fn saved(&mut self, agent: Agent) {
+        if let Some(draft) = self
+            .draft
+            .as_mut()
+            .filter(|row| row.id.as_ref() == Some(&agent.id))
+        {
+            draft.rev = agent.rev;
+        }
+        if let Some(row) = self.agents.iter_mut().find(|row| row.id == agent.id) {
+            *row = agent;
+        } else {
+            self.agents.push(agent);
+        }
     }
 
     pub(crate) fn reset_new_thread(&mut self) {
@@ -242,21 +301,33 @@ impl Crew {
                     }
                     let members = self.new_members(with.as_deref());
                     if let Some(lead) = members.first() {
-                        ui.label_fmt(format_args!("First reply from {}", agent_name(&self.agents, lead)), Label::BODY);
+                        ui.label_fmt(
+                            format_args!("First reply from {}", agent_name(&self.agents, lead)),
+                            Label::BODY,
+                        );
                     } else {
                         ui.label("Choose an agent to start", Label::BODY);
                     }
                     let mut picked = None;
                     ui.row(Node::row().gap(8.0).wrap(), |ui| {
                         for agent in &self.agents {
-                            if ui.button(key_of(0, &agent.id), &agent.name,
-                                &Button::DEFAULT.selected(members.contains(&agent.id))).clicked {
+                            if ui
+                                .button(
+                                    key_of(0, &agent.id),
+                                    &agent.name,
+                                    &Button::DEFAULT.selected(members.contains(&agent.id)),
+                                )
+                                .clicked
+                            {
                                 picked = Some(&agent.id);
                             }
                         }
                     });
                     if let Some(id) = picked {
-                        let mut members = self.new_members.take().unwrap_or_else(|| self.new_members(with.as_deref()).to_vec());
+                        let mut members = self
+                            .new_members
+                            .take()
+                            .unwrap_or_else(|| self.new_members(with.as_deref()).to_vec());
                         if let Some(index) = members.iter().position(|row| row == id) {
                             members.remove(index);
                         } else {
@@ -431,8 +502,15 @@ impl Crew {
                 ui.label("Agent is unavailable", Label::TITLE);
                 return None;
             }
-            self.draft = Some(agent.map_or_else(Draft::default, Draft::from));
+            self.draft = Some(agent.map_or_else(
+                || Draft {
+                    builds_max: "1".into(),
+                    ..Draft::default()
+                },
+                Draft::from,
+            ));
             self.drafted_for = Some(id.into());
+            self.wake_draft = None;
         }
         let draft = self.draft.as_mut().expect("editor draft");
         let creating = draft.id.is_none();
@@ -449,31 +527,51 @@ impl Crew {
             draft.name.push_str(value);
         }
         edit_area(ui, "agent-job", "Job", &mut draft.job);
-        if !creating {
-            edit_area(
-                ui,
-                "agent-instructions",
-                "Instructions",
-                &mut draft.instructions,
-            );
-            let options = [
-                Segment::new("Never"),
-                Segment::new("Ask first"),
-                Segment::new("Auto"),
-            ];
-            const BUILDS: [Builds; 3] = [Builds::Never, Builds::Ask, Builds::Auto];
-            let selected = BUILDS.iter().position(|policy| *policy == draft.builds);
-            if let Some(pick) = ui
-                .segmented(
-                    "agent-builds",
-                    &options,
-                    selected,
-                    &Segmented::DEFAULT.name("Builds"),
-                )
-                .chosen
-            {
-                draft.builds = BUILDS[pick];
-            }
+        edit_area(
+            ui,
+            "agent-instructions",
+            "Instructions",
+            &mut draft.instructions,
+        );
+        let harness = ui.dropdown(
+            "agent-harness",
+            "Coding agent",
+            &HARNESS_CHOICES,
+            HARNESSES
+                .iter()
+                .position(|harness| *harness == draft.harness.as_ref()),
+            &Dropdown::DEFAULT,
+        );
+        if let Some(pick) = harness.chosen.filter(|_| harness.response.changed) {
+            draft.harness = HARNESSES[pick].into();
+        }
+        edit_field(ui, "agent-model", "Model", &mut draft.model);
+        let options = [
+            Segment::new("Never"),
+            Segment::new("Ask first"),
+            Segment::new("Auto"),
+        ];
+        const BUILDS: [Builds; 3] = [Builds::Never, Builds::Ask, Builds::Auto];
+        let selected = BUILDS.iter().position(|policy| *policy == draft.builds);
+        if let Some(pick) = ui
+            .segmented(
+                "agent-builds",
+                &options,
+                selected,
+                &Segmented::DEFAULT.name("Builds"),
+            )
+            .chosen
+        {
+            draft.builds = BUILDS[pick];
+        }
+        edit_field(
+            ui,
+            "agent-builds-max",
+            "Maximum builds",
+            &mut draft.builds_max,
+        );
+        if !creating && draft.builds_max.trim().parse::<u32>().is_err() {
+            ui.label("Enter a whole number of builds", Label::CAPTION);
         }
         if ui
             .button(
@@ -484,6 +582,29 @@ impl Crew {
             .clicked
         {
             self.action = Some(Action::SaveAgent(draft.clone()));
+        }
+        if !creating {
+            let agent = self.agents.iter().find(|row| row.id.as_ref() == id);
+            if let Some(workspace) = agent.and_then(|row| row.workspace.as_ref()) {
+                if ui
+                    .button("agent-packages", "Packages", &Button::DEFAULT)
+                    .clicked
+                {
+                    return Some(Route::Project {
+                        machine: workspace.machine.clone(),
+                        folder: workspace.directory.clone(),
+                        install: false,
+                        find: Some("".into()),
+                    });
+                }
+            }
+            if ui
+                .button("retire-agent", "Retire agent…", &Button::DEFAULT)
+                .clicked
+            {
+                self.retire = Some(id.into());
+            }
+            self.draw_wakes(ui, id);
         }
         if ui
             .button("cancel-agent", "Cancel", &Button::DEFAULT)
@@ -555,6 +676,9 @@ impl Draft {
         !self.job.trim().is_empty()
             && (self.id.is_none() || !name.is_empty())
             && name.chars().count() <= 18
+            && self.model.trim().len() <= 512
+            && !self.model.trim().chars().any(char::is_control)
+            && self.builds_max.trim().parse::<u32>().is_ok()
     }
 }
 
@@ -567,7 +691,21 @@ impl From<&Agent> for Draft {
             job: agent.job.to_string(),
             instructions: agent.instructions.to_string(),
             builds: agent.builds,
+            builds_max: agent.builds_max.unwrap_or(1).to_string(),
+            harness: agent.harness.clone(),
+            model: agent.model.to_string(),
         }
+    }
+}
+
+fn edit_field(ui: &mut Ui, key: &'static str, label: &'static str, draft: &mut String) {
+    ui.label(label, Label::BODY);
+    if let Some(value) = ui
+        .text_field(key, draft, &TextField::DEFAULT.name(label))
+        .changed
+    {
+        draft.clear();
+        draft.push_str(value);
     }
 }
 

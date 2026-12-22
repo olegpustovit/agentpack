@@ -168,6 +168,9 @@ pub struct AgentDraft<'a> {
     pub job: &'a str,
     pub instructions: &'a str,
     pub builds: &'a str,
+    pub builds_max: u32,
+    pub harness: &'a str,
+    pub model: &'a str,
 }
 
 impl Client {
@@ -347,11 +350,14 @@ impl Client {
     }
 
     pub fn save_crew_agent(&mut self, draft: &AgentDraft<'_>) -> Result<crew::Agent, Error> {
-        let mut body = json!({"name":draft.name.trim(),"job":draft.job.trim(),"instructions":draft.instructions});
+        let mut body = json!({
+            "name":draft.name.trim(), "job":draft.job.trim(), "instructions":draft.instructions,
+            "harness":draft.harness, "model":draft.model.trim(), "builds":draft.builds,
+            "builds_max":draft.builds_max,
+        });
         let (method, path) = if let Some(id) = draft.id {
             let id = id_component(id)?;
             body["rev"] = json!(draft.rev);
-            body["builds"] = json!(draft.builds);
             (Method::PATCH, format!("/api/crew/agents/{id}"))
         } else {
             (Method::POST, "/api/crew/agents".to_owned())
@@ -362,6 +368,12 @@ impl Client {
             Some(body.to_string().as_bytes()),
             write_options(),
         )?)
+    }
+
+    pub fn retire_crew_agent(&mut self, id: &str) -> Result<(), Error> {
+        let id = id_component(id)?;
+        self.request(Method::DELETE, &format!("/api/crew/agents/{id}"), None, write_options())?;
+        Ok(())
     }
 
     pub fn create_crew_thread(

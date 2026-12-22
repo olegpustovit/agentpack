@@ -754,6 +754,9 @@ impl Runtime {
         if let Some(action) = shell.crew.take_action() {
             match action {
                 crew::Action::SaveAgent(draft) => self.send_system(SystemRequest::SaveAgent(draft)),
+                crew::Action::RetireAgent(id) => self.send_system(SystemRequest::RetireAgent(id)),
+                crew::Action::SaveWake(draft) => self.send_system(SystemRequest::SaveWake(draft)),
+                crew::Action::DeleteWake(id, rev) => self.send_system(SystemRequest::DeleteWake(id, rev)),
                 crew::Action::ThreadHarness { thread, rev, harness } => {
                     let request = SystemRequest::CrewHarness { thread: thread.clone(), rev, harness };
                     if !self.net.command(Command::System(request)) {
@@ -919,11 +922,23 @@ impl Runtime {
                     );
                 }
             }
-            SystemData::CrewSaved(id) => {
-                if matches!(shell.route, Route::CrewEdit { .. }) {
+            SystemData::CrewSaved(previous, agent) => {
+                let id = agent.id.clone();
+                shell.crew.saved(agent);
+                if matches!(&shell.route, Route::CrewEdit { id } if id.as_ref() == previous.as_deref().unwrap_or("new")) {
                     shell.navigate(Route::CrewEdit { id });
                 }
             }
+            SystemData::CrewRetired(id) => {
+                shell.crew.agents.retain(|row| row.id != id);
+                if matches!(&shell.route, Route::CrewEdit { id: current } if current == &id) {
+                    shell.navigate(Route::Crew);
+                }
+                self.reload_system();
+            }
+            SystemData::Wakes(wakes) => shell.crew.wakes = Some(wakes),
+            SystemData::WakeSaved(wake) => shell.crew.wake_saved(wake),
+            SystemData::WakeDeleted(id) => shell.crew.wake_deleted(&id),
             SystemData::CrewHarness(id, result) => match result {
                 Ok(row) => shell.crew.finish_harness(&id, Some((row.harness, row.rev))),
                 Err(error) => {

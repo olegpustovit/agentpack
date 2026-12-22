@@ -135,6 +135,7 @@ fn crew_composer_dispatch_prefers_its_origin_then_the_agents_newest_thread() {
         job: "".into(),
         instructions: "".into(),
         builds: crate::crew::Builds::Never,
+        ..Agent::default()
     });
     crew.threads[0].builds = vec![build_origin(
         "build-one".into(),

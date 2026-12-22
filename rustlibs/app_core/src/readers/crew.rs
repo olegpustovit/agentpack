@@ -1,5 +1,7 @@
-use crate::client::{Client, Error, Timeout};
-use serde::Deserialize;
+use crate::client::{Client, Error, ErrorKind, Options, Timeout};
+use crate::conversation::valid_id;
+use serde::{Deserialize, Serialize};
+use ureq::http::Method;
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
@@ -19,9 +21,17 @@ pub struct Agent {
     pub instructions: Box<str>,
     pub builds: Option<Box<str>>,
     pub builds_max: Option<u32>,
+    pub workspace: Option<Workspace>,
     pub handles: Option<Vec<Box<str>>>,
     pub rev: u64,
     pub retired_at: Option<Box<str>>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct Workspace {
+    pub node: Box<str>,
+    pub path: Box<str>,
 }
 
 #[derive(Default, Deserialize)]
@@ -49,7 +59,7 @@ pub struct Wakes {
     pub wakes: Option<Vec<Wake>>,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct Wake {
     pub id: Box<str>,
@@ -57,9 +67,32 @@ pub struct Wake {
     pub thread_id: Box<str>,
     pub name: Box<str>,
     pub kind: Box<str>,
+    pub spec: WakeSchedule,
     pub enabled: bool,
     pub next_due: Option<Box<str>>,
     pub last_status: Option<Box<str>>,
+    pub rev: u64,
+}
+
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct WakeSchedule {
+    pub time: String,
+    pub tz: String,
+    pub project_key: String,
+    pub repo: String,
+    pub branch: String,
+}
+
+#[derive(Clone)]
+pub struct WakeDraft {
+    pub id: Option<Box<str>>,
+    pub agent_id: Box<str>,
+    pub thread_id: Box<str>,
+    pub name: String,
+    pub kind: Box<str>,
+    pub spec: WakeSchedule,
+    pub enabled: bool,
     pub rev: u64,
 }
 
@@ -74,5 +107,32 @@ impl Client {
 
     pub fn crew_wakes(&mut self) -> Result<Wakes, Error> {
         super::decode(self.read("/api/crew/wakes", None, Timeout::Default)?)
+    }
+
+    pub fn save_crew_wake(&mut self, wake: &WakeDraft) -> Result<Wake, Error> {
+        if !valid_id(&wake.agent_id) || !valid_id(&wake.thread_id) {
+            return Err(ErrorKind::InvalidResponse.into());
+        }
+        let (method, path) = match &wake.id {
+            Some(id) if valid_id(id) => (Method::PATCH, format!("/api/crew/wakes/{id}")),
+            Some(_) => return Err(ErrorKind::InvalidResponse.into()),
+            None => (Method::POST, "/api/crew/wakes".into()),
+        };
+        let body = serde_json::json!({"agent_id":wake.agent_id,"thread_id":wake.thread_id,
+            "name":wake.name.trim(),"kind":wake.kind,"spec":wake.spec,"enabled":wake.enabled,"rev":wake.rev}).to_string();
+        super::decode(self.request(method, &path, Some(body.as_bytes()), Options::default())?)
+    }
+
+    pub fn delete_crew_wake(&mut self, id: &str, rev: u64) -> Result<(), Error> {
+        if !valid_id(id) || rev == 0 {
+            return Err(ErrorKind::InvalidResponse.into());
+        }
+        self.request(
+            Method::DELETE,
+            &format!("/api/crew/wakes/{id}?rev={rev}"),
+            None,
+            Options::default(),
+        )?;
+        Ok(())
     }
 }

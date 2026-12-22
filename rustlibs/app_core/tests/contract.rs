@@ -271,11 +271,33 @@ fn native_crew_contract_creates_a_thread_and_deduplicates_a_post() {
             job: "Review builds",
             instructions: "",
             builds: "never",
+            builds_max: 1,
+            harness: "",
+            model: "",
         })
         .unwrap();
     let thread = client
         .create_crew_thread(&[agent.id.clone()], "Native test thread")
         .unwrap();
+    let mut wake = app_core::readers::crew::WakeDraft {
+        id: None,
+        agent_id: agent.id.clone(),
+        thread_id: thread.id.clone(),
+        name: "Review completed builds".into(),
+        kind: "build_finished".into(),
+        spec: Default::default(),
+        enabled: true,
+        rev: 0,
+    };
+    let created = client.save_crew_wake(&wake).unwrap();
+    assert!(created.enabled);
+    wake.id = Some(created.id.clone());
+    wake.rev = created.rev;
+    wake.enabled = false;
+    let updated = client.save_crew_wake(&wake).unwrap();
+    assert!(!updated.enabled && updated.rev > created.rev);
+    assert!(client.delete_crew_wake(&updated.id, created.rev).is_err());
+    client.delete_crew_wake(&updated.id, updated.rev).unwrap();
     let root = std::path::PathBuf::from(std::env::var_os("AGENTPACK_TEST_HOME").unwrap())
         .join("crew-outbox");
     let mut queue = Queue::open(&root).unwrap();

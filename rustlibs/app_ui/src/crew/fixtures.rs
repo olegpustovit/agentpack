@@ -11,6 +11,12 @@ pub fn crew_fixture() -> Crew {
             job: "Review build results".into(),
             instructions: "Read the latest checks".into(),
             builds: Builds::Ask,
+            model: "fixture-model".into(),
+            workspace: Some(Target {
+                machine: "fixture-desk".into(),
+                directory: "/tmp/crew-fixture".into(),
+            }),
+            ..Agent::default()
         }],
         vec![Thread {
             id: "fixture-thread".into(),
@@ -37,7 +43,52 @@ pub fn crew_fixture() -> Crew {
             ..Thread::default()
         }],
     );
+    crew.wakes = Some(vec![Wake {
+        id: "fixture-wake".into(),
+        name: "Review completed builds".into(),
+        agent_id: "fixture-agent".into(),
+        thread_id: "fixture-thread".into(),
+        kind: "build_finished".into(),
+        enabled: true,
+        rev: 2,
+        ..Wake::default()
+    }]);
     crew
+}
+
+#[test]
+fn crew_editor_draws_packages_and_versioned_wake_actions() {
+    use pxui::{FrameIn, Role, testing};
+    let mut crew = crew_fixture();
+    let store = Store::default();
+    let route = Route::CrewEdit {
+        id: "fixture-agent".into(),
+    };
+    let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
+    ui.set_a11y(true);
+    let mut draw = |ui: &mut Ui| {
+        crew.draw(ui, &store, &route);
+    };
+    ui.frame(&FrameIn::new(740.0, 960.0), &mut draw).unwrap();
+    assert!(testing::find(&ui, Role::Button, "Packages").is_some());
+    assert!(testing::find(&ui, Role::Label, "Review completed builds").is_some());
+    let button = testing::find(&ui, Role::Button, "Delete wake…").unwrap();
+    for kind in [pxui::Event::POINTER_PRESSED, pxui::Event::POINTER_RELEASED] {
+        let event = pxui::Event::pointer(
+            kind,
+            0,
+            f64::from(button.x + button.w / 2.0),
+            f64::from(button.y + button.h / 2.0),
+        );
+        ui.frame(&FrameIn::new(740.0, 960.0).events(&[event]), &mut draw)
+            .unwrap();
+    }
+    assert!(crew.take_action().is_none());
+    assert!(crew.confirmation().is_some());
+    crew.confirm(true);
+    assert!(
+        matches!(crew.take_action(), Some(Action::DeleteWake(id, 2)) if id.as_ref() == "fixture-wake")
+    );
 }
 
 #[test]
@@ -131,6 +182,7 @@ fn crew_owner_sees_agents_and_a_thread_while_guest_opens_build() {
 fn crew_editor_allows_only_new_agents_to_omit_a_name() {
     let mut draft = Draft {
         job: "Review builds".into(),
+        builds_max: "1".into(),
         ..Draft::default()
     };
     assert!(draft.valid());
@@ -154,18 +206,32 @@ fn crew_new_thread_keeps_the_first_member_and_allows_adding_others() {
         job: "Run the tests".into(),
         instructions: "".into(),
         builds: Builds::Ask,
+        ..Agent::default()
     });
-    let route = Route::NewThread { with: Some("second".into()) };
+    let route = Route::NewThread {
+        with: Some("second".into()),
+    };
     let store = Store::default();
     let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
     ui.set_a11y(true);
-    let mut draw = |ui: &mut Ui| { crew.draw(ui, &store, &route); };
+    let mut draw = |ui: &mut Ui| {
+        crew.draw(ui, &store, &route);
+    };
     ui.frame(&FrameIn::new(480.0, 620.0), &mut draw).unwrap();
     assert!(testing::find(&ui, Role::Label, "First reply from Moss").is_some());
     let dana = testing::find(&ui, Role::Button, "Dana").unwrap();
     for kind in [pxui::Event::POINTER_PRESSED, pxui::Event::POINTER_RELEASED] {
-        let event = pxui::Event::pointer(kind, 0, f64::from(dana.x + dana.w / 2.0), f64::from(dana.y + dana.h / 2.0));
-        ui.frame(&FrameIn::new(480.0, 620.0).events(&[event]), &mut draw).unwrap();
+        let event = pxui::Event::pointer(
+            kind,
+            0,
+            f64::from(dana.x + dana.w / 2.0),
+            f64::from(dana.y + dana.h / 2.0),
+        );
+        ui.frame(&FrameIn::new(480.0, 620.0).events(&[event]), &mut draw)
+            .unwrap();
     }
-    assert_eq!(crew.new_members(Some("second")), [Box::from("second"), Box::from("fixture-agent")]);
+    assert_eq!(
+        crew.new_members(Some("second")),
+        [Box::from("second"), Box::from("fixture-agent")]
+    );
 }
