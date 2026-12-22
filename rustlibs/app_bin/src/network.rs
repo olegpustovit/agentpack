@@ -422,7 +422,7 @@ impl Network {
                     pump.unpark();
                 }
             },
-            move |row| text.as_ref()?.prepare(row?),
+            move |request| text.as_ref()?.prepare_request(request),
         ) {
             Ok(worker) => publish(Message::Chat(generation, worker)),
             Err(_) => publish(Message::ChatFailed(generation, ErrorKind::Unreachable.into())),

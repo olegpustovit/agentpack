@@ -11,7 +11,7 @@ use app_core::chat_controls::{Controls, Operation};
 use app_core::client::{Error, ErrorKind};
 #[cfg(feature = "counting")]
 use app_core::conversation::RowReceiver;
-use app_core::conversation::{ConversationWorker, Patch, Row, Wake};
+use app_core::conversation::{ConversationWorker, MarkdownBand, Patch, Row, Wake};
 use app_core::events::Update;
 use app_core::intents::Id;
 use app_core::notify::{Kind, SystemKind};
@@ -86,6 +86,14 @@ impl ChatInbox {
         }
     }
 
+    pub(super) fn prewarm(&self, width: f32, markdown: MarkdownBand) -> bool {
+        match &self.source {
+            RowSource::Live(worker) => worker.rows.prewarm(width, markdown),
+            #[cfg(feature = "counting")]
+            RowSource::Perf(rows) => rows.prewarm(width, markdown),
+        }
+    }
+
     pub fn take_row_order_change(&mut self) -> bool {
         std::mem::take(&mut self.row_order_changed)
     }
@@ -131,7 +139,7 @@ impl ChatInbox {
             if let Some(layout) = delivery.prepared {
                 layout.install(ui);
             }
-            if self.reset {
+            if self.reset && delivery.changes[0].is_some() {
                 self.reset = false;
                 self.row_order_changed = true;
                 rows.clear();
@@ -2627,10 +2635,9 @@ impl Runtime {
         self.sync_terminal(store, shell);
     }
 
-    pub fn set_chat_width(&self, width: f32) {
-        if let Some(text) = &self.chat_text {
-            text.set_width(width);
-        }
+    pub fn prewarm_chat(&self, width: f32) -> Option<&ChatInbox> {
+        self.chat_text.as_ref()?.set_width(width);
+        self.chat.as_ref()
     }
 
     pub fn prepare_attachments(
