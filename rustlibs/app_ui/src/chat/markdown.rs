@@ -113,10 +113,12 @@ impl CopyMenu {
     pub(super) fn new(point: Point, label: &'static str, text: &str) -> Self { Self { point, label, text: text.into(), open: None } }
 
     pub(super) fn draw(&self, ui: &mut Ui) -> Option<bool> {
-        let items = [MenuItem::new(self.label), MenuItem::new(if matches!(self.open, Some(OpenContent::File)) { "Open file" } else { "Open link" })];
-        let selection = kit::menu(ui, "content-context", self.point, "Content actions", &items[..1 + usize::from(self.open.is_some())]);
-        if selection.chosen == Some(0) { let _ = ui.request_clipboard_write(&self.text); }
-        selection.chosen.map(|i| i == 1).or(selection.dismissed.then_some(false))
+        let items = [MenuItem::new(if matches!(self.open, Some(OpenContent::File)) { "Open file" } else { "Open link" }), MenuItem::new(self.label)];
+        let first = usize::from(self.open.is_none());
+        let selection = kit::menu(ui, "content-context", self.point, "Content actions", &items[first..]);
+        let chosen = selection.chosen.map(|i| i + first);
+        if chosen == Some(1) { let _ = ui.request_clipboard_write(&self.text); }
+        chosen.map(|i| i == 0).or(selection.dismissed.then_some(false))
     }
 }
 
@@ -276,19 +278,17 @@ fn block_view(ui: &mut Ui, view: View<'_>, block: &Block, links: &mut Links) {
         }
         Block::Code { language, range, marks } => {
             let code = view.text.get(range.clone()).unwrap_or_default();
-            ui.column(Node::column().w(Size::Grow).look(Look::NONE.fill(ink(SURFACE))), |ui| {
+            let block = ui.column(Node::column().w(Size::Grow).look(Look::NONE.fill(ink(SURFACE))).flags(super::CONTEXT_HIT), |ui| {
                 ui.row(Node::row().w(Size::Grow).padding(Edges::new(6.0, 2.0, 6.0, 1.0)).align(Align::Center), |ui| {
                     ui.label(if highlight::known(language) { language } else { "text" }, meta().grow());
                     if copy_button(ui, "Copy code", meta(), 4.0, true) { let _ = ui.request_clipboard_write(code.trim_end_matches('\n')); }
                 });
                 let offset = links.row_selection.then_some(links.offset + range.start);
-                let menu = ui.column(Node::column().w(Size::Grow).flags(Flags::SCROLL_X.or(Flags::CLIP).or(super::CONTEXT_HIT)), |ui| {
+                ui.column(Node::column().w(Size::Grow).flags(Flags::SCROLL_X.or(Flags::CLIP)), |ui| {
                     ui.column(Node::column().padding(Edges::new(6.0, 0.0, 6.0, 7.0)), |ui| code_lines(ui, code, marks, code_text().line_height(if phone() { 27.2 } else { 24.0 }), offset, &mut links.copy));
                 });
-                if links.copy.is_none() {
-                    links.copy = super::context_point(ui, &menu).map(|point| CopyMenu { point, label: "Copy code", text: code.into(), open: None });
-                }
             });
+            if links.copy.is_none() { links.copy = super::context_point(ui, &block).map(|point| CopyMenu { point, label: "Copy code", text: code.into(), open: None }); }
         }
         Block::Quote(children) => {
             ui.column(Node::column().w(Size::Grow).padding(Edges::ZERO.l(QUOTE_INSET)), |ui| nested(ui, View { ink: TEXT2, ..view }, children, links));

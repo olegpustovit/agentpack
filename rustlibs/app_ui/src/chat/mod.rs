@@ -17,7 +17,6 @@ mod rows;
 mod state;
 mod work;
 pub use state::working;
-pub(crate) use state::working_detail;
 
 pub use composer::{Ask, Composer, Edit as ComposerAction, QueueEdit, Queued, Reference};
 pub use config::{Config as ChatConfig, ConfigAction, ConfigView, Context};
@@ -62,6 +61,9 @@ pub(crate) fn fade(ui: &mut Ui, label: &Handle, color: pxui::theme::ColorToken, 
     use pxui::ui::{Look, State, States};
     ui.style(label, &States::of(Look::NONE.text(kit::ink(color)).opacity(opacity)), State::default());
 }
+
+/// The wash of what an open menu is about.
+const HELD: pxui::theme::Look = pxui::theme::Look::NONE.fill(kit::ink(kit::PRESS));
 
 const CONTEXT_HIT: Flags = Flags::CLICKABLE.or(Flags::CAPTURE_UNCLAIMED).or(Flags::HOVER_FREE);
 
