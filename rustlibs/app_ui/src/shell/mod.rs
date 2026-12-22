@@ -34,8 +34,8 @@ pub enum ListSwitch {
 
 /// What the host draws of the open chat: the shell places each.
 pub enum ChatPart<'a> {
-    /// The transcript and everything under it.
-    Chat,
+    /// The transcript, with the sign-in its agent may need, and everything under it.
+    Chat(&'a mut crate::settings::Settings),
     /// The changes review, over the chat, its header and its terminal.
     Review,
     /// The changed files in the details panel.
@@ -634,8 +634,7 @@ impl Shell {
                                 ui.id("chat", |ui| { ui.column(Node::column().w(Size::Grow).h(Size::Grow), |ui| {
                                     if let Some(row) = row { dirty |= self.session_head(ui, store, row); }
                                     if let Some(draw) = chat.as_mut() {
-                                        draw(ui, &self.route, ChatPart::Chat);
-                                        if let Route::Session { machine, id, .. } = &self.route { self.system.settings.draw_chat_login(ui, machine, id); }
+                                        draw(ui, &self.route, ChatPart::Chat(&mut self.system.settings));
                                         return;
                                     }
                                     #[cfg(any(test, feature = "fixtures"))]

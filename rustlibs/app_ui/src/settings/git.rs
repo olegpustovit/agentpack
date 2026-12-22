@@ -230,7 +230,7 @@ impl Settings {
     }
 
     fn github_start(&mut self, ui: &mut Ui, target: GitHubLoginPurpose, scopes: &mut Scopes) -> bool {
-        if self.login.is_some() { return self.draw_login(ui); }
+        if self.login.is_some() { return self.draw_login(ui, None); }
         let mut cancel = false;
         ui.column(Node::column().w(Size::Grow).gap(S[2]), |ui| {
             scopes.draw(ui);

@@ -509,13 +509,14 @@ impl TerminalPane {
 
 fn shell_name(row: &SessionRow) -> &str { if &*row.title == "Home" { "~" } else { basename(&row.directory) } }
 
-// A 24 px button of the zoom group; "on" lifts it out of the track.
-/// "--ctl-h-sm": the height of the small controls here.
+// "--ctl-h-sm": the height of the small controls here.
 fn small() -> f32 { if kit::phone() { 44.0 } else { 24.0 } }
 
+// A small button of the zoom group; "on" lifts it out of the track.
 fn zoom_button(ui: &mut Ui, key: &'static str, name: &str, on: bool, mut f: impl FnMut(&mut Ui, pxui::Label)) -> bool {
     let looks = if on { const { &States::of(Look::NONE.fill(ink(BG))) } } else { const { &States::of(Look::NONE) } };
-    let press = kit::press(ui, key, name, kit::FIT.h_px(small()).min_w(small()).pad_x(S[2]).align(Align::Center).justify(Justify::Center), &Pressable::DEFAULT.look(looks).selected(on).focus_on_click(false), |ui, _| {
+    // Pressed while the terminal is typed in, it leaves the keyboard there.
+    let press = kit::press(ui, key, name, kit::FIT.flags(pxui::ui::Flags::KEEP_FOCUS).h_px(small()).min_w(small()).pad_x(S[2]).align(Align::Center).justify(Justify::Center), &Pressable::DEFAULT.look(looks).selected(on).focus_on_click(false), |ui, _| {
         f(ui, if on { META.color(TEXT) } else { *META });
     });
     press.clicked
@@ -717,8 +718,8 @@ fn terminal_view_routes_wheel_and_touch_to_scrollback() {
     ]), Some(6));
     let mut trackpad = Event::pointer(Event::TRACKPAD_SCROLLED, 1, 0.0, -32.0);
     trackpad.value = 0.1;
-    assert_eq!(frame(&[trackpad]), Some(-2));
-    for (phase, y, expected) in [(0, 150.0, None), (1, 172.0, Some(1)), (2, 172.0, None)] {
+    assert_eq!(frame(&[trackpad]), Some(-3), "32 px are three lines of 10 px");
+    for (phase, y, expected) in [(0, 150.0, None), (1, 172.0, Some(2)), (2, 172.0, None)] {
         let packet = Touch::new(1, 1, [90.0, y], phase as f64, 1.0, phase);
         let mut event = Event::new(Event::TOUCH);
         event.text = Str { ptr: (&packet as *const Touch).cast(), len: size_of::<Touch>() };
@@ -752,7 +753,7 @@ fn compact_terminal_key_bar_latches_control_and_emits_keys() {
             let event = Event::pointer(kind, 0, (target.x + target.w / 2.0).into(), (target.y + target.h / 2.0).into());
             frame(&mut pane, &mut ui, &[event]);
         }
-        assert_eq!(pane.take_accessory_key(), key);
-        assert!(pane.accessory_ctrl());
+        assert_eq!(pane.take_accessory_key(), key, "{name}");
+        assert!(pane.accessory_ctrl(), "{name} {target:?}");
     }
 }

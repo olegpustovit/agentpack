@@ -86,6 +86,8 @@ pub(super) enum Action {
     Configure(ConfigAction),
     Queue(usize, QueueEdit),
     Answer(RequestAction),
+    /// Signs the open chat's agent in this way.
+    SignIn(Box<str>),
     CrewAnswer(u64, Box<str>),
     /// Makes a thread with this member as the one its first message goes to.
     CrewStart(Box<str>),
@@ -264,7 +266,7 @@ impl LiveView {
                 let mut reads = crate::runtime::ChatReads::default();
                 reads.earlier_pending = log.earlier_pending;
                 let mut offer = |ui: &mut Ui| load = draw_earlier(ui, loading, feed.span.0, &reads).or(load.take());
-                let around = Around { row: Some(&mut post), sending: Some(&mut end), model: None, earlier: (feed.span.0 > 1).then_some(&mut offer) };
+                let around = Around { row: Some(&mut post), sending: Some(&mut end), model: None, card: None, earlier: (feed.span.0 > 1).then_some(&mut offer) };
                 let (older, rows) = feed.rows.split_at(feed.older);
                 self.rows.prepare(older, rows, "");
                 self.rows.allow_message_actions(writable, false, false, false);
@@ -468,7 +470,7 @@ impl LiveView {
         let earlier = earlier_rows(live, rows);
         let prepended = self.rows.prepare(earlier, rows, filters.sub.as_deref().unwrap_or_default());
         let request = active_request(live).filter(|_| writable(store, live));
-        let progress = filters.sub.is_none() && request.is_none() && live.chat_unavailable().is_none()
+        let progress = filters.sub.is_none() && request.is_none() && live.sign_in_request().is_none() && live.chat_unavailable().is_none()
             && !live.selected_start().is_some_and(|start| start.failed);
         let helper = filters.sub.as_deref().and_then(|id| helper_of(earlier.iter().chain(rows), id)).filter(|helper| !helper.idle && !helper.needs_you);
         let step = if helper.is_some() { row.filter(|row| row.reachable && row.running).map(|_| "Working") } else { row.filter(|row| progress && row.reachable && row.closed_at.is_none() && row.archived_at.is_none())
@@ -565,15 +567,15 @@ impl LiveView {
         }
         let editable = writable(store, live);
         let agent = session(store, live).map_or("the agent", |row| harness_name(&row.harness));
-        match part {
+        let settings = match part {
             ChatPart::Review => return self.draw_review(ui, store, live, route, agent),
             ChatPart::Changes => {
                 let files = live.chat_reads.details.as_ref().map_or(&[][..], |details| &details.files);
                 return self.changes.draw(ui, files, editable).map(Action::Changes);
             }
             ChatPart::Thread(..) => return None,
-            ChatPart::Chat => {}
-        }
+            ChatPart::Chat(panel) => panel,
+        };
         let mut action = None;
         let session = session(store, live);
         let rows = selected_rows(store, live);
@@ -606,11 +608,16 @@ impl LiveView {
                 }), parent && can_retry_message(live), session.and_then(|row| row.agent_capabilities.as_ref())
                     .and_then(|caps| caps.prompt.as_ref()).and_then(|caps| caps.image) == Some(true));
                 self.rows.stopped = parent && session.is_some_and(|row| row.ended_at.is_some());
-                let (mut load, mut sent) = (None, None);
+                let (mut load, mut sent, mut way) = (None, None, None);
                 let loading = &mut self.earlier_loading;
                 let mut offer = |ui: &mut Ui| load = before.and_then(|before| draw_earlier(ui, loading, before, reads)).or(load.take());
                 let mut sends = |ui: &mut Ui| sent = draw_sends(ui, store, live).or(sent.take());
+                let sign_in = live.sign_in_request().filter(|_| parent).zip(session);
+                let mut card = |ui: &mut Ui| if let Some((request, row)) = sign_in {
+                    way = settings.draw_chat_login(ui, request, id, (machine, app_ui::shell::session_head::machine_name(store, row))).or(way.take());
+                };
                 let around = Around {
+                    card: sign_in.is_some().then_some(&mut card),
                     earlier: before.is_some().then_some(&mut offer),
                     sending: (filters.sub.is_none() && sending(live).next().is_some()).then_some(&mut sends),
                     row: None,
@@ -619,7 +626,7 @@ impl LiveView {
                 if let Some(next) = self.rows.draw_with(ui, earlier, rows, images, store, sub, around) {
                     action = Some(Action::Navigate(next));
                 }
-                action = load.or(sent).or(action.take());
+                action = load.or(sent).or(way.map(Action::SignIn)).or(action.take());
                 if let Some(message) = self.rows.take_message_action() {
                     action = Some(Action::Message(message));
                 }
@@ -973,17 +980,15 @@ impl LiveView {
                         Answer::Elicitation { request_id, values } => {
                             Operation::Form { request_id, values }
                         }
-                        Answer::SignIn { harness, method } => {
-                            runtime.start_chat_sign_in(&mut shell.system.settings, harness, method);
-                            self.shown_request = None;
-                            return;
-                        }
                     };
                     if !runtime.send(operation) {
                         self.shown_request = None;
                     }
                 }
             }
+            Action::SignIn(method) => if let Some(harness) = runtime.sign_in_request().map(|request| request.id.clone()) {
+                runtime.start_chat_sign_in(&mut shell.system.settings, harness, method);
+            },
             Action::Retry(tag) => runtime.retry(tag),
             Action::Navigate(_) | Action::CrewAnswer(..) | Action::CrewStart(_) => unreachable!("handled by the shell"),
         }
@@ -1077,13 +1082,11 @@ fn terminal_switch(row: &SessionRow) -> Option<(Box<str>, app_core::readers::lau
 }
 
 fn active_request(live: &Runtime) -> Option<&Request> {
-    live.sign_in_request().or_else(|| {
-        live.controls()?.requests.iter().find(|request| {
-            !live.sends.iter().any(|send| {
-                Some(&send.key) == live.selected.as_ref()
-                    && send.state == SendState::Pending
-                    && send.operation().and_then(Operation::request_id) == Some(&request.id)
-            })
+    live.controls()?.requests.iter().find(|request| {
+        !live.sends.iter().any(|send| {
+            Some(&send.key) == live.selected.as_ref()
+                && send.state == SendState::Pending
+                && send.operation().and_then(Operation::request_id) == Some(&request.id)
         })
     })
 }
@@ -1232,7 +1235,7 @@ fn launch_status_stays_below_the_first_message() {
             ui.frame(&FrameIn::new(900.0, 600.0), &mut |ui| {
                 app.frame_with_session(ui, &store, &mut |ui, selected, part| {
                     assert_eq!(selected, &route);
-                    if !matches!(part, app_ui::shell::ChatPart::Chat) { return; }
+                    if !matches!(part, app_ui::shell::ChatPart::Chat(_)) { return; }
                     ui.column(Node::column().h(Size::Grow), |ui| { view.draw(ui, &[], rows, &images, &store, None); });
                 });
             }).unwrap();
