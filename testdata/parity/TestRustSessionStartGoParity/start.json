@@ -210,7 +210,7 @@
         "status": 200,
         "headers": [],
         "body": [
-          "{\"node_id\":\"fixture-start-node\",\"reachable\":true,last_used,last_event_at,\"folder_id\":\"$FOLDER_ID\",\"id\":\"session-0123456789abcdef0123456789abcdef\",\"name\":\"Start \\u003cone\\u003e\",\"title\":\"hello \\u003cworld\\u003e\",\"directory\":\"$ROOT/project\",\"harness\":\"codex\",\"mode\":\"default\",\"transport\":\"acp\",\"conversation_state\":\"starting\",\"state\":{\"interactive\":false,\"running\":false,\"restarting\":false,\"rows\":0,\"columns\":0,\"exit_code\":0},started_at,\"started_by\":{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\",\"node\":\"$HOSTNAME\"},\"code_mode\":true,\"replace_shell\":true,\"git_identity\":\"fixture-git\"}\n"
+          "{\"node_id\":\"fixture-start-node\",\"reachable\":true,last_used,last_event_at,\"folder_id\":\"$FOLDER_ID\",\"id\":\"session-0123456789abcdef0123456789abcdef\",\"name\":\"Start \\u003cone\\u003e\",\"title\":\"hello \\u003cworld\\u003e\",\"directory\":\"$ROOT/project\",\"harness\":\"codex\",\"mode\":\"default\",\"transport\":\"acp\",\"conversation_state\":\"starting\",\"last_seq\":5,\"state\":{\"interactive\":false,\"running\":false,\"restarting\":false,\"rows\":0,\"columns\":0,\"exit_code\":0},started_at,\"started_by\":{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\",\"node\":\"$HOSTNAME\"},\"code_mode\":true,\"replace_shell\":true,\"git_identity\":\"fixture-git\"}\n"
         ]
       },
       {
@@ -252,7 +252,7 @@
         "status": 200,
         "headers": [],
         "body": [
-          "{\"node_id\":\"fixture-start-node\",\"reachable\":true,last_used,last_event_at,\"folder_id\":\"$FOLDER_ID\",\"id\":\"session-0123456789abcdef0123456789abcdef\",\"name\":\"Start \\u003cone\\u003e\",\"title\":\"hello \\u003cworld\\u003e\",\"directory\":\"$ROOT/project\",\"harness\":\"grok\",\"mode\":\"default\",\"transport\":\"acp\",\"conversation_state\":\"starting\",\"state\":{\"interactive\":false,\"running\":false,\"restarting\":false,\"rows\":0,\"columns\":0,\"exit_code\":0},started_at,\"started_by\":{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\",\"node\":\"$HOSTNAME\"},\"code_mode\":true,\"replace_shell\":true,\"git_identity\":\"fixture-git\"}\n"
+          "{\"node_id\":\"fixture-start-node\",\"reachable\":true,last_used,last_event_at,\"folder_id\":\"$FOLDER_ID\",\"id\":\"session-0123456789abcdef0123456789abcdef\",\"name\":\"Start \\u003cone\\u003e\",\"title\":\"hello \\u003cworld\\u003e\",\"directory\":\"$ROOT/project\",\"harness\":\"grok\",\"mode\":\"default\",\"transport\":\"acp\",\"conversation_state\":\"starting\",\"last_seq\":10,\"state\":{\"interactive\":false,\"running\":false,\"restarting\":false,\"rows\":0,\"columns\":0,\"exit_code\":0},started_at,\"started_by\":{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\",\"node\":\"$HOSTNAME\"},\"code_mode\":true,\"replace_shell\":true,\"git_identity\":\"fixture-git\"}\n"
         ]
       },
       {
@@ -282,7 +282,7 @@
         "status": 200,
         "headers": [],
         "body": [
-          "{\"node_id\":\"fixture-start-node\",\"reachable\":true,last_used,\"folder_id\":\"$FOLDER_ID\",\"id\":\"session-0123456789abcdef0123456789abcdef\",\"name\":\"Start \\u003cone\\u003e\",\"directory\":\"$ROOT/project\",\"harness\":\"codex\",\"mode\":\"default\",\"transport\":\"acp\",\"conversation_state\":\"starting\",\"state\":{\"interactive\":false,\"running\":false,\"restarting\":false,\"rows\":0,\"columns\":0,\"exit_code\":0},started_at,\"started_by\":{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\",\"node\":\"$HOSTNAME\"},\"tools\":true,\"code_mode\":true,\"replace_shell\":true,\"git_identity\":\"fixture-git\"}\n"
+          "{\"node_id\":\"fixture-start-node\",\"reachable\":true,last_used,\"folder_id\":\"$FOLDER_ID\",\"id\":\"session-0123456789abcdef0123456789abcdef\",\"name\":\"Start \\u003cone\\u003e\",\"directory\":\"$ROOT/project\",\"harness\":\"codex\",\"mode\":\"default\",\"transport\":\"acp\",\"conversation_state\":\"starting\",\"last_seq\":1,\"state\":{\"interactive\":false,\"running\":false,\"restarting\":false,\"rows\":0,\"columns\":0,\"exit_code\":0},started_at,\"started_by\":{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\",\"node\":\"$HOSTNAME\"},\"tools\":true,\"code_mode\":true,\"replace_shell\":true,\"git_identity\":\"fixture-git\"}\n"
         ]
       },
       {
@@ -310,7 +310,7 @@
         "status": 200,
         "headers": [],
         "body": [
-          "{\"node_id\":\"fixture-start-node\",\"reachable\":false,last_used,last_event_at,\"folder_id\":\"$FOLDER_ID\",\"id\":\"session-0123456789abcdef0123456789abcdef\",\"name\":\"Start \\u003cone\\u003e\",\"title\":\"hello \\u003cworld\\u003e\",\"directory\":\"$ROOT/project\",\"harness\":\"codex\",\"mode\":\"default\",\"transport\":\"acp\",\"conversation_state\":\"idle\",\"state\":{\"interactive\":false,\"running\":true,\"restarting\":false,\"rows\":0,\"columns\":0,\"exit_code\":-1},started_at,\"started_by\":{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\",\"node\":\"$HOSTNAME\"},\"tools\":true,\"code_mode\":true,\"replace_shell\":true,\"git_identity\":\"fixture-git\"}\n"
+          "{\"node_id\":\"fixture-start-node\",\"reachable\":false,last_used,last_event_at,\"folder_id\":\"$FOLDER_ID\",\"id\":\"session-0123456789abcdef0123456789abcdef\",\"name\":\"Start \\u003cone\\u003e\",\"title\":\"hello \\u003cworld\\u003e\",\"directory\":\"$ROOT/project\",\"harness\":\"codex\",\"mode\":\"default\",\"transport\":\"acp\",\"conversation_state\":\"idle\",\"last_seq\":4,\"state\":{\"interactive\":false,\"running\":true,\"restarting\":false,\"rows\":0,\"columns\":0,\"exit_code\":-1},started_at,\"started_by\":{\"kind\":\"browser\",\"incarnation\":\"owner-fixture\",\"user\":\"owner@example.com\",\"node\":\"$HOSTNAME\"},\"tools\":true,\"code_mode\":true,\"replace_shell\":true,\"git_identity\":\"fixture-git\"}\n"
         ]
       }
     ],
