@@ -129,11 +129,13 @@ fn recorded_gateway_logs_forward() {
         command.env(key, dir);
     }
     mesh.configure(&mut command);
+    let child_stdout = root.path().join("child.stdout");
+    command.stdout(fs::File::create(&child_stdout).unwrap());
     let mut child = command.spawn().unwrap();
     let deadline = started + Duration::from_secs(2);
     loop {
         if let Some(status) = child.try_wait().unwrap() {
-            assert!(status.success());
+            assert!(status.success(), "{}", fs::read_to_string(&child_stdout).unwrap());
             break;
         }
         if Instant::now() >= deadline {
