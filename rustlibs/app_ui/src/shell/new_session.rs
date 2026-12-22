@@ -15,7 +15,15 @@ use pxui::{
     TextField, Ui,
 };
 
+use crate::chat::{ChatConfig, ConfigAction, ConfigView};
+use crate::crew::field::{area, Area};
+use crate::crew::pick::{picker_foot, Choice, Open};
+use crate::kit::{self, BODY, HERO, META, S};
 use crate::route::Route;
+use super::build_list::harness_name;
+use pxui::geom::Edges;
+use pxui::ui::Align;
+use pxui::{Point, Rect, Role};
 
 #[derive(Clone, Debug)]
 pub enum Read {
@@ -47,22 +55,18 @@ enum Source {
     Github,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Control {
-    Machine,
-    Agent,
-    Mode,
-    Identity,
-    Checkout,
-    Option(usize),
-}
+/// This gateway's own machine.
+const LOCAL: &str = "local";
 
 #[derive(Default)]
 pub struct NewSheet {
     pub open: bool,
     dismissed: bool,
     node: Box<str>,
-    control: Option<Control>,
+    picking: Open,
+    config: ChatConfig,
+    /// Another way to a folder is open in place of the list.
+    panel: bool,
     source: Source,
     terminal: bool,
     path: String,
@@ -223,7 +227,7 @@ impl NewSheet {
     pub fn sync(&mut self, route: &Route) {
         self.open = matches!(route, Route::Sessions { filters } | Route::Session { filters, .. } if filters.new);
         if !self.open {
-            self.control = None;
+            self.panel = false;
         }
     }
 
@@ -272,6 +276,8 @@ impl NewSheet {
         true
     }
 
+    pub(super) fn dismiss(&mut self) { self.dismissed = true; }
+
     pub fn take_dismissed(&mut self) -> bool {
         std::mem::take(&mut self.dismissed)
     }
@@ -281,12 +287,7 @@ impl NewSheet {
             return None;
         }
         if self.node.is_empty() {
-            let node = store
-                .gateways
-                .iter()
-                .find(|gateway| gateway.online)
-                .map_or("local", |gateway| &gateway.id);
-            self.choose_machine(node);
+            self.choose_machine(LOCAL);
         }
         if self.read.is_none() {
             if let Some(read) = self.packages.take_read() {
@@ -611,260 +612,194 @@ impl NewSheet {
         Some((self.node.clone(), start))
     }
 
+    /// The new chat, a page in the main pane (web `new-session-sheet.tsx`).
     pub fn draw(&mut self, ui: &mut Ui, store: &Store) -> bool {
-        if !self.open {
-            return false;
-        }
+        if !self.open { return false; }
         let mut dirty = false;
-        let sheet = ui.modal(
-            "new-session",
-            &Overlay::DEFAULT
-                .name("New session")
-                .w_px(560.0)
-                .present(Presentation::Bottom),
-            |ui| {
-                ui.label("New session", Label::TITLE);
-                let selected = store.gateways.iter().find(|item| item.id == self.node);
-                let machine = selected.map_or("This machine", |item| &*item.name);
-                if ui
-                    .button(
-                        "start-machine",
-                        machine,
-                        &Button::DEFAULT
-                            .name("Machine")
-                            .disabled(store.gateways.is_empty()),
-                    )
-                    .clicked
-                {
-                    dirty |= self.toggle_control(Control::Machine);
-                }
-                if self.control == Some(Control::Machine) {
-                    let off = |index: usize| !store.gateways[index].online;
-                    if let Some(index) = choose(ui, "machines", "Choose machine", &off, |rows| {
-                        for row in &store.gateways {
-                            rows.push(PickRow::new(&row.name).detail(if row.online {
-                                ""
-                            } else {
-                                "Offline"
-                            }));
-                        }
-                    }) {
-                        self.control = None;
-                        if let Some(row) = store.gateways.get(index) {
-                            if self.node != row.id {
-                                self.choose_machine(&row.id);
-                            }
-                        }
-                        dirty = true;
-                    }
-                }
-                dirty |= self.draw_source(ui);
-                if let Some((retry, error)) = &self.failed_read {
-                    if matches!(error.kind, ErrorKind::NeedsUpdate) {
-                        ui.label("Needs update", Label::CAPTION);
-                    } else {
-                        let message = match retry {
-                            Read::Options(_) => "Couldn't load agent options",
-                            Read::Github(_) => "Couldn't load GitHub",
-                            Read::CreateFolder { .. } => "Couldn't create folder",
-                            Read::Packages(packages::Read::Catalog(_)) => {
-                                "Couldn't reach the catalog"
-                            }
-                            Read::Packages(_) => "Couldn't check package sign-in",
-                            _ => "Couldn't load folders",
-                        };
-                        ui.label(message, Label::CAPTION);
-                        if let Some(trace) = &error.trace {
-                            ui.label(trace, Label::CAPTION);
-                        }
-                        if ui
-                            .button("retry-folders", "Retry", &Button::DEFAULT)
-                            .clicked
-                        {
-                            self.queue(retry.clone());
-                            dirty = true;
-                        }
-                    }
-                }
-                if self.source != Source::Github && !self.directory.is_empty() {
-                    ui.label(&self.directory, Label::CAPTION);
-                }
-                let choices = [Segment::new("Chat"), Segment::new("Terminal")];
-                let pick = ui.segmented(
-                    "start-transport",
-                    &choices,
-                    Some(usize::from(self.terminal)),
-                    &Segmented::DEFAULT.name("Session type"),
-                );
-                if let Some(index) = pick.chosen.filter(|_| pick.response.changed) {
-                    self.terminal = index == 1;
-                    dirty = true;
-                }
-                dirty |= self.draw_controls(ui);
-                if !self.terminal {
-                    let draft = ui.text_area(
-                        "first-message",
-                        &self.prompt,
-                        Node::column().w(Size::Grow).h(Size::Px(74.0)),
-                        &TextArea::DEFAULT.name("First message"),
-                        &AreaCallbacks::DEFAULT,
-                    );
-                    let focused = draft.response.focused;
-                    if let Some(value) = draft.changed {
-                        self.prompt.clear();
-                        self.prompt.push_str(value);
-                        dirty = true;
-                    }
-                    let command = if ui.platform() == pxui::Platform::Apple { pxui::Mods::META } else { pxui::Mods::CTRL };
-                    if focused && ui.key_pressed(pxui::KeyCode::Char('v'), command) {
-                        let _ = ui.request_media_paste();
-                    }
-                    let mut remove = None;
-                    for (i, file) in self.images.iter().enumerate() {
-                        ui.id(i as u64, |ui| { ui.row(Node::row().gap(8.0), |ui| {
-                            ui.label(&file.name, Label::CAPTION);
-                            if ui.button("remove-first-file", "Remove", &Button::DEFAULT).clicked { remove = Some(i); }
-                        }); });
-                    }
-                    if let Some(index) = remove { self.images.remove(index); dirty = true; }
-                    if ui.button("attach-first-files", "Attach files", &Button::DEFAULT.disabled(self.images.len() >= 32)).clicked {
-                        self.attach = true;
-                        dirty = true;
-                    }
-                    if self.imports != 0 { ui.label("Loading attachments…", Label::CAPTION); }
-                }
-                let packages = self.show_packages(store);
-                if packages {
-                    dirty |= self.packages.draw(ui);
-                }
-                if selected.is_some_and(|item| !item.online) {
-                    ui.label("Offline", Label::CAPTION);
-                }
-                if let Some(progress) = self.progress.iter_mut().find(|progress| self.saving.as_ref() == Some(&progress.id)) {
-                    if let Some(error) = &progress.error {
-                        progress.retry = draw_start_failure(ui, error);
-                        dirty |= progress.retry;
-                    } else {
-                        ui.label("Pending", Label::CAPTION);
-                    }
-                }
-                if ui
-                    .button(
-                        "start-session",
-                        self.start_label(),
-                        &Button::DEFAULT.disabled(!self.start_enabled(store)),
-                    )
-                    .clicked
-                {
-                    self.start = true;
-                    self.include_packages = packages;
-                    dirty = true;
-                }
-                if ui
-                    .button("cancel-start", "Cancel", &Button::DEFAULT)
-                    .clicked
-                {
-                    self.dismissed = true;
-                    dirty = true;
-                }
-            },
-        );
-        if !sheet.open {
-            self.dismissed = true;
+        kit::page(ui, "new-session", |ui| dirty |= self.draw_page(ui, store));
+        dirty
+    }
+
+    fn draw_page(&mut self, ui: &mut Ui, store: &Store) -> bool {
+        let mut dirty = false;
+        let mut picking = std::mem::take(&mut self.picking);
+        ui.row(Node::row().w(Size::Grow).gap(S[3]).align(Align::Center), |ui| {
+            ui.label("New chat", HERO.grow().role(Role::Heading));
+            if !kit::phone() && kit::quiet(ui, "cancel-start", "Close").clicked { self.dismissed = true; dirty = true; }
+        });
+        ui.row(Node::row().w(Size::Grow).wrap().gap(5.0).padding(Edges::ZERO.t(S[7])), |ui| dirty |= self.draw_sentence(ui, store, &mut picking));
+        dirty |= self.draw_source(ui, picking.anchor());
+        dirty |= self.draw_failed_read(ui);
+        if !self.terminal { dirty |= self.draw_message(ui); }
+        let packages = self.show_packages(store);
+        ui.row(Node::row().w(Size::Grow).gap(S[4]).align(Align::Start).padding(Edges::ZERO.t(S[3])), |ui| {
+            ui.row(Node::row().w(Size::Grow).gap(S[4]).wrap(), |ui| {
+                if !self.terminal && kit::quiet(ui, "attach-first-files", "Attach").clicked && self.images.len() < 32 { self.attach = true; dirty = true; }
+                dirty |= self.draw_controls(ui, &mut picking);
+            });
+            if kit::primary(ui, "start-session", self.start_label(), !self.start_enabled(store)).clicked {
+                (self.start, self.include_packages) = (true, packages);
+                dirty = true;
+            }
+        });
+        if packages { dirty |= self.packages.draw(ui); }
+        dirty |= self.draw_worktree(ui);
+        let hint = if self.directory().is_empty() && !self.reading { "Open a folder to start a session." }
+            else if store.gateways.iter().any(|row| row.id == self.node && !row.online) { "This machine is offline." }
+            else if self.imports != 0 { "Loading attachments…" } else { "" };
+        if !hint.is_empty() { ui.label(hint, META.grow().wrap()); }
+        if let Some(progress) = self.progress.iter_mut().find(|progress| self.saving.as_ref() == Some(&progress.id)) {
+            if let Some(error) = &progress.error {
+                progress.retry = draw_start_failure(ui, error);
+                dirty |= progress.retry;
+            } else {
+                ui.label("Pending", *META);
+            }
+        }
+        self.picking = picking;
+        dirty
+    }
+
+    /// "In project on machine with Agent": each underlined word opens its choices.
+    fn draw_sentence(&mut self, ui: &mut Ui, store: &Store, picking: &mut Open) -> bool {
+        const PLAIN: Label = BODY.0.size(20.0).line_height(34.0).tracking(-0.015).color(kit::TEXT2);
+        const WORD: Label = PLAIN.weight(650).color(kit::TEXT);
+        const FOOT: [&str; 3] = ["Browse folders…", "Find projects on this machine…", "Clone from GitHub…"];
+        let mut dirty = false;
+        ui.label("In", PLAIN);
+        let project = if self.source == Source::Github { self.github.start().map(|(repo, _)| &*repo.name) } else { self.project_name() }.unwrap_or("a folder").to_owned();
+        let open = self.recent.iter().filter(|row| row.available);
+        let current = open.clone().position(|row| row.directory == self.directory);
+        let count = open.clone().count();
+        let picked = picker_foot(ui, "start-projects", picking, "Project", &project, WORD, open.clone().map(|row| Choice { detail: &row.directory, ..Choice::new(&row.name) }), current, &FOOT);
+        if let Some(index) = picked {
+            if let Some(directory) = open.clone().nth(index).map(|row| row.directory.clone()) {
+                self.source = Source::Recent;
+                self.pick_project(directory);
+            } else {
+                self.browse([Source::Browse, Source::Found, Source::Github][index - count]);
+            }
+            dirty = true;
+        }
+        ui.label("on", PLAIN);
+        // The gateway lists its peers, never itself.
+        let status = store.status.as_ref();
+        let own = status.and_then(|status| status.node_name.as_deref()).unwrap_or("this machine");
+        let machines: Vec<(&str, &str)> = std::iter::once((LOCAL, own)).chain(store.gateways.iter().filter(|row| row.online).map(|row| (&*row.id, &*row.name))).collect();
+        let current = machines.iter().position(|(id, _)| *id == &*self.node).or_else(|| store.gateways.iter().all(|row| row.id != self.node).then_some(0));
+        let machine = current.map_or_else(|| store.gateways.iter().find(|row| row.id == self.node).map_or(own, |row| &*row.name), |index| machines[index].1);
+        if machines.len() == 1 { ui.label(machine, PLAIN.color(kit::TEXT)); }
+        else if let Some(index) = picker_foot(ui, "machines", picking, "Machine", machine, WORD, machines.iter().map(|(_, name)| Choice::new(name)), current, &[]) {
+            if current != Some(index) { self.choose_machine(machines[index].0); }
+            dirty = true;
+        }
+        ui.label("with", PLAIN);
+        let agent = harness_name(&self.harness);
+        let agent = if self.terminal { format!("{agent} in a terminal") } else { agent.to_owned() };
+        let agents = self.agents.iter().filter(|row| row.installed);
+        let count = agents.clone().count();
+        let current = agents.clone().position(|row| row.harness == self.harness);
+        let foot = if self.terminal { "Open as a chat instead" } else { "Open in a terminal instead" };
+        if let Some(index) = picker_foot(ui, "start-agent", picking, "Agent", &agent, WORD, agents.clone().map(|row| Choice::new(harness_name(&row.harness))), current, &[foot]) {
+            if index == count { self.terminal = !self.terminal; }
+            else if let Some(row) = agents.clone().nth(index) { self.harness = row.harness.clone(); }
             dirty = true;
         }
         dirty
     }
 
-    fn toggle_control(&mut self, next: Control) -> bool {
-        self.control = if self.control == Some(next) {
-            None
-        } else {
-            Some(next)
+    fn project_name(&self) -> Option<&str> {
+        if self.directory.is_empty() { return None; }
+        self.recent.iter().chain(&self.found).find(|row| row.directory == self.directory).map(|row| &*row.name)
+            .or_else(|| self.directory.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next())
+    }
+
+    /// Opens another way to find a folder in place of the list.
+    fn browse(&mut self, source: Source) {
+        (self.source, self.panel, self.identity) = (source, true, None);
+        match source {
+            Source::Browse if self.folder.is_none() => self.queue(Read::Browse(self.path.as_str().into())),
+            Source::Found if !self.found_loaded => self.queue(Read::Found),
+            Source::Github if !self.github.loaded => self.queue(Read::Github(github::Request::Accounts)),
+            _ => {}
+        }
+    }
+
+    fn draw_failed_read(&mut self, ui: &mut Ui) -> bool {
+        let Some((read, error)) = &self.failed_read else { return false; };
+        if matches!(error.kind, ErrorKind::NeedsUpdate) { ui.label("Needs update", *META); return false; }
+        let message = match read {
+            Read::Options(_) => "Couldn't load agent options",
+            Read::Github(_) => "Couldn't load GitHub",
+            Read::CreateFolder { .. } => "Couldn't create folder",
+            Read::Packages(packages::Read::Catalog(_)) => "Couldn't reach the catalog",
+            Read::Packages(_) => "Couldn't check package sign-in",
+            _ => "Couldn't load folders",
         };
+        let mut retry = None;
+        ui.row(Node::row().gap(S[2]).align(Align::Center), |ui| {
+            ui.label(message, META.color(kit::DANGER));
+            if let Some(trace) = &error.trace { ui.label_fmt(format_args!("Trace {trace}"), *META); }
+            if kit::word(ui, "retry-folders", "Retry").clicked { retry = Some(read.clone()); }
+        });
+        let Some(read) = retry else { return false; };
+        self.queue(read);
         true
     }
 
-    fn draw_source(&mut self, ui: &mut Ui) -> bool {
-        let sources = [
-            Source::Recent,
-            Source::Browse,
-            Source::Found,
-            Source::Github,
-        ];
-        let tabs = [
-            Segment::new("Recent"),
-            Segment::new("Browse"),
-            Segment::new("Discover"),
-            Segment::new("GitHub"),
-        ];
-        let pick = ui.segmented(
-            "folder-source",
-            &tabs,
-            Some(self.source as usize),
-            &Segmented::DEFAULT.name("Folder source"),
-        );
+    /// The first message and its files.
+    fn draw_message(&mut self, ui: &mut Ui) -> bool {
+        let before = self.prompt.len();
+        ui.column(Node::column().w(Size::Grow).padding(Edges::ZERO.t(S[5])), |ui| {
+            area(ui, "first-message", &mut self.prompt, &Area { name: "First message", placeholder: "Message", body: *kit::CHAT, line: 21.75, min: 118.0, max: 360.0, pad: S[4], ..Area::DEFAULT });
+        });
+        let mut dirty = before != self.prompt.len();
+        let command = if ui.platform() == pxui::Platform::Apple { pxui::Mods::META } else { pxui::Mods::CTRL };
+        if ui.key_pressed(pxui::KeyCode::Char('v'), command) { let _ = ui.request_media_paste(); }
+        let mut remove = None;
+        for (i, file) in self.images.iter().enumerate() {
+            ui.id(i as u64, |ui| { ui.row(Node::row().gap(S[3]).align(Align::Center), |ui| {
+                ui.label(&file.name, *META);
+                if kit::quiet(ui, "remove-first-file", "Remove").clicked { remove = Some(i); }
+            }); });
+        }
+        if let Some(index) = remove { self.images.remove(index); dirty = true; }
+        dirty
+    }
+
+    /// The other ways to a folder, in a list's place under the project's word.
+    fn draw_source(&mut self, ui: &mut Ui, anchor: Rect) -> bool {
+        if !self.panel { return false; }
         let mut dirty = false;
-        if let Some(source) = pick
-            .chosen
-            .filter(|_| pick.response.changed)
-            .and_then(|index| sources.get(index))
-        {
-            self.source = *source;
-            self.control = None;
-            self.identity = None;
-            match self.source {
-                Source::Browse if self.folder.is_none() => {
-                    self.queue(Read::Browse(self.path.as_str().into()))
-                }
-                Source::Found if !self.found_loaded => self.queue(Read::Found),
-                Source::Github if !self.github.loaded => {
-                    self.queue(Read::Github(github::Request::Accounts))
-                }
-                _ => {}
-            }
-            dirty = true;
-        }
-        if self.reading {
-            ui.label(
-                if self.source == Source::Github {
-                    "Loading repositories"
-                } else {
-                    "Loading folders"
-                },
-                Label::CAPTION,
-            );
-        }
-        match self.source {
-            Source::Github => {
-                if let Some(request) = self.github.draw(ui) {
-                    if matches!(request, github::Request::Checkout(_)) {
-                        self.packages = packages::Packages::default();
+        let window = ui.content_rect();
+        let below = anchor.y + anchor.h + S[1];
+        let overlay = Overlay::DEFAULT.name("Folders").w_px(384.0f32.min(window.w - S[6])).max_h_px((window.h - below - S[3]).min(480.0)).padding(0.0).at(Point::new(anchor.x, below));
+        let chosen = self.directory().to_owned();
+        let open = ui.popup("folder-source", &overlay, |ui| {
+            ui.column(Node::column().w(Size::Grow).pad_x(S[3]).pad_y(S[2]).gap(S[1]), |ui| {
+                if self.reading { ui.label(if self.source == Source::Github { "Loading repositories" } else { "Loading folders" }, *META); }
+                match self.source {
+                    Source::Github => {
+                        if let Some(request) = self.github.draw(ui) {
+                            if matches!(request, github::Request::Checkout(_)) { self.packages = packages::Packages::default(); }
+                            self.queue(Read::Github(request));
+                            dirty = true;
+                        }
+                        dirty |= self.github.take_changed();
                     }
-                    self.queue(Read::Github(request));
-                    dirty = true;
-                }
-                dirty |= self.github.take_changed();
-            }
-            Source::Browse => dirty |= self.draw_folder(ui),
-            Source::Recent | Source::Found => {
-                let rows = if self.source == Source::Recent {
-                    &self.recent
-                } else {
-                    &self.found
-                };
-                let off = |index: usize| !rows[index].available;
-                let picked = choose(ui, "start-projects", "Choose folder", &off, |out| {
-                    for row in rows {
-                        out.push(PickRow::new(&row.name).detail(&row.directory));
+                    Source::Browse => dirty |= self.draw_folder(ui),
+                    Source::Recent | Source::Found => {
+                        let mut picked = None;
+                        for (i, row) in self.found.iter().enumerate().filter(|(_, row)| row.available) {
+                            if folder_row(ui, i as i64, &row.name, &row.directory) { picked = Some(row.directory.clone()); }
+                        }
+                        if self.found_loaded && self.found.is_empty() { ui.label("No projects found.", *META); }
+                        if let Some(directory) = picked { self.pick_project(directory); dirty = true; }
                     }
-                });
-                if let Some(row) = picked.and_then(|index| rows.get(index)) {
-                    self.pick_project(row.directory.clone());
-                    dirty = true;
                 }
-            }
-        }
+            });
+        }).open;
+        if !open || self.directory() != chosen && !self.directory().is_empty() { self.panel = false; dirty = true; }
         dirty
     }
 
@@ -969,213 +904,88 @@ impl NewSheet {
         dirty
     }
 
-    fn draw_controls(&mut self, ui: &mut Ui) -> bool {
+    /// The quiet words under the message: how the agent runs and where it works.
+    fn draw_controls(&mut self, ui: &mut Ui, picking: &mut Open) -> bool {
+        let quiet = kit::SMALL.weight(500).color(kit::TEXT2);
         let mut dirty = false;
-        let mut option_open = None;
-        ui.row(Node::row().gap(8.0).wrap(), |ui| {
-            if self.source != Source::Github && !self.checkouts().is_empty() {
-                let branch = self
-                    .checkouts()
-                    .iter()
-                    .find(|row| row.directory == self.checkout)
-                    .and_then(|row| row.branch.as_deref())
-                    .filter(|branch| !branch.is_empty());
-                let title = if self.checkout.as_ref() == "new" {
-                    "New worktree"
-                } else {
-                    branch.unwrap_or("Checkout")
+        if !self.terminal && self.options_current() {
+            if self.options_need_update { ui.label("Needs update", *META); }
+            else if !self.options.is_empty() {
+                let picks = &self.option_picks;
+                let options = &self.options;
+                let pending = |setting: &ConfigSetting| {
+                    let index = options.iter().position(|option| option.id == setting.id)?;
+                    picks.iter().find(|(row, _)| *row == index).map(|(_, pick)| *pick)
                 };
-                if ui
-                    .button("start-checkout", title, &Button::DEFAULT.name("Checkout"))
-                    .clicked
-                {
-                    dirty |= self.toggle_control(Control::Checkout);
-                }
-            }
-            if let Some(agent) = self
-                .agents
-                .iter()
-                .find(|agent| agent.harness == self.harness)
-            {
-                if ui
-                    .button(
-                        "start-agent",
-                        agent.label.as_deref().unwrap_or(&self.harness),
-                        &Button::DEFAULT.name("Agent"),
-                    )
-                    .clicked
-                {
-                    dirty |= self.toggle_control(Control::Agent);
-                }
-            } else if !self.agents.is_empty()
-                && ui
-                    .button(
-                        "choose-agent",
-                        "Choose agent",
-                        &Button::DEFAULT.name("Agent"),
-                    )
-                    .clicked
-            {
-                dirty |= self.toggle_control(Control::Agent);
-            }
-            if self.modes.len() > 1
-                && ui
-                    .button("start-mode", &self.mode, &Button::DEFAULT.name("Mode"))
-                    .clicked
-            {
-                dirty |= self.toggle_control(Control::Mode);
-            }
-            if !self.terminal && self.options_current() {
-                if self.options_need_update {
-                    ui.label("Needs update", Label::CAPTION);
-                }
-                for (index, option) in self.options.iter().enumerate() {
-                    if let ConfigKind::Choice { selected, choices } = &option.kind {
-                        let pick = self.option_picks.iter().find(|(row, _)| *row == index).map_or(*selected, |(_, pick)| *pick);
-                        if let Some(choice) = choices.get(pick) {
-                            if ui.button(pxui::ui::key_of(1, &option.id), &choice.name, &Button::DEFAULT.name(&option.name)).clicked {
-                                option_open = Some(Control::Option(index));
-                            }
-                        }
-                    }
-                }
-            }
-            if !self.identities.is_empty() {
-                let identity = self
-                    .identity
-                    .as_ref()
-                    .and_then(|id| self.identities.iter().find(|item| item.id == *id));
-                let name = identity.map_or("Project identity", |item| &*item.label);
-                if ui
-                    .button("start-identity", name, &Button::DEFAULT.name("Commits as"))
-                    .clicked
-                {
-                    dirty |= self.toggle_control(Control::Identity);
-                }
-            }
-        });
-        if let Some(control) = option_open { dirty |= self.toggle_control(control); }
-        if self.source != Source::Github && self.checkout.as_ref() == "new" {
-            if let Some(base) = self.worktree_base() {
-                ui.label_fmt(format_args!("{} · {}", base.branch.as_deref().unwrap_or_default(), base.directory), Label::CAPTION);
-            } else {
-                ui.label("Needs you", Label::CAPTION.bold());
-                ui.label("Choose a Git checkout to create a worktree.", Label::BODY);
-                if ui.button("choose-worktree-base", "Choose checkout", &Button::DEFAULT).clicked {
-                    self.checkout = "".into();
-                    dirty |= self.toggle_control(Control::Checkout);
+                let action = self.config.draw(ui, &ConfigView { harness: &self.harness, options, pending: &pending, context: None, switch: false });
+                if let Some(ConfigAction::Choose(index, pick)) = action {
+                    if let Some((_, value)) = self.option_picks.iter_mut().find(|(row, _)| *row == index) { *value = pick; } else { self.option_picks.push((index, pick)); }
+                    dirty = true;
                 }
             }
         }
-        if self.source != Source::Github && self.checkout.as_ref() == "new"
-            && self.worktree_base().and_then(|base| base.dirty).is_some_and(|dirty| dirty > 0)
-        {
-            if ui
-                .toggle(
-                    "carry-worktree",
-                    "Carry uncommitted changes",
-                    self.carry,
-                    &pxui::Toggle::DEFAULT,
-                )
-                .changed
-            {
-                self.carry = !self.carry;
+        if self.modes.len() > 1 {
+            let name = |mode: &'_ str| if mode == "default" { "Default mode".to_owned() } else { mode.to_owned() };
+            let names: Vec<_> = self.modes.iter().map(|mode| name(mode)).collect();
+            if let Some(index) = picker_foot(ui, "start-mode", picking, "Mode", &name(&self.mode), quiet, names.iter().map(|name| Choice::new(name)), self.modes.iter().position(|mode| *mode == self.mode), &[]) {
+                self.mode = self.modes[index].clone();
                 dirty = true;
             }
         }
-        match self.control {
-            Some(Control::Option(index)) if self.options_current() && !self.terminal => {
-                if let Some(ConfigSetting { name, kind: ConfigKind::Choice { choices, .. }, .. }) = self.options.get(index) {
-                    if let Some(pick) = choose(ui, "start-options", name, &|pick| choices[pick].unavailable || choices[pick].dangerous, |out| {
-                        for choice in choices { out.push(PickRow::new(&choice.name).detail(&choice.group)); }
-                    }) {
-                        if let Some((_, value)) = self.option_picks.iter_mut().find(|(row, _)| *row == index) {
-                            *value = pick;
-                        } else {
-                            self.option_picks.push((index, pick));
-                        }
-                        self.control = None;
-                        dirty = true;
-                    }
-                }
-            }
-            Some(Control::Checkout) => {
-                let rows = self.checkouts();
-                let main = self.worktree_base().is_some();
-                let selected = choose(ui, "checkouts", "Checkout", &|_| false, |out| {
-                    out.push(PickRow::new("Use selected folder").detail(&self.directory));
-                    for row in rows {
-                        out.push(
-                            PickRow::new(
-                                row.branch
-                                    .as_deref()
-                                    .filter(|branch| !branch.is_empty())
-                                    .unwrap_or(&row.directory),
-                            )
-                            .detail(&row.directory),
-                        );
-                    }
-                    if main {
-                        out.push(PickRow::new("New worktree"));
-                    }
-                });
-                if let Some(index) = selected {
-                    self.checkout = match index {
-                        0 => "".into(),
-                        index if index == rows.len() + 1 => "new".into(),
-                        index => rows[index - 1].directory.clone(),
-                    };
-                    if self.checkout == self.directory {
-                        self.checkout = "".into();
-                    }
-                    self.control = None;
+        if self.source != Source::Github && !self.checkouts().is_empty() {
+            let rows = self.checkouts();
+            fn branch(row: &Checkout) -> &str { row.branch.as_deref().filter(|branch| !branch.is_empty()).unwrap_or(&row.directory) }
+            let here = if self.checkout.is_empty() { &self.directory } else { &self.checkout };
+            let current = rows.iter().position(|row| row.directory == *here);
+            let value = if self.checkout.as_ref() == "new" { "New worktree" } else { current.map_or("Checkout", |index| branch(&rows[index])) };
+            let fresh: &[&str] = if self.worktree_base().is_some() { &["New worktree"] } else { &[] };
+            if rows.len() + fresh.len() > 1 {
+                if let Some(index) = picker_foot(ui, "checkouts", picking, "Checkout", value, quiet, rows.iter().map(|row| Choice { detail: &row.directory, ..Choice::new(branch(row)) }), current, fresh) {
+                    let checkout = rows.get(index).map_or_else(|| "new".into(), |row| row.directory.clone());
+                    self.checkout = if checkout == self.directory { "".into() } else { checkout };
                     dirty = true;
                 }
             }
-            Some(Control::Agent) => {
-                let off = |index: usize| !self.agents[index].installed;
-                if let Some(index) = choose(ui, "agents", "Choose agent", &off, |out| {
-                    for agent in &self.agents {
-                        out.push(
-                            PickRow::new(agent.label.as_deref().unwrap_or(&agent.harness))
-                                .detail(if agent.installed { "" } else { "Not installed" }),
-                        );
-                    }
-                }) {
-                    self.harness = self.agents[index].harness.clone();
-                    self.control = None;
-                    dirty = true;
-                }
+        }
+        if !self.identities.is_empty() {
+            let current = self.identity.as_ref().and_then(|id| self.identities.iter().position(|row| row.id == *id));
+            let value = format!("Git: {}", current.map_or("project", |index| &*self.identities[index].label));
+            let items = (0..=self.identities.len()).map(|at| at.checked_sub(1).map_or(Choice::new("Project identity"), |at| Choice { detail: "This session only", ..Choice::new(&self.identities[at].label) }));
+            if let Some(index) = picker_foot(ui, "start-identity", picking, "Git identity", &value, quiet, items, Some(current.map_or(0, |index| index + 1)), &[]) {
+                self.identity = index.checked_sub(1).map(|index| self.identities[index].id.clone());
+                dirty = true;
             }
-            Some(Control::Mode) => {
-                if let Some(index) = choose(ui, "modes", "Launch mode", &|_| false, |out| {
-                    for mode in &self.modes {
-                        out.push(PickRow::new(mode));
-                    }
-                }) {
-                    self.mode = self.modes[index].clone();
-                    self.control = None;
-                    dirty = true;
-                }
-            }
-            Some(Control::Identity) => {
-                if let Some(index) = choose(ui, "identities", "Commits as", &|_| false, |out| {
-                    out.push(PickRow::new("Project identity"));
-                    for identity in &self.identities {
-                        out.push(PickRow::new(&identity.label).detail(&identity.email));
-                    }
-                }) {
-                    self.identity = index
-                        .checked_sub(1)
-                        .map(|index| self.identities[index].id.clone());
-                    self.control = None;
-                    dirty = true;
-                }
-            }
-            _ => {}
         }
         dirty
     }
+
+    /// What a new worktree starts from, and whether it takes the uncommitted changes along.
+    fn draw_worktree(&mut self, ui: &mut Ui) -> bool {
+        if self.source == Source::Github || self.checkout.as_ref() != "new" { return false; }
+        let Some(base) = self.worktree_base() else {
+            ui.label("Choose a Git checkout to create a worktree.", META.grow().wrap());
+            if kit::word(ui, "choose-worktree-base", "Choose checkout").clicked { self.checkout = "".into(); return true; }
+            return false;
+        };
+        ui.label_fmt(format_args!("{} · {}", base.branch.as_deref().unwrap_or_default(), base.directory), META.grow().wrap());
+        let Some(count) = base.dirty.filter(|count| *count > 0) else { return false; };
+        let text = format!("Bring {count} uncommitted change{}", if count == 1 { "" } else { "s" });
+        let mut clicked = false;
+        ui.row(Node::row().gap(S[3]).align(Align::Center), |ui| {
+            clicked = kit::switch(ui, "carry-worktree", &text, self.carry).clicked;
+            ui.label(&text, *META);
+        });
+        if clicked { self.carry = !self.carry; }
+        clicked
+    }
+}
+
+/// A folder of the list: its name, and its path or nothing.
+fn folder_row(ui: &mut Ui, key: i64, name: &str, path: &str) -> bool {
+    kit::press(ui, key, name, Node::row().w(Size::Grow).min_h(*kit::CTL).gap(S[2]).align(Align::Center), &pxui::Pressable::DEFAULT.look(&kit::WASH), |ui, _| {
+        ui.label(name, BODY.grow().ellipsis());
+        if !path.is_empty() { ui.column(Node::column().max_w(200.0), |ui| { ui.label(path, META.ellipsis()); }); }
+    }).clicked
 }
 
 fn draw_start_failure(ui: &mut Ui, error: &Error) -> bool {

@@ -96,7 +96,7 @@ pub enum Level {
     Danger,
 }
 
-pub const PRIMARY: States = States::of(PLAIN.fill(ink(TEXT))).hover(PLAIN.fill(ink(TEXT)).opacity(0.85)).disabled(PLAIN.fill(ink(TEXT)).opacity(0.4));
+const PRIMARY: States = States::of(PLAIN.fill(ink(TEXT))).hover(PLAIN.fill(ink(TEXT)).opacity(0.85)).disabled(PLAIN.fill(ink(TEXT)).opacity(0.4));
 pub const EDGE: States = States::of(PLAIN.border(ink(TEXT), 2.0)).hover(PRESSED.border(ink(TEXT), 2.0)).pressed(PRESSED.border(ink(TEXT), 2.0)).disabled(PLAIN.border(ink(TEXT), 2.0).opacity(0.4));
 const RED_EDGE: States = States::of(PLAIN.border(ink(DANGER), 2.0)).hover(PRESSED.border(ink(DANGER), 2.0)).pressed(PRESSED.border(ink(DANGER), 2.0)).disabled(PLAIN.border(ink(DANGER), 2.0).opacity(0.4));
 const RED: States = States::of(PLAIN.fill(ink(DANGER))).disabled(PLAIN.fill(ink(DANGER)).opacity(0.4));
@@ -135,6 +135,11 @@ fn draw_button(ui: &mut Ui, key: Key, text: &str, level: Level, mut node: Node, 
 }
 
 pub fn button<K: Into<Key>>(ui: &mut Ui, key: K, text: &str, level: Level) -> Response { button_sized(ui, key, text, level, 0.0, false) }
+
+/// The one filled button of a page (web galley `primary`): 12 px padding, 14/650.
+pub fn primary<K: Into<Key>>(ui: &mut Ui, key: K, text: &str, disabled: bool) -> Response {
+    press(ui, key, text, FIT.h_px(*CTL).pad_x(S[4]).align(Align::Center), &Pressable::DEFAULT.look(&PRIMARY).disabled(disabled), |ui, _| { ui.label(text, BODY.weight(650).color(BG)); })
+}
 
 /// Text that is pressed: `label` at rest, `hover` ink under the pointer, on the press wash when `wash`. The word's box is its text
 /// wide and `h` high.

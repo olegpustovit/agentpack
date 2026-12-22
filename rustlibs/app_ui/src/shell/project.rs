@@ -430,8 +430,7 @@ impl ProjectPage {
             ui.label_fmt(format_args!("{} · {}", target.machine, target.directory), META.grow().wrap());
             if let Some(row) = row { self.snapshots.draw_pack(ui, row, self.busy); }
             if ready {
-                ui.row(kit::FIT.padding(Edges::ZERO.t(S[2])), |ui| chat = kit::press(ui, "new-chat-here", "New chat here", kit::FIT.h_px(*CTL).pad_x(S[4]).align(Align::Center),
-                    &pxui::Pressable::DEFAULT.look(&kit::PRIMARY), |ui, _| { ui.label("New chat here", BODY.weight(650).color(kit::BG)); }).clicked);
+                ui.row(kit::FIT.padding(Edges::ZERO.t(S[2])), |ui| chat = kit::primary(ui, "new-chat-here", "New chat here", false).clicked);
             }
         });
         if chat { self.new_chat = true; }

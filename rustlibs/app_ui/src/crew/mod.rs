@@ -4,9 +4,9 @@ pub mod face;
 mod agent;
 pub mod builder;
 mod context;
-mod field;
+pub(crate) mod field;
 mod list;
-mod pick;
+pub(crate) mod pick;
 mod thread;
 mod wakes;
 

@@ -331,6 +331,7 @@ impl Shell {
             }
             ui.within(&page, &mut |ui| {
                 match self.route {
+                    _ if self.new_sheet.open => dirty |= self.back_word(ui),
                     Route::Agents | Route::Sessions { .. } => {
                         dirty |= self.list_column(ui, store);
                         dirty |= self.alerts.draw(ui) | self.new_sheet.draw_progress(ui, &self.route);
@@ -407,7 +408,6 @@ impl Shell {
         }
         self.system.machines.schedule(ui);
         self.system.settings.collect_pane_action();
-        dirty |= self.new_sheet.draw(ui, store);
         if self.new_sheet.take_dismissed() {
             if let Route::Sessions { filters } | Route::Session { filters, .. } = &mut self.route {
                 filters.new = false;
@@ -578,6 +578,7 @@ impl Shell {
         let text = if self.list == ListSwitch::Agents && self.crew.has_agents() { "‹ Agents" } else { "‹ Build" };
         let mut back = false;
         ui.row(Node::row().w(Size::Grow).pad_x(*kit::MARGIN), |ui| back = kit::text_button(ui, "back", text, kit::BODY.weight(700), kit::TEXT, *CTL, true).clicked);
+        if back && self.new_sheet.open { self.new_sheet.dismiss(); return true; }
         back && self.compact_back()
     }
 
@@ -587,6 +588,7 @@ impl Shell {
         store: &Store,
         chat: &mut Option<&mut dyn FnMut(&mut Ui, &Route, ChatPart<'_>)>,
     ) -> bool {
+        if self.new_sheet.open { return self.new_sheet.draw(ui, store); }
         match &self.route {
             // The chat that waits for the person, else the new chat; a phone stays on the list.
             Route::Sessions { .. } if kit::phone() => false,

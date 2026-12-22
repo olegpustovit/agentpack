@@ -23,7 +23,7 @@ pub(super) fn line(ui: &mut Ui, key: &'static str, name: &str, placeholder: &str
 }
 
 /// A field of several lines: as high as its text between `min` and `max`, `pad` above and below it.
-pub(super) struct Area<'a> {
+pub(crate) struct Area<'a> {
     pub name: &'a str,
     pub placeholder: &'a str,
     pub body: Label,
@@ -41,7 +41,7 @@ impl Area<'_> {
 }
 
 /// Draws an `Area`. Returns whether Enter was pressed in it, when it leaves Enter to the caller.
-pub(super) fn area(ui: &mut Ui, key: &'static str, value: &mut String, options: &Area<'_>) -> bool {
+pub(crate) fn area(ui: &mut Ui, key: &'static str, value: &mut String, options: &Area<'_>) -> bool {
     let mut enter = false;
     let field = ui.node(key, Node::column().w(Size::Grow));
     let w = ui.rect(&field).w;

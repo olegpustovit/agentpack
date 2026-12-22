@@ -527,7 +527,7 @@ impl Crew {
             match tagged {
                 Some(agent) => { ui.label(&agent.name, *SMALL); }
                 None if members.len() < 2 => { ui.label(label(0), *SMALL); }
-                None => chosen = picker(ui, "recipient", pick, "To", label(current), *SMALL, (0..order.len()).map(|index| Choice { label: label(index), look: (index > 0).then(|| &order[index].look) }), Some(current)),
+                None => chosen = picker(ui, "recipient", pick, "To", label(current), *SMALL, (0..order.len()).map(|index| Choice { look: (index > 0).then(|| &order[index].look), ..Choice::new(label(index)) }), Some(current)),
             }
             if !outside.is_empty() {
                 ui.label_fmt(format_args!("· {} {} in this thread", outside.join(", "), if outside.len() > 1 { "aren't" } else { "isn't" }), SMALL.color(TEXT2));
@@ -561,7 +561,7 @@ impl Crew {
                 if let Some(index) = gone { members.remove(index); }
                 let rest: Vec<_> = self.agents.iter().filter(|agent| !members.contains(&agent.id)).collect();
                 if !rest.is_empty() {
-                    let items = rest.iter().map(|agent| Choice { label: &agent.name, look: Some(&agent.look) });
+                    let items = rest.iter().map(|agent| Choice { look: Some(&agent.look), ..Choice::new(&agent.name) });
                     if let Some(index) = picker(ui, "add-agent", &mut pick, "Add agent", "add", big.weight(650), items, None) { members.push(rest[index].id.clone()); }
                 }
             });
@@ -577,7 +577,7 @@ impl Crew {
                             ui.label(&names, *SMALL);
                         } else {
                             let current = self.first_to.as_ref().and_then(|to| members.iter().position(|id| id == to)).unwrap_or(0);
-                            let items = members.iter().map(|id| Choice { label: self.name(id), look: self.agent(id).map(|agent| &agent.look) });
+                            let items = members.iter().map(|id| Choice { look: self.agent(id).map(|agent| &agent.look), ..Choice::new(self.name(id)) });
                             if let Some(index) = picker(ui, "first-to", &mut pick, "To", self.name(&members[current]), SMALL.weight(650), items, Some(current)) { self.first_to = Some(members[index].clone()); }
                         }
                     });
