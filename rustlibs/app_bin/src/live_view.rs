@@ -631,9 +631,7 @@ impl LiveView {
         if let Some(request) = request {
             let scope = session.map(|row| {
                 let folder = app_core::readers::session_actions::basename(row.worktree_of.as_deref().unwrap_or(&row.directory));
-                let machine = store.gateways.iter().find(|peer| peer.id == row.node_id).map(|peer| peer.name.as_ref())
-                    .or(store.status.as_ref().and_then(|status| status.node_name.as_deref())).unwrap_or_default();
-                format!("in {folder} on {machine}")
+                format!("in {folder} on {}", app_ui::shell::session_head::machine_name(store, row))
             }).unwrap_or_default();
             let asker = Asker { agent, scope: &scope, count: requests };
             if let Some(answer) = self.dock.draw(ui, std::slice::from_ref(request), &asker) { action = Some(Action::Answer(answer)); }

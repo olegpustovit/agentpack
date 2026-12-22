@@ -168,7 +168,7 @@ impl Dock {
                         head(ui);
                         if let Some(detail) = &request.detail {
                             let mono = if request.title.contains(' ') { *SMALL } else { SMALL.font(kit::MONO) };
-                            ui.id("command", |ui| ui.column(Node::column().w(Size::Grow).max_h(128.0).margin(Edges::ZERO.t(S[1])).flags(Flags::SCROLL.or(Flags::CLIP)), |ui| { ui.label(detail, ink_word(mono).wrap().grow()); }));
+                            ui.id("command", |ui| { ui.column(Node::column().w(Size::Grow).max_h(128.0).margin(Edges::ZERO.t(S[1])).flags(Flags::SCROLL.or(Flags::CLIP)), |ui| { ui.label(detail, ink_word(mono).wrap().grow()); }); });
                         }
                         if !asker.scope.is_empty() { ui.row(Node::row().w(Size::Grow).margin(Edges::ZERO.t(S[1])), |ui| { ui.label(asker.scope, ink_word(*META).wrap().grow()); }); }
                     });

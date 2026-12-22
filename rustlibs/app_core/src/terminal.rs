@@ -7,17 +7,28 @@ pub use keys::{Key, Modifiers};
 pub use wire::TerminalTarget;
 pub use worker::TermWorker;
 
+/// The folder a chat's new shell opens in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShellPlace {
+    #[default]
+    Chat,
+    Main,
+    Home,
+}
+
 /// The request body for POST /api/sessions when opening a shell from a chat.
-pub fn child_shell_body(chat_id: &str) -> serde_json::Value {
-    serde_json::json!({"transport": "shell", "parent_id": chat_id, "place": "chat"})
+pub fn child_shell_body(chat_id: &str, place: ShellPlace) -> serde_json::Value {
+    serde_json::json!({"transport": "shell", "parent_id": chat_id, "place": place})
 }
 
 #[test]
 fn terminal_child_shell_stays_bound_to_the_chat() {
-    let request = child_shell_body("session-fixture");
+    let request = child_shell_body("session-fixture", ShellPlace::Chat);
     assert_eq!(request["transport"], "shell");
     assert_eq!(request["parent_id"], "session-fixture");
     assert_eq!(request["place"], "chat");
+    assert_eq!(child_shell_body("session-fixture", ShellPlace::Main)["place"], "main");
 }
 
 use alacritty_terminal::{
@@ -28,7 +39,7 @@ use alacritty_terminal::{
         cell::{Cell as AlacrittyCell, Flags},
         point_to_viewport, viewport_to_point, Config, Osc52, TermDamage as Damage, TermMode,
     },
-    vte::ansi::{CursorShape, Processor},
+    vte::ansi::{Color as AnsiColor, CursorShape, Processor},
     Term,
 };
 use std::{cell::RefCell, io::Write as _, rc::Rc};
@@ -72,10 +83,34 @@ impl Dimensions for GridSize {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CellColor {
+    /// The terminal's own text or ground colour.
+    #[default]
+    Default,
+    /// One of the 256 palette colours.
+    Index(u8),
+    Rgb(u8, u8, u8),
+}
+
+impl From<AnsiColor> for CellColor {
+    fn from(color: AnsiColor) -> Self {
+        match color {
+            AnsiColor::Named(name) => u8::try_from(name as usize).ok().filter(|index| *index < 16).map_or(Self::Default, Self::Index),
+            AnsiColor::Indexed(index) => Self::Index(index),
+            AnsiColor::Spec(rgb) => Self::Rgb(rgb.r, rgb.g, rgb.b),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Cell {
     pub ch: char,
+    pub ink: CellColor,
+    pub paper: CellColor,
     pub bold: bool,
+    pub dim: bool,
+    pub underline: bool,
     pub inverse: bool,
     pub wide_spacer: bool,
 }
@@ -250,7 +285,11 @@ impl Terminal {
                     } else {
                         c.c
                     },
+                    ink: c.fg.into(),
+                    paper: c.bg.into(),
                     bold: c.flags.contains(Flags::BOLD),
+                    dim: c.flags.contains(Flags::DIM),
+                    underline: c.flags.intersects(Flags::ALL_UNDERLINES),
                     inverse: c.flags.contains(Flags::INVERSE),
                     wide_spacer: c.flags.contains(Flags::WIDE_CHAR_SPACER),
                 });

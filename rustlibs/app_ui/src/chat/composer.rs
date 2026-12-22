@@ -304,7 +304,8 @@ impl Composer {
         let title = if self.hints[0].source == Source::Files { "Files in this thread" } else { "Commands" };
         let overlay = Overlay::DEFAULT.name(title).w_px(field.w.min(448.0)).max_h_px(320.0f32.min(field.y - 2.0 * S[3])).padding(0.0).place(above);
         ui.anchored("composer-hints", field, &overlay, |ui| {
-            ui.column(Node::column().w(Size::Grow).pad(S[0]), |ui| {
+            let ring = Look::NONE.fill(ink(kit::BG)).shadow(pxui::theme::Shadow { color: ink(TEXT), spread: 2.0, ..pxui::theme::Shadow::NONE });
+            ui.column(Node::column().w(Size::Grow).max_h(overlay.max_h.unwrap_or(320.0)).pad(S[0]).look(ring).flags(pxui::ui::Flags::SCROLL.or(pxui::ui::Flags::CLIP)), |ui| {
                 for (i, hint) in self.hints.iter().enumerate() {
                     if i == 0 || self.hints[i - 1].source != hint.source {
                         let heading = match hint.source { Source::Gateway => "Gateway", Source::Agent => agent, Source::Files => title };

@@ -138,7 +138,7 @@ pub(crate) fn project_label(row: &SessionRow) -> &str {
     source.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().filter(|name| !name.is_empty()).unwrap_or("Unknown project")
 }
 
-pub(crate) fn machine_name<'a>(store: &'a Store, row: &'a SessionRow) -> &'a str {
+pub fn machine_name<'a>(store: &'a Store, row: &'a SessionRow) -> &'a str {
     let own = || store.status.as_ref().and_then(|status| status.node_name.as_deref());
     peer_name(store, row).or_else(own).unwrap_or(&row.node_id)
 }

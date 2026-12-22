@@ -26,8 +26,6 @@ use build_list::BuildList;
 use new_session::NewSheet;
 use project::ProjectPage;
 
-pub(crate) const COMPACT_WIDTH: f32 = 760.5;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ListSwitch {
     Agents,
@@ -611,7 +609,11 @@ impl Shell {
                 let session = store.session(machine, id).cloned();
                 let row = session.as_ref();
                 if row.is_some_and(|row| row.transport.as_ref() != "acp") {
-                    return self.terminal.draw_session(ui, &row.map(session_head::session_label).unwrap_or_default(), row.map_or("", |row| &row.directory));
+                    let row = row.expect("a terminal session has a row");
+                    let place = session_head::place(store, row);
+                    let (dirty, rename) = self.terminal.draw_session(ui, &session_head::session_label(row), &place, row.archived_at.is_none() && row.reachable);
+                    if rename { self.build.begin_rename(row); }
+                    return dirty | rename;
                 }
                 let review = matches!(&self.route, Route::Session { filters, .. } if filters.review);
                 #[cfg(any(test, feature = "fixtures"))]
@@ -621,29 +623,38 @@ impl Shell {
                 let details = self.head.details && row.is_some();
                 ui.row(Node::row().w(Size::Grow).h(Size::Grow), |ui| {
                     ui.stack(Node::stack().w(Size::Grow).h(Size::Grow), |ui| {
+                        let room = ui.content_rect().h;
                         ui.column(Node::column().w(Size::Grow).h(Size::Grow), |ui| {
-                            if let Some(row) = row { dirty |= self.session_head(ui, store, row); }
-                            let mut draw_chat = |ui: &mut Ui| {
-                                if let Some(draw) = chat.as_mut() {
-                                    draw(ui, &self.route, ChatPart::Chat);
-                                    self.system.settings.draw_chat_login(ui, &machine, &id);
-                                    return;
-                                }
-                                #[cfg(any(test, feature = "fixtures"))]
-                                if let Some(index) = row.and_then(|_| store.chats.iter().position(|chat| chat.session_id == id)) {
-                                    if self.chat.is_none() {
-                                        self.chat = ChatView::new(store);
+                            if !self.terminal.maximized() {
+                                ui.id("chat", |ui| { ui.column(Node::column().w(Size::Grow).h(Size::Grow), |ui| {
+                                    if let Some(row) = row { dirty |= self.session_head(ui, store, row); }
+                                    if let Some(draw) = chat.as_mut() {
+                                        draw(ui, &self.route, ChatPart::Chat);
+                                        self.system.settings.draw_chat_login(ui, &machine, &id);
+                                        return;
                                     }
-                                    if let Some(chat) = &mut self.chat {
-                                        chat.sync_route(store, index, &filters);
-                                        ui.id(index as u64, |ui| self.chat_action = chat.frame(ui, store));
-                                        self.chat_drawn = true;
+                                    #[cfg(any(test, feature = "fixtures"))]
+                                    if let Some(index) = row.and_then(|_| store.chats.iter().position(|chat| chat.session_id == id)) {
+                                        if self.chat.is_none() {
+                                            self.chat = ChatView::new(store);
+                                        }
+                                        if let Some(chat) = &mut self.chat {
+                                            chat.sync_route(store, index, &filters);
+                                            ui.id(index as u64, |ui| self.chat_action = chat.frame(ui, store));
+                                            self.chat_drawn = true;
+                                        }
+                                        return;
                                     }
-                                    return;
-                                }
-                                if row.is_none() { ui.label(&id, *crate::kit::BODY); }
+                                    if row.is_none() { ui.label(&id, *crate::kit::BODY); }
+                                }); });
+                            }
+                            let host = crate::terminal::Host {
+                                machine: row.map_or(&machine, |row| build_list::machine_name(store, row)),
+                                directory: row.map_or("", |row| &row.directory),
+                                worktree_of: row.and_then(|row| row.worktree_of.as_deref()),
+                                offline: row.is_some_and(|row| !row.reachable),
                             };
-                            dirty |= self.terminal.draw_chat(ui, &mut draw_chat);
+                            dirty |= self.terminal.draw_panel(ui, &host, room);
                         });
                         if review {
                             if let Some(draw) = chat.as_mut() { draw(ui, &self.route, ChatPart::Review); }
