@@ -1041,7 +1041,8 @@ impl App {
         let mut cached_route = None;
         let shell = self.app.shell_mut();
         shell.system.settings.theme = self.theme_preference;
-        shell.prepare_palette(&self.store);
+        let compact = self.runtime.as_ref().is_some_and(|runtime| live_view::can_compact(&self.store, runtime));
+        shell.prepare_palette(&self.store, compact);
         let (crew_route, thread, crew_send) = match &shell.route {
             Route::Thread { id, .. } => (
                 true,
@@ -1298,6 +1299,12 @@ impl App {
                 self.redraw = true;
             }
             self.redraw |= runtime.session_actions(self.app.shell_mut(), &mut self.store);
+            if self.app.shell_mut().take_compact_context() && live_view::can_compact(&self.store, runtime) {
+                runtime.send(app_core::chat_controls::Operation::Prompt {
+                    text: "/compact".into(), files: Vec::new(), steer: false, image_supported: None,
+                });
+                self.redraw = true;
+            }
             runtime.visibility_actions(self.app.shell_mut(), &mut self.store);
             runtime.checkout_actions(self.app.shell_mut(), &self.platform);
             runtime.launch_actions(self.app.shell_mut(), &mut self.store, &self.platform);

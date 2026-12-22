@@ -147,6 +147,10 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
         );
     }
     if scenario == Scenario::Palette {
+        app.app.shell_mut().alerts.hud_retry_failure(
+            "Couldn't load chat details", Some("fixture-trace".into()), 1,
+            app_ui::shell::HudRetry::System(1),
+        );
         app.perf_open_palette();
     }
     if scenario == Scenario::SessionMenu {

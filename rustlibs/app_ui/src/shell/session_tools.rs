@@ -48,6 +48,27 @@ enum Confirmation {
 }
 
 impl SessionTools {
+    pub(super) fn palette_git_label(&self, route: &crate::Route) -> Option<&'static str> {
+        if self.read_only || self.pending || !matches!((route, &self.target),
+            (crate::Route::Session { machine, id, .. }, Some(target)) if *machine == target.node && *id == target.session)
+        {
+            return None;
+        }
+        if let Some((label, _)) = &self.review {
+            return Some(review_label(label.as_ref() != "Open GitHub compare"));
+        }
+        let git = self.git.as_ref()?;
+        (git.writable_worktree() && git.ahead > 0 && !git.branch.is_empty()).then_some("Create pull request…")
+    }
+
+    pub(super) fn request_pull_request(&mut self) {
+        if let Some((_, url)) = &self.review {
+            self.action = Some(Action::Open(url.clone()));
+        } else {
+            self.dialog = Some(Confirmation::PullRequest);
+        }
+    }
+
     pub fn select(&mut self, row: Option<&SessionRow>) {
         let row = row.filter(|row| {
             row.transport.as_ref() == "acp"

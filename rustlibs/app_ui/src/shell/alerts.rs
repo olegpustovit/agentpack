@@ -69,6 +69,22 @@ impl Alerts {
         self.clicked_retry.take()
     }
 
+    pub(super) fn can_retry(&self) -> bool {
+        self.retry.is_some()
+    }
+
+    pub(super) fn retry_activity(&mut self) {
+        if self.retry.is_some() {
+            self.clicked_retry = self.retry.take();
+            self.hud = None;
+        }
+    }
+
+    pub(super) fn dismiss_activity(&mut self) {
+        self.hud = None;
+        self.retry = None;
+    }
+
     pub fn hud_success(&mut self, message: &'static str, id: i64) {
         self.hud = Some(Hud { sticky: false, message, trace: None, id });
         self.retry = None;
@@ -141,8 +157,7 @@ impl Alerts {
                 });
                 ui.a11y_name(&bar, if self.retry.is_some() { "Failed. Retry" } else { "Failed" });
                 if dismissed {
-                    self.hud = None;
-                    self.retry = None;
+                    self.dismiss_activity();
                     dirty = true;
                 }
             } else {

@@ -968,6 +968,12 @@ fn writable(store: &Store, live: &Runtime) -> bool {
         })
 }
 
+pub(super) fn can_compact(store: &Store, live: &Runtime) -> bool {
+    writable(store, live)
+        && session(store, live).is_some_and(|row| row.running && row.ended_at.is_none())
+        && live.commands().1.iter().any(|command| command.as_ref() == "/compact")
+}
+
 fn earlier_rows<'a>(live: &'a Runtime, rows: &[Row]) -> &'a [Row] {
     let earlier = &live.chat_reads.earlier;
     let count = rows.first().map_or(earlier.len(), |first| {

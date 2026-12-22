@@ -53,6 +53,7 @@ pub struct Shell {
     palette: palette::Palette,
     row_menu: row_menu::RowMenu,
     go_at: Option<f64>,
+    compact_requested: bool,
 }
 
 impl Shell {
@@ -88,6 +89,7 @@ impl Shell {
             palette: palette::Palette::default(),
             row_menu: row_menu::RowMenu::default(),
             go_at: None,
+            compact_requested: false,
         };
         shell.sync_route_bits();
         shell
@@ -692,6 +694,10 @@ impl Shell {
         self.palette.open(false);
     }
 
+    pub fn take_compact_context(&mut self) -> bool {
+        std::mem::take(&mut self.compact_requested)
+    }
+
     pub fn open_session_menu(&mut self, row: &app_core::store::SessionRow, at: pxui::Point) {
         self.row_menu.open(row, at);
     }
@@ -763,7 +769,7 @@ mod frame_tests {
         assert_eq!(shell.route, palette::session_route(&store.sessions[0]));
         assert!(!shell.terminal.open());
         shell.open_palette();
-        shell.prepare_palette(&store);
+        shell.prepare_palette(&store, false);
         let mut build = |ui: &mut Ui| {
             shell.frame(ui, &store);
         };

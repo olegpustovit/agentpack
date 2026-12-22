@@ -16,6 +16,7 @@ const SHORTCUTS: &[(&str, &str, &str)] = &[
     ("New shell", "Ctrl+Shift+`", "Ctrl+Shift+`"),
     ("Next session that needs you", "⌘⇧J", "Ctrl+Shift+J"),
     ("List shortcuts", "?", "?"),
+    ("Agents, Build, System", "G then 1–3", "G then 1–3"),
 ];
 
 #[derive(Clone, Copy)]
@@ -27,6 +28,18 @@ enum Target {
     System(&'static str),
     Terminal(bool),
     Install,
+    PullRequest,
+    Compact,
+    RetryActivity,
+    CopyActivityTrace,
+    DismissActivity,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct Context {
+    git: Option<&'static str>,
+    compact: bool,
+    activity: Option<(&'static str, bool, bool)>,
 }
 
 struct Entry {
@@ -42,6 +55,7 @@ pub(super) struct Palette {
     query: String,
     entries: Vec<Entry>,
     dirty: bool,
+    context: Context,
 }
 
 impl Default for Palette {
@@ -51,6 +65,7 @@ impl Default for Palette {
             query: String::with_capacity(256),
             entries: Vec::new(),
             dirty: true,
+            context: Context::default(),
         }
     }
 }
@@ -176,6 +191,21 @@ impl Palette {
                 push(Target::Install, "This session", "Install package…", "");
             }
         }
+        if let Some(label) = self.context.git {
+            push(Target::PullRequest, "This session", label, "");
+        }
+        if self.context.compact {
+            push(Target::Compact, "This session", "Compact context", "");
+        }
+        if let Some((message, retry, trace)) = self.context.activity {
+            if retry {
+                push(Target::RetryActivity, "Activity", "Retry", message);
+            }
+            if trace {
+                push(Target::CopyActivityTrace, "Activity", "Copy trace", message);
+            }
+            push(Target::DismissActivity, "Activity", "Dismiss", message);
+        }
         push(Target::New, "Go to", "New chat", "");
         if crew {
             push(Target::Agents, "Go to", "Agents", "");
@@ -221,9 +251,10 @@ impl Palette {
             let group = match row.group {
                 "Needs you" => 0,
                 "This session" => 1,
-                "Go to" => 2,
-                "Sessions" => 3,
-                _ => 4,
+                "Activity" => 2,
+                "Go to" => 3,
+                "Sessions" => 4,
+                _ => 5,
             };
             (group, 4 - row.score)
         });
@@ -280,7 +311,17 @@ impl Palette {
 }
 
 impl Shell {
-    pub fn prepare_palette(&mut self, store: &Store) {
+    pub fn prepare_palette(&mut self, store: &Store, compact: bool) {
+        let context = Context {
+            git: self.session_tools.palette_git_label(&self.route),
+            compact,
+            activity: self.alerts.hud.as_ref().filter(|hud| hud.sticky)
+                .map(|hud| (hud.message, self.alerts.can_retry(), hud.trace.is_some())),
+        };
+        if self.palette.context != context {
+            self.palette.context = context;
+            self.palette.invalidate();
+        }
         self.palette
             .prepare(store, &self.route, self.crew.available());
     }
@@ -333,6 +374,30 @@ impl Shell {
                         install: true,
                         find: None,
                     }),
+                Target::PullRequest => {
+                    if self.session_tools.palette_git_label(&self.route).is_some() {
+                        self.session_tools.request_pull_request();
+                    }
+                    None
+                }
+                Target::Compact => {
+                    self.compact_requested = true;
+                    None
+                }
+                Target::RetryActivity => {
+                    self.alerts.retry_activity();
+                    None
+                }
+                Target::CopyActivityTrace => {
+                    if let Some(trace) = self.alerts.hud.as_ref().and_then(|hud| hud.trace.as_deref()) {
+                        let _ = ui.request_clipboard_write(trace);
+                    }
+                    None
+                }
+                Target::DismissActivity => {
+                    self.alerts.dismiss_activity();
+                    None
+                }
             };
             if let Some(route) = route {
                 self.navigate(route);
@@ -362,5 +427,31 @@ mod tests {
         assert_eq!(score("open rebuild", "codex", "build"), 2);
         assert_eq!(score("build server", "codex", "codex build"), 1);
         assert_eq!(score("build server", "codex", "claude build"), 0);
+    }
+
+    #[test]
+    fn palette_selects_live_checkout_compaction_and_activity_actions() {
+        use crate::shell::{session_tools, HudRetry};
+
+        let store = app_core::fixtures::store();
+        let row = &store.sessions[0];
+        let mut shell = Shell::new(session_route(row));
+        shell.session_tools = session_tools::conflict_fixture(row);
+        shell.alerts.hud_retry_failure("Couldn't load chat details", Some("fixture-trace".into()), 7, HudRetry::System(7));
+        let choose = |shell: &mut Shell, query: &str| {
+            shell.open_palette();
+            shell.palette.query.push_str(query);
+            shell.prepare_palette(&store, true);
+            let mut draw = |ui: &mut Ui| { shell.palette_frame(ui, &store); };
+            let mut ui = pxui::doc::frames(2, &mut draw);
+            pxui::testing::key(&mut ui, KeyCode::Enter, &mut draw);
+        };
+        choose(&mut shell, "open github compare");
+        assert!(matches!(shell.session_tools.take_action(), Some(session_tools::Action::Open(url)) if url.as_ref() == "https://github.com/fixture/project/compare/native"));
+        choose(&mut shell, "compact context");
+        assert!(shell.take_compact_context());
+        choose(&mut shell, "retry");
+        assert_eq!(shell.alerts.take_retry(), Some(HudRetry::System(7)));
+        assert!(shell.alerts.hud.is_none());
     }
 }
