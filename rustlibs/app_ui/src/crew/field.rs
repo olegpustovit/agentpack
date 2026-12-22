@@ -161,3 +161,22 @@ fn crew_names_finish_the_at_word_before_the_caret() {
     assert_eq!(offered("ask @honey", 10, &names), None);
     assert_eq!(offered("ask@ho", 6, &names), None);
 }
+
+#[cfg(test)]
+#[test]
+fn crew_tab_takes_the_offered_name_and_stays_in_the_field() {
+    use pxui::{Event, FrameIn};
+    let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
+    let (mut value, mut tag) = (String::from("hi @"), Tag { caret: 4, place: true, ..Tag::default() });
+    let mut frame = |events: &[Event], grab: bool| {
+        ui.frame(&FrameIn::new(600.0, 400.0).events(events), &mut |ui| {
+            tagged_area(ui, "message", &mut value, &Area { names: &["Pip"], grab, ..Area::DEFAULT }, &mut tag);
+            kit::word(ui, "next", "Next");
+        }).unwrap();
+        (value.clone(), ui.text_input_focused())
+    };
+    for _ in 0..3 { frame(&[], true); }
+    for kind in [Event::KEY_PRESSED, Event::KEY_RELEASED] { frame(&[Event::key(kind, input::Key::Tab.code())], false); }
+    for _ in 0..3 { frame(&[], false); }
+    assert_eq!(frame(&[], false), ("hi @Pip ".into(), true));
+}
