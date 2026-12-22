@@ -15,6 +15,29 @@ const WARMUP_FRAMES: usize = 82;
 const MEASURED_FRAMES: usize = 100;
 const MIB: i64 = 1 << 20;
 const IDLE_RSS_LIMIT: i64 = 45 * MIB;
+const LONG_CHAT_RSS_LIMIT: i64 = 80 * MIB;
+
+fn check_rss(name: &str, rss: i64, limit: i64) -> Result<(), String> {
+    if rss > limit {
+        return Err(format!(
+            "RSS {:.1} MiB exceeds the {} MiB {name} budget",
+            rss as f64 / MIB as f64,
+            limit / MIB,
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn rss_budgets_reject_one_byte_over_the_limit() {
+    for (name, limit, budget) in [
+        ("idle", 45 * MIB, IDLE_RSS_LIMIT),
+        ("long-chat", 80 * MIB, LONG_CHAT_RSS_LIMIT),
+    ] {
+        assert!(check_rss(name, limit, budget).is_ok());
+        assert!(check_rss(name, limit + 1, budget).is_err());
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Scenario {
@@ -766,14 +789,14 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
     if scenario == Scenario::Terminal && wall[98] >= 8_000_000 {
         return Err("Terminal frame work wall p99 exceeded 8 ms".into());
     }
-    if scenario == Scenario::Memory && rss > IDLE_RSS_LIMIT {
-        return Err(format!(
-            "RSS {rss_mib:.1} MiB exceeds the {} MiB idle budget",
-            IDLE_RSS_LIMIT / MIB,
-        ));
+    if scenario == Scenario::Memory {
+        check_rss("idle", rss, IDLE_RSS_LIMIT)?;
     }
     if scenario == Scenario::Idle600 {
         chat_stream::check_idle_wake(&mut app, &mut window)?;
+    }
+    if scenario == Scenario::LongChat {
+        check_rss("long-chat", rss, LONG_CHAT_RSS_LIMIT)?;
     }
     Ok(())
 }

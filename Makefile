@@ -142,6 +142,9 @@ app-perf: app-build
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-gateway-sign-in || result=1; \
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-gateway-unreachable || result=1; \
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-live-events-paused || result=1; \
+	    "$(APP_PRODUCTS)/agentpack-app" --performance-cold-start-snapshot || result=1; \
+	    "$(APP_PRODUCTS)/agentpack-app" --performance-cold-start || result=1; \
+	    "$(APP_PRODUCTS)/agentpack-app" --performance-memory || result=1; \
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-terminal || result=1; \
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-chat-stream || result=1; \
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-project-snapshots || result=1; \
