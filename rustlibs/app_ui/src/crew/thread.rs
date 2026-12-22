@@ -19,7 +19,7 @@ use pxui::{Fill, Label, MenuItem, Pressable, Rect, Role, Ui};
 static NOTE: kit::Fit<Label> = kit::Fit(SMALL.0.line_height(20.8), SMALL.1.line_height(22.4));
 static ASIDE: kit::Fit<Label> = kit::Fit(META.0.line_height(19.2), META.1.line_height(22.4));
 
-const HARNESSES: [&str; 7] = ["", "claude", "codex", "opencode", "cursor", "omp", "grok"];
+const HARNESSES: [&str; 7] = ["claude", "codex", "opencode", "cursor", "omp", "grok", "agy"];
 
 /// The host's part of a page.
 pub type Body<'a> = dyn FnMut(&mut Ui, &Route, crate::shell::ChatPart<'_>) + 'a;
@@ -137,6 +137,10 @@ impl Crew {
             let more = kit::quiet(ui, "more", "More");
             if more.clicked { opened = Some((HeadMenu::More, ui.rect(&more.handle))); }
         });
+        if !self.harnesses_asked && self.action.is_none() {
+            self.harnesses_asked = true;
+            self.action = Some(Action::ReadHarnesses);
+        }
         if opened.is_some() { self.head_menu = opened; }
         if stop { self.action = Some(Action::StopThread(id)); }
         if back { return Some(Route::Agents); }
@@ -150,10 +154,13 @@ impl Crew {
         let mut next = None;
         let done = match which {
             HeadMenu::Harness => {
-                let names = HARNESSES.map(|harness| format!("{}{}", if thread.harness.as_ref() == harness { "✓ " } else { "" }, if harness.is_empty() { "Auto" } else { harness_name(harness) }));
+                // Those installed and signed in, and the one that is set.
+                let offered = HARNESSES.into_iter().filter(|id| thread.harness.as_ref() == *id || self.harnesses.as_ref().is_none_or(|rows| rows.iter().any(|row| row.as_ref() == *id)));
+                let choices: Vec<_> = std::iter::once("").chain(offered).collect();
+                let names: Vec<_> = choices.iter().map(|id| format!("{}{}", if thread.harness.as_ref() == *id { "✓ " } else { "" }, if id.is_empty() { "Auto" } else { harness_name(id) })).collect();
                 let items: Vec<_> = names.iter().map(|name| MenuItem::new(name)).collect();
                 let menu = kit::menu_under(ui, "thread-menu", anchor, true, "Coding agent", &items);
-                if let Some(harness) = menu.chosen.and_then(|index| HARNESSES.get(index)).filter(|harness| **harness != thread.harness.as_ref()) {
+                if let Some(harness) = menu.chosen.and_then(|index| choices.get(index)).filter(|harness| **harness != thread.harness.as_ref()) {
                     self.harness_pending = Some(id.clone());
                     self.action = Some(Action::ThreadHarness { thread: id, rev: thread.rev, harness });
                 }
@@ -642,7 +649,8 @@ fn started(store: &Store, id: &str) -> usize {
 /// A line of the log that wraps where it must. `f` gets the width there is.
 fn one_line(ui: &mut Ui, bar: f32, mut f: impl FnMut(&mut Ui, f32)) {
     let pad = if bar > 0.0 { bar + S[4] } else { 0.0 };
-    let row = ui.node("line", Node::row().w(Size::Grow).min_h(*CTL).align(Align::Center).padding(Edges::new(pad, 1.0, 0.0, -1.0)));
+    let drop = if kit::phone() { 0.0 } else { 1.0 };
+    let row = ui.node("line", Node::row().w(Size::Grow).min_h(*CTL).align(Align::Center).padding(Edges::new(pad, drop, 0.0, -drop)));
     let w = ui.rect(&row).w;
     ui.within(&row, &mut |ui| { ui.row(Node::row().w(Size::Grow).gap(S[3]).align(Align::Center).wrap(), |ui| f(ui, if w > 0.0 { w - pad } else { f32::MAX })); });
     if ui.rect(&row).w != w { ui.request_frame(); }

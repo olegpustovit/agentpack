@@ -140,7 +140,7 @@ impl Crew {
         let paused = !wake.enabled && wake.failures > 0;
         let meta = META.line_height(20.0);
         let mut toggle = false;
-        let node = Node::row().w(Size::Grow).gap(S[4]);
+        let node = Node::row().w(Size::Grow).gap(S[4]).flags(crate::chat::CONTEXT_HIT);
         let item = ui.node("wake", if wide { node.pad_y(S[2]) } else { node.align(Align::Center).pad_y(S[1]).min_h(*kit::ROW_LIST) });
         ui.within(&item, &mut |ui| {
             let state = |ui: &mut Ui, toggle: &mut bool| {

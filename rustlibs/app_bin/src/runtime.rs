@@ -1111,6 +1111,7 @@ impl Runtime {
                     }
                 }
                 crew::Action::ReadConnections => self.send_system(SystemRequest::CrewConnections),
+                crew::Action::ReadHarnesses => self.send_system(SystemRequest::CrewHarnesses),
                 crew::Action::ReadThread => self.reload_system(),
                 crew::Action::StopThread(id) => {
                     if let Some(row) = shell.crew.threads.iter_mut().find(|row| row.id == id) { row.working = false; }
@@ -1656,6 +1657,7 @@ impl Runtime {
             SystemData::WakeDeleted(id) => shell.crew.wake_deleted(&id),
             SystemData::CrewConnections(Err(error)) if error.kind == ErrorKind::SignedOut => self.sign_out(store, shell),
             SystemData::CrewConnections(rows) => shell.crew.connections = Some(rows),
+            SystemData::CrewHarnesses(rows) => shell.crew.harnesses = Some(rows),
             SystemData::CrewConnectors(result) => {
                 shell.crew.finish_connectors();
                 match result {

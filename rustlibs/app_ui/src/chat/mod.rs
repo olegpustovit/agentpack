@@ -65,7 +65,7 @@ pub(crate) fn fade(ui: &mut Ui, label: &Handle, color: pxui::theme::ColorToken, 
 /// The wash of what an open menu is about.
 const HELD: pxui::theme::Look = pxui::theme::Look::NONE.fill(kit::ink(kit::PRESS));
 
-const CONTEXT_HIT: Flags = Flags::CLICKABLE.or(Flags::CAPTURE_UNCLAIMED).or(Flags::HOVER_FREE);
+pub(crate) const CONTEXT_HIT: Flags = Flags::CLICKABLE.or(Flags::CAPTURE_UNCLAIMED).or(Flags::HOVER_FREE);
 
 fn context_point(ui: &Ui, handle: &Handle) -> Option<Point> {
     let signal = ui.signal(handle);
