@@ -1,6 +1,6 @@
 use super::{omp::ModelPicker, vault::{ConnectAttempt, ConnectState, SecretForm}};
 use app_core::client::{Error, ErrorKind};
-use app_core::readers::system_panes::{AGENT_APPROVAL, OmpModel, SecretKind, can_share_with_agents};
+use app_core::readers::system_panes::{AGENT_APPROVAL, OmpCatalog, SecretKind, can_share_with_agents};
 use pxui::ui::{Node, Segment, Size};
 use pxui::{Button, Label, Segmented, TextField, Toggle, Ui};
 
@@ -51,7 +51,7 @@ pub struct Panes {
     history: bool,
     omp_filter: String,
     omp_changed: bool,
-    pub omp_models: Option<Result<Vec<OmpModel>, Error>>,
+    pub omp_models: Option<Result<OmpCatalog, Error>>,
     omp_picker: Option<ModelPicker>,
     omp_pending: Option<(Box<str>, OmpChange)>,
     omp_saved: bool,
@@ -70,6 +70,7 @@ pub enum PaneAction {
     Omp(Box<str>, OmpChange),
     ReadOmp,
     ReadOmpModels,
+    OmpSignIn(Box<str>),
     CreateGit {
         label: String,
         name: String,
@@ -276,7 +277,7 @@ impl Panes {
 
     #[cfg(feature = "fixtures")]
     pub fn open_omp_models_fixture(&mut self) {
-        self.omp_models = Some(Ok(vec![super::omp::model_fixture()]));
+        self.omp_models = Some(Ok(super::omp::catalog_fixture()));
         self.omp_picker = Some(ModelPicker::new("modelRoles.default".into(), "Default model".into()));
     }
 
@@ -793,6 +794,11 @@ impl Panes {
                         }
                     } else {
                         ui.label(current, Label::BODY);
+                        if let Some(peer) = self.omp_models.as_ref().and_then(|result| result.as_ref().ok())
+                            .filter(|_| row.key.starts_with("modelRoles."))
+                            .and_then(|catalog| super::omp::availability(catalog, current)) {
+                            super::omp::draw_availability(ui, peer, &mut self.action);
+                        }
                         if row.key.starts_with("modelRoles.") && ui.button("browse-omp-models", "Browse models", &button).clicked {
                             self.omp_picker = Some(ModelPicker::new(row.key.clone(), row.label.clone()));
                             if self.omp_models.is_none() {

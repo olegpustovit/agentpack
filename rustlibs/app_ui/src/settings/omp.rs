@@ -1,6 +1,6 @@
 use super::{OmpChange, PaneAction};
 use app_core::client::Error;
-use app_core::readers::system_panes::OmpModel;
+use app_core::readers::system_panes::{OmpCatalog, OmpAvailability, OmpModel};
 use pxui::{Button, Dropdown, Label, Overlay, Pick, PickRow, Picker, Segment, Ui};
 
 pub(super) struct ModelPicker {
@@ -25,7 +25,7 @@ impl ModelPicker {
     pub(super) fn draw(
         &mut self,
         ui: &mut Ui,
-        models: Option<&Result<Vec<OmpModel>, Error>>,
+        models: Option<&Result<OmpCatalog, Error>>,
         action: &mut Option<PaneAction>,
     ) -> bool {
         let mut done = false;
@@ -34,8 +34,8 @@ impl ModelPicker {
             &Overlay::DEFAULT.name(&self.label).w_px(560.0),
             |ui| {
                 ui.label(&self.label, Label::TITLE);
-                let models = match models {
-                    Some(Ok(models)) => models,
+                let catalog = match models {
+                    Some(Ok(catalog)) => catalog,
                     Some(Err(_)) => {
                         ui.label("Couldn't load models from this gateway", Label::BODY);
                         if ui
@@ -51,6 +51,10 @@ impl ModelPicker {
                         return;
                     }
                 };
+                let models = &catalog.models;
+                for message in [&catalog.older, &catalog.unavailable] {
+                    if !message.is_empty() { ui.label(message, Label::CAPTION); }
+                }
                 let matches_model = |model: &OmpModel, query: &str| {
                     role_accepts(&self.key, &model.kind)
                         && query.split_whitespace().all(|word| {
@@ -64,7 +68,8 @@ impl ModelPicker {
                     &Picker::DEFAULT.slash(false),
                     &mut |query, rows| {
                         for model in models.iter().filter(|model| matches_model(model, query)) {
-                            rows.push(PickRow::new(&model.name).detail(&model.selector));
+                            let detail = availability(catalog, &model.selector).map_or(model.selector.as_ref(), |peer| peer.message.as_ref());
+                            rows.push(PickRow::new(&model.name).detail(detail));
                         }
                     },
                 );
@@ -87,6 +92,9 @@ impl ModelPicker {
                 }
                 if let Some(model) = self.selected.and_then(|selected| models.get(selected)) {
                     ui.label(&model.selector, Label::BODY);
+                    if let Some(peer) = availability(catalog, &model.selector) {
+                        draw_availability(ui, peer, action);
+                    }
                     let mut options = [Segment::new(""); 9];
                     options[0] = Segment::new("Model default");
                     let count = model.thinking.len().min(options.len() - 1);
@@ -139,6 +147,18 @@ impl ModelPicker {
     }
 }
 
+pub(super) fn availability<'a>(catalog: &'a OmpCatalog, selector: &str) -> Option<&'a OmpAvailability> {
+    let (provider, _) = selector.split_once('/')?;
+    catalog.missing.get(provider)
+}
+
+pub(super) fn draw_availability(ui: &mut Ui, peer: &OmpAvailability, action: &mut Option<PaneAction>) {
+    ui.label(&peer.message, Label::CAPTION);
+    if ui.button("omp-machine-sign-in", "Sign in…", &Button::DEFAULT).clicked {
+        *action = Some(PaneAction::OmpSignIn(peer.machine.clone()));
+    }
+}
+
 fn contains(text: &str, query: &str) -> bool {
     query.is_empty()
         || text
@@ -168,6 +188,15 @@ pub(super) fn model_fixture() -> OmpModel {
     }
 }
 
+#[cfg(any(test, feature = "fixtures"))]
+pub(super) fn catalog_fixture() -> OmpCatalog {
+    OmpCatalog {
+        models: vec![model_fixture()],
+        missing: [("fixture".into(), OmpAvailability { message: "Not signed in on Desk".into(), machine: "fixture-desk".into() })].into(),
+        older: "Needs update on Lab".into(), ..Default::default()
+    }
+}
+
 #[cfg(test)]
 #[test]
 fn settings_omp_model_picker_filters_kinds_and_searches_case_insensitively() {
@@ -179,7 +208,9 @@ fn settings_omp_model_picker_filters_kinds_and_searches_case_insensitively() {
     let mut image = model_fixture();
     image.kind = "image".into();
     image.name = "Fixture Image".into();
-    let models = Ok(vec![model_fixture(), image]);
+    let mut catalog = catalog_fixture();
+    catalog.models.push(image);
+    let models = Ok(catalog);
     let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
     ui.set_a11y(true);
     ui.frame(&FrameIn::new(900.0, 900.0), &mut |ui| {
@@ -193,5 +224,6 @@ fn settings_omp_model_picker_filters_kinds_and_searches_case_insensitively() {
     };
     assert!(visible("Fixture Fast"));
     assert!(!visible("Fixture Image"));
+    assert!(visible("Needs update on Lab"));
     assert!(testing::find(&ui, Role::Button, "Cancel").is_some());
 }

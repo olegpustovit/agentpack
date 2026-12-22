@@ -813,6 +813,9 @@ impl Runtime {
                         shell.system.settings.panes.finish_omp(&key, Err(ErrorKind::Unreachable.into()));
                     }
                 }
+                Action::Pane(settings::PaneAction::OmpSignIn(id)) => {
+                    shell.navigate(Route::Machine { id });
+                }
                 Action::Public(action) => {
                     shell.system.settings.begin_public(action.clone());
                     if !self.net.command(Command::System(SystemRequest::Settings(Action::Public(action.clone())))) {

@@ -155,7 +155,79 @@ pub struct OmpModel {
     pub thinking: Vec<Box<str>>,
 }
 
+#[derive(Default)]
+pub struct OmpCatalog {
+    pub models: Vec<OmpModel>,
+    pub missing: BTreeMap<Box<str>, OmpAvailability>,
+    pub older: Box<str>,
+    pub unavailable: Box<str>,
+}
+
+pub struct OmpAvailability {
+    pub message: Box<str>,
+    pub machine: Box<str>,
+}
+
+fn merge_omp_catalogs(rows: Vec<(crate::store::Gateway, Result<Vec<OmpModel>, Error>)>) -> OmpCatalog {
+    use std::collections::BTreeSet;
+    let mut models = BTreeMap::new();
+    let mut available = Vec::new();
+    let mut older = Vec::new();
+    let mut unavailable = Vec::new();
+    for (node, catalog) in rows {
+        match catalog {
+            Ok(catalog) => {
+                let mut providers = BTreeSet::new();
+                for model in catalog {
+                    if let Some((provider, _)) = model.selector.split_once('/') {
+                        providers.insert(Box::<str>::from(provider));
+                        models.entry(model.selector.clone()).or_insert(model);
+                    }
+                }
+                available.push((node, providers));
+            }
+            Err(error) if matches!(error.kind, ErrorKind::NeedsUpdate | ErrorKind::Status(404)) => older.push(node.name),
+            Err(_) => unavailable.push(node.name),
+        }
+    }
+    let mut missing = BTreeMap::new();
+    for (provider, _) in models.keys().filter_map(|selector| selector.split_once('/')) {
+        if missing.contains_key(provider) { continue; }
+        let absent = available.iter().filter(|(_, providers)| !providers.contains(provider)).map(|(node, _)| node).collect::<Vec<_>>();
+        if let Some(node) = absent.first() {
+            let names = absent.iter().map(|node| node.name.as_ref()).collect::<Vec<_>>().join(", ");
+            missing.insert(provider.into(), OmpAvailability {
+                message: format!("Not signed in on {names}").into(), machine: node.id.clone(),
+            });
+        }
+    }
+    OmpCatalog {
+        models: models.into_values().collect(), missing,
+        older: if older.is_empty() { "".into() } else { format!("Needs update on {}", older.join(", ")).into() },
+        unavailable: if unavailable.is_empty() { "".into() } else { format!("Couldn't load models on {}", unavailable.join(", ")).into() },
+    }
+}
+
 fn chat_model() -> Box<str> { "chat".into() }
+
+#[test]
+fn omp_catalog_merges_peer_models_and_keeps_unknown_availability_distinct() {
+    let node = |name: &str| crate::store::Gateway { id: name.into(), name: name.into(), ..Default::default() };
+    let model = |selector: &str| OmpModel { selector: selector.into(), name: selector.into(), kind: "chat".into(), thinking: Vec::new() };
+    let catalog = merge_omp_catalogs(vec![
+        (node("Desktop"), Ok(vec![model("claude/fast")])),
+        (node("Lab"), Ok(vec![model("openai/fast")])),
+        (node("Server"), Ok(vec![model("claude/fast")])),
+        (node("Old"), Err(ErrorKind::NeedsUpdate.into())),
+        (node("Unreachable"), Err(ErrorKind::Unreachable.into())),
+    ]);
+    assert_eq!(catalog.models.len(), 2);
+    assert_eq!(catalog.missing["claude"].message.as_ref(), "Not signed in on Lab");
+    assert_eq!(catalog.missing["openai"].message.as_ref(), "Not signed in on Desktop, Server");
+    assert_eq!(catalog.missing["openai"].machine.as_ref(), "Desktop");
+    assert_eq!(catalog.older.as_ref(), "Needs update on Old");
+    assert_eq!(catalog.unavailable.as_ref(), "Couldn't load models on Unreachable");
+}
 
 fn omp_value(kind: &str, input: &str) -> Result<Value, ErrorKind> {
     if matches!(kind, "string" | "enum") {
@@ -571,10 +643,21 @@ impl Client {
         decode(self.read("/api/omp/settings", None, Timeout::Default)?)
     }
 
-    pub fn omp_models(&mut self) -> Result<Vec<OmpModel>, Error> {
+    pub fn omp_models(&mut self) -> Result<OmpCatalog, Error> {
+        let local = self.omp_models_on(None)?;
+        let mut rows = vec![(crate::store::Gateway { id: "local".into(), name: "this gateway".into(), ..Default::default() }, Ok(local))];
+        let nodes = self.nodes()?;
+        for node in nodes.into_iter().filter(|node| node.online) {
+            let models = if node.needs_update { Err(ErrorKind::NeedsUpdate.into()) } else { self.omp_models_on(Some(&node.id)) };
+            rows.push((node, models));
+        }
+        Ok(merge_omp_catalogs(rows))
+    }
+
+    fn omp_models_on(&mut self, node: Option<&str>) -> Result<Vec<OmpModel>, Error> {
         #[derive(Deserialize)]
         struct Catalog { models: Vec<OmpModel> }
-        let mut catalog: Catalog = decode(self.read("/api/omp/models", None, Timeout::Default)?)?;
+        let mut catalog: Catalog = decode(self.read("/api/omp/models", node, Timeout::Default)?)?;
         catalog.models.retain(|model| model.selector.split_once('/').is_some_and(|(provider, id)| !provider.is_empty() && !id.is_empty()));
         Ok(catalog.models)
     }

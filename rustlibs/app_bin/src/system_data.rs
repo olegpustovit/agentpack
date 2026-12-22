@@ -70,7 +70,7 @@ pub(super) enum Data {
     Connections(Vec<settings::Connection>),
     Omp(Result<Vec<settings::OmpSetting>, Error>),
     OmpChanged(Box<str>, Result<(), Error>),
-    OmpModels(Result<Vec<system_panes::OmpModel>, Error>),
+    OmpModels(Result<system_panes::OmpCatalog, Error>),
     Memory(Result<Vec<settings::Fact>, Error>),
     MemoryChanged(Box<str>, Result<(), Error>),
     Crew(Vec<crew::Agent>, Vec<crew::Thread>),
@@ -441,6 +441,7 @@ impl Request {
                     }
                     settings::PaneAction::ReadOmp => vec![Data::Omp(omp(client))],
                     settings::PaneAction::ReadOmpModels => vec![Data::OmpModels(client.omp_models())],
+                    settings::PaneAction::OmpSignIn(_) => return Err(ErrorKind::InvalidResponse.into()),
                     settings::PaneAction::CreateGit { label, name, email } => {
                         client.create_git_identity(&label, &name, &email)?;
                         vec![git(client)?]
@@ -523,6 +524,7 @@ pub(super) fn collect(client: &mut Client, page: &Page) -> Result<Vec<Data>, Err
             settings(client, false)?,
             shared_agents(client),
         ],
+        Page::Pane(settings::Pane::Omp) => vec![settings_pane(client, settings::Pane::Omp)?, Data::OmpModels(client.omp_models())],
         Page::Pane(pane) => vec![settings_pane(client, *pane)?],
         Page::Problems(query) => vec![Data::Problems(query.clone(), client.problems(query))],
         Page::Crew => vec![crew(client)?],
