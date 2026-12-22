@@ -871,7 +871,7 @@ impl<T: Send + 'static> ConversationWorker<T> {
         checkpoint: impl FnMut(&Conversation) + Send + 'static,
         prepare: impl FnMut(RowPreparation<'_>) -> T + Send + 'static,
     ) -> io::Result<Self> {
-        let mut client = client.for_stream();
+        let mut client = client.for_worker();
         let agent = client.agent.clone();
         let (mut conversation, send, rows) = row_channel(wake.clone(), prepare)?;
         let empty_history = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));

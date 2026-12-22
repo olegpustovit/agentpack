@@ -309,7 +309,7 @@ impl EventsWorker {
     /// Call on foreground and drop on background to close the blocked reader.
     pub fn start(client: &Client, updates: Updates) -> io::Result<Self> {
         updates.set_stream_state(StreamState::Disconnected);
-        let mut client = client.for_stream();
+        let mut client = client.for_worker();
         let agent = client.agent.clone();
         let (stop, requested) = mpsc::sync_channel(1);
         let done = thread::Builder::new()

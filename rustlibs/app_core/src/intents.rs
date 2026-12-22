@@ -356,11 +356,11 @@ impl Queue {
             Kind::Prompt { .. } | Kind::PromptImages { .. } | Kind::PreparePrompt { .. }))
     }
 
-    pub fn pending_starts(&self, client: &Client, account: &str) -> Vec<(Box<str>, Start)> {
+    pub fn pending_starts(&self, client: &Client, account: &str) -> Vec<(Id, Box<str>, Start)> {
         self.pending.iter().filter_map(|intent| {
             let Kind::Start(input) = &intent.kind else { return None };
             (intent.account.as_ref() == account && intent.gateway.as_ref() == client.gateway.origin())
-                .then(|| (intent.node.clone().unwrap_or_default(), (**input).clone()))
+                .then(|| (intent.id, intent.node.clone().unwrap_or_default(), (**input).clone()))
         }).collect()
     }
 

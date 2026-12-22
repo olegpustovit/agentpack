@@ -148,10 +148,10 @@ impl Client {
         }
     }
 
-    pub(crate) fn for_stream(&self) -> Self {
+    pub fn for_worker(&self) -> Self {
         Self {
             gateway: self.gateway.clone(),
-            // Pausing closes this pool and interrupts a blocked read without touching NetWorker.
+            // A worker can close its pool without interrupting other workers.
             agent: ureq::Agent::new_with_config(self.agent.config().clone()),
             buffer: Vec::new(),
             used_connection: false,

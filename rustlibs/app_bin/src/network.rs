@@ -13,6 +13,7 @@ use app_core::intents::{Id, Kind as IntentKind, Queue, id_hex};
 use app_core::notify::{Kind, Notifications, notification_rows};
 use app_core::snapshot::CachedChat;
 use app_core::store::SessionRow;
+use std::collections::BTreeMap;
 use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -61,6 +62,7 @@ pub(super) enum Command {
     ChatEarlier(u64, ChatKey, u64),
     LaunchRead(u64, Box<str>, app_ui::shell::new_session::Read),
     StartSession(Box<str>, app_core::readers::launch::Start, bool),
+    RecoveredStartResult(Id, Box<str>, Result<SessionRow, Error>),
     Checkout(Checkout, bool),
     GitChange(Checkout, GitAction),
     Visibility(app_ui::shell::visibility::Change),
@@ -185,6 +187,7 @@ impl NetWorker {
                 };
                 let mut network = Network::new(client, &data);
                 network.bootstrap(account, &publish);
+                network.recover_starts(&publish, &callbacks, &stopping);
                 let mut revision = 0;
                 loop {
                     if window.signed_out.load(Ordering::Acquire) {
@@ -408,11 +411,6 @@ impl Network {
         }
         if !self.account.is_empty() {
             if let Some(queue) = &mut self.queue {
-                for (node, input) in queue.pending_starts(&self.client, &self.account) {
-                    publish(Message::StartRecovered(node, input.clone()));
-                    let result = queue.dispatch_start(&mut self.client, &self.account, &input, true);
-                    publish(Message::Started(input.id, result));
-                }
                 let prompts = queue.pending_prompts(&self.client, &self.account);
                 let ids: Vec<_> = prompts.iter().map(|prompt| prompt.id).collect();
                 for prompt in prompts {
@@ -433,6 +431,43 @@ impl Network {
             }
         }
         self.check_revocation(publish);
+    }
+
+    fn recover_starts(&self, publish: &dyn Fn(Message), callbacks: &mpsc::SyncSender<Command>, stopping: &Arc<AtomicBool>) {
+        let Some(queue) = &self.queue else { return };
+        if self.account.is_empty() || self.client.auth() != Auth::SignedIn {
+            return;
+        }
+        let mut peers = BTreeMap::<_, Vec<_>>::new();
+        for (id, node, input) in queue.pending_starts(&self.client, &self.account) {
+            publish(Message::StartRecovered(node.clone(), input.clone()));
+            peers.entry(node).or_default().push((id, input));
+        }
+        for (node, starts) in peers {
+            let mut client = self.client.for_worker();
+            let callbacks = callbacks.clone();
+            let stopping = stopping.clone();
+            let pump = thread::current();
+            let ids: Vec<_> = starts.iter().map(|(_, input)| input.id.clone()).collect();
+            let worker = thread::Builder::new().name("gateway-start-replay".into()).spawn(move || {
+                for (id, input) in starts {
+                    if stopping.load(Ordering::Acquire) || client.auth() != Auth::SignedIn {
+                        break;
+                    }
+                    let result = client.retry_start_session(&node, &input);
+                    client.close_idle_connections();
+                    if callbacks.send(Command::RecoveredStartResult(id, input.id, result)).is_err() {
+                        break;
+                    }
+                    pump.unpark();
+                }
+            });
+            if worker.is_err() {
+                for id in ids {
+                    publish(Message::Started(id, Err(ErrorKind::Unreachable.into())));
+                }
+            }
+        }
     }
 
     fn check_revocation(&mut self, publish: &dyn Fn(Message)) {
@@ -556,6 +591,13 @@ impl Network {
                     queue.dispatch_start(&mut self.client, &self.account, &input, retry)
                 });
                 publish(Message::Started(input.id, result));
+            }
+            Command::RecoveredStartResult(id, session, result) => {
+                let result = result.and_then(|row| {
+                    self.queue.as_mut().ok_or(ErrorKind::Storage)?.record(id)?;
+                    Ok(row)
+                });
+                publish(Message::Started(session, result));
             }
             Command::ChatDetails(generation, key, directory, review_history) => publish(Message::ChatDetails(
                 generation,
@@ -954,16 +996,22 @@ mod tests {
     }
 
     fn incoming_method(server: &TcpListener, path: &str, method: Option<&str>) -> (TcpStream, Option<String>, String) {
+        let (wire, request, key, body) = read_incoming(server);
+        if let Some(method) = method {
+            assert_eq!(request.split_whitespace().next(), Some(method));
+        }
+        assert_eq!(request.split_whitespace().nth(1), Some(path));
+        (wire, key, body)
+    }
+
+    fn read_incoming(server: &TcpListener) -> (TcpStream, String, Option<String>, String) {
         let (mut wire, _) = server.accept().unwrap();
         wire.set_read_timeout(Some(Duration::from_secs(10)))
             .unwrap();
         let mut reader = BufReader::new(&mut wire);
+        let mut request = String::new();
+        reader.read_line(&mut request).unwrap();
         let mut line = String::new();
-        reader.read_line(&mut line).unwrap();
-        if let Some(method) = method {
-            assert_eq!(line.split_whitespace().next(), Some(method));
-        }
-        assert_eq!(line.split_whitespace().nth(1), Some(path));
         let mut length = 0;
         let mut key = None;
         loop {
@@ -982,7 +1030,7 @@ mod tests {
         }
         let mut body = vec![0; length];
         reader.read_exact(&mut body).unwrap();
-        (wire, key, String::from_utf8(body).unwrap())
+        (wire, request, key, String::from_utf8(body).unwrap())
     }
 
     fn answer(mut wire: TcpStream, status: &str, body: &str) {
@@ -1765,6 +1813,48 @@ mod tests {
     }
 
     #[test]
+    fn a_stalled_recovered_start_keeps_the_network_worker_available() {
+        use app_core::readers::launch::Start;
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let gateway = Gateway::new(&format!("http://{}", server.local_addr().unwrap()), "", "test").unwrap();
+        let client = Client::new(gateway, TokenStorage {
+            save: |_, _| Ok(()), load: |_| Ok(Some(format!("app-{}", "a".repeat(64)))),
+        }).unwrap();
+        let data = PathBuf::from(std::env::var_os("AGENTPACK_TEST_HOME").expect("run with cargo t")).join("stalled-start");
+        let account = "native-fixture@example.com";
+        let mut input = Start { transport: "acp".into(), ..Start::default() };
+        input.assign_id().unwrap();
+        Queue::open(&data).unwrap().enqueue_start(&client, account, "offline", &input).unwrap();
+        let detail = format!("/api/sessions/{}?node=offline", input.id);
+        let (start_tx, start_rx) = mpsc::sync_channel(1);
+        let server = thread::spawn(move || loop {
+            let (wire, request, _, _) = read_incoming(&server);
+            match request.split_whitespace().nth(1).unwrap() {
+                "/api/events" => answer(wire, "404 Not Found", ""),
+                path if path == detail => start_tx.send(wire).unwrap(),
+                "/api/sessions?history=1" => {
+                    answer(wire, "200 OK", r#"{"sessions":[]}"#);
+                    break;
+                }
+                path => panic!("unexpected request {path}"),
+            }
+        });
+        let worker = NetWorker::start(client, data, Arc::new(|| {}), Some(account.into())).unwrap();
+        let stalled = start_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(worker.command(Command::History(None)));
+        let deadline = Instant::now() + Duration::from_secs(1);
+        loop {
+            match worker.messages.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok(Message::History(Ok(history))) => { assert!(history.sessions.is_empty()); break; }
+                Ok(_) => continue,
+                Err(error) => panic!("history waited for the unrelated recovered start: {error}"),
+            }
+        }
+        answer(stalled, "503 Service Unavailable", "");
+        server.join().unwrap();
+    }
+
+    #[test]
     fn restart_replays_the_first_prompt_and_attachment_with_the_original_start_id() {
         use app_core::readers::launch::{FirstImage, Start};
         let server = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1798,14 +1888,21 @@ mod tests {
         });
         let messages = std::cell::RefCell::new(Vec::new());
         let publish = |message| messages.borrow_mut().push(message);
+        let recover = |net: &mut Network| {
+            let (commands, inbox) = mpsc::sync_channel(1);
+            net.recover_starts(&publish, &commands, &Arc::new(AtomicBool::new(false)));
+            net.command(inbox.recv_timeout(Duration::from_secs(2)).unwrap(), &publish);
+        };
         let mut net = Network::new(client(), &data);
         net.bootstrap(Some(account.into()), &publish);
+        recover(&mut net);
         assert!(matches!(messages.take().as_slice(), [Message::StartRecovered(_, restored), Message::Started(id, Err(_))]
             if restored == &input && id == &input.id));
         assert_eq!(net.queue.as_ref().unwrap().pending().len(), 1);
         drop(net);
         let mut net = Network::new(client(), &data);
         net.bootstrap(Some(account.into()), &publish);
+        recover(&mut net);
         assert!(matches!(messages.take().as_slice(), [Message::StartRecovered(..), Message::Started(id, Ok(row))]
             if id == &input.id && row.id == input.id));
         assert!(net.queue.as_ref().unwrap().pending().is_empty());
