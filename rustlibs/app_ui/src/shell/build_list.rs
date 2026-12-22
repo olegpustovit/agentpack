@@ -373,7 +373,7 @@ impl BuildList {
             });
         };
         if !self.rows.is_empty() {
-            ui.view_of("build-rows", &(self.rows_revision, compact), &mut draw_rows);
+            ui.view_of("build-rows", &(self.rows_revision, compact, store.gateways.len()), &mut draw_rows);
         } else {
             draw_rows(ui);
         }
