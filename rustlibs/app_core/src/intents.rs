@@ -54,6 +54,7 @@ pub enum Kind {
         members: Vec<Box<str>>,
     },
     SubscribePush,
+    SetPushEvents { preferences: [bool; 2] },
     UnsubscribePush,
     TestPush,
 }
@@ -125,6 +126,7 @@ impl Kind {
                 seconds(120),
             ),
             Self::SubscribePush => (Method::POST, "/api/push/subscription".into(), seconds(15)),
+            Self::SetPushEvents { .. } => (Method::PATCH, "/api/push/subscription".into(), seconds(15)),
             Self::UnsubscribePush => (Method::DELETE, "/api/push/subscription".into(), seconds(15)),
             Self::TestPush => (Method::POST, "/api/push/test".into(), seconds(15)),
             _ => return Err(ErrorKind::InvalidResponse),

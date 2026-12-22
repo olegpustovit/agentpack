@@ -27,6 +27,7 @@ fn fixture_subscription(private: String) -> Subscription {
         public: PUBLIC.into(),
         private: Zeroizing::new(private),
         created_at: 1,
+        event_mask: 3,
     }
 }
 

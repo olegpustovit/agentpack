@@ -1041,6 +1041,12 @@ INSERT INTO field_clock("table",pk,"column",hlc,node,origin,version,revision)
 			FROM sync_batches b INDEXED BY sqlite_autoindex_sync_batches_1 JOIN sync_log l ON l.batch=b.id
 			WHERE b.token GLOB 'seed/push_subscriptions/*' AND l."column"='email';
 INSERT INTO sync_log(batch,"table",pk,"column",value,hlc,node,op)
+			SELECT b.id,'push_subscriptions',CAST(json_array(t."endpoint") AS BLOB),'event_mask',t."event_mask",1,(SELECT node_id FROM local_node WHERE id=1),'seed' FROM "push_subscriptions" t JOIN sync_batches b ON b.token='seed/push_subscriptions/'||(t.rowid/64) ORDER BY t.rowid;
+INSERT INTO field_clock("table",pk,"column",hlc,node,origin,version,revision)
+			SELECT l."table",l.pk,l."column",l.hlc,l.node,b.origin,b.id,0
+			FROM sync_batches b INDEXED BY sqlite_autoindex_sync_batches_1 JOIN sync_log l ON l.batch=b.id
+			WHERE b.token GLOB 'seed/push_subscriptions/*' AND l."column"='event_mask';
+INSERT INTO sync_log(batch,"table",pk,"column",value,hlc,node,op)
 			SELECT b.id,'push_subscriptions',CAST(json_array(t."endpoint") AS BLOB),'p256dh',t."p256dh",1,(SELECT node_id FROM local_node WHERE id=1),'seed' FROM "push_subscriptions" t JOIN sync_batches b ON b.token='seed/push_subscriptions/'||(t.rowid/64) ORDER BY t.rowid;
 INSERT INTO field_clock("table",pk,"column",hlc,node,origin,version,revision)
 			SELECT l."table",l.pk,l."column",l.hlc,l.node,b.origin,b.id,0
@@ -4822,12 +4828,12 @@ CREATE TRIGGER "sync_capture_push_subscriptions_insert" AFTER insert ON "push_su
 				INSERT INTO sync_log(batch,"table",pk,"column",value,hlc,node,owner,owner_hlc,op)
 		SELECT batch,'push_subscriptions',CAST(json_array(NEW."endpoint") AS BLOB),col,val,stamp,(SELECT node_id FROM local_node WHERE id=1),'',0,'insert'
 		FROM sync_meta CROSS JOIN (
-		 WITH entries(col,val,changed) AS (VALUES ('-row',NULL,1),('auth',NEW."auth",NEW."auth" IS NOT ('')),('created_at',NEW."created_at",NEW."created_at" IS NOT (0)),('created_node',NEW."created_node",NEW."created_node" IS NOT ('')),('email',NEW."email",NEW."email" IS NOT ('')),('p256dh',NEW."p256dh",NEW."p256dh" IS NOT ('')),('public_key',NEW."public_key",NEW."public_key" IS NOT (''))) SELECT col,val FROM entries WHERE changed
+		 WITH entries(col,val,changed) AS (VALUES ('-row',NULL,1),('auth',NEW."auth",NEW."auth" IS NOT ('')),('created_at',NEW."created_at",NEW."created_at" IS NOT (0)),('created_node',NEW."created_node",NEW."created_node" IS NOT ('')),('email',NEW."email",NEW."email" IS NOT ('')),('event_mask',NEW."event_mask",NEW."event_mask" IS NOT (3)),('p256dh',NEW."p256dh",NEW."p256dh" IS NOT ('')),('public_key',NEW."public_key",NEW."public_key" IS NOT (''))) SELECT col,val FROM entries WHERE changed
 		) WHERE id=1;
 	INSERT INTO field_clock("table",pk,"column",hlc,node,origin,version,revision,deleted)
 		SELECT l."table",l.pk,l."column",l.hlc,l.node,m.site,l.batch,0,l.op IN ('delete','prune')
 		FROM sync_log l CROSS JOIN sync_meta m
-		WHERE l.id>last_insert_rowid()-7 AND l.id<=last_insert_rowid() AND m.id=1
+		WHERE l.id>last_insert_rowid()-8 AND l.id<=last_insert_rowid() AND m.id=1
 		 AND l.batch=m.batch AND l."table"='push_subscriptions' AND l.pk=CAST(json_array(NEW."endpoint") AS BLOB)
 		ON CONFLICT("table",pk,"column") DO UPDATE SET
 			hlc=excluded.hlc,node=excluded.node,origin=excluded.origin,version=excluded.version,revision=excluded.revision,deleted=excluded.deleted
@@ -4835,19 +4841,19 @@ CREATE TRIGGER "sync_capture_push_subscriptions_insert" AFTER insert ON "push_su
 	
 			END;
 DROP TRIGGER IF EXISTS "sync_capture_push_subscriptions_update";
-CREATE TRIGGER "sync_capture_push_subscriptions_update" AFTER update ON "push_subscriptions" WHEN (SELECT applying=0 FROM sync_meta WHERE id=1) AND OLD."endpoint" IS NEW."endpoint" COLLATE BINARY AND (OLD."auth" IS NOT NEW."auth" OR OLD."created_at" IS NOT NEW."created_at" OR OLD."created_node" IS NOT NEW."created_node" OR OLD."email" IS NOT NEW."email" OR OLD."p256dh" IS NOT NEW."p256dh" OR OLD."public_key" IS NOT NEW."public_key") BEGIN
+CREATE TRIGGER "sync_capture_push_subscriptions_update" AFTER update ON "push_subscriptions" WHEN (SELECT applying=0 FROM sync_meta WHERE id=1) AND OLD."endpoint" IS NEW."endpoint" COLLATE BINARY AND (OLD."auth" IS NOT NEW."auth" OR OLD."created_at" IS NOT NEW."created_at" OR OLD."created_node" IS NOT NEW."created_node" OR OLD."email" IS NOT NEW."email" OR OLD."event_mask" IS NOT NEW."event_mask" OR OLD."p256dh" IS NOT NEW."p256dh" OR OLD."public_key" IS NOT NEW."public_key") BEGIN
 				INSERT INTO sync_batches(origin,seq,token)
 				SELECT site,coalesce((SELECT seq FROM peer_positions WHERE origin=site),0)+1,replica_batch()
 				FROM sync_meta WHERE id=1 AND token IS NOT replica_batch();
 				INSERT INTO sync_log(batch,"table",pk,"column",value,hlc,node,owner,owner_hlc,op)
 		SELECT batch,'push_subscriptions',CAST(json_array(NEW."endpoint") AS BLOB),col,val,stamp,(SELECT node_id FROM local_node WHERE id=1),'',0,'update'
 		FROM sync_meta CROSS JOIN (
-		 WITH entries(col,val,changed) AS (VALUES ('auth',NEW."auth",NEW."auth" IS NOT OLD."auth"),('created_at',NEW."created_at",NEW."created_at" IS NOT OLD."created_at"),('created_node',NEW."created_node",NEW."created_node" IS NOT OLD."created_node"),('email',NEW."email",NEW."email" IS NOT OLD."email"),('p256dh',NEW."p256dh",NEW."p256dh" IS NOT OLD."p256dh"),('public_key',NEW."public_key",NEW."public_key" IS NOT OLD."public_key")) SELECT col,val FROM entries WHERE changed
+		 WITH entries(col,val,changed) AS (VALUES ('auth',NEW."auth",NEW."auth" IS NOT OLD."auth"),('created_at',NEW."created_at",NEW."created_at" IS NOT OLD."created_at"),('created_node',NEW."created_node",NEW."created_node" IS NOT OLD."created_node"),('email',NEW."email",NEW."email" IS NOT OLD."email"),('event_mask',NEW."event_mask",NEW."event_mask" IS NOT OLD."event_mask"),('p256dh',NEW."p256dh",NEW."p256dh" IS NOT OLD."p256dh"),('public_key',NEW."public_key",NEW."public_key" IS NOT OLD."public_key")) SELECT col,val FROM entries WHERE changed
 		) WHERE id=1;
 	INSERT INTO field_clock("table",pk,"column",hlc,node,origin,version,revision,deleted)
 		SELECT l."table",l.pk,l."column",l.hlc,l.node,m.site,l.batch,0,l.op IN ('delete','prune')
 		FROM sync_log l CROSS JOIN sync_meta m
-		WHERE l.id>last_insert_rowid()-6 AND l.id<=last_insert_rowid() AND m.id=1
+		WHERE l.id>last_insert_rowid()-7 AND l.id<=last_insert_rowid() AND m.id=1
 		 AND l.batch=m.batch AND l."table"='push_subscriptions' AND l.pk=CAST(json_array(NEW."endpoint") AS BLOB)
 		ON CONFLICT("table",pk,"column") DO UPDATE SET
 			hlc=excluded.hlc,node=excluded.node,origin=excluded.origin,version=excluded.version,revision=excluded.revision,deleted=excluded.deleted
@@ -4895,12 +4901,12 @@ CREATE TRIGGER "sync_capture_push_subscriptions_rekey" AFTER UPDATE ON "push_sub
 	DELETE FROM field_clock WHERE "table"='push_subscriptions' AND pk=CAST(json_array(OLD."endpoint") AS BLOB) AND "column"<>'-1';INSERT INTO sync_log(batch,"table",pk,"column",value,hlc,node,owner,owner_hlc,op)
 		SELECT batch,'push_subscriptions',CAST(json_array(NEW."endpoint") AS BLOB),col,val,stamp,(SELECT node_id FROM local_node WHERE id=1),'',0,'insert'
 		FROM sync_meta CROSS JOIN (
-		 WITH entries(col,val,changed) AS (VALUES ('-row',NULL,1),('auth',NEW."auth",NEW."auth" IS NOT ('')),('created_at',NEW."created_at",NEW."created_at" IS NOT (0)),('created_node',NEW."created_node",NEW."created_node" IS NOT ('')),('email',NEW."email",NEW."email" IS NOT ('')),('p256dh',NEW."p256dh",NEW."p256dh" IS NOT ('')),('public_key',NEW."public_key",NEW."public_key" IS NOT (''))) SELECT col,val FROM entries WHERE changed
+		 WITH entries(col,val,changed) AS (VALUES ('-row',NULL,1),('auth',NEW."auth",NEW."auth" IS NOT ('')),('created_at',NEW."created_at",NEW."created_at" IS NOT (0)),('created_node',NEW."created_node",NEW."created_node" IS NOT ('')),('email',NEW."email",NEW."email" IS NOT ('')),('event_mask',NEW."event_mask",NEW."event_mask" IS NOT (3)),('p256dh',NEW."p256dh",NEW."p256dh" IS NOT ('')),('public_key',NEW."public_key",NEW."public_key" IS NOT (''))) SELECT col,val FROM entries WHERE changed
 		) WHERE id=1;
 	INSERT INTO field_clock("table",pk,"column",hlc,node,origin,version,revision,deleted)
 		SELECT l."table",l.pk,l."column",l.hlc,l.node,m.site,l.batch,0,l.op IN ('delete','prune')
 		FROM sync_log l CROSS JOIN sync_meta m
-		WHERE l.id>last_insert_rowid()-7 AND l.id<=last_insert_rowid() AND m.id=1
+		WHERE l.id>last_insert_rowid()-8 AND l.id<=last_insert_rowid() AND m.id=1
 		 AND l.batch=m.batch AND l."table"='push_subscriptions' AND l.pk=CAST(json_array(NEW."endpoint") AS BLOB)
 		ON CONFLICT("table",pk,"column") DO UPDATE SET
 			hlc=excluded.hlc,node=excluded.node,origin=excluded.origin,version=excluded.version,revision=excluded.revision,deleted=excluded.deleted

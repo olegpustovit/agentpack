@@ -80,6 +80,7 @@ const SCRIPTS: &[(&str, &str)] = migrations![
     "0073_crew_thread_owners.sql",
     "0074_project_apps.sql",
     "0075_crew_tell_posts.sql",
+    "0076_apns_event_preferences.sql",
 ];
 const POLICY: &str = include_str!("../../../../db/src/bootstrap.sql");
 fn identifier(s: &str) -> String {

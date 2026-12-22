@@ -24,7 +24,7 @@ const READ_POSITIONS: u32 = 13;
 const READ_ONLY: u8 = 1;
 const MAX_FRAME: usize = 64 * 1024;
 // The candidate qualifies against the Go shipping schema in the parity test.
-const SUPPORTED_SCHEMA: i64 = 75;
+const SUPPORTED_SCHEMA: i64 = 76;
 
 pub(crate) fn inspect(home: Option<&Path>) -> Result<(), String> {
     let home = home

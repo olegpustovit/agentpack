@@ -372,7 +372,7 @@ impl App {
             let notifications = shell.system.settings.notifications.as_mut().unwrap();
             notifications.kind = NotificationKind::Push;
             notifications.status = "Push notifications are active";
-            notifications.local_preferences = None;
+            notifications.local_preferences = Some([true, false]);
             notifications.test = NotificationTest::Sent;
         }
         shell.navigate(Route::System {

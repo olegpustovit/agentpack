@@ -171,10 +171,33 @@ pub(super) fn subscribe(
     let node = usage::local(g.db).map_err(|_| SUBSCRIPTIONS)?;
     execute(g.db, DB_EXEC, &[b"INSERT INTO push_subscriptions(endpoint,email,p256dh,auth,public_key,created_node,created_at)
         VALUES (?,?,?,?,?,?,?) ON CONFLICT(endpoint) DO UPDATE SET email=excluded.email,p256dh=excluded.p256dh,
-        auth=excluded.auth,public_key=excluded.public_key,created_node=excluded.created_node,created_at=excluded.created_at",
+        auth=excluded.auth,public_key=excluded.public_key,created_node=excluded.created_node,created_at=excluded.created_at,
+        event_mask=CASE WHEN push_subscriptions.email=excluded.email THEN push_subscriptions.event_mask ELSE 3 END",
         &text_param(&input.endpoint), &text_param(&email), &text_param(&keys.p256dh), &text_param(&keys.auth),
         &text_param(&public), &text_param(&node), &integer(now_ms()?)])
         .map_err(|_| SUBSCRIPTIONS)?;
+    Ok(empty())
+}
+
+pub(super) fn preferences(g: &mut Gateway, request: &mut Request, call: &Call) -> Result<Reply, Failure> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Input {
+        endpoint: String,
+        needs_you: bool,
+        finished: bool,
+    }
+    let email = email(g, call)?;
+    let input: Input = read_input(request)?;
+    if apns::endpoint(&input.endpoint).is_none() {
+        return Err((400, "invalid Apple push subscription"));
+    }
+    let mask = i64::from(input.needs_you) | (i64::from(input.finished) << 1);
+    if integer_query(g.db, b"UPDATE push_subscriptions SET event_mask=? WHERE endpoint=? AND email=? RETURNING 1", &[
+        &integer(mask), &text_param(&input.endpoint), &text_param(&email),
+    ]).map_err(|_| SUBSCRIPTIONS)? != Some(1) {
+        return Err((404, "push subscription not found"));
+    }
     Ok(empty())
 }
 
@@ -197,6 +220,7 @@ struct Subscription {
     public: String,
     private: zeroize::Zeroizing<String>,
     created_at: i64,
+    event_mask: i64,
 }
 fn subscribers(
     db: &mut Handle,
@@ -205,7 +229,7 @@ fn subscribers(
     scope: &str,
     owner: Option<&str>,
 ) -> Result<Vec<Subscription>, String> {
-    usage::rows(db, "SELECT s.endpoint,s.p256dh,s.auth,s.created_node,coalesce(k.public_key,''),coalesce(k.private_key,''),s.created_at FROM push_subscriptions s
+    usage::rows(db, "SELECT s.endpoint,s.p256dh,s.auth,s.created_node,coalesce(k.public_key,''),coalesce(k.private_key,''),s.created_at,s.event_mask FROM push_subscriptions s
         JOIN users u ON u.email=s.email LEFT JOIN push_keys k ON k.public_key=CASE WHEN s.endpoint LIKE 'apns:%'
             THEN (SELECT public_key FROM push_keys WHERE public_key LIKE 'apns:%' ORDER BY created_at DESC,public_key LIMIT 1)
             ELSE s.public_key END
@@ -213,8 +237,8 @@ fn subscribers(
         AND (?1='' OR s.endpoint=?1) AND (?2='' OR s.email=?2) AND (?3='' OR s.created_node=?3)
         AND (?4 OR s.email=?5 OR (?5='' AND u.role='owner'))",
         &[&text_param(endpoint), &text_param(email), &text_param(scope), &integer(i64::from(owner.is_none())), &text_param(owner.unwrap_or_default())],
-        7, |row| Ok(Subscription { endpoint: db_string(row)?, keys: Keys { p256dh: db_string(row)?, auth: db_string(row)? },
-            node: db_string(row)?, public: db_string(row)?, private: zeroize::Zeroizing::new(db_string(row)?), created_at: take_integer(row)? }))
+        8, |row| Ok(Subscription { endpoint: db_string(row)?, keys: Keys { p256dh: db_string(row)?, auth: db_string(row)? },
+            node: db_string(row)?, public: db_string(row)?, private: zeroize::Zeroizing::new(db_string(row)?), created_at: take_integer(row)?, event_mask: take_integer(row)? }))
 }
 
 pub(super) fn test(g: &mut Gateway, mut request: Request, call: &Call) {
@@ -524,6 +548,8 @@ impl Watch {
             self.sent.insert(session.id.clone(), stamp);
             let subscriptions = subscribers(db, "", "", &scope, Some(&session.owner))?;
             for sub in subscriptions {
+                let bit = if kind == "needs_you" { 1 } else { 2 };
+                if sub.event_mask & bit == 0 { continue; }
                 if stop.load(Ordering::Acquire) || self.scope != delivery_scope(db)? {
                     break 'sessions;
                 }
@@ -763,17 +789,29 @@ fn push_watch_matches_go_transition_and_main_fixtures() {
     assert_eq!(messages.len(), 3);
     assert!(messages.iter().any(|(endpoint, _)| endpoint == "other"));
     assert!(messages.iter().any(|(endpoint, _)| endpoint == &device));
+    write(&mut db, b"UPDATE push_subscriptions SET event_mask=2 WHERE endpoint=?", &[&text_param(&device)]);
+    write(&mut db, b"UPDATE sessions SET conversation_state='working',last_seq=8", &[]);
+    assert!(pass(&mut watch, &mut db).is_empty());
+    write(&mut db, b"UPDATE sessions SET conversation_state='needs_you',last_seq=9", &[]);
+    let messages = pass(&mut watch, &mut db);
+    assert_eq!(messages.len(), 2);
+    assert!(!messages.iter().any(|(endpoint, _)| endpoint == &device));
+    write(&mut db, b"UPDATE sessions SET conversation_state='working',last_seq=10", &[]);
+    assert!(pass(&mut watch, &mut db).is_empty());
+    write(&mut db, b"UPDATE sessions SET conversation_state='idle',last_seq=11", &[]);
+    let messages = pass(&mut watch, &mut db);
+    assert!(messages.iter().any(|(endpoint, _)| endpoint == &device));
     write(&mut db, b"INSERT INTO main_release(epoch) VALUES (1)", &[]);
     assert!(delivery_scope(&mut db).unwrap().is_none());
     write(
         &mut db,
-        b"UPDATE sessions SET conversation_state='working',last_seq=8",
+        b"UPDATE sessions SET conversation_state='working',last_seq=12",
         &[],
     );
     assert!(pass(&mut watch, &mut db).is_empty());
     write(
         &mut db,
-        b"UPDATE sessions SET conversation_state='idle',last_seq=9",
+        b"UPDATE sessions SET conversation_state='idle',last_seq=13",
         &[],
     );
     assert!(pass(&mut watch, &mut db).is_empty());

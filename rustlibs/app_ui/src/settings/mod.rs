@@ -136,7 +136,7 @@ pub enum Action {
     ChangeDefault(DefaultSetting, bool),
     OpenLogin(Box<str>),
     Notifications(bool),
-    LocalNotification(app_core::notify::Kind, bool),
+    NotificationEvent(app_core::notify::Kind, bool),
     TestNotification,
     Sharing(bool),
     Public(PublicAction),
@@ -477,8 +477,8 @@ impl Notifications {
                     ("notify-needs", "Needs you", Kind::NeedsYou, needs),
                     ("notify-finished", "Turn finishes", Kind::Finished, finished),
                 ] {
-                    if ui.toggle(id, label, on, &Toggle::DEFAULT).changed {
-                        *action = Some(Action::LocalNotification(kind, !on));
+                    if ui.toggle(id, label, on, &Toggle::DEFAULT.disabled(self.changing)).changed {
+                        *action = Some(Action::NotificationEvent(kind, !on));
                     }
                 }
             }
@@ -495,6 +495,29 @@ impl Notifications {
         }
         heading
     }
+}
+
+#[test]
+fn settings_push_filters_send_the_selected_event_without_changing_the_other() {
+    use pxui::{Event, FrameIn, Role, testing};
+    let notifications = Notifications {
+        kind: NotificationKind::Push, enabled: true, changing: false, can_test: true,
+        status: "Push notifications are active", local_preferences: Some([true, false]),
+        test: NotificationTest::Idle,
+    };
+    let mut action = None;
+    let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
+    ui.set_a11y(true);
+    let mut draw = |ui: &mut Ui| notifications.draw(ui, &mut action);
+    ui.frame(&FrameIn::new(393.0, 500.0), &mut draw).unwrap();
+    let at = testing::find(&ui, Role::Toggle, "Needs you").unwrap();
+    assert!(testing::find(&ui, Role::Toggle, "Turn finishes").is_some());
+    for kind in [Event::POINTER_PRESSED, Event::POINTER_RELEASED] {
+        let events = [Event::pointer(kind, 0, f64::from(at.x + at.w - 24.0), f64::from(at.y + at.h / 2.0))];
+        ui.frame(&FrameIn::new(393.0, 500.0).events(&events), &mut draw).unwrap();
+    }
+    assert!(matches!(action, Some(Action::NotificationEvent(app_core::notify::Kind::NeedsYou, false))));
+    assert_eq!(notifications.local_preferences, Some([true, false]));
 }
 
 impl Agent {

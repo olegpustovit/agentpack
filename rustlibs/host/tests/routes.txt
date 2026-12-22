@@ -131,6 +131,7 @@ PATCH /api/crew/wakes/{id}
 PATCH /api/git-identities/{id}
 PATCH /api/library/agentpacks/{id}
 PATCH /api/mcp/credentials/{id}
+PATCH /api/push/subscription
 PATCH /api/sessions/{id}
 PATCH /api/sessions/{id}/conversation/goal
 PATCH /api/sessions/{id}/conversation/queue/{queueId}

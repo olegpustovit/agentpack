@@ -454,6 +454,8 @@ pub(super) struct Runtime {
     #[cfg(target_os = "ios")]
     push_disabling: bool,
     #[cfg(target_os = "ios")]
+    push_events_pending: bool,
+    #[cfg(target_os = "ios")]
     push_key: String,
 }
 
@@ -536,6 +538,8 @@ impl Runtime {
             push_registration: PushRegistration::Registering,
             #[cfg(target_os = "ios")]
             push_disabling: false,
+            #[cfg(target_os = "ios")]
+            push_events_pending: false,
         })
     }
 
@@ -828,7 +832,8 @@ impl Runtime {
                         shell.system.settings.finish_public(action, Err(ErrorKind::Unreachable.into()));
                     }
                 }
-                Action::LocalNotification(kind, enabled) => {
+                #[cfg(not(target_os = "ios"))]
+                Action::NotificationEvent(kind, enabled) => {
                     let path = self.notification_preference.with_file_name(local_notice_file(kind));
                     if save_switch(&path, !enabled).is_ok() {
                         self.local_preferences[notice_index(kind)] = enabled;
@@ -837,6 +842,14 @@ impl Runtime {
                         }
                     } else {
                         self.show_error(ErrorKind::Storage.into(), "Couldn't save notification settings");
+                    }
+                }
+                #[cfg(target_os = "ios")]
+                Action::NotificationEvent(kind, enabled) => {
+                    if self.push_registration == PushRegistration::Active && !self.push_events_pending && !self.push_disabling {
+                        let mut preferences = self.local_preferences;
+                        preferences[notice_index(kind)] = enabled;
+                        self.push_events_pending = self.push_action(app_core::intents::Kind::SetPushEvents { preferences }, None);
                     }
                 }
                 #[cfg(target_os = "ios")]
@@ -1012,6 +1025,10 @@ impl Runtime {
         #[cfg(target_os = "ios")]
         let can_test = can_test && self.push_registration == PushRegistration::Active && !self.push_disabling;
         #[cfg(target_os = "ios")]
+        let event_preferences = (self.push_registration == PushRegistration::Active).then_some(self.local_preferences);
+        #[cfg(not(target_os = "ios"))]
+        let event_preferences = Some(self.local_preferences);
+        #[cfg(target_os = "ios")]
         let status = if self.push_disabling { "Turning off push notifications" } else {
             push_status(self.notifications_enabled, push_environment().is_some(), self.notices.permission, self.push_registration)
         };
@@ -1029,11 +1046,11 @@ impl Runtime {
             status,
             enabled: self.notifications_enabled,
             can_test,
-            local_preferences: (!cfg!(target_os = "ios")).then_some(self.local_preferences),
+            local_preferences: event_preferences,
             test: self.notification_test,
             changing: {
                 #[cfg(target_os = "ios")]
-                { self.push_disabling || push_environment().is_none() }
+                { self.push_disabling || self.push_events_pending || push_environment().is_none() }
                 #[cfg(not(target_os = "ios"))]
                 { false }
             },
@@ -2064,6 +2081,24 @@ impl Runtime {
                     match kind {
                         Push::SubscribePush if current && self.notifications_enabled => {
                             self.push_registration = if result.is_ok() { PushRegistration::Active } else { PushRegistration::Failed };
+                            if result.is_ok() && self.local_preferences != [true, true] {
+                                self.push_events_pending = self.push_action(Push::SetPushEvents { preferences: self.local_preferences }, None);
+                            }
+                        }
+                        Push::SetPushEvents { preferences } if current => {
+                            self.push_events_pending = false;
+                            if result.is_ok() {
+                                for kind in LOCAL_NOTICES {
+                                    let index = notice_index(kind);
+                                    if preferences[index] != self.local_preferences[index] {
+                                        let path = self.notification_preference.with_file_name(local_notice_file(kind));
+                                        if save_switch(&path, !preferences[index]).is_err() {
+                                            self.show_error(ErrorKind::Storage.into(), "Couldn't save notification settings on this device");
+                                        }
+                                    }
+                                }
+                                self.local_preferences = preferences;
+                            }
                         }
                         Push::UnsubscribePush if current && self.push_disabling => {
                             self.push_disabling = false;

@@ -40,7 +40,12 @@ pub fn enqueue(
     kind: crate::intents::Kind,
     endpoint: &str,
 ) -> std::io::Result<crate::intents::Id> {
-    let body = serde_json::json!({"endpoint": endpoint}).to_string();
+    let body = match &kind {
+        crate::intents::Kind::SetPushEvents { preferences: [needs_you, finished] } => {
+            serde_json::json!({"endpoint":endpoint,"needs_you":needs_you,"finished":finished})
+        }
+        _ => serde_json::json!({"endpoint":endpoint}),
+    }.to_string();
     queue.enqueue(client.gateway.origin(), account, None, kind, &body)
 }
 
