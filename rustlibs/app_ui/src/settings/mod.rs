@@ -1,4 +1,5 @@
 use app_core::client::{Error, ErrorKind};
+use app_core::readers::agents::{SharedSignIn, SharedSignInState};
 use app_core::readers::settings::DefaultSetting;
 use pxui::ui::{Node, Size};
 use pxui::{Button, Label, TextField, Toggle, Ui};
@@ -16,12 +17,13 @@ pub use panes::{
 #[cfg(any(test, feature = "fixtures"))]
 mod fixtures;
 #[cfg(any(test, feature = "fixtures"))]
-pub use fixtures::{panes_fixture, settings_fixture};
+pub use fixtures::{panes_fixture, settings_fixture, shared_agents_fixture};
 
 #[derive(Default)]
 pub struct Settings {
     pub account: Option<Box<str>>,
     pub agents: Option<Vec<Agent>>,
+    pub shared_agents: Option<Result<Vec<(Box<str>, SharedSignIn)>, Error>>,
     pub notifications: Option<Notifications>,
     pub network: Option<Network>,
     pub login: Option<Login>,
@@ -46,6 +48,8 @@ pub struct Agent {
 }
 
 pub struct Login {
+    pub github_identity: Option<Box<str>>,
+    pub github_account: Option<Box<str>>,
     pub target: AgentTarget,
     pub id: Box<str>,
     pub state: LoginState,
@@ -148,6 +152,7 @@ impl Settings {
             Action::AgentSignOut(_) => Some(("Sign this agent out?", "New chats stop using this sign-in on its machine. Running chats keep their session until they stop.")),
             Action::Pane(PaneAction::Memory(_, MemoryChange::Forget)) => Some(("Forget this memory?", "The agent stops seeing this memory in future turns.")),
             Action::Pane(PaneAction::DeleteGit(_)) => Some(("Delete this Git identity?", "Its project bindings are removed. Chats started with the identity keep it until they restart.")),
+            Action::Pane(PaneAction::DisconnectGitHub(_)) => Some(("Disconnect GitHub?", "New chats stop receiving this sign-in after the change syncs. Running chats keep it until they restart.")),
             Action::Pane(PaneAction::RemoveConnection(_)) => Some(("Remove this Vault entry?", "New agent sessions lose access on every enrolled machine.")),
             _ => None,
         }
@@ -197,6 +202,75 @@ impl Settings {
         }
     }
 
+    pub(crate) fn draw_git_login(&mut self, ui: &mut Ui) {
+        if let Some((login, identity)) = self.login.as_ref().and_then(|login| login.github_identity.as_ref().map(|id| (login, id))) {
+            if let Some(account) = login.github_account.as_ref().filter(|_| login.state == LoginState::Done) {
+                ui.label_fmt(format_args!("Signed in to GitHub as @{account}"), Label::BODY);
+                if ui.button("attach-github", "Use this GitHub sign-in", &Button::DEFAULT).clicked {
+                    self.action = Some(Action::Pane(PaneAction::GitHubAttach { identity: identity.clone(), login: login.id.clone() }));
+                }
+            }
+            self.draw_login(ui);
+        }
+    }
+
+    pub(crate) fn draw_shared_agents(&mut self, ui: &mut Ui) {
+        if let Some(rows) = self.shared_agents.as_ref() {
+            ui.label("Agent sign-ins", Label::TITLE);
+            let rows = match rows {
+                Ok(rows) => rows,
+                Err(error) => {
+                    let message = match error.kind {
+                        ErrorKind::Status(403) => "Only the gateway owner can see shared sign-ins",
+                        ErrorKind::NeedsUpdate => "Update this gateway to see shared sign-ins",
+                        _ => "Couldn't load shared sign-ins",
+                    };
+                    ui.label(message, Label::CAPTION);
+                    if !matches!(error.kind, ErrorKind::Status(403) | ErrorKind::NeedsUpdate)
+                        && ui.button("retry-shared-agents", "Retry", &Button::DEFAULT).clicked
+                    {
+                        self.action = Some(Action::CheckAgents);
+                    }
+                    return;
+                }
+            };
+            for (name, row) in rows {
+                ui.id(pxui::ui::key_of(0, &row.harness), |ui| {
+                    ui.label(name, Label::BODY);
+                    ui.label(match row.state {
+                        SharedSignInState::Shared => "Shared with enrolled machines",
+                        SharedSignInState::Expired => "Sign-in expired",
+                        SharedSignInState::Stopped | SharedSignInState::None => "Not signed in",
+                    }, Label::CAPTION);
+                    if let Some(publisher) = &row.publisher_node {
+                        ui.label_fmt(format_args!("Shared by {publisher}"), Label::CAPTION);
+                    }
+                    if matches!(row.state, SharedSignInState::Shared | SharedSignInState::Expired) {
+                        if let Some(expires) = &row.expires_at {
+                            ui.label_fmt(format_args!("Expiry {expires}"), Label::CAPTION);
+                        }
+                    }
+                    if let Some(agent) = self.agents.as_ref().and_then(|agents| agents.iter().find(|agent| agent.harness == row.harness)) {
+                        for (method, label) in &agent.methods {
+                            if ui.button(pxui::ui::key_of(0, method), label, &Button::DEFAULT).clicked {
+                                self.chat_login = None;
+                                self.action = Some(Action::Start(agent.target(), method.clone()));
+                            }
+                        }
+                        if row.state == SharedSignInState::Shared && agent.sign_out
+                            && ui.button("shared-sign-out", "Sign out", &Button::DEFAULT).clicked
+                        {
+                            self.confirmation = Some(Action::AgentSignOut(agent.target()));
+                        }
+                    }
+                });
+            }
+            if self.login.as_ref().is_some_and(|login| login.github_identity.is_none()) {
+                self.draw_login(ui);
+            }
+        }
+    }
+
     pub fn set_login(&mut self, login: Option<Login>) {
         if self.login.as_ref().map(|login| &login.id) != login.as_ref().map(|login| &login.id)
             || login
@@ -229,6 +303,7 @@ impl Settings {
                 action,
                 PaneAction::Memory(_, MemoryChange::Forget)
                     | PaneAction::DeleteGit(_)
+                    | PaneAction::DisconnectGitHub(_)
                     | PaneAction::RemoveConnection(_)
             ) {
                 self.confirmation = Some(Action::Pane(action));
@@ -307,7 +382,9 @@ impl Settings {
                 });
             }
         }
-        self.draw_login(ui);
+        if self.login.as_ref().is_some_and(|login| login.github_identity.is_none()) {
+            self.draw_login(ui);
+        }
         if let Some(notifications) = &self.notifications {
             notifications.draw(ui, &mut self.action);
         }

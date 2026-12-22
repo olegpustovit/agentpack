@@ -27,7 +27,33 @@ pub struct SignInMethod {
     pub label: Box<str>,
 }
 
+#[derive(Deserialize)]
+pub struct SharedSignIn {
+    pub harness: Box<str>,
+    pub state: SharedSignInState,
+    pub publisher_node: Option<Box<str>>,
+    pub expires_at: Option<Box<str>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SharedSignInState {
+    Shared,
+    Stopped,
+    Expired,
+    #[serde(other)]
+    None,
+}
+
 impl Client {
+    pub fn shared_agent_sign_ins(&mut self) -> Result<Vec<SharedSignIn>, Error> {
+        #[derive(Deserialize)]
+        struct Shared {
+            agents: Vec<SharedSignIn>,
+        }
+        Ok(super::decode::<Shared>(self.read("/api/agents/shared", None, Timeout::Default)?)?.agents)
+    }
+
     pub fn agents(&mut self, node: Option<&str>, fresh: bool) -> Result<Vec<AgentAccount>, Error> {
         let (path, timeout) = if fresh {
             ("/api/agents?fresh=1", Timeout::Minute)

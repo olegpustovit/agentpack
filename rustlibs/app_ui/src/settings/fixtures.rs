@@ -8,8 +8,16 @@ pub fn panes_fixture() -> Panes {
         name: "Fixture Owner".into(),
         email: "work@example.test".into(),
         default: true,
-        github: None,
+        github: Some(GitHub {
+            login: "fixture-owner".into(),
+            connected: true,
+            verified_emails: vec!["work@example.test".into()],
+            noreply: "fixture@noreply.example.test".into(),
+            scopes: vec!["repo".into(), "read:packages".into()],
+        }),
         fingerprint: Some("SHA256:fixture".into()),
+        public_key: Some("ssh-ed25519 fixture-public-key".into()),
+        github_ssh_aliases: vec!["github-work".into()],
     }]);
     panes.connections = Some(vec![
         Connection {
@@ -114,6 +122,8 @@ pub fn settings_fixture() -> Settings {
             }),
         }),
         login: Some(Login {
+            github_identity: None,
+            github_account: None,
             target,
             id: "fixture-login".into(),
             state: LoginState::Waiting,
@@ -133,6 +143,49 @@ pub fn settings_fixture() -> Settings {
         remote_commands: Some(true),
     }));
     settings
+}
+
+pub fn shared_agents_fixture() -> Vec<(Box<str>, SharedSignIn)> {
+    vec![
+        ("Claude".into(), SharedSignIn {
+            harness: "claude".into(), state: SharedSignInState::Shared,
+            publisher_node: Some("fixture-peer".into()), expires_at: None,
+        }),
+        ("Codex".into(), SharedSignIn {
+            harness: "codex".into(), state: SharedSignInState::Expired,
+            publisher_node: None, expires_at: Some("2026-12-22T00:15:00Z".into()),
+        }),
+    ]
+}
+
+#[test]
+fn settings_vault_shows_shared_sign_ins_and_github_permissions() {
+    use pxui::{FrameIn, Role, testing};
+
+    let mut settings = Settings {
+        shared_agents: Some(Ok(shared_agents_fixture())),
+        panes: panes_fixture(),
+        ..Default::default()
+    };
+    let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
+    ui.set_a11y(true);
+    let frame = FrameIn::new(900.0, 900.0);
+    ui.frame(&frame, &mut |ui| {
+        settings.draw_shared_agents(ui);
+        settings.panes.draw(ui, Pane::Vault);
+    }).unwrap();
+    assert!(testing::find(&ui, Role::Label, "Shared with enrolled machines").is_some());
+    assert!(testing::find(&ui, Role::Label, "Sign-in expired").is_some());
+    assert!(testing::find(&ui, Role::Label, "read:packages").is_some());
+    assert!(testing::find(&ui, Role::Button, "Copy public key").is_some());
+    let github = settings.panes.git.as_mut().unwrap()[0].github.as_mut().unwrap();
+    github.connected = false;
+    ui.frame(&frame, &mut |ui| {
+        settings.panes.draw(ui, Pane::Git);
+    }).unwrap();
+    assert!(testing::find(&ui, Role::Label, "GitHub disconnected").is_some());
+    assert!(testing::find(&ui, Role::Button, "Sign in to GitHub…").is_some());
+    assert!(testing::find(&ui, Role::Button, "Disconnect GitHub…").is_none());
 }
 
 #[test]

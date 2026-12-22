@@ -380,6 +380,9 @@ impl App {
     pub(super) fn perf_show_settings_pane(&mut self, pane: app_ui::settings::Pane) {
         let shell = self.app.shell_mut();
         shell.system.settings.panes = app_ui::settings::panes_fixture();
+        if pane == app_ui::settings::Pane::Vault {
+            shell.system.settings.shared_agents = Some(Ok(app_ui::settings::shared_agents_fixture()));
+        }
         shell.system.memory_available = true;
         shell.navigate(Route::System {
             query: Default::default(),

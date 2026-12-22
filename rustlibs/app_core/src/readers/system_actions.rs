@@ -107,17 +107,7 @@ impl Client {
         if !returns_step {
             return Ok(None);
         }
-        let mut step: LoginStep = decode(response)?;
-        if step.state == LoginState::Failed && step.error.as_ref() == "sign-in timed out" {
-            step.state = LoginState::Expired;
-        }
-        if step.state != LoginState::Waiting || !browser_address(&step.url) {
-            step.url = Box::default();
-        }
-        if step.state != LoginState::Waiting {
-            step.code = Box::default();
-        }
-        Ok(Some(step))
+        read_login(response).map(Some)
     }
 
     pub fn change_sharing(&mut self, enabled: bool) -> Result<(), Error> {
@@ -187,6 +177,20 @@ impl Client {
             Err(error) => Err(error),
         }
     }
+}
+
+pub(crate) fn read_login(response: crate::client::Body<'_>) -> Result<LoginStep, Error> {
+    let mut step: LoginStep = decode(response)?;
+    if step.state == LoginState::Failed && step.error.as_ref() == "sign-in timed out" {
+        step.state = LoginState::Expired;
+    }
+    if step.state != LoginState::Waiting || !browser_address(&step.url) {
+        step.url = Box::default();
+    }
+    if step.state != LoginState::Waiting {
+        step.code = Box::default();
+    }
+    Ok(step)
 }
 
 fn component(value: &str) -> Result<&str, ErrorKind> {

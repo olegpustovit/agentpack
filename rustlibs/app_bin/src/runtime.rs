@@ -951,7 +951,7 @@ impl Runtime {
         }
         if self.login_due.is_some_and(|due| Instant::now() >= due) {
             if let Some(login) = shell.system.settings.login.as_ref() {
-                let request = SystemRequest::LoginStatus(login.target.clone(), login.id.clone());
+                let request = SystemRequest::LoginStatus(login.target.clone(), login.id.clone(), login.github_identity.clone());
                 if self.net.command(Command::System(request)) {
                     self.login_due = None;
                 } else {
@@ -1038,6 +1038,13 @@ impl Runtime {
             SystemData::Defaults(result) => shell.system.settings.defaults.loaded(result),
             SystemData::DefaultChanged(result) => shell.system.settings.defaults.finish(result),
             SystemData::Git(rows) => shell.system.settings.panes.git = Some(rows),
+            SystemData::GitHubAttached(id) => {
+                let settings = &mut shell.system.settings;
+                if settings.login.as_ref().is_some_and(|login| login.id == id) {
+                    self.accept_login(None, settings);
+                }
+            }
+            SystemData::SharedAgents(rows) => shell.system.settings.shared_agents = Some(rows),
             SystemData::Connections(rows) => shell.system.settings.panes.connections = Some(rows),
             SystemData::Omp(rows) => shell.system.settings.panes.omp = Some(rows),
             SystemData::Memory(rows) => shell.system.settings.panes.memory = Some(rows),
@@ -1117,7 +1124,7 @@ impl Runtime {
             .as_ref()
             .filter(|login| login.state == settings::LoginState::Waiting)
             .map(|_| Instant::now() + Duration::from_secs(2));
-        let done = login.as_ref().is_some_and(|login| login.state == settings::LoginState::Done);
+        let done = login.as_ref().is_some_and(|login| login.state == settings::LoginState::Done && login.github_identity.is_none());
         settings.set_login(login);
         if done {
             self.send_system(SystemRequest::Settings(settings::Action::CheckAgents));

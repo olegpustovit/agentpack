@@ -64,6 +64,8 @@ pub(super) enum Data {
     Defaults(Result<settings_read::AgentDefaults, Error>),
     DefaultChanged(Result<settings_read::AgentDefaults, Error>),
     Git(Vec<settings::GitIdentity>),
+    GitHubAttached(Box<str>),
+    SharedAgents(Result<Vec<(Box<str>, app_core::readers::agents::SharedSignIn)>, Error>),
     Connections(Vec<settings::Connection>),
     Omp(Vec<settings::OmpSetting>),
     Memory(Vec<settings::Fact>),
@@ -90,7 +92,7 @@ pub(super) enum Request {
     Read(Option<Page>),
     Settings(settings::Action),
     Problems(system::problems::Action),
-    LoginStatus(settings::AgentTarget, Box<str>),
+    LoginStatus(settings::AgentTarget, Box<str>, Option<Box<str>>),
     AddPeer(Box<str>),
     Machine(system::MachineAction),
     MachinePoll(Box<str>),
@@ -105,6 +107,7 @@ pub(super) enum Request {
 impl Request {
     pub fn run(self, client: &mut Client) -> Result<Vec<Data>, Error> {
         use system_actions::AgentLogin;
+        use system_panes::GitHubLogin;
         let rows = match self {
             Self::Read(page) => {
                 return page
@@ -148,16 +151,22 @@ impl Request {
                     data
                 }
             },
-            Self::LoginStatus(target, id) => {
-                let result = client.agent_login(
-                    &target.harness,
-                    target.node.as_deref(),
-                    AgentLogin::Status(&id),
-                ).and_then(|step| step.ok_or_else(|| ErrorKind::InvalidResponse.into()));
+            Self::LoginStatus(target, id, github_identity) => {
+                let result = if github_identity.is_some() {
+                    client.github_identity_login(GitHubLogin::Status(&id))
+                } else {
+                    client.agent_login(&target.harness, target.node.as_deref(), AgentLogin::Status(&id))
+                };
                 if matches!(&result, Err(error) if error.kind == ErrorKind::SignedOut) {
                     return Err(ErrorKind::SignedOut.into());
                 }
-                let checked = result.map(|step| login_step(target.clone(), step));
+                let checked = result.and_then(|step| {
+                    let mut login = login_step(target.clone(), step.ok_or(ErrorKind::InvalidResponse)?, github_identity);
+                    if login.github_identity.is_some() && login.state == settings::LoginState::Done {
+                        login.github_account = Some(client.github_identity_account(&id)?);
+                    }
+                    Ok(login)
+                });
                 vec![Data::LoginChecked(target, id, checked)]
             }
             Self::AddPeer(id) => {
@@ -236,14 +245,14 @@ impl Request {
                     vec![login_data(target, step)]
                 }
                 settings::Action::Cancel(target, id) => {
-                    client.agent_login(
-                        &target.harness,
-                        target.node.as_deref(),
-                        AgentLogin::Cancel(&id),
-                    )?;
+                    if target.harness.as_ref() == "github" && target.node.is_none() {
+                        client.github_identity_login(GitHubLogin::Cancel(&id))?;
+                    } else {
+                        client.agent_login(&target.harness, target.node.as_deref(), AgentLogin::Cancel(&id))?;
+                    }
                     vec![Data::Login(None)]
                 }
-                settings::Action::CheckAgents => vec![settings(client, true)?],
+                settings::Action::CheckAgents => vec![settings(client, true)?, shared_agents(client)],
                 settings::Action::ReadDefaults => vec![Data::Defaults(client.agent_defaults())],
                 settings::Action::CheckLogin => return Err(ErrorKind::InvalidResponse.into()),
                 settings::Action::ChangeDefault(setting, on) => {
@@ -255,7 +264,7 @@ impl Request {
                         target.node.as_deref(),
                         AgentLogin::SignOut,
                     )?;
-                    vec![settings(client, true)?]
+                    vec![settings(client, true)?, shared_agents(client)]
                 }
                 settings::Action::Sharing(enabled) => {
                     client.change_sharing(enabled)?;
@@ -305,6 +314,24 @@ impl Request {
                         client.delete_git_identity(&id)?;
                         vec![git(client)?]
                     }
+                    settings::PaneAction::DisconnectGitHub(id) => {
+                        client.disconnect_github_identity(&id)?;
+                        vec![git(client)?]
+                    }
+                    settings::PaneAction::GitEmail(id, email) => {
+                        client.update_git_identity_email(&id, &email)?;
+                        vec![git(client)?]
+                    }
+                    settings::PaneAction::GitHubStart { identity, scopes } => {
+                        let target = settings::AgentTarget { harness: "github".into(), node: None };
+                        let step = client.github_identity_login(GitHubLogin::Start(&scopes))?
+                            .ok_or(ErrorKind::InvalidResponse)?;
+                        vec![Data::Login(Some(login_step(target, step, Some(identity))))]
+                    }
+                    settings::PaneAction::GitHubAttach { identity, login } => {
+                        client.attach_github_identity(&identity, &login)?;
+                        vec![Data::GitHubAttached(login), git(client)?]
+                    }
                     settings::PaneAction::Connect { address, label } => {
                         vec![Data::OpenBrowser(
                             client.start_connection(&address, &label)?,
@@ -334,7 +361,7 @@ pub(super) fn collect(client: &mut Client, page: &Page) -> Result<Vec<Data>, Err
         Page::Machines => vec![Data::Machines(machines(client, None)?)],
         Page::Machine(id) => vec![Data::Machines(machines(client, Some(id))?)],
         Page::Settings => vec![settings(client, false)?, Data::Defaults(client.agent_defaults())],
-        Page::Pane(settings::Pane::Vault) => vec![git(client)?, connections(client)?],
+        Page::Pane(settings::Pane::Vault) => vec![git(client)?, connections(client)?, settings(client, false)?, shared_agents(client)],
         Page::Pane(settings::Pane::Git) => vec![git(client)?],
         Page::Pane(settings::Pane::Connections) => vec![connections(client)?],
         Page::Pane(settings::Pane::Omp) => vec![Data::Omp(omp(client)?)],
@@ -610,6 +637,13 @@ fn settings(client: &mut Client, fresh: bool) -> Result<Data, Error> {
     ))
 }
 
+fn shared_agents(client: &mut Client) -> Data {
+    Data::SharedAgents(client.shared_agent_sign_ins().map(|rows| rows.into_iter()
+        .filter(|row| matches!(row.harness.as_ref(), "claude" | "codex" | "cursor" | "grok" | "opencode" | "agy"))
+        .map(|row| (harness_name(&row.harness).into(), row))
+        .collect()))
+}
+
 fn git(client: &mut Client) -> Result<Data, Error> {
     let data = client.git_identities()?;
     Ok(Data::Git(
@@ -631,8 +665,11 @@ fn git(client: &mut Client) -> Result<Data, Error> {
                     connected: row.connected,
                     verified_emails: row.verified_emails.unwrap_or_default(),
                     noreply: row.noreply.unwrap_or_default(),
+                    scopes: row.scopes,
                 }),
+                public_key: row.key.as_ref().map(|key| key.public_key.clone()).filter(|key| !key.is_empty()),
                 fingerprint: row.key.map(|key| key.fingerprint),
+                github_ssh_aliases: row.github_ssh_aliases,
             })
             .collect(),
     ))
@@ -1026,11 +1063,13 @@ fn login_data(
     target: settings::AgentTarget,
     step: Option<system_actions::LoginStep>,
 ) -> Data {
-    Data::Login(step.map(|step| login_step(target, step)))
+    Data::Login(step.map(|step| login_step(target, step, None)))
 }
 
-fn login_step(target: settings::AgentTarget, step: system_actions::LoginStep) -> settings::Login {
+fn login_step(target: settings::AgentTarget, step: system_actions::LoginStep, github_identity: Option<Box<str>>) -> settings::Login {
     settings::Login {
+        github_identity,
+        github_account: None,
         target,
         id: step.id,
         url: step.url,

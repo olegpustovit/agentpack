@@ -37,6 +37,7 @@ pub struct GitIdentity {
     pub name: Box<str>,
     pub email: Box<str>,
     pub github: Option<GitHub>,
+    pub github_ssh_aliases: Vec<Box<str>>,
     pub key: Option<GitKey>,
 }
 
@@ -47,6 +48,8 @@ pub struct GitHub {
     pub connected: bool,
     pub verified_emails: Option<Vec<Box<str>>>,
     pub noreply: Option<Box<str>>,
+    #[serde(default)]
+    pub scopes: Vec<Box<str>>,
 }
 
 const fn connected() -> bool {
@@ -56,6 +59,8 @@ const fn connected() -> bool {
 #[derive(Deserialize)]
 pub struct GitKey {
     pub fingerprint: Box<str>,
+    #[serde(default)]
+    pub public_key: Box<str>,
 }
 
 #[derive(Default, Deserialize)]
@@ -173,7 +178,83 @@ pub struct AgentDraft<'a> {
     pub model: &'a str,
 }
 
+pub enum GitHubLogin<'a> {
+    Start(&'a str),
+    Status(&'a str),
+    Cancel(&'a str),
+}
+
+pub const BASE_GITHUB_SCOPES: [&str; 6] = ["repo", "read:org", "gist", "admin:public_key", "admin:ssh_signing_key", "user:email"];
+
+fn github_scopes(input: &str) -> Option<Vec<&str>> {
+    let mut scopes = BASE_GITHUB_SCOPES.to_vec();
+    for scope in input.split(|c: char| c.is_whitespace() || c == ',').filter(|s| !s.is_empty()) {
+        if scope.len() > 80 || scopes.len() >= 64
+            || !scope.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b':' | b'-'))
+        {
+            return None;
+        }
+        if !scopes.contains(&scope) {
+            scopes.push(scope);
+        }
+    }
+    Some(scopes)
+}
+
 impl Client {
+    pub fn github_identity_login(&mut self, action: GitHubLogin<'_>) -> Result<Option<super::system_actions::LoginStep>, Error> {
+        const BASE: &str = "/api/git-identities/github/login";
+        let (method, path, body) = match action {
+            GitHubLogin::Start(input) => {
+                let scopes = github_scopes(input).ok_or(ErrorKind::InvalidResponse)?;
+                (Method::POST, BASE.to_owned(), Some(json!({"method":"browser","scopes":scopes}).to_string()))
+            }
+            GitHubLogin::Status(id) => (Method::GET, format!("{BASE}/{}", id_component(id)?), None),
+            GitHubLogin::Cancel(id) => (Method::DELETE, format!("{BASE}/{}", id_component(id)?), None),
+        };
+        let returns_step = method != Method::DELETE;
+        let response = self.request(method, &path, body.as_deref().map(str::as_bytes), write_options())?;
+        if returns_step {
+            super::system_actions::read_login(response).map(Some)
+        } else {
+            Ok(None)
+        }
+    }
+
+    pub fn attach_github_identity(&mut self, id: &str, login: &str) -> Result<(), Error> {
+        let id = id_component(id)?;
+        let login = id_component(login)?;
+        let body = json!({"github_login":login}).to_string();
+        self.request(Method::PUT, &format!("/api/git-identities/{id}/github"), Some(body.as_bytes()), write_options())?;
+        Ok(())
+    }
+
+    pub fn github_identity_account(&mut self, login: &str) -> Result<Box<str>, Error> {
+        #[derive(Deserialize)]
+        struct Profile {
+            login: Box<str>,
+        }
+        let id = id_component(login)?;
+        let profile: Profile = decode(self.read(&format!("/api/git-identities/github/login/{id}/profile"), None, Timeout::Default)?)?;
+        if profile.login.is_empty() {
+            return Err(ErrorKind::InvalidResponse.into());
+        }
+        Ok(profile.login)
+    }
+
+    pub fn disconnect_github_identity(&mut self, id: &str) -> Result<(), Error> {
+        let id = id_component(id)?;
+        self.request(Method::DELETE, &format!("/api/git-identities/{id}/github"), None, write_options())?;
+        Ok(())
+    }
+
+    pub fn update_git_identity_email(&mut self, id: &str, email: &str) -> Result<(), Error> {
+        let id = id_component(id)?;
+        let body = json!({"email":email}).to_string();
+        self.request(Method::PATCH, &format!("/api/git-identities/{id}"), Some(body.as_bytes()), write_options())?;
+        Ok(())
+    }
+
     pub fn create_git_identity(
         &mut self,
         label: &str,
@@ -440,4 +521,13 @@ fn settings_omp_prefers_flat_keys_and_preserves_false_overrides() {
     );
     assert_eq!(settings.overridden("git.enabled"), Some(&json!(false)));
     assert!(settings.overridden("models.fast").is_none());
+}
+
+#[cfg(test)]
+#[test]
+fn settings_github_scopes_keep_base_permissions_and_validate_extras() {
+    let scopes = github_scopes(" read:packages, repo workflow ").unwrap();
+    assert_eq!(&scopes[..BASE_GITHUB_SCOPES.len()], &BASE_GITHUB_SCOPES);
+    assert_eq!(&scopes[BASE_GITHUB_SCOPES.len()..], &["read:packages", "workflow"]);
+    assert!(github_scopes("invalid/scope").is_none());
 }

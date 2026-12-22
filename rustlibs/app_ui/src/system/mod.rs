@@ -113,6 +113,12 @@ impl System {
                             .and_then(Pane::from_anchor)
                             .filter(|pane| *pane != Pane::Memory || self.memory_available)
                         {
+                            if matches!(pane, Pane::Vault | Pane::Git) {
+                                self.settings.draw_git_login(ui);
+                            }
+                            if pane == Pane::Vault {
+                                self.settings.draw_shared_agents(ui);
+                            }
                             if let Some(pane) = self.settings.panes.draw(ui, pane) {
                                 next = Some(Route::System {
                                     query: query.clone(),

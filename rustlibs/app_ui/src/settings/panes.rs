@@ -57,6 +57,10 @@ pub enum PaneAction {
     },
     DefaultGit(Box<str>),
     DeleteGit(Box<str>),
+    DisconnectGitHub(Box<str>),
+    GitEmail(Box<str>, Box<str>),
+    GitHubStart { identity: Box<str>, scopes: String },
+    GitHubAttach { identity: Box<str>, login: Box<str> },
     Connect {
         address: Box<str>,
         label: Box<str>,
@@ -70,6 +74,7 @@ enum Form {
         name: String,
         email: String,
     },
+    GitHub { identity: Box<str>, scopes: String },
     Connection {
         address: String,
         label: String,
@@ -99,6 +104,8 @@ pub struct GitIdentity {
     pub default: bool,
     pub github: Option<GitHub>,
     pub fingerprint: Option<Box<str>>,
+    pub public_key: Option<Box<str>>,
+    pub github_ssh_aliases: Vec<Box<str>>,
 }
 
 pub struct GitHub {
@@ -106,6 +113,7 @@ pub struct GitHub {
     pub connected: bool,
     pub verified_emails: Vec<Box<str>>,
     pub noreply: Box<str>,
+    pub scopes: Vec<Box<str>>,
 }
 
 pub struct Connection {
@@ -224,15 +232,43 @@ impl Panes {
                 }
                 if let Some(github) = &row.github {
                     ui.label_fmt(format_args!("@{}", github.login), Label::CAPTION);
-                    if !github.connected {
-                        ui.label("GitHub disconnected", Label::CAPTION);
+                    ui.label(if github.connected { "Shared with enrolled machines" } else { "GitHub disconnected" }, Label::CAPTION);
+                    for scope in &github.scopes {
+                        ui.label(scope, Label::MONO);
                     }
+                }
+                for alias in &row.github_ssh_aliases {
+                    ui.label_fmt(format_args!("SSH alias {alias}"), Label::CAPTION);
                 }
                 ui.label(row.status(), Label::CAPTION);
                 if let Some(fingerprint) = &row.fingerprint {
                     ui.label(fingerprint, Label::CAPTION);
                 }
                 ui.id(pxui::ui::key_of(0, &row.id), |ui| {
+                    if let Some(key) = &row.public_key {
+                        if ui.button("copy-key", "Copy public key", &Button::DEFAULT).clicked {
+                            let _ = ui.request_clipboard_write(key);
+                        }
+                    }
+                    let connected = row.github.as_ref().is_some_and(|github| github.connected);
+                    let label = if connected { "Update GitHub permissions…" } else { "Sign in to GitHub…" };
+                    if ui.button("github-scopes", label, &Button::DEFAULT).clicked {
+                        let scopes = row.github.as_ref().filter(|github| !github.scopes.is_empty()).map_or_else(
+                            || "read:packages".to_owned(),
+                            |github| github.scopes.iter().map(AsRef::as_ref)
+                                .filter(|scope| !app_core::readers::system_panes::BASE_GITHUB_SCOPES.contains(scope))
+                                .collect::<Vec<_>>().join(", "),
+                        );
+                        self.form = Some(Form::GitHub { identity: row.id.clone(), scopes });
+                    }
+                    if connected && ui.button("disconnect-github", "Disconnect GitHub…", &Button::DEFAULT).clicked {
+                        self.action = Some(PaneAction::DisconnectGitHub(row.id.clone()));
+                    }
+                    if let Some(github) = row.github.as_ref().filter(|github| !github.noreply.is_empty() && row.status() == "Not verified") {
+                        if ui.button("use-noreply", "Use verified noreply email", &Button::DEFAULT).clicked {
+                            self.action = Some(PaneAction::GitEmail(row.id.clone(), github.noreply.clone()));
+                        }
+                    }
                     ui.row(Node::row().gap(12.0), |ui| {
                         if ui
                             .button(
@@ -376,6 +412,15 @@ impl Panes {
                         name: name.trim().into(),
                         email: email.trim().into(),
                     });
+                }
+            }
+            Form::GitHub { identity, scopes } => {
+                ui.label("GitHub permissions", Label::TITLE);
+                ui.label("Repository, organization, gist, public key, signing key, and email permissions are required", Label::CAPTION);
+                ui.label("Additional scopes", Label::BODY);
+                edit_field(ui, "github-extra-scopes", "Additional scopes", scopes);
+                if ui.button("start-github-login", "Start GitHub sign-in", &Button::DEFAULT).clicked {
+                    action = Some(PaneAction::GitHubStart { identity: identity.clone(), scopes: std::mem::take(scopes) });
                 }
             }
             Form::Connection { address, label } => {
@@ -685,11 +730,14 @@ mod tests {
             email: "work@example.test".into(),
             default: false,
             fingerprint: Some("fixture".into()),
+            public_key: None,
+            github_ssh_aliases: Vec::new(),
             github: Some(GitHub {
                 login: "fixture".into(),
                 connected: true,
                 verified_emails: vec!["verified@example.test".into()],
                 noreply: "fixture@noreply.example.test".into(),
+                scopes: Vec::new(),
             }),
         };
         assert_eq!(row.status(), "Not verified");
