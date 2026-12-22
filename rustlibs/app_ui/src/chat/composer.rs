@@ -152,6 +152,9 @@ impl Composer {
     /// Takes the keyboard on the next frame.
     pub fn focus(&mut self) { self.focus = true; }
 
+    /// The text, for a page that draws its own field, and whether that field takes the keyboard now.
+    pub fn first_message(&mut self) -> (&mut String, bool) { (&mut self.draft, std::mem::take(&mut self.focus)) }
+
     pub fn saved_draft(&self) -> app_core::intents::Draft {
         app_core::intents::Draft {
             text: self.draft.clone(),

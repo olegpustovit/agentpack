@@ -1,11 +1,34 @@
 //! The Crew route for a message that starts with an agent mention.
 use super::{Agent, Crew, Thread};
 use app_core::conversation::valid_id;
+use app_core::conversation::Row;
+use app_core::markdown::{Block, Link, Markdown, Span, BOLD};
 use app_core::store::SessionRow;
 
 pub struct Dispatch<'a> {
     pub thread: &'a str,
     pub agent: &'a str,
+}
+
+/// Makes each @name in a sent message a bold link to its agent.
+pub fn link_mentions(agents: &[Agent], row: &mut Row) {
+    let plain = || Markdown { text: row.text.clone(), blocks: vec![Block::Paragraph(vec![Span { range: 0..row.text.len(), flags: 0, link: None }])] };
+    let mut markdown = row.markdown.as_deref().cloned().unwrap_or_else(plain);
+    let found: Vec<_> = markdown.text.match_indices('@').filter_map(|(at, _)| {
+        let (_, agent) = named_at(agents, &markdown.text, at)?;
+        let end = markdown.text[at + 1..].char_indices().nth(agent.name.chars().count()).map_or(markdown.text.len(), |(offset, _)| at + 1 + offset);
+        Some((at..end, format!("agentpack://agents/crew/{}", agent.id)))
+    }).collect();
+    let [Block::Paragraph(spans)] = markdown.blocks.as_mut_slice() else { return };
+    if found.is_empty() { return; }
+    for (range, address) in found {
+        let Some(index) = spans.iter().position(|span| span.link.is_none() && span.range.start <= range.start && range.end <= span.range.end) else { continue };
+        let whole = spans[index].range.clone();
+        let mention = Span { range: range.clone(), flags: BOLD, link: Some(Link::Web(address.into())) };
+        let around = |range: std::ops::Range<usize>| (!range.is_empty()).then_some(Span { range, flags: 0, link: None });
+        spans.splice(index..=index, around(whole.start..range.start).into_iter().chain([mention]).chain(around(range.end..whole.end)));
+    }
+    row.markdown = Some(std::sync::Arc::new(markdown));
 }
 
 pub struct BuildOrigin {
@@ -27,14 +50,17 @@ fn mentions<'a, 'text>(
     agents: &'a [Agent],
     text: &'text str,
 ) -> impl Iterator<Item = (usize, &'a Agent)> + use<'a, 'text> {
-    text.match_indices('@').filter_map(move |(at, _)| {
-        if at > 0 && !text[..at].ends_with(char::is_whitespace) {
-            return None;
-        }
-        agents.iter().enumerate()
-            .filter(|(_, agent)| leading_name(&text[at + 1..], &agent.name))
-            .max_by_key(|(_, agent)| agent.name.chars().count())
-    })
+    text.match_indices('@').filter_map(move |(at, _)| named_at(agents, text, at))
+}
+
+/// The agent the "@" at `at` names; where two names start there, the longer wins.
+fn named_at<'a>(agents: &'a [Agent], text: &str, at: usize) -> Option<(usize, &'a Agent)> {
+    if at > 0 && !text[..at].ends_with(char::is_whitespace) {
+        return None;
+    }
+    agents.iter().enumerate()
+        .filter(|(_, agent)| leading_name(&text[at + 1..], &agent.name))
+        .max_by_key(|(_, agent)| agent.name.chars().count())
 }
 
 impl Crew {

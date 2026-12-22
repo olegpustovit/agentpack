@@ -43,7 +43,7 @@ pub struct Crew {
     recipient: Option<(Box<str>, Box<str>)>,
     addressing: dispatch::Addressing,
     harness_pending: Option<Box<str>>,
-    harness_failure: Option<(Box<str>, &'static str, Error)>,
+
     new_members: Option<Vec<Box<str>>>,
     confirming: Option<Confirming>,
     pub wakes: Option<Vec<Wake>>,
@@ -208,6 +208,9 @@ pub struct Draft {
     more: bool,
 }
 
+/// The id of a thread the gateway has not made yet.
+pub const STARTING: &str = "starting";
+
 pub enum Action {
     SaveAgent(Draft),
     RetireAgent(Box<str>),
@@ -254,6 +257,7 @@ impl Crew {
                 row.activity = prior.activity.take();
             }
         }
+        if let Some(index) = self.threads.iter().position(|row| row.id.as_ref() == STARTING) { threads.push(self.threads.swap_remove(index)); }
         threads.sort_by(|a, b| b.needs_you.cmp(&a.needs_you).then_with(|| b.updated_at.cmp(&a.updated_at)));
         self.available = Some(true);
         let mut agents = agents;
@@ -270,6 +274,25 @@ impl Crew {
         if let Some(members) = &mut self.new_members {
             members.retain(|id| self.agents.iter().any(|agent| agent.id == *id));
         }
+    }
+
+    /// Shows the thread of `members` while the gateway makes it.
+    pub fn start_thread(&mut self, members: Vec<Box<str>>, text: &str) {
+        self.threads.retain(|row| row.id.as_ref() != STARTING);
+        let title: String = text.lines().next().unwrap_or_default().chars().take(48).collect();
+        // It stands first in the list: "~" sorts after every date.
+        let thread = Thread { id: STARTING.into(), title: title.into(), last_message: text.into(), last_author: Some("".into()), lead: members.first().cloned().unwrap_or_default(), members, updated_at: "~".into(), ..Thread::default() };
+        let index = self.threads.iter().take_while(|row| row.needs_you).count();
+        self.threads.insert(index, thread);
+        self.reset_new_thread();
+        self.filter_threads();
+    }
+
+    /// The thread being made is `id` now.
+    pub fn thread_started(&mut self, id: &str) {
+        if self.threads.iter().any(|row| row.id.as_ref() == id) { self.threads.retain(|row| row.id.as_ref() != STARTING); }
+        if let Some(row) = self.threads.iter_mut().find(|row| row.id.as_ref() == STARTING) { row.id = id.into(); }
+        self.filter_threads();
     }
 
     pub fn unavailable(&mut self) {
@@ -375,11 +398,6 @@ impl Crew {
                 .iter()
                 .any(|row| row.id.as_ref() == thread && row.members.contains(agent)))
         .then_some(agent.as_ref())
-    }
-
-    pub fn harness_failed(&mut self, thread: Box<str>, harness: &'static str, error: Error) {
-        self.harness_pending = None;
-        self.harness_failure = Some((thread, harness, error));
     }
 
     pub fn finish_harness(&mut self, thread: &str, update: Option<(Box<str>, u64)>) {

@@ -5,7 +5,6 @@ use machines::machines;
 use usage::{now, usage};
 use app_core::client::{Client, Error, ErrorKind};
 use app_core::conversation::{valid_id, Kind as RowKind, Row};
-use app_core::markdown::{Block, Markdown, Span};
 use app_core::readers::problems;
 use app_core::readers::{
     crew as crew_read, machines as machine_read, settings as settings_read, system_actions, system_panes, threads,
@@ -48,6 +47,7 @@ impl Page {
             Route::Agents | Route::Crew { .. } | Route::NewThread { .. } => {
                 Self::Crew
             }
+            Route::Thread { id, .. } if id.as_ref() == crew::STARTING => Self::Crew,
             Route::Thread { id, context } => Self::Thread(id.clone(), context.clone()),
             _ => return None,
         })
@@ -109,9 +109,17 @@ pub(super) enum Data {
     SignedOut,
 }
 
+pub(super) const SAVE_AGENT_FAILED: &str = "Couldn't save agent";
+
+/// A thread's log. Every row has a post with its id; only messages are drawn as rows.
+#[derive(Default)]
 pub(super) struct CrewFeed {
     pub rows: Vec<Row>,
-    pub asks: Vec<app_core::store::Request>,
+    pub posts: Vec<crew::Post>,
+    pub asks: Vec<crew::Ask>,
+    /// The agents that replied, and the latest reply.
+    pub replied: Vec<Box<str>>,
+    pub latest: Option<(Box<str>, u64)>,
     pub activity: Option<crew::TurnActivity>,
 }
 
@@ -143,6 +151,8 @@ pub(super) enum Request {
     CrewConnections,
     CrewConnectors { agent: Box<str>, rev: u64, ids: Vec<Box<str>> },
     DeleteThread(Box<str>),
+    StopThread(Box<str>),
+    ContinueThread(Box<str>),
     AnswerThread(threads::ThreadAnswer),
     ThreadProgress(Box<str>, Box<str>),
     CrewHarness { thread: Box<str>, rev: u64, harness: &'static str },
@@ -186,12 +196,15 @@ impl Request {
             Self::Machine(system::MachineAction::SignOut(..)) => "Couldn't sign the CLI out",
             Self::Machine(system::MachineAction::StopChats) => "Couldn't stop the chats",
             Self::Machine(system::MachineAction::StopGateway) => "Couldn't stop the gateway",
-            Self::SaveAgent(_) | Self::RetireAgent(_) => "Couldn't update the Crew agent",
+            Self::SaveAgent(_) => SAVE_AGENT_FAILED,
+            Self::RetireAgent(_) => "Couldn't delete agent",
             Self::SaveWake(_) | Self::DeleteWake(..) => "Couldn't update the wake",
             Self::RunWake(_) => "Couldn't run the wake",
             Self::CrewConnections => "Couldn't load MCP access",
             Self::CrewConnectors { .. } => "Couldn't change MCP access",
             Self::DeleteThread(_) => "Couldn't delete thread",
+            Self::StopThread(_) => "Couldn't stop thread",
+            Self::ContinueThread(_) => "Couldn't continue thread",
             Self::AnswerThread(_) => "Couldn't send the answer",
             Self::ThreadProgress(..) => "Couldn't load the Crew step",
             Self::CrewHarness { .. } => "Couldn't change coding agent",
@@ -230,6 +243,7 @@ impl Request {
             Self::ChangePeer(node, false) => Self::CheckRemoval(Box::new(Self::ChangePeer(node.clone(), false))),
             Self::RetireAgent(id) => Self::CheckRemoval(Box::new(Self::RetireAgent(id.clone()))),
             Self::DeleteWake(id, rev) => Self::CheckRemoval(Box::new(Self::DeleteWake(id.clone(), *rev))),
+            Self::StopThread(id) => Self::StopThread(id.clone()),
             Self::DeleteThread(id) => Self::CheckRemoval(Box::new(Self::DeleteThread(id.clone()))),
             Self::Machine(system::MachineAction::Worktrees(node, action)) => {
                 let action = match action {
@@ -539,6 +553,14 @@ impl Request {
             Self::AnswerThread(mut answer) => {
                 let result = client.answer_crew_thread(&mut answer);
                 vec![Data::ThreadAnswered(answer, result)]
+            }
+            Self::StopThread(id) => {
+                client.change_crew_thread(&id, "stop")?;
+                collect(client, &Page::Thread(id, None))?
+            }
+            Self::ContinueThread(id) => {
+                client.change_crew_thread(&id, "continue")?;
+                collect(client, &Page::Thread(id, None))?
             }
             Self::DeleteThread(id) => {
                 let result = client.delete_crew_thread(&id);
@@ -1174,37 +1196,24 @@ fn thread(
 ) -> Result<Data, Error> {
     let data = client.crew_items(id, None)?;
     let turns = data.turns.as_deref().unwrap_or_default();
-    let selected = match context {
-        Some(key) => {
-            let (agent, sequence) = key
-                .split_once('@')
-                .map_or((key, None), |(agent, seq)| (agent, Some(seq)));
-            let item_turn = sequence
-                .and_then(|seq| seq.parse::<u64>().ok())
-                .and_then(|seq| {
-                    data.items
-                        .as_deref()
-                        .unwrap_or_default()
-                        .iter()
-                        .find(|item| item.seq == seq)
-                        .and_then(|item| item.turn_id.as_deref())
-                });
-            turns.iter().rev().find(|turn| {
-                turn.agent_id.as_ref() == agent
-                    && sequence.is_none_or(|seq| {
-                        turn.id.as_ref() == seq || item_turn == Some(turn.id.as_ref())
-                    })
-            })
-        }
-        None => turns.last(),
+    let items = data.items.as_deref().unwrap_or_default();
+    let selected = context.and_then(|key| {
+        let (agent, post) = key.split_once('@').map_or((key, None), |(agent, post)| (agent, Some(post)));
+        replies(items).filter(|item| item.author_id.as_ref() == agent && post.is_none_or(|post| item.turn_id.as_deref() == Some(post) || post.parse() == Ok(item.seq))).last()
+    });
+    // With no reply inspected, the last turn says which coding agent Auto picked.
+    let turn = match (context, selected) {
+        (Some(_), Some(item)) => Some((item.author_id.as_ref(), item.turn_id.clone().unwrap_or_else(|| item.seq.to_string().into()))),
+        (Some(_), None) => None,
+        (None, _) => turns.last().map(|turn| (turn.agent_id.as_ref(), turn.id.clone())),
     };
-    let receipt = if let Some(turn) = selected {
+    let receipt = if let Some((agent, turn)) = turn {
         let inspecting = context.is_some();
-        let key = context.unwrap_or(&turn.agent_id).into();
-        let receipt = client.crew_receipt(id, &turn.id);
+        let receipt = client.crew_receipt(id, &turn);
         let mut context = crew::Context {
-            key,
-            turn_session: turn.session_id.clone(),
+            key: context.unwrap_or(agent).into(),
+            sent: selected.map(|item| first_text(item, &["text"]).into()).filter(|text: &Box<str>| !text.is_empty()),
+            turn_session: turns.iter().find(|row| row.id == turn).and_then(|row| row.session_id.clone()),
             ..Default::default()
         };
         if let Some(session) = context.turn_session.as_deref().filter(|_| inspecting) {
@@ -1226,6 +1235,9 @@ fn thread(
             context.detail = row.detail;
             }
         }
+        if inspecting && context.detail.context_start_seq.is_none() {
+            context.detail.context_start_seq = items.iter().find(|item| item.kind.as_ref() == "message").map(|item| item.seq);
+        }
         Some(context)
     } else {
         None
@@ -1239,9 +1251,35 @@ fn thread(
             _ => (),
         }
     }
-    let items = data.items.unwrap_or_default();
-    let asks = crew_asks(&items, agents);
-    Ok(Data::Thread(id.into(), receipt, CrewFeed { rows: crew_rows(items, agents), asks, activity }))
+    Ok(Data::Thread(id.into(), receipt, CrewFeed { activity, ..crew_feed(items, agents) }))
+}
+
+impl CrewFeed {
+    /// Keeps the person's message in its place until the log is read again.
+    pub fn posted(&mut self, text: &str) {
+        if self.rows.iter().rfind(|row| row.kind == RowKind::User).is_some_and(|row| row.text == text) { return; }
+        let id = self.posts.last().map_or(1, |post| post.id + 1);
+        self.rows.push(Row { id, kind: RowKind::User, text: text.into(), ..Row::default() });
+        self.posts.push(crew::Post { id, by: "owner".into(), kind: crew::PostKind::Yours });
+    }
+}
+
+/// "9:05 PM", here, for a Unix time in milliseconds.
+pub(super) fn time_of_day(at: u64) -> String { usage::clock(at as i64 / 1000).unwrap_or_default() }
+
+/// The messages with which an agent takes the word.
+fn replies(items: &[threads::Item]) -> impl Iterator<Item = &threads::Item> {
+    let mut speaker = "";
+    items.iter().filter(move |item| {
+        if item.kind.as_ref() != "message" { return false; }
+        let before = std::mem::replace(&mut speaker, if item.author_kind.as_ref() == "agent" { &item.author_id } else { "" });
+        !speaker.is_empty() && before != speaker
+    })
+}
+
+fn first_text<'a>(item: &'a threads::Item, keys: &[&str]) -> &'a str {
+    let field = |key: &&str| item.body.get(*key).and_then(|value| value.as_str().or_else(|| value.get("text")?.as_str())).filter(|text| !text.is_empty());
+    keys.iter().find_map(field).unwrap_or_default()
 }
 
 fn crew_activity(turns: &[threads::Turn], now: u64) -> Option<crew::TurnActivity> {
@@ -1258,143 +1296,120 @@ fn crew_activity(turns: &[threads::Turn], now: u64) -> Option<crew::TurnActivity
     Some(crew::TurnActivity { id: turn.id.clone(), agent: turn.agent_id.clone(), elapsed, done, ..Default::default() })
 }
 
-fn crew_asks(items: &[threads::Item], agents: &[crew::Agent]) -> Vec<app_core::store::Request> {
-    use app_core::store::{Request, RequestField, RequestFieldKind, RequestKind, RequestOption};
-    let answered: std::collections::HashSet<_> = items.iter().filter(|item| item.kind.as_ref() == "answer")
-        .filter_map(|item| item.reply_to.or_else(|| item.body.get("reply_to").and_then(|value| value.as_u64()))).collect();
-    items.iter().filter_map(|item| {
-        let field = |key| item.body.get(key).and_then(|value| value.as_str()).filter(|value| !value.is_empty());
-        if !matches!(item.kind.as_ref(), "build_request" | "question")
-            || answered.contains(&item.seq)
-            || item.body.get("answered").and_then(|value| value.as_bool()) == Some(true)
-            || item.body.get("decision").and_then(|value| value.as_str()).is_some()
-            || item.body.get("answer").and_then(|value| value.as_str()).is_some()
-        {
-            return None;
-        }
-        let id = item.seq.to_string().into();
-        match item.kind.as_ref() {
-            "build_request" => Some(Request {
-                id, kind: RequestKind::Permission,
-                title: format!("{} wants to start a build", crew::agent_name(agents, &item.author_id)).into(),
-                detail: {
-                    let mut lines = Vec::new();
-                    if let Some(objective) = field("objective").or_else(|| field("summary")) {
-                        lines.push(objective.to_owned());
-                    }
-                    if let Some(scope) = field("scope") {
-                        lines.push(scope.to_owned());
-                    } else {
-                        for value in [field("project_key"), field("machine"), field("harness").map(harness_name)].into_iter().flatten() {
-                            lines.push(value.to_owned());
-                        }
-                        if let Some(check) = field("done_when") { lines.push(format!("Done when {check}")); }
-                    }
-                    (!lines.is_empty()).then(|| lines.join("\n").into())
-                },
-                options: [("start", "Start", true), ("not now", "Not now", false)].into_iter().map(|(id, label, primary)| {
-                    RequestOption { id: id.into(), label: label.into(), primary, ..Default::default() }
-                }).collect(),
-                ..Default::default()
-            }),
-            "question" => {
-                let mut options = Vec::new();
-                for option in item.body.get("options").and_then(|value| value.as_array()).into_iter().flatten() {
-                    let Some(value) = option.as_str().filter(|value| !value.trim().is_empty()) else { continue };
-                    if !options.iter().any(|entry: &RequestOption| entry.id.as_ref() == value) {
-                        options.push(RequestOption { id: value.into(), label: value.into(), ..Default::default() });
-                    }
-                }
-                let fields = if options.is_empty() { vec![RequestField {
-                    id: "answer".into(), label: "Answer".into(), kind: RequestFieldKind::Text, required: true,
-                    ..Default::default()
-                }] } else { Vec::new() };
-                Some(Request {
-                    id, kind: RequestKind::Elicitation,
-                    title: field("question").or_else(|| field("prompt")).or_else(|| field("text")).unwrap_or("Input needed").into(),
-                    detail: None, options, fields,
-                    ..Default::default()
-                })
-            }
-            _ => None,
-        }
-    }).collect()
-}
-
-fn crew_rows(items: Vec<threads::Item>, agents: &[crew::Agent]) -> Vec<Row> {
-    let mut builds = HashMap::<(Box<str>, Box<str>), usize>::new();
-    let mut rows = Vec::<Row>::with_capacity(items.len());
+/// A thread's items as its log shows them.
+fn crew_feed(items: &[threads::Item], agents: &[crew::Agent]) -> CrewFeed {
+    use crew::{Ask, AskKind, Post, PostKind, Saved};
+    let mut feed = CrewFeed::default();
+    let words = |value: Option<&threads::Value>| Box::<str>::from(value.and_then(|value| value.as_str()).unwrap_or_default());
+    let list = |value: Option<&threads::Value>| value.and_then(|value| value.as_array()).into_iter().flatten().filter_map(|value| Some(Box::<str>::from(value.as_str()?))).collect::<Vec<_>>();
+    let answers: HashMap<u64, &threads::Item> = items.iter().filter(|item| item.kind.as_ref() == "answer")
+        .filter_map(|item| Some((item.reply_to.or_else(|| item.body.get("reply_to")?.as_u64())?, item))).collect();
+    let mut builds = HashMap::<Box<str>, usize>::new();
+    let mut first = replies(items).map(|item| item.seq).peekable();
     for item in items {
-        let field = |key: &str| item.body.get(key).and_then(|value| value.as_str()).unwrap_or_default();
-        let first = |keys: &[&str]| keys.iter().map(|key| field(key)).find(|text| !text.is_empty()).unwrap_or_default();
-        let author = crew::agent_name(agents, &item.author_id);
-        let mut row = Row { id: item.seq, ..Row::default() };
-        let (kind, title, text) = match item.kind.as_ref() {
-            "message" if item.author_kind.as_ref() == "owner" => (RowKind::User, "You", first(&["text", "message"])),
-            "message" if item.author_kind.as_ref() == "agent" => (RowKind::Agent, author, first(&["text", "message"])),
-            "notice" => (RowKind::Notice, "", first(&["text", "message"])),
-            "summary" => (RowKind::Notice, "Summary", first(&["text", "summary"])),
-            "wake" => (RowKind::Notice, "Woke", first(&["name", "trigger", "kind", "text"])),
-            "answer" => (RowKind::Notice, "Answered", field("value")),
-            "memory" if field("action") == "skill_saved" => {
-                row.title = format!("{author} learned a skill");
-                (RowKind::Notice, "", field("name"))
+        let field = |key: &str| words(item.body.get(key));
+        let who = crew::agent_name(agents, &item.author_id);
+        let mut row = Row { id: item.seq, kind: RowKind::Notice, ..Row::default() };
+        let kind = match (item.kind.as_ref(), item.author_kind.as_ref()) {
+            ("message", "owner") => {
+                (row.kind, row.text) = (RowKind::User, first_text(item, &["text", "message"]).into());
+                PostKind::Yours
             }
-            "handoff" => {
-                let from = crew::agent_name(agents, item.body.get("from").and_then(|value| value.as_str()).unwrap_or(&item.author_id));
-                let to = crew::agent_name(agents, field("to"));
-                row.title = format!("{from} → {to}");
-                (RowKind::Notice, "", first(&["objective", "text"]))
+            ("message", "agent") => {
+                (row.kind, row.text) = (RowKind::Agent, first_text(item, &["text", "message"]).into());
+                if !feed.replied.contains(&item.author_id) { feed.replied.push(item.author_id.clone()); }
+                let first = first.next_if_eq(&item.seq).is_some();
+                if first { feed.latest = Some((item.author_id.clone(), item.seq)); }
+                PostKind::Reply { first }
             }
-            "build" => {
-                let name = field("title");
-                let (node, id) = (field("machine"), field("session_id"));
-                let mut status = first(&["state"]).replace('_', " ");
-                let result = field("result");
-                if !result.is_empty() {
-                    if !status.is_empty() { status.push_str(" · "); }
-                    status.push_str(result);
-                }
-                row.kind = RowKind::Rich;
-                if valid_id(node) && valid_id(id) {
-                    let index = builds.entry((node.into(), id.into())).or_insert(rows.len());
-                    let previous = rows.get(*index);
-                    let name = if name.is_empty() {
-                        previous.and_then(|row| row.markdown.as_ref()).and_then(|markdown| {
-                            match markdown.blocks.first()? {
-                                Block::SessionCard { name, .. } => Some(name.as_ref()),
-                                _ => None,
-                            }
-                        }).unwrap_or("Build")
+            (kind @ ("question" | "build_request"), _) => {
+                let build = kind == "build_request";
+                let answer = ["decision", "answer"].iter().find_map(|key| item.body.get(*key)?.as_str())
+                    .or_else(|| answers.get(&item.seq)?.body.get("value")?.as_str());
+                if answer.is_none() && !answers.contains_key(&item.seq) && item.body.get("answered").and_then(|value| value.as_bool()) != Some(true) {
+                    let kind = if build {
+                        AskKind::Build {
+                            objective: first_text(item, &["objective", "summary"]).into(), scope: field("scope"), project: field("project_key"),
+                            machine: field("machine"), harness: field("harness"), done_when: field("done_when"),
+                        }
                     } else {
-                        name
+                        let mut options = list(item.body.get("options"));
+                        options.retain(|option| !option.trim().is_empty());
+                        options.dedup();
+                        AskKind::Question { text: Some(first_text(item, &["question", "prompt", "text"])).filter(|text| !text.is_empty()).unwrap_or("Input needed").into(), options }
                     };
-                    let mut blocks = vec![Block::SessionCard { node: node.into(), id: id.into(), name: name.into() }];
-                    if !status.is_empty() {
-                        blocks.push(Block::Paragraph(vec![Span { range: 0..status.len(), flags: 0, link: None }]));
-                    }
-                    row.markdown = Some(std::sync::Arc::new(Markdown { text: status, blocks }));
-                    if let Some(previous) = previous {
-                        row.id = previous.id;
-                        rows[*index] = row;
-                        continue;
-                    }
-                } else {
-                    row.title = if name.is_empty() { "Build" } else { name }.into();
-                    row.text = status;
+                    feed.asks.push(Ask { seq: item.seq, by: item.author_id.clone(), kind });
+                    continue;
                 }
-                rows.push(row);
-                continue;
+                row.text = if build {
+                    let objective = field("objective");
+                    let verdict = match answer {
+                        Some("start") => "Allowed".into(),
+                        Some("not now") => "Denied".into(),
+                        Some(answer) => format!("Answered {answer}"),
+                        None => "Answered".into(),
+                    };
+                    if objective.is_empty() { verdict } else { format!("{verdict}: {objective}") }
+                } else {
+                    format!("Answered: {}", answer.unwrap_or("—"))
+                };
+                PostKind::Settled(row.text.as_str().into())
+            }
+            ("build", _) => {
+                let session = field("session_id");
+                // The start and each state change post an item: one card per session, at its first place, with the newest words.
+                if let Some(PostKind::Build { node, title, state, result, .. }) = builds.get(&session).map(|index| &mut feed.posts[*index].kind) {
+                    for (key, value) in [("machine", node), ("title", title), ("state", state), ("result", result)] {
+                        if item.body.get(key).is_some() { *value = field(key); }
+                    }
+                    continue;
+                }
+                if !session.is_empty() { builds.insert(session.clone(), feed.posts.len()); }
+                row.text = if field("title").is_empty() { "Build".into() } else { field("title").into() };
+                PostKind::Build { node: field("machine"), session, title: field("title"), state: field("state"), result: field("result") }
+            }
+            ("handoff", _) => {
+                let from = Some(field("from")).filter(|id| !id.is_empty()).unwrap_or_else(|| item.author_id.clone());
+                let messages = item.body.get("messages").and_then(|value| value.as_array()).into_iter().flatten().map(|row| (words(row.get("by")), words(row.get("text")))).collect();
+                row.text = format!("{} → {} {}", crew::agent_name(agents, &from), crew::agent_name(agents, &field("to")), field("objective"));
+                PostKind::Handoff { from, to: field("to"), objective: field("objective"), state: field("state"), messages }
+            }
+            ("memory_used", _) => {
+                let ids = list(item.body.get("ids"));
+                if ids.is_empty() { continue; }
+                PostKind::Used(ids)
+            }
+            ("memory", _) if item.body.get("action").and_then(|value| value.as_str()) == Some("skill_saved") => {
+                if field("name").is_empty() { continue; }
+                row.text = format!("{who} learned skill {}", field("name"));
+                PostKind::Line(row.text.as_str().into())
+            }
+            ("memory", _) => {
+                let change = match field("action").as_ref() { "proposed" => Saved::Proposed, "forget_requested" => Saved::ForgetRequested, _ => Saved::Remembered };
+                row.text = field("text").into();
+                PostKind::Memory { id: field("memory_id"), change, text: field("text") }
+            }
+            (kind @ ("wake" | "summary"), _) => {
+                let text = first_text(item, if kind == "wake" { &["name", "trigger", "kind"] } else { &["text"] });
+                if kind == "summary" && text.is_empty() { continue; }
+                row.text = if kind == "summary" { format!("Summary: {text}") } else { format!("Woke · {}", if text.is_empty() { "wake" } else { text }) };
+                PostKind::Line(row.text.as_str().into())
+            }
+            ("notice", _) => {
+                let text = first_text(item, &["text"]);
+                let stopped = item.body.get("can_continue").and_then(|value| value.as_bool()) == Some(true) || text.to_ascii_lowercase().contains("stopped after");
+                let continued = items.iter().any(|row| row.kind.as_ref() == "handoff" && row.reply_to == Some(item.seq) && row.op_id.as_deref().is_some_and(|id| id.starts_with("continue:")));
+                row.text = text.into();
+                PostKind::Notice { text: text.into(), can_continue: stopped && !continued }
             }
             _ => continue,
         };
-        row.kind = kind;
-        if row.title.is_empty() { row.title = title.into(); }
-        row.text = text.into();
         row.prepare_markdown(false);
-        rows.push(row);
+        if row.kind == RowKind::User { crew::dispatch::link_mentions(agents, &mut row); }
+        feed.rows.push(row);
+        feed.posts.push(Post { id: item.seq, by: item.author_id.clone(), kind });
     }
-    rows
+    feed
 }
 
 #[cfg(test)]
@@ -1426,38 +1441,34 @@ fn crew_hides_when_the_peer_has_no_crew_route() {
 }
 
 #[cfg(any(test, all(target_os = "macos", feature = "counting")))]
-pub(super) fn crew_ask_fixture() -> Vec<app_core::store::Request> {
-    crew_asks(&[
-        threads::Item { seq: 4, kind: "question".into(), body: r#"{"prompt":"Which branch?"}"#.parse().unwrap(), ..Default::default() },
-        threads::Item { seq: 5, kind: "answer".into(), reply_to: Some(4), ..Default::default() },
-        threads::Item {
-            seq: 7,
-            kind: "question".into(),
-            body: r#"{"question":"Which repo?","answer":"Fixture repo"}"#.parse().unwrap(),
-            ..Default::default()
-        },
-        threads::Item { seq: 6, author_id: "Moss".into(), kind: "build_request".into(), body: r#"{"objective":"Verify fixture"}"#.parse().unwrap(), ..Default::default() },
-    ], &[])
+pub(super) fn crew_ask_fixture() -> Vec<crew::Ask> {
+    let item = |seq, author: &str, kind: &str, reply_to, body: &str| threads::Item { seq, author_id: author.into(), kind: kind.into(), reply_to, body: body.parse().unwrap(), ..Default::default() };
+    crew_feed(&[
+        item(4, "", "question", None, r#"{"prompt":"Which branch?"}"#),
+        item(5, "", "answer", Some(4), "{}"),
+        item(7, "", "question", None, r#"{"question":"Which repo?","answer":"Fixture repo"}"#),
+        item(6, "Moss", "build_request", None, r#"{"objective":"Verify fixture"}"#),
+    ], &[]).asks
 }
 
 #[cfg(any(test, all(target_os = "macos", feature = "counting")))]
-pub(super) fn crew_choice_fixture() -> Vec<app_core::store::Request> {
-    crew_asks(&[threads::Item {
+pub(super) fn crew_choice_fixture() -> Vec<crew::Ask> {
+    crew_feed(&[threads::Item {
         seq: 8, kind: "question".into(),
         body: r#"{"question":"Which branch?","options":["main","review","review",""]}"#.parse().unwrap(),
         ..Default::default()
-    }], &[])
+    }], &[]).asks
 }
 
 #[cfg(any(test, all(target_os = "macos", feature = "counting")))]
-pub(super) fn crew_timeline_fixture() -> Vec<Row> {
+pub(super) fn crew_timeline_fixture() -> CrewFeed {
     let item = |seq, kind: &str, body: &str| threads::Item {
         seq,
         kind: kind.into(),
         body: body.parse().unwrap(),
         ..Default::default()
     };
-    crew_rows(vec![
+    crew_feed(&[
         item(1, "build", r#"{"machine":"desk","session_id":"build-a","title":"Check tests","state":"working"}"#),
         item(2, "wake", r#"{"trigger":"Review results"}"#),
         item(3, "handoff", r#"{"from":"dana","to":"moss","objective":"Review the branch"}"#),
@@ -1468,16 +1479,30 @@ pub(super) fn crew_timeline_fixture() -> Vec<Row> {
 
 #[cfg(test)]
 #[test]
-fn crew_rows_keep_build_position_and_show_the_latest_state() {
-    let rows = crew_timeline_fixture();
-    assert_eq!(rows.iter().map(|row| row.id).collect::<Vec<_>>(), [1, 2, 3, 4]);
-    let card = rows[0].markdown.as_ref().unwrap();
-    assert!(matches!(&card.blocks[0], Block::SessionCard { node, id, name }
-        if node.as_ref() == "desk" && id.as_ref() == "build-a" && name.as_ref() == "Check tests"));
-    assert_eq!(card.text, "finished · Passed");
-    assert_eq!(rows[1].text, "Review results");
-    assert_eq!(rows[2].title, "dana → moss");
-    assert_eq!(rows[3].text, "Build checks");
+fn crew_builds_keep_their_place_and_show_the_latest_state() {
+    let feed = crew_timeline_fixture();
+    assert_eq!(feed.rows.iter().map(|row| row.id).collect::<Vec<_>>(), [1, 2, 3, 4]);
+    assert!(matches!(&feed.posts[0].kind, crew::PostKind::Build { node, session, title, state, result }
+        if [node, session, title, state, result].map(Box::as_ref) == ["desk", "build-a", "Check tests", "finished", "Passed"]));
+    let text: Vec<_> = feed.rows.iter().map(|row| row.text.as_str()).collect();
+    assert_eq!(text, ["Check tests", "Woke · Review results", "dana → moss Review the branch", " learned skill Build checks"]);
+}
+
+#[cfg(test)]
+#[test]
+fn a_reply_names_its_agent_once_until_somebody_else_speaks() {
+    let agents = [crew::Agent { id: "dana".into(), name: "Dana".into(), ..Default::default() }, crew::Agent { id: "moss".into(), name: "Moss".into(), ..Default::default() }];
+    let item = |seq, author_kind: &str, author: &str, text: &str| threads::Item { seq, author_kind: author_kind.into(), author_id: author.into(), kind: "message".into(), body: format!(r#"{{"text":"{text}"}}"#).parse().unwrap(), ..Default::default() };
+    let feed = crew_feed(&[
+        item(1, "owner", "owner", "Ask @moss, not a@dana"), item(2, "agent", "dana", "one"), item(3, "agent", "dana", "two"),
+        item(4, "agent", "moss", "three"), item(5, "owner", "owner", "ok"), item(6, "agent", "moss", "four"),
+    ], &agents);
+    let first: Vec<_> = feed.posts.iter().map(|post| matches!(post.kind, crew::PostKind::Reply { first: true })).collect();
+    assert_eq!(first, [false, true, false, true, false, true]);
+    assert_eq!(feed.latest, Some(("moss".into(), 6)));
+    let app_core::markdown::Block::Paragraph(spans) = &feed.rows[0].markdown.as_ref().unwrap().blocks[0] else { panic!("expected one paragraph") };
+    let links: Vec<_> = spans.iter().map(|span| (span.range.clone(), span.link.is_some())).collect();
+    assert_eq!(links, [(0..4, false), (4..9, true), (9..21, false)]);
 }
 
 const OPEN_PROBLEMS: problems::Query = problems::Query::List(problems::Status::Open);
@@ -1589,20 +1614,7 @@ pub(crate) fn harness_name(id: &str) -> &str {
 }
 
 #[test]
-fn crew_receipts_follow_fact_revisions_and_live_activity_uses_the_turn_clock() {
-    let receipt = system_panes::ReceiptDetail {
-        memories: Some(vec![system_panes::ReceiptMemory::Legacy("old".into()), system_panes::ReceiptMemory::Legacy("gone".into())]),
-        ..Default::default()
-    };
-    let facts = receipt_facts(&receipt, &[
-        crew_read::Memory { id: "old".into(), status: "superseded".into(), ..Default::default() },
-        crew_read::Memory { id: "new".into(), supersedes: "old".into(), status: "active".into(), text: "updated".into(), ..Default::default() },
-        crew_read::Memory { id: "gone".into(), status: "forgotten".into(), ..Default::default() },
-    ]);
-    assert_eq!(facts.len(), 1);
-    assert_eq!(facts[0].live_id.as_ref(), "new");
-    assert_eq!(facts[0].text.as_ref(), "updated");
-
+fn crew_activity_uses_the_turn_clock() {
     let mut turn = threads::Turn { id: "turn".into(), agent_id: "dana".into(), status: Some("running".into()), started_at: Some("1970-01-01T00:00:04.25Z".into()), ..Default::default() };
     assert_eq!(crew_activity(std::slice::from_ref(&turn), 19_250).unwrap().elapsed, Some(15.0));
     turn.status = Some("completed".into());

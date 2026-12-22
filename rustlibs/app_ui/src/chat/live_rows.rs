@@ -99,7 +99,20 @@ pub struct LiveRows {
     /// The time of day of a Unix time in milliseconds, where the app is.
     pub time_of_day: Option<fn(i64) -> String>,
     meta: (u64, String),
+    /// A thread of agents: its replies have no actions under them.
+    thread: bool,
 }
+
+/// What a thread of agents adds to its log: around the row with this id, or after the last one. Returns whether the row is drawn too.
+pub type Around<'a> = dyn FnMut(&mut Ui, Option<u64>) -> bool + 'a;
+
+/// The person's message before the chat has it: it looks as it will stay.
+pub fn sent(ui: &mut Ui, text: &str) {
+    let bar = ui.column(Node::column().w(Size::Grow).padding(Edges::ZERO.l(19.0)), |ui| { ui.label(text, own_text()); });
+    left_bar(ui, &bar, 3.0, TEXT, 0.0);
+}
+
+fn own_text() -> Label { BODY.weight(600).line_height(if phone() { 26.35 } else { 21.7 }).wrap().grow() }
 
 impl Default for LiveRows {
     fn default() -> Self {
@@ -139,6 +152,7 @@ impl Default for LiveRows {
             phase: None,
             time_of_day: None,
             meta: (0, String::new()),
+            thread: false,
         }
     }
 }
@@ -291,11 +305,26 @@ impl LiveRows {
         store: &Store,
         sub: Option<(&str, &str, &SessionQuery)>,
     ) -> Option<Route> {
+        self.draw_with(ui, earlier, rows, images, store, sub, None)
+    }
+
+    #[expect(clippy::too_many_arguments)]
+    pub fn draw_with(
+        &mut self,
+        ui: &mut Ui,
+        earlier: &[Row],
+        rows: &[Row],
+        images: &Images,
+        store: &Store,
+        sub: Option<(&str, &str, &SessionQuery)>,
+        mut around: Option<&mut Around<'_>>,
+    ) -> Option<Route> {
+        self.thread = around.is_some();
         let files = sub.and_then(|(node, id, _)| store.session(node, id))
             .is_some_and(|chat| chat.reachable && chat.archived_at.is_none());
         let source = Source { earlier, rows, images, store, sub, files };
         if self.entries.is_empty() {
-            self.draw_empty(ui, &source);
+            self.draw_empty(ui, &source, around);
             return None;
         }
         let mut entries = std::mem::take(&mut self.entries);
@@ -326,12 +355,17 @@ impl LiveRows {
                     // The Working line comes after the last entry's gap.
                     let working = self.progress_since.filter(|_| i + 1 == count);
                     let node = Node::column().w(Size::Grow).max_w(*MEASURE)
-                        .padding(Edges::ZERO.t(if i == 0 { 12.0 } else { 0.0 }).b(if working.is_some() { 0.0 } else { gap }));
+                        .padding(Edges::ZERO.t(if i == 0 { 12.0 } else { 0.0 }).b(if working.is_some() || around.is_some() && i + 1 == count { 0.0 } else { gap }));
                     let entry = &mut entries[i];
                     let mut next = None;
                     ui.row(Node::row().w(Size::Grow).justify(Justify::Center).pad_x(*ORIGIN), |ui| {
                         let column = ui.column(node, |ui| {
-                            next = self.entry(ui, entry, &source).or(next.take());
+                            let drawn = match (&mut around, &entry.body) { (Some(around), Body::Row(_)) => around(ui, Some(entry.id)), _ => true };
+                            if drawn { next = self.entry(ui, entry, &source).or(next.take()); }
+                            if let Some(around) = around.as_mut().filter(|_| i + 1 == count) {
+                                ui.node("gap", Node::DEFAULT.h_px(gap));
+                                around(ui, None);
+                            }
                             if let Some(since) = working {
                                 ui.row(Node::row().w(Size::Grow).padding(Edges::ZERO.t(gap)), |ui| self.draw_progress(ui, &source, since));
                             }
@@ -389,9 +423,10 @@ impl LiveRows {
     }
 
     // A thread with nothing in it yet: the Working line, or the words that say so.
-    fn draw_empty(&mut self, ui: &mut Ui, source: &Source<'_>) {
+    fn draw_empty(&mut self, ui: &mut Ui, source: &Source<'_>, mut around: Option<&mut Around<'_>>) {
         ui.row(Node::row().w(Size::Grow).h(Size::Grow).justify(Justify::Center).pad_x(*ORIGIN), |ui| {
             ui.column(Node::column().w(Size::Grow).max_w(*MEASURE).padding(Edges::ZERO.t(12.0)), |ui| match self.progress_since {
+                _ if around.is_some() => { if let Some(around) = &mut around { around(ui, None); } }
                 Some(since) => self.draw_progress(ui, source, since),
                 None => { ui.row(Node::row().w(Size::Grow).justify(Justify::Center).pad_y(20.0), |ui| { ui.label("No messages yet.", *META); }); }
             });
@@ -550,7 +585,7 @@ impl LiveRows {
                 let hovered = ui.hovered(&body, true);
                 ui.within(&body, &mut |ui| {
                     if !row.text.is_empty() { self.text(ui, row, reply_text(), source, &mut links); }
-                    if message && !streaming && !phone() { self.answer_actions(ui, row, hovered, source); }
+                    if message && !streaming && !phone() && !self.thread { self.answer_actions(ui, row, hovered, source); }
                 });
                 if row.image.is_some() || !row.attachments.is_empty() {
                     ui.column(Node::column().w(Size::Grow).padding(Edges::ZERO.t(if row.text.is_empty() { 0.0 } else { 4.0 })), |ui| self.attachments(ui, row, source));
@@ -582,7 +617,7 @@ impl LiveRows {
             if row.image.is_some() || !row.attachments.is_empty() { self.attachments(ui, row, source); }
             if row.text.is_empty() { return; }
             if sender.is_some_and(|sender| sender.reply) { self.text(ui, row, reply_text(), source, links); return; }
-            let style = BODY.weight(600).line_height(if phone() { 26.35 } else { 21.7 }).wrap().grow();
+            let style = own_text();
             match &row.markdown {
                 Some(tagged) => markdown::tagged(ui, tagged, source.store, style, links),
                 None => { markdown::spanned(ui, &row.text, style, &[], Some(0), &mut links.copy); }

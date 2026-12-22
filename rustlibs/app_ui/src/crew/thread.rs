@@ -7,6 +7,7 @@ use super::{harness_name, Action, Confirming, Crew, Thread, TurnActivity};
 use crate::kit::{self, BODY, CTL, HERO, META, S, SMALL, TEXT2};
 use crate::settings::{MemoryChange, Panes};
 use crate::Route;
+use app_core::client::Error;
 use app_core::store::Store;
 use pxui::theme::{Look, States};
 use pxui::ui::{key_of, Align, Edges, Justify, Node, Size};
@@ -132,7 +133,6 @@ impl Crew {
                 let items: Vec<_> = names.iter().map(|name| MenuItem::new(name)).collect();
                 let menu = kit::menu_under(ui, "thread-menu", anchor, true, "Coding agent", &items);
                 if let Some(harness) = menu.chosen.and_then(|index| HARNESSES.get(index)).filter(|harness| **harness != thread.harness.as_ref()) {
-                    self.harness_failure = None;
                     self.harness_pending = Some(id.clone());
                     self.action = Some(Action::ThreadHarness { thread: id, rev: thread.rev, harness });
                 }
@@ -315,6 +315,27 @@ impl Crew {
         });
         if kept { self.expanded.push(post.id); }
         if let Some(change) = chosen { panes.change_fact(&fact, change); }
+    }
+
+    /// A message on its way: it looks as it will stay. Returns whether to send it again.
+    pub fn draw_sent(&self, ui: &mut Ui, text: &str, failed: Option<&Error>) -> bool {
+        let mut retry = false;
+        ui.column(Node::column().w(Size::Grow).padding(Edges::ZERO.t(24.0).b(S[3])), |ui| {
+            crate::chat::sent(ui, text);
+            let Some(error) = failed else { return };
+            settled(ui, |ui| {
+                ui.label("Couldn't send message", *META);
+                crate::shell::copy_trace(ui, error.trace.as_deref());
+                if error.kind != app_core::client::ErrorKind::NeedsUpdate { retry = kit::quiet(ui, "retry", "Retry").clicked; }
+            });
+        });
+        retry
+    }
+
+    /// Why nothing can be sent to `id` now, in place of its message field.
+    pub fn draw_unavailable(&mut self, ui: &mut Ui, id: &str) {
+        let Some(label) = self.thread_unavailable(id) else { return };
+        if kit::banner(ui, "retry-thread", kit::Tone::Info, label, if label == "Needs update" { "" } else { "Retry" }) { self.action = Some(Action::ReadThread); }
     }
 
     /// The end of the log: who works, on what and for how long, or how the last turn ended.

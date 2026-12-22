@@ -1,7 +1,7 @@
 use crate::client::{Client, Error, ErrorKind, Options, Timeout};
 use crate::conversation::valid_id;
 use serde::Deserialize;
-use serde_json::Value;
+pub use serde_json::Value;
 use std::time::Duration;
 use ureq::http::Method;
 
@@ -71,6 +71,7 @@ pub struct Item {
     pub body: Value,
     pub turn_id: Option<Box<str>>,
     pub reply_to: Option<u64>,
+    pub op_id: Option<Box<str>>,
 }
 
 #[derive(Default, Deserialize)]
@@ -135,6 +136,20 @@ impl Client {
         self.request(
             Method::DELETE,
             &format!("/api/crew/threads/{thread}"),
+            None,
+            Options { timeout: Some(Duration::from_secs(15)), ..Options::default() },
+        )?;
+        Ok(())
+    }
+
+    /// \`change\` is "stop" or "continue".
+    pub fn change_crew_thread(&mut self, thread: &str, change: &'static str) -> Result<(), Error> {
+        if !valid_id(thread) {
+            return Err(ErrorKind::InvalidResponse.into());
+        }
+        self.request(
+            Method::POST,
+            &format!("/api/crew/threads/{thread}/{change}"),
             None,
             Options { timeout: Some(Duration::from_secs(15)), ..Options::default() },
         )?;

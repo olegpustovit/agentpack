@@ -73,7 +73,7 @@ impl Crew {
             // It shares the margin with the head, so its words stand on two lines.
             let press = ui.pressable("connect-server", Node::row().min_h(*CTL).w(if wide(ui) { Size::Grow } else { Size::Fit }), &Pressable::DEFAULT.look(&kit::WASH), |ui, _| {
                 let text = SMALL.weight(700);
-                ui.label("Connect server", if wide { text.align(pxui::TextAlign::Center).grow().wrap() } else { text });
+                ui.label("Connect server", if wide(ui) { text.align(pxui::TextAlign::Center).grow().wrap() } else { text });
             });
             ui.a11y_name(&press.handle, "Connect server");
             connect |= press.clicked;

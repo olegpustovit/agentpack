@@ -155,6 +155,7 @@ impl Shell {
             self.chat_drawn = false;
             self.chat_action = None;
         }
+        if !matches!((&self.route, &route), (Route::Thread { id, .. }, Route::Thread { id: next, .. }) if id == next) { self.crew.left_thread(); }
         self.route = route;
         self.palette.invalidate();
         self.sync_route_bits();

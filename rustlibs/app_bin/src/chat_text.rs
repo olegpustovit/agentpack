@@ -91,7 +91,7 @@ impl ChatText {
                 continue;
             }
             budget -= markdown.text.len();
-            markdown_labels(markdown, width, self.code_background, |value, label, width, spans| {
+            markdown_labels(markdown, width, |value, label, width, spans| {
                 if rich.len() < 2 * PREWARM_ROWS_PER_EDGE {
                     rich.extend(worker.text.prepare(value, &self.styles[label as usize], width, spans).ok());
                 }
@@ -121,7 +121,7 @@ impl ChatText {
             let mut first = None;
             let mut rich = Vec::new();
             let mut at = 0;
-            markdown_labels(markdown, width, self.code_background, |value, label, width, spans| {
+            markdown_labels(markdown, width, |value, label, width, spans| {
                 let mut hash = DefaultHasher::new();
                 (value, label, width.to_bits()).hash(&mut hash);
                 for span in spans {
