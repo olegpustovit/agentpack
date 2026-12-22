@@ -24,7 +24,8 @@ pub struct Problem {
     pub first: Box<str>,
     pub last: Box<str>,
     /// Each machine's name, and what it recorded.
-    pub counts: Vec<(Box<str>, Box<str>)>,
+    /// Each machine's name, node ID, and what it saw.
+    pub counts: Vec<[Box<str>; 3]>,
 }
 
 pub enum Response {
@@ -221,7 +222,7 @@ fn status(status: Status, regressed: bool) -> &'static str {
 }
 
 /// A term and its value: a 120 px column of terms, stacked on a phone.
-fn pair(ui: &mut Ui, label: &str, value: &str) {
+fn pair(ui: &mut Ui, label: &str, id: &str, value: &str) {
     let phone = kit::phone();
     let node = if phone { Node::column().gap(S[0]) } else { Node::row().gap(S[3]) };
     ui.id(key_of(0, label), |ui| {
@@ -229,10 +230,17 @@ fn pair(ui: &mut Ui, label: &str, value: &str) {
         ui.within(&row, &mut |ui| {
             let term: Label = BODY.color(TEXT2);
             ui.label(label, if phone { term } else { term.w_px(120.0) });
-            ui.label(value, BODY.grow().wrap());
+            if id.is_empty() { ui.label(value, BODY.grow().wrap()); return; }
+            ui.row(Node::row().w(Size::Grow).wrap().align(Align::Baseline), |ui| {
+                ui.label(id, code());
+                ui.label(value, *BODY);
+            });
         });
     });
 }
+
+/// The web's `code`: an ID or a sample, in the face of code.
+fn code() -> Label { META.color(kit::TEXT).font(kit::MONO) }
 
 fn section(ui: &mut Ui, title: &str, mut f: impl FnMut(&mut Ui)) {
     ui.column(Node::column().w(Size::Grow).padding(Edges::ZERO.t(S[7])), |ui| {
@@ -243,7 +251,7 @@ fn section(ui: &mut Ui, title: &str, mut f: impl FnMut(&mut Ui)) {
 
 fn detail(ui: &mut Ui, problem: &Problem, resolution: &mut Option<Resolution>, sample: &mut bool, pending: &Option<(Box<str>, Change)>, action: &mut Option<Action>) {
     let issue = &problem.issue;
-    ui.label(&issue.title, kit::HEAD.line_height(20.3).tracking(0.0).grow().wrap().role(Role::Heading));
+    ui.label(&issue.title, TITLE.grow().wrap().role(Role::Heading));
     let change = pending.as_ref().filter(|(id, _)| *id == issue.fingerprint).map(|(_, change)| change);
     let state = change.map_or(issue.status, Change::status);
     let (version, note): (&str, &str) = match change {
@@ -252,12 +260,12 @@ fn detail(ui: &mut Ui, problem: &Problem, resolution: &mut Option<Resolution>, s
         None => (&issue.resolved_version, &issue.note),
     };
     ui.column(Node::column().w(Size::Grow).gap(S[2]), |ui| {
-        pair(ui, "Status", status(state, issue.regressed && change.is_none()));
+        pair(ui, "Status", "", status(state, issue.regressed && change.is_none()));
         for (label, value) in [
             ("Occurrences", problem.count.as_ref()), ("Machines", &problem.machines), ("First seen", &problem.first), ("Last seen", &problem.last),
             ("Fix version", version), ("Note", note),
         ] {
-            if !value.is_empty() { pair(ui, label, value); }
+            if !value.is_empty() { pair(ui, label, "", value); }
         }
     });
     if let Some(form) = resolution.as_mut().filter(|form| form.id == issue.fingerprint && change.is_none()) {
@@ -303,31 +311,37 @@ fn detail(ui: &mut Ui, problem: &Problem, resolution: &mut Option<Resolution>, s
     }
     if !problem.counts.is_empty() {
         section(ui, "Machines", |ui| {
-            for (name, count) in &problem.counts { pair(ui, name, count); }
+            for [name, node, seen] in &problem.counts { pair(ui, name, node, seen); }
         });
     }
     if let Some(event) = &issue.sample {
         ui.column(Node::column().w(Size::Grow).gap(S[2]), |ui| {
-            let press = ui.pressable("sample", kit::FIT.gap(S[1]).align(Align::Center), &Pressable::DEFAULT, |ui, _| {
-                ui.label(if *sample { "▾" } else { "▸" }, BODY.weight(500).role(Role::Unknown));
+            let press = ui.pressable("sample", kit::FIT.align(Align::Center), &Pressable::DEFAULT, |ui, _| {
+                ui.label(if *sample { "▼" } else { "▶" }, META.size(10.0).color(kit::TEXT).font(kit::MONO).w_px(15.0).role(Role::Unknown));
                 ui.label("Sample event", BODY.weight(500));
             });
             ui.a11y_name(&press.handle, "Sample event");
-            if press.clicked { *sample = !*sample; }
+            if press.clicked {
+                *sample = !*sample;
+                ui.request_frame();
+            }
             if *sample {
-                ui.label_fmt(format_args!("Fingerprint {}", issue.fingerprint), META.grow().wrap());
-                ui.label(event, Label::MONO.size(12.0).line_height(17.4).grow().wrap());
+                ui.row(Node::row().w(Size::Grow).wrap().align(Align::Baseline), |ui| {
+                    ui.label("Fingerprint ", *META);
+                    ui.label(&issue.fingerprint, code().color(TEXT2).wrap());
+                });
+                ui.label(event, code().grow().wrap());
             }
         });
     }
     if !issue.recent_traces.is_empty() {
-        section(ui, "Recent traces", |ui| {
+        section(ui, "Recent traces", |ui| ui.column(Node::column().gap(S[1]), |ui| {
             for trace in &issue.recent_traces {
-                let copy = ui.pressable(key_of(0, trace), kit::FIT, &Pressable::DEFAULT.look(&kit::WASH), |ui, _| { ui.label(trace, Label::MONO.size(13.0).line_height(20.3)); });
+                let copy = ui.pressable(key_of(0, trace), kit::FIT, &Pressable::DEFAULT.look(&kit::WASH), |ui, _| { ui.label(trace, code().line_height(20.3)); });
                 ui.a11y_name(&copy.handle, "Copy trace");
                 if copy.clicked { let _ = ui.request_clipboard_write(trace); }
             }
-        });
+        }));
     }
 }
 
@@ -364,7 +378,7 @@ pub fn fixture() -> Problem {
         machines: "Fixture peer".into(),
         first: "12/20/2026, 11:53:00 AM".into(),
         last: "12/22/2026, 1:04:00 AM".into(),
-        counts: vec![("Fixture peer".into(), "fixture-peer · 4 occurrences · v0.14.42".into())],
+        counts: vec![["Fixture peer".into(), "fixture-peer".into(), " · 4 occurrences · v0.14.42".into()]],
     }
 }
 
