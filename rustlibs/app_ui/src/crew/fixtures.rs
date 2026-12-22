@@ -130,7 +130,7 @@ impl Stage {
     }
 
     fn at(&self, role: Role, name: &str) -> (f64, f64) {
-        let rect = testing::find(&self.ui, role, name).unwrap_or_else(|| panic!("no {name}"));
+        let rect = testing::find(&self.ui, role, name).unwrap_or_else(|| panic!("no {role:?} {name}"));
         (f64::from(rect.x + rect.w / 2.0), f64::from(rect.y + rect.h / 2.0))
     }
 
@@ -152,7 +152,7 @@ fn crew_faces_only_request_motion_for_working_agents() {
     for (mood, reduced, animated) in [(Mood::Idle, false, false), (Mood::Thinking, true, false), (Mood::Thinking, false, true)] {
         let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
         for time in [1.0, 1.01, 1.02] {
-            ui.frame(&FrameIn::new(120.0, 80.0).time(time).reduced_motion(reduced), &mut |ui| { face(ui, "face", &look, "Dana", 44.0, mood); }).unwrap();
+            ui.frame(&FrameIn::new(120.0, 80.0).time(time).reduced_motion(reduced), &mut |ui| { face(ui, "face", &look, "Dana", 32.0, mood); }).unwrap();
         }
         assert_eq!(ui.repaint_at().is_some(), animated);
     }
@@ -360,7 +360,7 @@ fn a_right_click_on_a_thread_leads_to_its_agents_settings() {
     };
     let mut next = None;
     draw(&mut stage, &[]);
-    for (role, name, button) in [(Role::Button, "Build review", 1), (Role::MenuItem, "Agent settings…", 0)] {
+    for (role, name, button) in [(Role::Link, "Build review", 1), (Role::MenuItem, "Agent settings…", 0)] {
         let (x, y) = stage.at(role, name);
         for kind in [Event::POINTER_PRESSED, Event::POINTER_RELEASED] { next = draw(&mut stage, &[Event::pointer(kind, button, x, y)]).or(next); }
         next = draw(&mut stage, &[]).or(next);
@@ -372,7 +372,7 @@ fn a_right_click_on_a_thread_leads_to_its_agents_settings() {
 fn crew_saved_roster_opens_a_profile_before_editing() {
     let mut stage = Stage::new("/agents/crew?saved=fixture-agent");
     assert!(stage.ui.a11y_nodes().iter().any(|node| stage.ui.a11y_name_of(node) == "Dana" && node.states & pxui::A11yStates::SELECTED.bits() != 0));
-    stage.click(Role::Button, "Dana");
+    stage.click(Role::Link, "Dana");
     assert_eq!(stage.route, crate::parse("/agents/crew/fixture-agent").unwrap());
     stage.frame(&[]);
     assert!(!stage.shows("Save"));

@@ -277,7 +277,7 @@ fn more_rows(ui: &mut Ui, store: &Store, pick: &mut super::pick::Open, draft: &m
                 ui.id(at as i64, |ui| { ui.row(kit::FIT.min_h(*CTL).gap(S[2]).align(Align::Center), |ui| {
                     words(ui);
                     if at == 0 { return; }
-                    let cross = ui.pressable("remove", kit::FIT.h_px(*CTL).pad_x(S[2]).align(Align::Center), &Pressable::DEFAULT.look(&kit::WASH), |ui, _| { ui.label("×", *BODY); });
+                    let cross = ui.pressable("remove", kit::FIT.role(Role::Button).h_px(*CTL).pad_x(S[2]).align(Align::Center), &Pressable::DEFAULT.look(&kit::WASH), |ui, _| { ui.label("×", *BODY); });
                     ui.a11y_name(&cross.handle, &name);
                     if cross.clicked { remove = Some(limit); }
                 }); });

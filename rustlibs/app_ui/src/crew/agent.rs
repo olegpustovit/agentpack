@@ -72,7 +72,7 @@ impl Crew {
         group_with(ui, "MCP access", Line::Plain, |ui| {
             if !wide(ui) { connect |= kit::word(ui, "connect-server", "Connect server").clicked; return; }
             // It shares the margin with the head, so its words stand on two lines.
-            let press = ui.pressable("connect-server", Node::row().w_px(48.0).margin(Edges::ZERO.l(-1.5)).padding(Edges::ZERO.t(4.5)), &Pressable::DEFAULT.look(&kit::WASH), |ui, _| {
+            let press = ui.pressable("connect-server", Node::row().w_px(48.0).role(Role::Button).margin(Edges::ZERO.l(-1.5)).padding(Edges::ZERO.t(4.5)), &Pressable::DEFAULT.look(&kit::WASH), |ui, _| {
                 ui.label("Connect server", SMALL.weight(700).line_height(19.5).align(pxui::TextAlign::Center).grow().wrap());
             });
             ui.a11y_name(&press.handle, "Connect server");
@@ -147,7 +147,7 @@ impl Crew {
                 ui.row(if wide { Node::row().w_px(STATE) } else { Node::row() }, |ui| {
                     if paused { return; }
                     let word = if wake.enabled { "On" } else { "Off" };
-                    let press = ui.pressable("wake-state", kit::FIT.h_px(*CTL).min_w(32.0).align(Align::Center), &Pressable::DEFAULT.look(&kit::WASH), |ui, _| {
+                    let press = ui.pressable("wake-state", kit::FIT.role(Role::Button).h_px(*CTL).min_w(32.0).align(Align::Center), &Pressable::DEFAULT.look(&kit::WASH), |ui, _| {
                         let style = SMALL.weight(650).color(if wake.enabled { TEXT } else { TEXT2 });
                         let text = ui.label(word, style);
                         kit::underline(ui, &text, style);

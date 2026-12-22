@@ -77,7 +77,7 @@ impl Crew {
         let (h, pad) = if phone { (72.0, *LIST_PAD) } else { (60.0, *LIST_PAD) };
         let mut landed = false;
         let node = Node::row().w(Size::Grow).h_px(h).pad_x(pad).gap(S[3]).align(Align::Center);
-        let row = ui.pressable("open-thread", node, &Pressable::DEFAULT.look(&WASH).selected(selected), |ui, _| {
+        let row = ui.pressable("open-thread", node.role(Role::Link), &Pressable::DEFAULT.look(&WASH).selected(selected), |ui, _| {
             landed = self.faces(ui, thread, active, mood) == Mood::Found && !thread.working && builds == 0;
             let width = if phone { ui.content_rect().w } else { LIST_W } - 2.0 * pad - S[3] - if phone { 52.0 } else { 44.0 };
             let step = thread.activity.as_ref().filter(|turn| !turn.done).and_then(|turn| turn.step.as_deref());
@@ -255,7 +255,7 @@ pub(super) fn press_point(ui: &Ui, node: &Handle) -> Point {
 fn agent_row(ui: &mut Ui, agent: &Agent, saved: bool) -> pxui::Response {
     const SAVED: States = States::of(Look::NONE.fill(kit::ink(kit::PRESS)));
     let node = Node::row().w(Size::Grow).h_px(56.0).padding(Edges::new(3.0 + S[3], 0.0, S[3], 0.0)).gap(S[3]).align(Align::Center);
-    let link = ui.pressable("open-agent", node, &Pressable::DEFAULT.look(if saved { &SAVED } else { &WASH }).selected(saved), |ui, _| {
+    let link = ui.pressable("open-agent", node.role(Role::Link), &Pressable::DEFAULT.look(if saved { &SAVED } else { &WASH }).selected(saved), |ui, _| {
         face(ui, "face", &agent.look, "", 32.0, Mood::Idle);
         ui.column(Node::column().w(Size::Grow), |ui| {
             ui.label(&agent.name, BODY.weight(650).grow().ellipsis());
@@ -271,7 +271,7 @@ fn agent_row(ui: &mut Ui, agent: &Agent, saved: bool) -> pxui::Response {
 pub(super) fn primary(ui: &mut Ui, key: &'static str, text: &str, dim: bool) -> pxui::Response {
     const FILLED: States = States::of(Look::NONE.fill(kit::ink(TEXT)));
     const DIM: States = States::of(Look::NONE.fill(kit::ink(TEXT)).opacity(0.4));
-    let press = ui.pressable(key, kit::FIT.h_px(*CTL).pad_x(S[4]).align(Align::Center), &Pressable::DEFAULT.look(if dim { &DIM } else { &FILLED }), |ui, _| {
+    let press = ui.pressable(key, kit::FIT.role(Role::Button).h_px(*CTL).pad_x(S[4]).align(Align::Center), &Pressable::DEFAULT.look(if dim { &DIM } else { &FILLED }), |ui, _| {
         ui.label(text, BODY.weight(650).color(kit::BG));
     });
     ui.a11y_name(&press.handle, text);

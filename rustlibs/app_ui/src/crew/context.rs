@@ -67,7 +67,7 @@ impl Crew {
                 if thread.replied.len() > 1 {
                     ui.row(kit::FIT.gap(S[4]), |ui| for id in &thread.replied {
                         let on = id.as_ref() == shown;
-                        let pick = ui.pressable(key_of(0, id), kit::FIT.h_px(*CTL).align(Align::Center), &Pressable::DEFAULT.selected(on), |ui, _| {
+                        let pick = ui.pressable(key_of(0, id), kit::FIT.role(Role::Button).h_px(*CTL).align(Align::Center), &Pressable::DEFAULT.selected(on), |ui, _| {
                             let style = SMALL.weight(700).color(if on { kit::TEXT } else { TEXT2 });
                             let text = ui.label(self.name(id), style);
                             if on { kit::underline(ui, &text, style); }

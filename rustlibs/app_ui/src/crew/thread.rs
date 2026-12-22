@@ -197,7 +197,7 @@ impl Crew {
                 if used.is_empty() { return false; }
                 let open = self.expanded.contains(&post.id);
                 let text = format!("Used {} {}", used.len(), if used.len() == 1 { "memory" } else { "memories" });
-                let press = ui.pressable("used", kit::FIT.min_h(*CTL).align(Align::Center).padding(Edges::ZERO.t(1.0).b(-1.0)), &Pressable::DEFAULT.look(&kit::WASH), |ui, _| { ui.label(&text, SMALL.color(TEXT2)); });
+                let press = ui.pressable("used", kit::FIT.role(Role::Button).min_h(*CTL).align(Align::Center).padding(Edges::ZERO.t(1.0).b(-1.0)), &Pressable::DEFAULT.look(&kit::WASH), |ui, _| { ui.label(&text, SMALL.color(TEXT2)); });
                 kit::expandable(ui, &press.handle, open);
                 ui.a11y_name(&press.handle, &text);
                 if press.clicked { self.toggle(post.id); }
@@ -257,7 +257,7 @@ impl Crew {
             let own = format!("{}@{}", agent.id, post.id);
             // The bare agent means its latest reply.
             let shown = context == own || (context == agent.id.as_ref() && self.latest.as_ref().is_some_and(|(by, id)| *by == agent.id && *id == post.id));
-            let show = ui.pressable("show-context", kit::FIT.min_h(if kit::phone() { *CTL } else { 0.0 }).align(Align::Center), &Pressable::DEFAULT.look(&kit::WASH).selected(shown), |ui, _| {
+            let show = ui.pressable("show-context", kit::FIT.role(Role::Button).min_h(if kit::phone() { *CTL } else { 0.0 }).align(Align::Center), &Pressable::DEFAULT.look(&kit::WASH).selected(shown), |ui, _| {
                 let style = if shown { META.weight(700).color(kit::TEXT) } else { *META };
                 let text = ui.label(if shown { "Shown in context" } else { "Show context" }, style);
                 if shown { kit::underline(ui, &text, style); }
@@ -308,7 +308,7 @@ impl Crew {
     fn draw_handoff(&mut self, ui: &mut Ui, id: u64, from: &str, to: &str, objective: &str, state: &str, messages: &[(Box<str>, Box<str>)]) {
         let open = self.expanded.contains(&id);
         let looks = if messages.is_empty() { const { &pxui::theme::States::of(Look::NONE) } } else { &kit::WASH };
-        let row = ui.pressable("handoff", Node::row().w(Size::Grow).min_h(*CTL).padding(Edges::ZERO.t(1.0).b(-1.0)).gap(S[3]).align(Align::Center), &Pressable::DEFAULT.look(looks), |ui, _| {
+        let row = ui.pressable("handoff", Node::row().role(Role::Button).w(Size::Grow).min_h(*CTL).padding(Edges::ZERO.t(1.0).b(-1.0)).gap(S[3]).align(Align::Center), &Pressable::DEFAULT.look(looks), |ui, _| {
             ui.row(kit::FIT, |ui| {
                 ui.label_fmt(format_args!("{} → ", self.name(from)), *SMALL);
                 ui.label(self.name(to), SMALL.weight(650));
@@ -391,7 +391,7 @@ impl Crew {
         if busy {
             let since = running.and_then(TurnActivity::started_at).or(thread.working_since).unwrap_or(ui.now());
             let name = self.name(who);
-            let line = ui.row(row, |ui| {
+            let line = ui.row(row.role(Role::StatusBar), |ui| {
                 shows(ui, mood);
                 ui.row(kit::FIT, |ui| match step {
                     Some(step) => {
@@ -553,7 +553,7 @@ impl Crew {
                     let name = self.name(id);
                     ui.id(key_of(0, id), |ui| { ui.row(kit::FIT.gap(S[2]), |ui| {
                         ui.label(name, big.weight(650));
-                        let cross = ui.pressable("remove", kit::FIT.pad_x(S[1]), &Pressable::DEFAULT.look(&kit::WASH), |ui, _| { ui.label("×", big.weight(650)); });
+                        let cross = ui.pressable("remove", kit::FIT.role(Role::Button).pad_x(S[1]), &Pressable::DEFAULT.look(&kit::WASH), |ui, _| { ui.label("×", big.weight(650)); });
                         ui.a11y_name(&cross.handle, &format!("Remove {name}"));
                         if cross.clicked { gone = Some(index); }
                     }); });
@@ -645,7 +645,7 @@ fn settled(ui: &mut Ui, mut f: impl FnMut(&mut Ui)) { ui.row(Node::row().w(Size:
 /// A quiet word that stays pressed while what it opens is open.
 fn quiet_pressed(ui: &mut Ui, key: &'static str, text: &str, on: bool) -> pxui::Response {
     const ON: States = States::of(Look::NONE.fill(kit::ink(kit::PRESS)));
-    let press = ui.pressable(key, kit::FIT.h_px(*CTL).align(Align::Center), &Pressable::DEFAULT.look(if on { &ON } else { &kit::WASH }).selected(on), |ui, state| {
+    let press = ui.pressable(key, kit::FIT.role(Role::Button).h_px(*CTL).align(Align::Center), &Pressable::DEFAULT.look(if on { &ON } else { &kit::WASH }).selected(on), |ui, state| {
         ui.label(text, SMALL.weight(500).color(if on || state.hovered { kit::TEXT } else { TEXT2 }));
     });
     ui.a11y_name(&press.handle, text);
@@ -657,7 +657,7 @@ fn slab_button<K: Into<pxui::Key>>(ui: &mut Ui, key: K, text: &str, filled: bool
     const EDGE: States = States::of(Look::NONE.border(kit::ink(kit::ON_SIGNAL), 2.0)).hover(Look::NONE.fill(kit::ink(kit::SLAB_PRESS)).border(kit::ink(kit::ON_SIGNAL), 2.0));
     const INKED: States = States::of(Look::NONE.fill(kit::ink(kit::ON_SIGNAL))).hover(Look::NONE.fill(kit::ink(kit::ON_SIGNAL)).opacity(0.85));
     let node = Node::row().w(if grow { Size::Grow } else { Size::Fit }).h_px(*CTL).pad_x(if filled { S[5] } else { S[5] + 2.0 }).align(Align::Center).justify(Justify::Center);
-    let press = ui.pressable(key, node, &Pressable::DEFAULT.look(if filled { &INKED } else { &EDGE }), |ui, _| { ui.label(text, label.color(if filled { kit::SIGNAL } else { kit::ON_SIGNAL })); });
+    let press = ui.pressable(key, node.role(Role::Button), &Pressable::DEFAULT.look(if filled { &INKED } else { &EDGE }), |ui, _| { ui.label(text, label.color(if filled { kit::SIGNAL } else { kit::ON_SIGNAL })); });
     ui.a11y_name(&press.handle, text);
     press.clicked
 }
