@@ -61,6 +61,8 @@ struct Job {
     started: Instant,
     poll: Option<Instant>,
     active: bool,
+    /// Asked for, and not yet seen under way.
+    requested: bool,
     /// The machine itself said that the update failed.
     reported: bool,
 }
@@ -77,6 +79,7 @@ impl Job {
             started: Instant::now(),
             poll: None,
             active: true,
+            requested: true,
             reported: false,
         }
     }
@@ -147,10 +150,13 @@ impl MaintenanceUi {
             job.label = match (status.state.as_ref(), status.phase.as_ref()) {
                 ("running", "restarting") => "Restarting",
                 ("running", _) => "Downloading",
+                _ if job.requested => job.label,
                 _ => "Reconnecting",
             };
+            job.requested &= status.state.as_ref() != "running";
         } else {
             job.label = "Reconnecting";
+            job.requested = false;
         }
         if !job.target.is_empty()
             && version.is_some_and(|version| version_key(version) == version_key(&job.target))
@@ -188,8 +194,6 @@ impl MaintenanceUi {
     pub(super) fn job(&self, node: &str) -> Option<(&'static str, Instant)> {
         self.jobs.get(node).filter(|job| job.active).map(|job| (job.label, job.started))
     }
-
-    pub(super) fn updating(&self, node: &str) -> bool { self.job(node).is_some() }
 
     pub(super) fn take_poll(&mut self) -> Option<Box<str>> {
         let (node, job) = self
@@ -345,6 +349,9 @@ fn machine_update_follows_restart_and_verifies_reported_version() {
             ..UpdateStatus::default()
         }),
     );
+    // Idle before the update began is not a machine coming back.
+    jobs.polled(node, Some(&UpdateStatus { state: "idle".into(), ..UpdateStatus::default() }), None);
+    assert_eq!(jobs.jobs[node].label, "Downloading");
     jobs.polled(
         node,
         Some(&UpdateStatus {

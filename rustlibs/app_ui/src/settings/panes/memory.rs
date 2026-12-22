@@ -1,5 +1,5 @@
 //! What the agents remember (web `ui/src/features/crew/ledger.tsx`, its System page).
-use super::{Fact, MemoryChange, MemoryState, Pane, PaneAction, Panes};
+use super::{ErrorKind, Fact, MemoryChange, MemoryState, PaneAction, Panes};
 use crate::kit::{self, BODY, CTL, META, S, TEXT2};
 use crate::system::ledger::{wide, SUBJECT};
 use pxui::geom::Edges;
@@ -16,7 +16,7 @@ pub(super) struct Edit {
 const LONGEST: usize = 500;
 
 impl Panes {
-    pub(super) fn draw_memory(&mut self, ui: &mut Ui) {
+    pub(crate) fn draw_memory(&mut self, ui: &mut Ui) {
         let old = self.memory.as_ref().is_some_and(|rows| rows.iter().any(Fact::historical));
         self.history &= old;
         ui.row(Node::row().w(Size::Grow).justify(Justify::SpaceBetween).gap(S[3]).align(Align::Center), |ui| {
@@ -31,12 +31,13 @@ impl Panes {
                 ui.request_frame();
             }
         });
-        if let Some(trace) = self.memory_read_failure.as_ref().map(|error| error.trace.clone()) {
+        let old_gateway = self.memory_read_failure.as_ref().is_some_and(|error| error.kind == ErrorKind::NeedsUpdate);
+        if let Some(trace) = self.memory_read_failure.as_ref().filter(|_| !old_gateway).map(|error| error.trace.clone()) {
             if kit::banner(ui, "retry-memory-read", kit::Tone::Danger, "Couldn't load memory", "Retry") { self.action = Some(PaneAction::ReadMemory); }
             crate::shell::copy_trace(ui, trace.as_deref());
         }
         let Some(rows) = self.memory.take() else {
-            if self.needs_update[Pane::Memory as usize] { ui.label("Needs update", *BODY); } else if self.memory_read_failure.is_none() { kit::working_line(ui); }
+            if old_gateway { ui.label("Needs update", *BODY); } else if self.memory_read_failure.is_none() { kit::working_line(ui); }
             return;
         };
         if self.history {

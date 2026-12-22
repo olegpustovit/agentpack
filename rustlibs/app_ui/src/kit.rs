@@ -27,7 +27,7 @@ pub fn phone() -> bool { PHONE.get() }
 
 /// A value the phone changes. `*BODY` and `*CTL` are this frame's; builders apply directly (`BODY.weight(600)`).
 #[derive(Clone, Copy, Debug)]
-pub struct Fit<T>(T, T);
+pub struct Fit<T>(pub T, pub T);
 
 impl<T> std::ops::Deref for Fit<T> {
     type Target = T;
@@ -61,7 +61,7 @@ pub static HERO: Fit<Label> = Fit(style(24.0, 700, 32.0).tracking(-0.03), style(
 /// `.section-title`.
 pub static HEAD: Fit<Label> = Fit(style(16.0, 650, 24.0).tracking(-0.01), style(20.0, 650, 24.0).tracking(-0.01));
 /// `h2` and dialog titles.
-pub static TITLE: Fit<Label> = Fit(style(16.0, 650, 19.2).tracking(-0.015), style(20.0, 650, 24.0).tracking(-0.015));
+pub static TITLE: Fit<Label> = Fit(style(16.0, 650, 20.0).tracking(-0.015), style(20.0, 650, 25.0).tracking(-0.015));
 /// `--t-body`.
 pub static BODY: Fit<Label> = Fit(style(14.0, 400, 20.3), style(17.0, 400, 25.5));
 /// `--t-chat`.
@@ -115,7 +115,7 @@ pub fn button_sized<K: Into<Key>>(ui: &mut Ui, key: K, text: &str, level: Level,
         Level::Edge => (&EDGE, TEXT, 18.0),
         Level::Ghost => (&WASH, TEXT, 16.0),
         Level::Destructive => (&RED_EDGE, DANGER, 18.0),
-        Level::Danger => (&RED, BG, 16.0),
+        Level::Danger => (&RED, BG, 18.0),
     };
     let node = FIT.h_px(*CTL).min_w(min_w).pad_x(pad).align(Align::Center).justify(Justify::Center);
     let press = press(ui, key, text, node, &Pressable::DEFAULT.look(looks).disabled(disabled), |ui, _| {
@@ -264,7 +264,7 @@ pub fn field<K: Into<Key>>(ui: &mut Ui, key: K, value: &str, field: &Field<'_>) 
             FieldResponse { changed: text.changed.map(str::to_owned), focused: text.response.focused, handle: text.response.handle }
         };
         if value.is_empty() && !result.changed.as_ref().is_some_and(|text| !text.is_empty()) && !field.placeholder.is_empty() {
-            let pad = if field.underlined { 0.0 } else { S[4] };
+            let pad = if field.underlined { 0.0 } else { S[4] + 2.0 };
             ui.row(Node::row().w(Size::Grow).h(Size::Grow).padding(Edges::xy(pad, 0.0).b(if field.underlined { 2.0 } else { 0.0 })).align(Align::Center), |ui| {
                 ui.label(field.placeholder, BODY.color(TEXT2).grow().ellipsis().role(pxui::Role::Unknown));
             });
@@ -287,7 +287,7 @@ const EDIT_LIFT: f32 = 4.0;
 
 fn editor(ui: &mut Ui, row: &Handle, variant: u16, state: State) -> Handle {
     let ruled = variant == 1;
-    let pad = if ruled { 0.0 } else { S[4] - 2.0 };
+    let pad = if ruled { 0.0 } else { S[4] };
     ui.set_node_layout(row, &Node::row().w(Size::Grow).h_px(*CTL).padding(Edges::xy(pad, 0.0)));
     ui.style(row, match variant { 0 => &FILLED, 1 => &RULED, _ => &REFUSED }, State::default().focused(state.focused));
     let margin = if ruled { Edges::ZERO.l(-2.0).b(EDIT_LIFT + 2.0) } else { Edges::ZERO.b(EDIT_LIFT) };
@@ -440,7 +440,7 @@ pub enum Answer {
     Confirmed,
 }
 
-/// The centred alert of an irreversible action: 440 px, title, sentence, Cancel, then the action.
+/// The centred alert of an irreversible action: 384 px, title, sentence, Cancel, then the action.
 pub fn confirm<K: Into<Key>>(ui: &mut Ui, key: K, title: &str, body: &str, action: &str, danger: bool) -> Answer {
     confirm_with(ui, key, title, body, action, danger, |_| {})
 }
@@ -448,9 +448,9 @@ pub fn confirm<K: Into<Key>>(ui: &mut Ui, key: K, title: &str, body: &str, actio
 /// `confirm` with `detail` under its sentence, such as what will stop.
 pub fn confirm_with<K: Into<Key>>(ui: &mut Ui, key: K, title: &str, body: &str, action: &str, danger: bool, mut detail: impl FnMut(&mut Ui)) -> Answer {
     let mut answer = Answer::Open;
-    let w = 440.0f32.min(ui.content_rect().w - 32.0);
+    let w = 384.0f32.min(ui.content_rect().w - 32.0);
     let open = ui.modal(key, &Overlay::DEFAULT.name(title).w_px(w), |ui| {
-        ui.column(Node::column().w(Size::Grow).pad(*MARGIN - 1.0).gap(S[2]), |ui| {
+        let body = ui.column(Node::column().w(Size::Grow).pad(*MARGIN - 1.0).gap(S[2]), |ui| {
             ui.label(title, TITLE.grow().wrap().lines(2).ellipsis().role(pxui::Role::Heading));
             ui.label(body, BODY.color(TEXT2).grow().wrap());
             detail(ui);
@@ -459,6 +459,12 @@ pub fn confirm_with<K: Into<Key>>(ui: &mut Ui, key: K, title: &str, body: &str, 
                 if button(ui, "confirm", action, if danger { Level::Danger } else { Level::Primary }).clicked { answer = Answer::Confirmed; }
             });
         });
+        // It is centred by the height its words wrapped to, which is known a frame late.
+        let height = ui.rect(&body).h.to_bits() as i64;
+        if ui.state(&body, -1) != height {
+            ui.set_state(&body, height);
+            ui.request_frame();
+        }
     }).open;
     if !open && answer == Answer::Open { Answer::Cancelled } else { answer }
 }

@@ -66,6 +66,13 @@ pub(crate) fn set_local_time() {
     if let Some(day) = boundaries(0, (now / 1000) as i64, None) { app_core::time::set_local_midnight(day.starts[0] as u64 * 1000); }
 }
 
+/// "9:05 PM"
+pub(super) fn clock(at: i64) -> Option<String> {
+    let time = local(at)?;
+    let (hour, half) = twelve(time.hour);
+    Some(format!("{hour}:{:02} {half}", time.seconds / 60))
+}
+
 /// "12/22/2026, 8:47:25 PM"
 pub(super) fn full_time(at: i64) -> String {
     let Some(time) = local(at) else { return String::new() };

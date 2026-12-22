@@ -455,8 +455,8 @@ impl App {
             shell.system.settings.shared_agents = Some(Ok(app_ui::settings::shared_agents_fixture()));
         }
         if pane == app_ui::settings::Pane::Connections {
-            shell.system.settings.panes.begin_connection("https://build.example.test/mcp".into(), "Build server".into());
-            shell.system.settings.panes.connection_state(app_ui::settings::ConnectState::Waiting);
+            shell.system.settings.panes.begin_connection(app_ui::settings::Connect { address: "https://build.example.test/mcp".into(), label: "Build server".into(), ..Default::default() });
+            shell.system.settings.connection_state(app_ui::settings::ConnectState::Waiting);
         }
         shell.system.memory_available = true;
         shell.navigate(Route::System {
@@ -468,13 +468,13 @@ impl App {
     #[cfg(all(target_os = "macos", feature = "counting"))]
     pub(super) fn perf_show_vault_secret(&mut self) {
         self.perf_show_settings_pane(app_ui::settings::Pane::Vault);
-        self.app.shell_mut().system.settings.panes.open_secret_fixture();
+        self.app.shell_mut().system.settings.open_secret_fixture();
     }
 
     #[cfg(all(target_os = "macos", feature = "counting"))]
     pub(super) fn perf_show_omp_models(&mut self, older: bool) {
         self.perf_show_settings_pane(app_ui::settings::Pane::Omp);
-        self.app.shell_mut().system.settings.panes.open_omp_models_fixture(older);
+        self.app.shell_mut().system.settings.open_omp_models_fixture(older);
     }
 
     #[cfg(all(target_os = "macos", feature = "counting"))]
