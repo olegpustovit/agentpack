@@ -18,9 +18,9 @@ pub(super) fn environment(
         let binary = std::path::absolute(binary).map_err(|error| error.to_string())?;
         return Ok(vec![(HOST.into(), binary.into())]);
     }
-    if env::var_os("AP_T_ALLOW_SKIP").is_some() {
+    if env::var("AP_T_ALLOW_SKIP").as_deref() == Ok("1") {
         eprintln!(
-            "Skipping live app_core contracts because AP_T_ALLOW_SKIP is set and {HOST} is unset"
+            "Skipping live app_core contracts because AP_T_ALLOW_SKIP=1 and {HOST} is unset"
         );
         return Ok(Vec::new());
     }
@@ -33,7 +33,6 @@ fn build(root: &Path, deadline: Instant) -> Result<PathBuf, Box<dyn std::error::
     let target = match (env::consts::OS, env::consts::ARCH) {
         ("linux", "x86_64") => "linux/amd64",
         ("linux", "aarch64") => "linux/arm64",
-        ("macos", "x86_64") => "darwin/amd64",
         ("macos", "aarch64") => "darwin/arm64",
         ("windows", "x86_64") => "windows/amd64",
         platform => return Err(format!("unsupported fixture platform {platform:?}").into()),
