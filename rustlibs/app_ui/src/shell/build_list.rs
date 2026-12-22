@@ -458,11 +458,10 @@ impl BuildList {
         let mut history = std::mem::take(&mut self.history);
         let mut action = None;
         let mut asked = false;
-        // A phone's titles wrap, and a wrapped row's height is known a frame late: a kept list would stay where the first guess put it.
-        if self.finding().is_empty() && self.rename.is_none() && !kit::phone() {
+        if self.finding().is_empty() && self.rename.is_none() {
             let machines: Vec<_> = store.gateways.iter().map(|peer| (&peer.id, &peer.name, peer.online)).collect();
             let owners: Vec<_> = crew.build_owners().collect();
-            ui.view_of("build-rows", &(self.rows_revision, shown, machines, owners), |ui| self.draw_rows(ui, store, crew, shown, None, &mut |picked| action = Some(picked)));
+            ui.view_of("build-rows", &(self.rows_revision, shown, kit::phone(), machines, owners), |ui| self.draw_rows(ui, store, crew, shown, None, &mut |picked| action = Some(picked)));
         } else {
             let mut paging = |ui: &mut Ui| asked |= history.draw(ui);
             self.draw_rows(ui, store, crew, shown, Some(&mut paging), &mut |picked| action = Some(picked));
@@ -747,11 +746,12 @@ fn draw_chat(ui: &mut Ui, store: &Store, crew: &Crew, row: &Row, selected: bool,
     let phone = kit::phone();
     let (h, inset) = if row.child.is_some() { (*ROW, child_inset()) } else { (*ROW_LIST, *LIST_PAD) };
     let sized = |node: Node| if phone { node.min_h(h) } else { node.h_px(h) };
+    let column = if phone { ui.content_rect().w } else { kit::LIST_W };
     let count = row.family.map(|(count, open)| (if count == 1 { "1 chat".into() } else { format!("{count} chats") }, open));
     let title_label = BODY.weight(weight).line_height(if phone { 22.0 } else { 20.0 });
-    let title = if phone || row.child.is_some() { row.title.as_ref().into() } else {
+    let title = if row.child.is_some() { row.title.as_ref().into() } else {
         let family = count.as_ref().map_or(0.0, |(text, open)| 44f32.max(ui.text_service().width(text, META.weight(if *open { 700 } else { 500 }), None).unwrap_or(0.0) + 2.0 * S[3]));
-        kit::whole_words(ui, &row.title, title_label, kit::LIST_W - 2.0 * inset - family)
+        kit::whole_words(ui, &row.title, title_label, column - 2.0 * inset - family, if phone { 2 } else { 1 })
     };
     let mut open = None;
     let outer = ui.row(sized(Node::row().w(Size::Grow)), |ui| {
@@ -763,14 +763,13 @@ fn draw_chat(ui: &mut Ui, store: &Store, crew: &Crew, row: &Row, selected: bool,
                     if working { progress(ui); }
                     let label = if needs { META.weight(600).color(TEXT) } else { *META };
                     // At most 45% of the row's text, the working line included.
-                    let most = 0.45 * (if phone { ui.content_rect().w } else { kit::LIST_W } - inset - *LIST_PAD) - if working { 24.0 + S[1] } else { 0.0 };
+                    let most = 0.45 * (column - inset - *LIST_PAD) - if working { 24.0 + S[1] } else { 0.0 };
                     let wide = ui.text_service().width(&meta, label, None).unwrap_or(0.0) > most;
                     ui.label(&meta, if wide { label.w_px(most).ellipsis() } else { label });
                     return;
                 }
                 ui.column(Node::column().w(Size::Grow), |ui| {
-                    let label = title_label.grow().ellipsis();
-                    ui.label(&title, if phone { label.wrap().lines(2) } else { label });
+                    ui.label(&title, if phone { title_label.grow().wrap() } else { title_label.grow().ellipsis() });
                     ui.row(Node::row().w(Size::Grow).h_px(17.0).gap(S[1]).align(Align::Center), |ui| {
                         if working {
                             ui.row(kit::FIT.gap(S[2]).align(Align::Center), |ui| {
@@ -805,7 +804,7 @@ fn draw_chat(ui: &mut Ui, store: &Store, crew: &Crew, row: &Row, selected: bool,
         if let Some((text, open)) = &count {
             let open = *open;
             // Its own full-height target: the title opens the chat, the count opens its family.
-            let press = kit::press(ui, "family", text, sized(kit::FIT.min_w(44.0).pad_x(S[3])).align(Align::Center).justify(Justify::Center), &Pressable::DEFAULT.look(&WASH), |ui, state| {
+            let press = kit::press(ui, "family", text, kit::FIT.h(Size::Grow).min_w(44.0).pad_x(S[3]).align(Align::Center).justify(Justify::Center), &Pressable::DEFAULT.look(&WASH), |ui, state| {
                 ui.label(text, META.weight(if open { 700 } else { 500 }).color(if open || state.hovered { TEXT } else { TEXT2 }));
             });
             kit::expandable(ui, &press.handle, open);
