@@ -21,6 +21,22 @@ use pxui::ui::{Node, Segment, Size};
 use pxui::{Button, Segmented, Ui};
 use usage::{Range, Usage};
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum SettingsSection {
+    Notifications,
+    Sharing,
+    Agents,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct SettingsReveal {
+    section: SettingsSection,
+    sign_ins: Option<usize>,
+    account: bool,
+    notifications: bool,
+    network: (bool, bool),
+}
+
 #[derive(Default)]
 pub struct System {
     usage: Usage,
@@ -28,11 +44,16 @@ pub struct System {
     pub settings: Settings,
     pub problems: problems::Problems,
     pub memory_available: bool,
+    revealed: Option<SettingsReveal>,
 }
 
 impl System {
     pub fn set_usage(&mut self, report: UsageReport) {
         self.usage = Usage::new(report);
+    }
+
+    pub(crate) fn reset_reveal(&mut self) {
+        self.revealed = None;
     }
 
     pub(crate) fn draw(
@@ -68,6 +89,20 @@ impl System {
             Some("memory") if self.memory_available => 2,
             _ => sections.len() - 1,
         };
+        let section = match anchor {
+            Some("notifications") => Some(SettingsSection::Notifications),
+            Some("sharing") => Some(SettingsSection::Sharing),
+            Some("agents") => Some(SettingsSection::Agents),
+            _ => None,
+        };
+        let requested = section.map(|section| SettingsReveal {
+            section,
+            sign_ins: self.settings.agents.as_ref().map(Vec::len),
+            account: self.settings.account.is_some(),
+            notifications: self.settings.notifications.is_some(),
+            network: (self.settings.network.is_some(), self.settings.network_needs_update),
+        });
+        if requested.is_none() { self.reset_reveal(); }
         let mut next = None;
         ui.column(
             Node::column()
@@ -89,7 +124,8 @@ impl System {
                         anchor: Some(anchor.into()),
                     });
                 }
-                ui.scroll_view(
+                let mut heading = None;
+                let content = ui.scroll_view(
                     "system-content",
                     Node::column().w(Size::Grow).h(Size::Grow).gap(12.0),
                     |ui| {
@@ -143,7 +179,13 @@ impl System {
                                     anchor: Some("problems".into()),
                                 });
                             }
-                            self.settings.draw(ui);
+                            let headings = self.settings.draw(ui);
+                            heading = match section {
+                                Some(SettingsSection::Notifications) => headings.notifications,
+                                Some(SettingsSection::Sharing) => headings.sharing,
+                                Some(SettingsSection::Agents) => headings.agents,
+                                None => None,
+                            };
                             if ui.button("open-vault", "Vault", &Button::DEFAULT).clicked {
                                 next = Some(Route::System {
                                     query: query.clone(),
@@ -159,6 +201,12 @@ impl System {
                         }
                     },
                 );
+                if self.revealed != requested {
+                    if let Some(heading) = heading {
+                        ui.reveal_descendant(&content, &heading);
+                        self.revealed = requested;
+                    }
+                }
             },
         );
         next

@@ -205,3 +205,40 @@ fn vault_return_shows_result_and_dismisses_only_callback_query() {
     }
     assert_eq!(next, Some(Route::System { query: crate::SystemQuery { range: Some("week".into()), ..Default::default() }, anchor: Some("vault".into()) }));
 }
+
+#[test]
+fn settings_links_reveal_the_heading_after_late_sections_arrive() {
+    use super::{Store, System};
+    use pxui::{FrameIn, Role, Ui, testing};
+
+    let store = Store::default();
+    let mut system = System::default();
+    let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
+    ui.set_a11y(true);
+    let frame = FrameIn::new(560.0, 220.0);
+    let render = |system: &mut System, ui: &mut Ui, anchor| {
+        let crate::Route::System { query, anchor } = crate::parse(anchor).unwrap() else { panic!("System link") };
+        ui.frame(&frame, &mut |ui| { system.draw(ui, &store, &query, anchor.as_deref()); }).unwrap();
+    };
+    let visible = |ui: &Ui, title| {
+        let viewport = ui.a11y_nodes().iter().find(|node| node.is_role(Role::ScrollArea)).expect("Settings scroll view").rect;
+        let heading = testing::find(ui, Role::Label, title).expect("section heading");
+        assert!(heading.h > 0.0 && heading.y >= viewport.y && heading.y + heading.h <= viewport.y + viewport.h,
+            "heading {title} at {heading:?}, viewport is {viewport:?}");
+    };
+    render(&mut system, &mut ui, "/system#sharing");
+    assert!(testing::find(&ui, Role::Label, "Network").is_none());
+    system.settings = crate::settings::settings_fixture();
+    render(&mut system, &mut ui, "/system#sharing");
+    visible(&ui, "Network");
+    system.settings.agents = Some((0..20).map(|id| crate::settings::Agent {
+        harness: format!("fixture-{id}").into(), name: "Fixture agent".into(), node: None,
+        signed_in: false, check_required: false, methods: Vec::new(), sign_out: false,
+    }).collect());
+    render(&mut system, &mut ui, "/system#sharing");
+    visible(&ui, "Network");
+    for (link, title) in [("/settings/notifications", "Notifications"), ("/system#agents", "New chats")] {
+        render(&mut system, &mut ui, link);
+        visible(&ui, title);
+    }
+}

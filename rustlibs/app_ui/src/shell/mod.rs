@@ -92,6 +92,9 @@ impl Shell {
     }
 
     pub fn navigate(&mut self, route: Route) {
+        if self.route != route {
+            self.system.reset_reveal();
+        }
         if matches!(route, Route::NewThread { .. }) && self.route != route {
             self.crew.reset_new_thread();
         }

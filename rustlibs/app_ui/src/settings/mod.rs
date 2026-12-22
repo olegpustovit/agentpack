@@ -44,6 +44,13 @@ pub struct Settings {
     confirmation: Option<Action>,
 }
 
+#[derive(Default)]
+pub(crate) struct SectionHeadings {
+    pub notifications: Option<pxui::Handle>,
+    pub sharing: Option<pxui::Handle>,
+    pub agents: Option<pxui::Handle>,
+}
+
 pub struct Agent {
     pub harness: Box<str>,
     pub name: Box<str>,
@@ -337,7 +344,8 @@ impl Settings {
         }
     }
 
-    pub(crate) fn draw(&mut self, ui: &mut Ui) {
+    pub(crate) fn draw(&mut self, ui: &mut Ui) -> SectionHeadings {
+        let mut headings = SectionHeadings::default();
         ui.label("Settings", Label::TITLE);
         if self.account.is_none()
             && self.agents.is_none()
@@ -415,10 +423,10 @@ impl Settings {
             self.draw_login(ui);
         }
         if let Some(notifications) = &self.notifications {
-            notifications.draw(ui, &mut self.action);
+            headings.notifications = Some(notifications.draw(ui, &mut self.action));
         }
         if let Some(network) = &self.network {
-            ui.label("Network", Label::TITLE);
+            headings.sharing = Some(ui.label("Network", Label::TITLE));
             let toggle = Toggle::DEFAULT.disabled(!network.can_manage);
             if ui
                 .toggle("tailscale", "Tailscale sharing", network.sharing, &toggle)
@@ -441,19 +449,20 @@ impl Settings {
                 ui.label("Needs update", Label::CAPTION);
             }
         } else if self.network_needs_update {
-            ui.label("Network", Label::TITLE);
+            headings.sharing = Some(ui.label("Network", Label::TITLE));
             ui.label("Needs update", Label::BODY);
         }
         let can_manage = self.network.as_ref().is_some_and(|network| network.can_manage);
-        self.defaults.draw(ui, can_manage, &mut self.action);
+        headings.agents = self.defaults.draw(ui, can_manage, &mut self.action);
+        headings
     }
 }
 
 impl Notifications {
-    fn draw(&self, ui: &mut Ui, action: &mut Option<Action>) {
+    fn draw(&self, ui: &mut Ui, action: &mut Option<Action>) -> pxui::Handle {
         use app_core::notify::Kind;
 
-        ui.label("Notifications", Label::TITLE);
+        let heading = ui.label("Notifications", Label::TITLE);
         let label = match self.kind {
             NotificationKind::Local => "Local notifications",
             NotificationKind::Push => "Push notifications",
@@ -484,6 +493,7 @@ impl Notifications {
             NotificationTest::Pending => { ui.label("Sending test notification", Label::CAPTION); }
             NotificationTest::Sent => { ui.label("Test notification sent", Label::CAPTION); }
         }
+        heading
     }
 }
 

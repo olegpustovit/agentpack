@@ -38,14 +38,14 @@ impl Defaults {
         }
     }
 
-    pub(super) fn draw(&self, ui: &mut Ui, can_manage: bool, action: &mut Option<Action>) {
+    pub(super) fn draw(&self, ui: &mut Ui, can_manage: bool, action: &mut Option<Action>) -> Option<pxui::Handle> {
         if self.value.is_none() && self.load_error.is_none() {
-            return;
+            return None;
         }
-        ui.label("New chats", Label::TITLE);
+        let heading = ui.label("New chats", Label::TITLE);
         if self.load_error.as_ref().is_some_and(|error| error.kind == ErrorKind::NeedsUpdate) {
             ui.label("Needs update", Label::CAPTION);
-            return;
+            return Some(heading);
         }
         if let Some(mut value) = self.value {
             if let Some((setting, on)) = self.pending {
@@ -144,6 +144,7 @@ impl Defaults {
                 *action = Some(Action::ChangeDefault(*setting, *on));
             }
         }
+        Some(heading)
     }
 }
 

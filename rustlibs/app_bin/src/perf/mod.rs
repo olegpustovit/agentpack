@@ -250,6 +250,9 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
     if matches!(scenario, Scenario::Settings | Scenario::SettingsPush | Scenario::OlderSettings | Scenario::SystemRetry) {
         app.perf_show_settings(scenario == Scenario::SettingsPush);
     }
+    if scenario == Scenario::SettingsPush {
+        app.app.shell_mut().navigate(app_ui::parse("/system#notifications").unwrap());
+    }
     if scenario == Scenario::OlderSettings {
         app.app.shell_mut().system.settings.defaults.loaded(Err(app_core::client::ErrorKind::NeedsUpdate.into()));
     }

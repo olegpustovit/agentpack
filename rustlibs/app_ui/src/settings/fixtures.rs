@@ -255,7 +255,7 @@ fn settings_device_notification_options_follow_registration() {
     let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
     ui.set_a11y(true);
     let frame = FrameIn::new(900.0, 900.0);
-    ui.frame(&frame, &mut |ui| settings.draw(ui)).unwrap();
+    ui.frame(&frame, &mut |ui| { settings.draw(ui); }).unwrap();
     assert!(ui.a11y_nodes().iter().any(|node| ui.a11y_name_of(node) == "Turn finishes"));
 
     settings.notifications = Some(Notifications {
@@ -267,7 +267,7 @@ fn settings_device_notification_options_follow_registration() {
         test: NotificationTest::Idle,
         changing: false,
     });
-    ui.frame(&frame, &mut |ui| settings.draw(ui)).unwrap();
+    ui.frame(&frame, &mut |ui| { settings.draw(ui); }).unwrap();
     assert!(testing::find(&ui, Role::Label, "Registering this device").is_some());
     assert!(testing::find(&ui, Role::Button, "Send a test notification").is_none());
 
@@ -275,7 +275,7 @@ fn settings_device_notification_options_follow_registration() {
     notifications.status = "Push notifications are active";
     notifications.can_test = true;
     notifications.test = NotificationTest::Sent;
-    ui.frame(&frame, &mut |ui| settings.draw(ui)).unwrap();
+    ui.frame(&frame, &mut |ui| { settings.draw(ui); }).unwrap();
     assert!(testing::find(&ui, Role::Button, "Send a test notification").is_some());
     assert!(testing::find(&ui, Role::Label, "Test notification sent").is_some());
 }
@@ -289,11 +289,11 @@ fn settings_expired_login_removes_the_link_and_code() {
     let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
     ui.set_a11y(true);
     let input = FrameIn::new(900.0, 900.0);
-    ui.frame(&input, &mut |ui| settings.draw(ui)).unwrap();
+    ui.frame(&input, &mut |ui| { settings.draw(ui); }).unwrap();
     assert!(testing::find(&ui, Role::Label, "Expires at 12:34 UTC").is_some());
     assert!(testing::find(&ui, Role::Button, "Copy code").is_some());
     settings.login_check_failed(ErrorKind::Status(410).into());
-    ui.frame(&input, &mut |ui| settings.draw(ui)).unwrap();
+    ui.frame(&input, &mut |ui| { settings.draw(ui); }).unwrap();
     assert!(testing::find(&ui, Role::Label, "Sign-in expired. Start a new attempt.").is_some());
     assert!(testing::find(&ui, Role::Button, "Open sign-in page").is_none());
     assert!(testing::find(&ui, Role::Button, "Copy code").is_none());
@@ -311,13 +311,13 @@ fn settings_defaults_rollback_restores_dependent_controls() {
     ui.set_a11y(true);
     let input = FrameIn::new(900.0, 1050.0);
     let has_remote = |ui: &Ui| ui.a11y_nodes().iter().any(|node| ui.a11y_name_of(node) == "Commands on other machines");
-    ui.frame(&input, &mut |ui| settings.draw(ui)).unwrap();
+    ui.frame(&input, &mut |ui| { settings.draw(ui); }).unwrap();
     assert!(has_remote(&ui));
     settings.defaults.begin(DefaultSetting::Tools, false);
-    ui.frame(&input, &mut |ui| settings.draw(ui)).unwrap();
+    ui.frame(&input, &mut |ui| { settings.draw(ui); }).unwrap();
     assert!(!has_remote(&ui));
     settings.defaults.finish(Err(ErrorKind::Unreachable.into()));
-    ui.frame(&input, &mut |ui| settings.draw(ui)).unwrap();
+    ui.frame(&input, &mut |ui| { settings.draw(ui); }).unwrap();
     assert!(has_remote(&ui));
     assert!(testing::find(&ui, Role::Button, "Retry").is_some());
 }
@@ -335,7 +335,7 @@ fn older_settings_keep_account_and_supported_vault_sections() {
     let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
     ui.set_a11y(true);
     let frame = FrameIn::new(900.0, 620.0);
-    ui.frame(&frame, &mut |ui| settings.draw(ui)).unwrap();
+    ui.frame(&frame, &mut |ui| { settings.draw(ui); }).unwrap();
     assert!(testing::find(&ui, Role::Label, "Needs update").is_some());
     assert!(testing::find(&ui, Role::Button, "Sign out").is_some());
     assert!(testing::find(&ui, Role::Button, "Sign in with Grok").is_none());
@@ -369,7 +369,7 @@ fn settings_only_offers_public_enable_for_the_checked_address() {
     let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
     ui.set_a11y(true);
     let frame = FrameIn::new(900.0, 900.0);
-    ui.frame(&frame, &mut |ui| settings.draw(ui)).unwrap();
+    ui.frame(&frame, &mut |ui| { settings.draw(ui); }).unwrap();
     assert!(testing::find(&ui, Role::Button, "Check address").is_some());
     assert!(testing::find(&ui, Role::Button, "Enable access").is_none());
     assert!(testing::find(&ui, Role::Button, "Open sign-in page").is_some());
@@ -381,7 +381,7 @@ fn settings_only_offers_public_enable_for_the_checked_address() {
     let origin = public.candidate.clone().unwrap();
     let action = PublicAction::Check(origin.clone());
     settings.begin_public(action.clone());
-    ui.frame(&frame, &mut |ui| settings.draw(ui)).unwrap();
+    ui.frame(&frame, &mut |ui| { settings.draw(ui); }).unwrap();
     assert!(testing::find(&ui, Role::Label, "Checking HTTPS").is_some());
     assert!(testing::find(&ui, Role::Button, "Enable access").is_none());
     settings.finish_public(action.clone(), Ok(PublicReport {
@@ -389,14 +389,14 @@ fn settings_only_offers_public_enable_for_the_checked_address() {
         checks: vec![PublicCheck { check: "reachable".into(), ok: false, detail: "Invalid certificate".into() }],
         trace: None,
     }));
-    ui.frame(&frame, &mut |ui| settings.draw(ui)).unwrap();
+    ui.frame(&frame, &mut |ui| { settings.draw(ui); }).unwrap();
     assert!(testing::find(&ui, Role::Label, "Invalid certificate").is_some());
     assert!(testing::find(&ui, Role::Button, "Retry").is_some());
     settings.begin_public(action.clone());
     settings.finish_public(action, Ok(PublicReport {
         result: Some(PublicResult::Verified(origin)), checks: Vec::new(), trace: None,
     }));
-    ui.frame(&frame, &mut |ui| settings.draw(ui)).unwrap();
+    ui.frame(&frame, &mut |ui| { settings.draw(ui); }).unwrap();
     assert!(testing::find(&ui, Role::Button, "Enable access").is_some());
 
     settings
@@ -407,7 +407,7 @@ fn settings_only_offers_public_enable_for_the_checked_address() {
         .as_mut()
         .unwrap()
         .candidate = Some("https://another.example.test".into());
-    ui.frame(&frame, &mut |ui| settings.draw(ui)).unwrap();
+    ui.frame(&frame, &mut |ui| { settings.draw(ui); }).unwrap();
     assert!(testing::find(&ui, Role::Button, "Check address").is_some());
     assert!(testing::find(&ui, Role::Button, "Enable access").is_none());
 }
@@ -472,7 +472,7 @@ fn settings_login_methods_are_scoped_to_their_agent() {
     });
     let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
     ui.set_a11y(true);
-    ui.frame(&FrameIn::new(900.0, 620.0), &mut |ui| settings.draw(ui))
+    ui.frame(&FrameIn::new(900.0, 620.0), &mut |ui| { settings.draw(ui); })
         .unwrap();
     assert!(testing::find(&ui, Role::Button, "Check sign-ins").is_some());
     let sign_in = testing::find(&ui, Role::Button, "Sign in with Claude").unwrap();
@@ -503,16 +503,16 @@ fn settings_appearance_selects_dark_and_reflects_the_saved_choice() {
     let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
     ui.set_a11y(true);
     let frame = FrameIn::new(900.0, 900.0);
-    ui.frame(&frame, &mut |ui| settings.draw(ui)).unwrap();
+    ui.frame(&frame, &mut |ui| { settings.draw(ui); }).unwrap();
     let dark = testing::find(&ui, Role::Radio, "Dark").unwrap();
     for kind in [Event::POINTER_PRESSED, Event::POINTER_RELEASED] {
         let event = [Event::pointer(kind, 0, f64::from(dark.x + dark.w / 2.0), f64::from(dark.y + dark.h / 2.0))];
-        ui.frame(&FrameIn::new(900.0, 900.0).events(&event), &mut |ui| settings.draw(ui)).unwrap();
+        ui.frame(&FrameIn::new(900.0, 900.0).events(&event), &mut |ui| { settings.draw(ui); }).unwrap();
     }
     let choice = settings.take_theme_change().unwrap();
     assert_eq!(choice, ThemePreference::Dark);
     settings.theme = choice;
-    ui.frame(&frame, &mut |ui| settings.draw(ui)).unwrap();
+    ui.frame(&frame, &mut |ui| { settings.draw(ui); }).unwrap();
     let selected = ui.a11y_nodes().iter().find(|node| node.is_role(Role::Radio) && ui.a11y_name_of(node) == "Dark").unwrap();
     assert_ne!(selected.states & pxui::A11yStates::CHECKED.bits(), 0);
     assert_eq!(settings.take_theme_change(), None);
