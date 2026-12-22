@@ -5,13 +5,16 @@ use app_core::readers::{agents::{AgentAccount, SharedSignInState}, system_action
 use app_core::time::utc_time_ms;
 use app_ui::settings;
 
-/// The page, all but what `installed` asks every machine for. A part that fails keeps its place on the page.
+/// The page, all but what may take a while: `late`. A part that fails keeps its place on the page.
 pub(super) fn collect(client: &mut Client) -> Result<Vec<Data>, Error> {
     Ok(vec![
-        network(client, false)?, Data::Defaults(client.agent_defaults()), shared_agents(client)?, git(client)?, connections(client)?,
+        network(client)?, Data::Defaults(client.agent_defaults()), shared_agents(client)?, git(client)?, connections(client)?,
         Data::Problems(OPEN_PROBLEMS, read_problems(client, &OPEN_PROBLEMS)),
     ])
 }
+
+/// The agents' own accounts, and what every machine's projects install.
+pub(super) fn late(client: &mut Client) -> Result<Vec<Data>, Error> { Ok(vec![agents(client, false)?, installed(client)?]) }
 
 /// A sign-out ends the whole read; anything else is the part's own to show.
 fn part<T>(result: Result<T, Error>) -> Result<Result<T, Error>, Error> {
@@ -30,21 +33,22 @@ fn agent(row: AgentAccount, node: Option<Box<str>>, machine: &str) -> settings::
     }
 }
 
-pub(super) fn network(client: &mut Client, fresh: bool) -> Result<Data, Error> {
+pub(super) fn agents(client: &mut Client, fresh: bool) -> Result<Data, Error> {
+    let machine = part(machine_name(client))?.unwrap_or_default().name;
+    let rows = part(client.agents(None, fresh))?.unwrap_or_default();
+    Ok(Data::Agents(rows.into_iter().filter(|row| row.installed).map(|row| agent(row, None, &machine)).collect()))
+}
+
+pub(super) fn network(client: &mut Client) -> Result<Data, Error> {
     let node = part(machine_name(client))?.unwrap_or_default();
     let settings = match client.settings() {
         Ok(settings) => settings,
-        Err(error) if error.kind == ErrorKind::NeedsUpdate => return Ok(Data::Settings(None, None, None)),
+        Err(error) if error.kind == ErrorKind::NeedsUpdate => return Ok(Data::Settings(None, None)),
         Err(error) => return Err(error),
-    };
-    let agents = if settings.can_manage {
-        part(client.agents(None, fresh))?.ok().map(|rows| rows.into_iter().filter(|row| row.installed).map(|row| agent(row, None, &node.name)).collect())
-    } else {
-        None
     };
     let omp = part(client.machine_info(None, false))?.is_ok_and(|info| info.agents.unwrap_or_default().iter().any(|agent| agent.harness.as_ref() == "omp" && agent.installed));
     let machine = settings::Machine { name: node.name, version: node.version.unwrap_or_default(), platform: settings.platform, omp };
-    Ok(Data::Settings(Some(machine), agents, Some(settings::Network {
+    Ok(Data::Settings(Some(machine), Some(settings::Network {
         can_manage: settings.can_manage, sharing: settings.sharing_enabled, allowed_peers: settings.allowed_peers.unwrap_or_default(), public: settings.public,
     })))
 }

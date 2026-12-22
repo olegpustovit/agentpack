@@ -18,7 +18,6 @@ const SWITCH_Y: f32 = 6.0;
 const SMALL_INK: States = States::of(Look::NONE.fill(ink(TEXT))).hover(Look::NONE.fill(ink(TEXT)).opacity(0.85)).disabled(Look::NONE.fill(ink(TEXT)).opacity(0.4));
 const SMALL_EDGE: States = States::of(Look::NONE.border(ink(TEXT), 2.0)).hover(Look::NONE.fill(ink(PRESS)).border(ink(TEXT), 2.0)).disabled(Look::NONE.border(ink(TEXT), 2.0).opacity(0.4));
 const FILLED: States = States::of(Look::NONE.fill(ink(SURFACE))).disabled(Look::NONE.fill(ink(SURFACE)).opacity(0.4));
-const HIDDEN: States = States::of(Look::NONE.opacity(0.0)).focus(Look::NONE);
 
 /// A row's name.
 pub(super) fn name_style() -> Label { if phone() { *BODY } else { BODY.line_height(19.25) } }
@@ -127,8 +126,8 @@ impl Ledger {
         let top = match slot {
             _ if !self.wide => S[1],
             Slot::None => 0.0,
-            Slot::Empty => if item { 0.0 } else { 3.9 },
-            Slot::Hover(_) | Slot::Shown(_) => if item { 3.85 } else { WORD_Y },
+            Slot::Empty if item => 0.0,
+            _ => if item { 3.85 } else { WORD_Y },
         };
         let node = Node::row().w(Size::Grow).gap(S[3]);
         let node = if self.wide { node.pad_y(S[2]) } else { node.min_h(*ROW_LIST).align(Align::Center) };
@@ -140,7 +139,7 @@ impl Ledger {
             let mut act = |ui: &mut Ui, text: &str, hover: bool| {
                 let lit = !hover || ui.hovered(&row, true) || ["word", "more"].iter().any(|key| ui.box_of_key(*key).is_some_and(|part| ui.focused(&part)));
                 let node = FIT.h_px(*CTL).min_w(*CTL).align(Align::Center);
-                let press = press(ui, "word", text, node, &Pressable::DEFAULT.look(if lit { &WASH } else { &HIDDEN }), |ui, _| { ui.label(text, SMALL.weight(700)); });
+                let press = press(ui, "word", text, node, &Pressable::DEFAULT.look(&WASH), |ui, _| if lit { ui.label(text, SMALL.weight(700)); });
                 hit.word = press.clicked;
             };
             match slot {
@@ -169,8 +168,8 @@ impl Ledger {
     }
 }
 
-/// `Ui::label_fmt` for a line past its 128 bytes, still without an allocation.
-pub(super) fn long(ui: &mut Ui, text: fmt::Arguments<'_>, style: Label) {
+/// Formats a line of up to 1 KB without an allocation; `Ui::label_fmt` takes 128 bytes.
+fn line(text: fmt::Arguments<'_>, f: impl FnOnce(&str)) {
     struct Line { bytes: [u8; 1024], len: usize }
     impl fmt::Write for Line {
         fn write_str(&mut self, text: &str) -> fmt::Result {
@@ -182,8 +181,10 @@ pub(super) fn long(ui: &mut Ui, text: fmt::Arguments<'_>, style: Label) {
     }
     let mut line = Line { bytes: [0; 1024], len: 0 };
     let _ = fmt::Write::write_fmt(&mut line, text);
-    ui.label(std::str::from_utf8(&line.bytes[..line.len]).unwrap_or_default(), style);
+    f(std::str::from_utf8(&line.bytes[..line.len]).unwrap_or_default());
 }
+
+pub(super) fn long(ui: &mut Ui, text: fmt::Arguments<'_>, style: Label) { line(text, |text| { ui.label(text, style); }); }
 
 fn subject_words(ui: &mut Ui, name: &str, note: Note<'_>, padding: Edges, style: Label, width: Size) {
     ui.column(Node::column().w(width).padding(padding), |ui| {
@@ -286,9 +287,14 @@ pub(super) fn note(ui: &mut Ui, text: fmt::Arguments<'_>) { long(ui, text, META.
 /// Draws `f` paler while its request runs, and then ignores its press.
 pub(super) fn pending(ui: &mut Ui, busy: bool, mut f: impl FnMut(&mut Ui) -> bool) -> bool {
     let mut pressed = false;
-    ui.row(if busy { FIT.look(Look::NONE.opacity(0.6)) } else { FIT }, |ui| pressed = f(ui));
+    // Rebuilt every frame: only its opacity is the view's.
+    let view = ui.view_of("pending", &ui.now().to_bits(), |ui| pressed = f(ui));
+    fade(ui, &view, busy);
     pressed && !busy
 }
+
+/// The web's look of what waits for an answer.
+pub(super) fn fade(ui: &mut Ui, view: &Handle, busy: bool) { ui.set_view(view, &pxui::ui::ViewTransform::DEFAULT.opacity(if busy { 0.6 } else { 1.0 })); }
 
 /// A 24 px button: `size="sm"`.
 pub(super) fn small<K: Into<Key>>(ui: &mut Ui, key: K, text: &str, level: Level, disabled: bool) -> Response { small_with(ui, key, text, level, disabled, |_| {}) }
@@ -329,9 +335,9 @@ pub(super) fn problem(ui: &mut Ui, text: &str) { ui.label(text, META.color(DANGE
 
 /// An underlined value that opens its choices. Returns its box when pressed.
 pub(super) fn value(ui: &mut Ui, key: &'static str, name: &str, text: &str) -> Option<Rect> {
-    let press = kit::value(ui, key, text, *BODY, *CTL);
+    let press = kit::value(ui, key, text, SMALL.weight(700), *CTL);
     ui.set_role(&press.handle, Role::ComboBox, A11yStates::NONE);
-    ui.a11y_name(&press.handle, name);
+    line(format_args!("{name}: {text}"), |name| { ui.a11y_name(&press.handle, name); });
     press.clicked.then(|| ui.rect(&press.handle))
 }
 
@@ -348,7 +354,7 @@ pub(super) fn popup<K: Into<Key>>(ui: &mut Ui, key: K, name: &str, value: &str, 
         });
     });
     ui.set_role(&press.handle, Role::ComboBox, A11yStates::NONE);
-    ui.a11y_name(&press.handle, &format!("{name}: {value}"));
+    line(format_args!("{name}: {value}"), |name| { ui.a11y_name(&press.handle, name); });
     press.clicked.then(|| ui.rect(&press.handle))
 }
 

@@ -159,7 +159,7 @@ impl Panes {
                 if let Some(inherited) = &row.inherited { ledger::note(ui, format_args!("Set for every machine · replaces {inherited}")); }
             }, |ui| {
                 if changed && ledger::small(ui, "reset", "Reset", Level::Ghost, false).clicked { *act = send(OmpChange::Reset); }
-                ui.row(if pending.is_some() { FIT.look(pxui::theme::Look::NONE.opacity(0.6)) } else { FIT }.gap(S[2]).align(Align::Center), |ui| {
+                let view = ui.view_of("control", &ui.now().to_bits(), |ui| { ui.row(FIT.gap(S[2]).align(Align::Center), |ui| {
                     if row.role() {
                         let name = model.map_or("Automatic", |(selector, _)| self.catalog().and_then(|catalog| catalog.models.iter().find(|model| model.selector.as_ref() == selector)).map_or(selector, |model| &model.name));
                         let press = kit::button_sized(ui, "model", name, Level::Edge, 0.0, false);
@@ -200,7 +200,8 @@ impl Panes {
                             }
                         }
                     }
-                });
+                }); });
+                ledger::fade(ui, &view, pending.is_some());
             });
             if let Some(peer) = missing.filter(|_| sign_in) { *act = Some((self.view.draft.clone(), Some(PaneAction::OmpSignIn(peer.machine.clone())))); }
             if self.view.draft.as_ref().is_some_and(|(key, text)| *key == row.key && !self.valid(row, text)) { ledger::problem(ui, "Enter a valid number."); }

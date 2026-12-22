@@ -62,7 +62,8 @@ pub(super) enum Data {
     MachineUpdate(Box<str>, Result<machine_read::UpdateStatus, Error>),
     MachinePoll(Box<str>, Result<machine_read::UpdateStatus, Error>, Option<Box<str>>),
     WorktreesChanged(Box<str>, Result<Vec<system::Machine>, Error>),
-    Settings(Option<ui::Machine>, Option<Vec<ui::Agent>>, Option<ui::Network>),
+    Settings(Option<ui::Machine>, Option<ui::Network>),
+    Agents(Vec<ui::Agent>),
     /// How the open sheet's request ended, and what to say when it is gone.
     Sheet(Result<(), Error>, &'static str),
     FoundAgent(Box<str>, Result<Option<ui::Agent>, Error>),
@@ -340,7 +341,7 @@ impl Request {
             request => {
                 result?;
                 match request {
-                    Self::Settings(Action::Sharing(_)) => vec![settings::network(client, false)?],
+                    Self::Settings(Action::Sharing(_)) => vec![settings::network(client)?],
                     Self::Settings(Action::Pane(PaneAction::DefaultGit(_) | PaneAction::GitEmail(..))) => vec![settings::git(client)?],
                     Self::Settings(Action::Pane(PaneAction::Approval { .. })) => vec![settings::connections(client)?],
                     Self::ChangePeer(id, true) => collect(client, &Page::Machine(id))?,
@@ -574,7 +575,7 @@ impl Request {
                     }
                     vec![Data::Login(None)]
                 }
-                ui::Action::CheckAgents => vec![settings::network(client, true)?, settings::shared_agents(client)?],
+                ui::Action::CheckAgents => vec![settings::agents(client, true)?, settings::shared_agents(client)?],
                 ui::Action::FindAgent(harness) => {
                     let found = settings::find_agent(client, &harness);
                     vec![Data::FoundAgent(harness, found)]
@@ -590,11 +591,11 @@ impl Request {
                         target.node.as_deref(),
                         AgentLogin::SignOut,
                     )?;
-                    vec![settings::network(client, true)?, settings::shared_agents(client)?]
+                    vec![settings::agents(client, true)?, settings::shared_agents(client)?]
                 }
                 ui::Action::Sharing(enabled) => {
                     client.change_sharing(enabled)?;
-                    vec![settings::network(client, false)?]
+                    vec![settings::network(client)?]
                 }
                 ui::Action::Public(action) => {
                     let report = client.change_public(action.change());
@@ -796,7 +797,7 @@ impl Request {
                 let row = rows.iter().find(|row| row.harness == target.harness && row.installed && !row.check_required && row.error.is_none())
                     .ok_or(ErrorKind::InvalidResponse)?;
                 if row.signed_in { return Err(ErrorKind::ReviewRequired.into()); }
-                Ok(vec![settings::network(client, false)?, settings::shared_agents(client)?])
+                Ok(vec![settings::agents(client, false)?, settings::shared_agents(client)?])
             }
             Self::Project(target, ProjectAction::Package(change)) => {
                 let result = (|| {
@@ -869,8 +870,8 @@ pub(super) fn refresh_open(
         Page::Memory => Q::MEMORY,
         Page::Settings => {
             let mut rows = Vec::new();
-            if topics.contains(Q::AGENTS.union(Q::STATUS)) { rows.push(settings::network(client, false)?); }
-            if topics.contains(Q::AGENTS) { rows.push(settings::shared_agents(client)?); }
+            if topics.contains(Q::AGENTS.union(Q::STATUS)) { rows.push(settings::network(client)?); }
+            if topics.contains(Q::AGENTS) { rows.push(settings::agents(client, false)?); rows.push(settings::shared_agents(client)?); }
             if topics.contains(Q::DEFAULTS) { rows.push(Data::Defaults(client.agent_defaults())); }
             if topics.contains(Q::GIT) { rows.push(settings::git(client)?); }
             if topics.contains(Q::MCP) { rows.push(settings::connections(client)?); }
@@ -940,7 +941,7 @@ pub(super) fn collect(client: &mut Client, page: &Page) -> Result<Vec<Data>, Err
 
 /// What `page` can show without, read after it.
 pub(super) fn late(client: &mut Client, page: &Page) -> Option<Result<Vec<Data>, Error>> {
-    matches!(page, Page::Settings | Page::Problems(_)).then(|| settings::installed(client).map(|rows| vec![rows]))
+    matches!(page, Page::Settings | Page::Problems(_)).then(|| settings::late(client))
 }
 
 /// A sheet's request: what it changed and that it is done, or why the sheet stays.
