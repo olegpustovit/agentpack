@@ -1086,6 +1086,27 @@ fn crew_rows(items: Vec<threads::Item>, agents: &[crew::Agent]) -> Vec<Row> {
 
 #[cfg(test)]
 #[test]
+fn crew_hides_when_the_peer_has_no_crew_route() {
+    use app_core::{auth::TokenStorage, gateway::Gateway};
+    use std::{io::{BufRead, BufReader, Write}, net::TcpListener};
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}", server.local_addr().unwrap());
+    let worker = std::thread::spawn(move || {
+        let (mut socket, _) = server.accept().unwrap();
+        let mut line = String::new();
+        BufReader::new(&socket).read_line(&mut line).unwrap();
+        assert!(line.starts_with("GET /api/crew/agents "));
+        socket.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+    });
+    let mut client = Client::new(Gateway::new(&origin, "", "Old peer").unwrap(), TokenStorage {
+        save: |_, _| Ok(()),
+        load: |_| Ok(None),
+    }).unwrap();
+    assert!(matches!(collect(&mut client, &Page::Crew).unwrap().as_slice(), [Data::CrewUnavailable]));
+    worker.join().unwrap();
+}
+
+#[test]
 fn crew_rows_keep_build_position_and_show_the_latest_state() {
     let item = |seq, kind: &str, body: &str| threads::Item {
         seq,
