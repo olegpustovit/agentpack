@@ -3,6 +3,7 @@ mod settings;
 mod usage;
 use machines::machines;
 use usage::{now, usage};
+pub(crate) use usage::set_local_time;
 use app_core::client::{Client, Error, ErrorKind};
 use app_core::conversation::{valid_id, Kind as RowKind, Row};
 use app_core::readers::problems;

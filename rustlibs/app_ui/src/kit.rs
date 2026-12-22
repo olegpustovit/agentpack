@@ -170,10 +170,13 @@ fn rule_under(ui: &mut Ui, text: &Handle, label: Label, h: f32) {
     });
 }
 
-/// `text` cut after a whole word to fit `w`, as the web's `line-clamp` cuts; a single long word is left to the label.
-pub fn whole_words<'a>(ui: &mut Ui, text: &'a str, label: Label, w: f32) -> std::borrow::Cow<'a, str> {
+/// `text` cut after a whole word to fit `lines` lines of `w`, as the web's `line-clamp` cuts; a single long word is left to the label.
+pub fn whole_words<'a>(ui: &mut Ui, text: &'a str, label: Label, w: f32, lines: u32) -> std::borrow::Cow<'a, str> {
     let mut service = ui.text_service();
-    let mut fits = |text: &str| service.width(text, label, None).map_or(true, |width| width <= w);
+    let mut fits = |text: &str| {
+        if lines == 1 { return service.width(text, label, None).map_or(true, |width| width <= w); }
+        service.measure(text, label.wrap(), Some(w)).map_or(true, |metrics| metrics.lines <= lines)
+    };
     if fits(text) { return text.into(); }
     let cuts: Vec<usize> = text.match_indices(' ').map(|(at, _)| at).collect();
     let cut = cuts.partition_point(|&at| fits(&format!("{}…", &text[..at])));
@@ -517,7 +520,8 @@ pub fn left_bar(ui: &mut Ui, row: &Handle, w: f32, color: ColorToken, inset: f32
 pub fn working_line(ui: &mut Ui) {
     let still = ui.tokens().reduced_motion;
     ui.row(Node::row().w_px(24.0).h_px(2.0).flags(Flags::CLIP), |ui| {
-        let bar = ui.node("progress", Node::DEFAULT.w_px(9.6).h_px(2.0).look(PLAIN.fill(ink(TEXT))));
+        // Its own view moves without repainting the list around it.
+        let bar = ui.view_of("progress", &(), |ui| { ui.node("bar", Node::DEFAULT.w_px(9.6).h_px(2.0).look(PLAIN.fill(ink(TEXT)))); });
         if !still {
             let ease = pxui::theme::Curve::Bezier { duration: 1.2, points: [0.1, 0.9, 0.2, 1.0] };
             ui.animate_keys(&bar, &[pxui::ui::Keyframe::offset(0.0, -9.6, 0.0), pxui::ui::Keyframe::offset(1.2, 24.0, 0.0).curve(ease)], &Keyframes::DEFAULT.repeat(Repeat::Forever));

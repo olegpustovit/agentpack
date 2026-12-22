@@ -1,4 +1,4 @@
-//! Placeholders for first reads and explicit history requests.
+//! The hairline that holds the place of a first read or an asked-for page, once it is slow.
 use pxui::ui::{Keyframe, Look, Node, Role, Size};
 use pxui::{Keyframes, Ui};
 
@@ -17,34 +17,17 @@ impl LoadingRows {
             ui.repaint_after(show_at - now);
             return false;
         }
-        let fill = Look::NONE.fill(ui.tokens().input);
-        let reduced_motion = ui.tokens().reduced_motion;
-        let group = ui.column(
-            Node::column().w(Size::Grow).gap(8.0).role(Role::StatusBar),
-            |ui| {
-                for (index, width) in [0.72, 0.48, 0.59].into_iter().enumerate() {
-                    let row = ui.node(
-                        index as i64,
-                        Node::DEFAULT.w(Size::Pct(width)).h_px(12.0).look(fill),
-                    );
-                    if !reduced_motion {
-                        ui.animate_keys(
-                            &row,
-                            &[Keyframe::opacity(0.0, 0.0), Keyframe::opacity(0.15, 1.0)],
-                            &Keyframes::DEFAULT,
-                        );
-                    }
-                }
-            },
-        );
-        ui.a11y_name(&group, label);
+        let line = ui.node("loading", Node::DEFAULT.w(Size::Grow).h_px(2.0).role(Role::StatusBar).look(Look::NONE.fill(ui.tokens().foreground.with_alpha(51))));
+        let shown = (now - show_at) as f32;
+        if shown < 0.2 && !ui.tokens().reduced_motion { ui.animate_keys(&line, &[Keyframe::opacity(0.0, 0.0), Keyframe::opacity(0.2, 1.0)], &Keyframes::DEFAULT.offset(shown)); }
+        ui.a11y_name(&line, label);
         true
     }
 }
 
 #[cfg(test)]
 #[test]
-fn skeleton_waits_for_slow_reads_and_clears_on_settle() {
+fn the_line_waits_for_slow_reads_and_clears_on_settle() {
     use pxui::{FrameIn, doc, testing};
     let mut loading = LoadingRows::default();
     let mut ui = doc::frames(1, &mut |_| {});
