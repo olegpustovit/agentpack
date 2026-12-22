@@ -92,6 +92,15 @@ pub struct StartOptions {
     pub mode: Box<str>,
 }
 
+/// An agent conversation that a new chat can continue.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct PastChat {
+    pub id: Box<str>,
+    pub title: Box<str>,
+    pub cwd: Box<str>,
+}
+
 impl Start {
     pub fn set_choice(&mut self, id: &str, value: &str) {
         self.config.get_or_insert_default().insert(id.into(), value.into());
@@ -160,6 +169,16 @@ impl Client {
             query_value(owner), query_value(&target.directory), query_value(&target.harness), query_value(&target.mode));
         let snapshot: Value = decode(self.read(&path, None, Timeout::Default)?)?;
         Ok(crate::chat_config::resolve_config_options(&snapshot["config"], &Value::Null, None))
+    }
+
+    /// The agent's earlier conversations in this folder, newest first.
+    pub fn past_chats(&mut self, node: &str, target: &StartOptions) -> Result<Vec<PastChat>, Error> {
+        use super::query_value;
+        #[derive(Deserialize)]
+        struct Page { sessions: Option<Vec<PastChat>> }
+        let path = format!("/api/agent-sessions?directory={}&harness={}&mode={}", query_value(&target.directory), query_value(&target.harness), query_value(&target.mode));
+        let page: Page = decode(self.read(&path, Some(node), Timeout::Default)?)?;
+        Ok(page.sessions.unwrap_or_default())
     }
 
     pub fn browse_folders(&mut self, node: &str, path: &str) -> Result<FolderPage, Error> {

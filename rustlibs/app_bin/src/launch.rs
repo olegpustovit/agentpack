@@ -27,6 +27,7 @@ pub(super) fn read(client: &mut Client, node: &str, request: &Read) -> Result<Da
             let place = app_core::readers::project::Target { machine: node.into(), directory: target.directory.clone() };
             Data::Options(options, client.project_git(&place).ok().flatten())
         }),
+        Read::Past(target) => client.past_chats(node, target).map(Data::Past),
         Read::Packages(request) => {
             use app_core::readers::system_panes::McpLoginState;
             use app_ui::shell::new_session::packages::{Data as PackageData, Read};

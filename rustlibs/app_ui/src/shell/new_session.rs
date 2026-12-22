@@ -4,7 +4,7 @@ pub mod packages;
 use app_core::client::{Error, ErrorKind};
 use app_core::readers::{
     agents::AgentAccount,
-    launch::{FirstImage, FolderPage, Start, StartOptions},
+    launch::{FirstImage, FolderPage, PastChat, Start, StartOptions},
     sessions::{Checkout, Project},
     system_panes::GitIdentity,
 };
@@ -22,6 +22,7 @@ use crate::route::Route;
 use super::build_list::harness_name;
 use pxui::geom::Edges;
 use app_core::readers::session_git::CommitsAs;
+use crate::crew::{face::Look, Crew};
 use pxui::ui::{Align, MenuItem};
 use pxui::{Point, Rect, Role};
 
@@ -34,6 +35,8 @@ pub enum Read {
     Github(github::Request),
     Packages(packages::Read),
     Options(StartOptions),
+    /// The conversations the agent can continue in this folder.
+    Past(StartOptions),
 }
 
 pub enum Data {
@@ -45,6 +48,7 @@ pub enum Data {
     Packages(packages::Data),
     /// What the agent offers in this folder, and who commits there.
     Options(Vec<ConfigSetting>, Option<CommitsAs>),
+    Past(Vec<PastChat>),
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -58,6 +62,12 @@ enum Source {
 
 /// This gateway's own machine.
 const LOCAL: &str = "local";
+
+struct OwnAgent {
+    id: Box<str>,
+    name: Box<str>,
+    instructions: Box<str>,
+}
 
 #[derive(Default)]
 pub struct NewSheet {
@@ -79,6 +89,17 @@ pub struct NewSheet {
     attachment_target: u64,
     directory: Box<str>,
     harness: Box<str>,
+    /// The Crew agent the chat starts with, in place of an agent CLI alone.
+    own: Option<OwnAgent>,
+    /// "New agent…" was chosen.
+    pub(super) new_agent: bool,
+    past: Vec<PastChat>,
+    past_target: Option<StartOptions>,
+    past_failed: Option<Error>,
+    resuming: bool,
+    resume: Option<usize>,
+    /// Resume without sending the message.
+    resume_only: bool,
     mode: Box<str>,
     identity: Option<Box<str>>,
     recent: Vec<Project>,
@@ -136,7 +157,7 @@ fn new_session_includes_prepared_files_only_in_the_chat_claim() {
     let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
     ui.set_a11y(true);
     for _ in 0..2 {
-        ui.frame(&FrameIn::new(1200.0, 900.0), &mut |ui| { sheet.draw(ui, &store); }).unwrap();
+        ui.frame(&FrameIn::new(1200.0, 900.0), &mut |ui| { sheet.draw(ui, &store, &Crew::default()); }).unwrap();
     }
     assert!(testing::find(&ui, Role::Label, "start-report.txt").is_some());
     assert!(sheet.start_enabled(&store));
@@ -308,10 +329,23 @@ impl NewSheet {
             self.option_target = Some(target.clone());
             self.queue(Read::Options(target));
         }
+        if self.read.is_none() && !self.reading && !self.terminal && self.source != Source::Github && self.options_current() && self.past_target != self.option_target {
+            self.past_target = self.option_target.clone();
+            self.forget_past();
+            if let Some(target) = self.past_target.clone() { self.queue(Read::Past(target)); }
+        }
         self.read
             .take()
             .map(|read| (self.generation, self.node.clone(), read))
     }
+
+    fn forget_past(&mut self) {
+        self.past.clear();
+        (self.past_failed, self.resume) = (None, None);
+    }
+
+    /// The conversation a start continues.
+    fn resumed(&self) -> Option<&PastChat> { self.past.get(self.resume.filter(|_| self.resuming && !self.terminal && self.source != Source::Github)?) }
 
     fn browsed(&mut self, page: FolderPage) {
         self.path.clear();
@@ -362,6 +396,8 @@ impl NewSheet {
                 self.options = options;
                 self.options_need_update = false;
             }
+            Ok(Data::Past(rows)) => self.past = rows,
+            Err(error) if matches!(read, Read::Past(_)) => self.past_failed = Some(error),
             Err(error) if matches!(read, Read::Options(_)) && error.kind == ErrorKind::NeedsUpdate => {
                 self.options_need_update = true;
             }
@@ -500,9 +536,13 @@ impl NewSheet {
             && row.branch.as_ref().is_some_and(|branch| !branch.is_empty()))
     }
 
+    fn has_message(&self) -> bool { !self.prompt.trim().is_empty() || !self.images.is_empty() }
+
     fn start_label(&self) -> &'static str {
         if self.terminal {
             "Open terminal"
+        } else if self.resuming {
+            if self.has_message() { "Resume and send" } else { "Resume" }
         } else if self.source == Source::Github
             && self
                 .github
@@ -551,7 +591,7 @@ impl NewSheet {
                 .find(|gateway| gateway.id == self.node)
                 .is_none_or(|gateway| gateway.online)
             && (self.terminal
-                || ((!self.prompt.trim().is_empty() || !self.images.is_empty())
+                || ((if self.resuming { self.resumed().is_some() } else { self.has_message() })
                     && self.imports == 0
                     && !self.harness.is_empty()
                     && self
@@ -565,19 +605,21 @@ impl NewSheet {
         if !std::mem::take(&mut self.start) {
             return None;
         }
+        let resumed = self.resumed().map(|past| (past.id.clone(), past.cwd.clone()));
+        let sends = !self.terminal && !std::mem::take(&mut self.resume_only);
         let github = if self.source == Source::Github {
             Some(self.github.start()?.0.clone())
         } else {
             None
         };
-        let worktree = if github.is_none() {
+        let worktree = if github.is_none() && resumed.is_none() {
             if self.checkout.as_ref() == "new" { self.worktree_base()?; }
             self.checkout.clone()
         } else {
             "".into()
         };
         let mut start = Start {
-            directory: self.directory().into(),
+            directory: resumed.as_ref().map(|(_, cwd)| cwd).filter(|cwd| !cwd.is_empty()).cloned().unwrap_or_else(|| self.directory().into()),
             git_identity: self.identity.clone(),
             github,
             carry: worktree.as_ref() == "new"
@@ -594,12 +636,14 @@ impl NewSheet {
             harness: self.harness.clone(),
             mode: self.mode.clone(),
             transport: if self.terminal { "terminal" } else { "acp" }.into(),
-            first_message: if self.terminal {
-                "".into()
-            } else {
-                self.prompt.trim().into()
+            // A Crew agent's instructions lead its first message.
+            first_message: match (&self.own, self.prompt.trim()) {
+                _ if !sends => "".into(),
+                (Some(own), text) if resumed.is_none() && !text.is_empty() && !own.instructions.is_empty() => format!("{}\n\n{text}", own.instructions).into(),
+                (_, text) => text.into(),
             },
-            first_images: if self.terminal { Vec::new() } else { self.images.clone() },
+            first_images: if sends { self.images.clone() } else { Vec::new() },
+            agent_session_id: resumed.map(|(id, _)| id),
             ..Start::default()
         };
         if std::mem::take(&mut self.include_packages) {
@@ -617,21 +661,21 @@ impl NewSheet {
     }
 
     /// The new chat, a page in the main pane (web `new-session-sheet.tsx`).
-    pub fn draw(&mut self, ui: &mut Ui, store: &Store) -> bool {
+    pub fn draw(&mut self, ui: &mut Ui, store: &Store, crew: &Crew) -> bool {
         if !self.open { return false; }
         let mut dirty = false;
-        kit::page(ui, "new-session", |ui| dirty |= self.draw_page(ui, store));
+        kit::page(ui, "new-session", |ui| dirty |= self.draw_page(ui, store, crew));
         dirty
     }
 
-    fn draw_page(&mut self, ui: &mut Ui, store: &Store) -> bool {
+    fn draw_page(&mut self, ui: &mut Ui, store: &Store, crew: &Crew) -> bool {
         let mut dirty = false;
         let mut picking = std::mem::take(&mut self.picking);
         ui.row(Node::row().w(Size::Grow).gap(S[3]).align(Align::Center), |ui| {
             ui.label("New chat", HERO.grow().role(Role::Heading));
-            if !kit::phone() && kit::quiet(ui, "cancel-start", "Close").clicked { self.dismissed = true; dirty = true; }
+            if !kit::phone() { ui.row(kit::FIT.padding(Edges::ZERO.t(4.0)), |ui| if kit::quiet(ui, "cancel-start", "Close").clicked { self.dismissed = true; dirty = true; }); }
         });
-        ui.row(Node::row().w(Size::Grow).wrap().gap(4.0).padding(Edges::ZERO.t(17.0)), |ui| dirty |= self.draw_sentence(ui, store, &mut picking));
+        ui.row(Node::row().w(Size::Grow).wrap().gap(4.0).padding(Edges::ZERO.t(17.0)), |ui| dirty |= self.draw_sentence(ui, store, crew, &mut picking));
         dirty |= self.draw_source(ui, picking.anchor());
         dirty |= self.draw_failed_read(ui);
         if !self.terminal { dirty |= self.draw_message(ui); }
@@ -641,13 +685,17 @@ impl NewSheet {
                 if !self.terminal && kit::quiet(ui, "attach-first-files", "Attach").clicked && self.images.len() < 32 { self.attach = true; dirty = true; }
                 dirty |= self.draw_controls(ui, &mut picking);
             });
-            if kit::primary(ui, "start-session", self.start_label(), !self.start_enabled(store)).clicked {
+            if self.resumed().is_some() && self.has_message() && kit::quiet(ui, "resume-only", "Resume only").clicked && self.start_enabled(store) {
+                (self.start, self.resume_only, dirty) = (true, true, true);
+            }
+            if (!self.resuming || self.terminal || self.resumed().is_some()) && kit::primary(ui, "start-session", self.start_label(), !self.start_enabled(store)).clicked {
                 (self.start, self.include_packages) = (true, packages);
                 dirty = true;
             }
         });
         if packages { dirty |= self.packages.draw(ui); }
         dirty |= self.draw_worktree(ui);
+        if self.resuming && !self.terminal && self.source != Source::Github { dirty |= self.draw_past(ui); }
         let hint = if self.directory().is_empty() && !self.reading { "Open a folder to start a session." }
             else if store.gateways.iter().any(|row| row.id == self.node && !row.online) { "This machine is offline." }
             else if self.imports != 0 { "Loading attachments…" } else { "" };
@@ -665,7 +713,7 @@ impl NewSheet {
     }
 
     /// "In project on machine with Agent": each underlined word opens its choices.
-    fn draw_sentence(&mut self, ui: &mut Ui, store: &Store, picking: &mut Open) -> bool {
+    fn draw_sentence(&mut self, ui: &mut Ui, store: &Store, crew: &Crew, picking: &mut Open) -> bool {
         const PLAIN: Label = BODY.0.size(20.0).line_height(34.0).tracking(-0.015).color(kit::TEXT2);
         const WORD: Label = PLAIN.weight(650).color(kit::TEXT);
         const FOOT: [&str; 3] = ["Browse folders…", "Find projects on this machine…", "Clone from GitHub…"];
@@ -699,14 +747,31 @@ impl NewSheet {
         }
         ui.label("with", PLAIN);
         let agent = harness_name(&self.harness);
-        let agent = if self.terminal { format!("{agent} in a terminal") } else { agent.to_owned() };
+        let agent = match &self.own { Some(own) => own.name.to_string(), None if self.terminal => format!("{agent} in a terminal"), None => agent.to_owned() };
+        let mascots: Vec<_> = self.agents.iter().filter(|row| row.installed).map(|row| Look::mascot(&row.harness)).collect();
+        let own = crew.agents.len();
         let agents = self.agents.iter().filter(|row| row.installed);
         let count = agents.clone().count();
-        let current = agents.clone().position(|row| row.harness == self.harness);
-        let foot = if self.terminal { "Open as a chat instead" } else { "Open in a terminal instead" };
-        if let Some(index) = picker_foot(ui, "start-agent", picking, "Agent", &agent, WORD, agents.clone().map(|row| Choice::new(harness_name(&row.harness))), current, &[foot]) {
-            if index == count { self.terminal = !self.terminal; }
-            else if let Some(row) = agents.clone().nth(index) { self.harness = row.harness.clone(); }
+        let current = match &self.own {
+            Some(own) => crew.agents.iter().position(|row| row.id == own.id),
+            None => agents.clone().position(|row| row.harness == self.harness).map(|index| own + index),
+        };
+        let other = if self.terminal { "Open as a chat instead" } else { "Open in a terminal instead" };
+        let foot = [if own == 0 { "Create an agent" } else { "New agent…" }, other];
+        let foot = if crew.available() { &foot[..] } else { &foot[1..] };
+        let items = crew.agents.iter().map(|row| Choice { detail: &row.job, look: Some(&row.look), ..Choice::new(&row.name) })
+            .chain(agents.clone().zip(&mascots).map(|(row, look)| Choice { look: Some(look), ..Choice::new(harness_name(&row.harness)) }));
+        if let Some(index) = picker_foot(ui, "start-agent", picking, "Agent", &agent, WORD, items, current, foot) {
+            if let Some(row) = crew.agents.get(index) {
+                self.own = Some(OwnAgent { id: row.id.clone(), name: row.name.clone(), instructions: row.instructions.clone() });
+                if self.agents.iter().any(|agent| agent.installed && agent.harness == row.harness) { self.harness = row.harness.clone(); }
+            } else if let Some(row) = agents.clone().nth(index - own) {
+                (self.own, self.harness) = (None, row.harness.clone());
+            } else if index + 1 == own + count + foot.len() {
+                self.terminal = !self.terminal;
+            } else {
+                self.new_agent = true;
+            }
             dirty = true;
         }
         dirty
@@ -755,7 +820,7 @@ impl NewSheet {
     fn draw_message(&mut self, ui: &mut Ui) -> bool {
         let before = self.prompt.len();
         ui.column(Node::column().w(Size::Grow).padding(Edges::ZERO.t(S[5])), |ui| {
-            area(ui, "first-message", &mut self.prompt, &Area { name: "First message", placeholder: "Message", body: *kit::CHAT, line: 21.75, min: 118.0, max: 360.0, pad: S[3], ..Area::DEFAULT });
+            area(ui, "first-message", &mut self.prompt, &Area { name: "First message", placeholder: if self.resuming { "Message (optional)" } else { "Message" }, body: *kit::CHAT, line: 21.75, min: 120.0, max: 360.0, pad: S[3], ..Area::DEFAULT });
         });
         let mut dirty = before != self.prompt.len();
         let command = if ui.platform() == pxui::Platform::Apple { pxui::Mods::META } else { pxui::Mods::CTRL };
@@ -890,7 +955,7 @@ impl NewSheet {
                 }
             }
         }
-        if !self.identities.is_empty() {
+        if !self.identities.is_empty() && !self.resuming {
             let inherited = self.git.as_ref().and_then(CommitsAs::current).map_or("machine", |row| &*row.label);
             let current = self.identity.as_ref().and_then(|id| self.identities.iter().find(|row| row.id == *id));
             let value = format!("Git: {}", current.map_or(inherited, |row| &*row.label));
@@ -903,7 +968,37 @@ impl NewSheet {
                 if menu.chosen.is_some() || menu.dismissed { self.git_menu = None; dirty = true; }
             }
         }
+        if !self.terminal && self.source != Source::Github && (self.resuming || !self.past.is_empty()) {
+            let (key, text) = if self.resuming { ("start-fresh", "Start fresh instead") } else { ("resume", "Resume") };
+            if kit::quiet(ui, key, text).clicked { (self.resuming, self.resume) = (!self.resuming, None); dirty = true; }
+        }
         dirty
+    }
+
+    /// The conversations to continue, one line each.
+    fn draw_past(&mut self, ui: &mut Ui) -> bool {
+        let before = self.resume;
+        let mut retry = false;
+        if let Some(error) = &self.past_failed {
+            ui.row(Node::row().gap(S[2]).align(Align::Center), |ui| {
+                ui.label("Couldn't load conversations.", META.color(kit::DANGER));
+                super::copy_trace(ui, error.trace.as_deref());
+                retry = kit::word(ui, "retry-past", "Retry").clicked;
+            });
+        } else if self.past.is_empty() {
+            ui.label("Nothing to resume here.", *META);
+        }
+        ui.column(Node::column().w(Size::Grow).padding(Edges::ZERO.t(S[5])), |ui| for (index, past) in self.past.iter().enumerate() {
+            let title = Some(past.title.trim()).filter(|title| !title.is_empty()).unwrap_or(&past.id);
+            let on = self.resume == Some(index);
+            let row = kit::press(ui, index as i64, title, Node::row().w(Size::Grow).h_px(*kit::CTL).pad_x(3.0 + S[2]).align(Align::Center), &pxui::Pressable::DEFAULT.look(&kit::WASH).selected(on), |ui, _| {
+                ui.label(title, BODY.weight(if on { 600 } else { 400 }).grow().ellipsis());
+            });
+            if on { kit::left_bar(ui, &row.handle, 3.0, kit::TEXT, 0.0); }
+            if row.clicked { self.resume = Some(index); }
+        });
+        if retry { self.past_target = None; }
+        retry || before != self.resume
     }
 
     /// What a new worktree starts from, and whether it takes the uncommitted changes along.
@@ -1054,7 +1149,7 @@ fn older_peer_can_start_a_chat_without_model_options() {
     assert!(testing::find(&ui, Role::Label, "Needs update").is_some());
     assert!(testing::find(&ui, Role::Button, "Model").is_none());
     assert!(sheet.start_enabled(&store));
-    assert!(sheet.next_read(&store).is_none());
+    assert!(matches!(sheet.next_read(&store), Some((_, _, Read::Past(_)))));
 }
 
 #[cfg(test)]
@@ -1065,7 +1160,7 @@ fn new_session_sheet_submits_the_selected_chat_and_keeps_progress_on_failure() {
     let mut sheet = fixture();
     let store = Store::default();
     let mut build = |ui: &mut Ui| {
-        sheet.draw(ui, &store);
+        sheet.draw(ui, &store, &Crew::default());
     };
     let mut ui = Ui::new(&pxui::UiDesc::DEFAULT).unwrap();
     ui.set_a11y(true);
@@ -1103,6 +1198,27 @@ fn new_session_sheet_submits_the_selected_chat_and_keeps_progress_on_failure() {
     assert!(testing::find(&ui, Role::Button, "Retry").is_some());
 }
 
+#[test]
+fn a_crew_agent_leads_with_its_instructions_and_a_resumed_chat_goes_on_in_its_folder() {
+    let mut sheet = fixture();
+    sheet.own = Some(OwnAgent { id: "moss".into(), name: "Moss".into(), instructions: "Be brief.".into() });
+    sheet.start = true;
+    assert_eq!(&*sheet.take_start().unwrap().1.first_message, "Be brief.\n\nCheck the fixture");
+
+    let target = sheet.option_target.clone().unwrap();
+    let (generation, _, read) = sheet.next_read(&Store::default()).unwrap();
+    assert!(matches!(&read, Read::Past(asked) if *asked == target));
+    sheet.finish_read(generation, read, Ok(Data::Past(vec![PastChat { id: "native".into(), title: "Earlier".into(), cwd: "/work/agentpack/wt".into() }])));
+    (sheet.resuming, sheet.checkout) = (true, "new".into());
+    assert!(!sheet.start_enabled(&Store::default()));
+    sheet.resume = Some(0);
+    for (only, message) in [(true, ""), (false, "Check the fixture")] {
+        (sheet.start, sheet.resume_only) = (true, only);
+        let (_, start) = sheet.take_start().unwrap();
+        assert_eq!((start.agent_session_id.as_deref(), &*start.directory, &*start.worktree, &*start.first_message), (Some("native"), "/work/agentpack/wt", "", message));
+    }
+}
+
 #[cfg(any(test, feature = "fixtures"))]
 pub fn worktree_fixture() -> NewSheet {
     let mut sheet = fixture();
@@ -1132,7 +1248,7 @@ fn new_session_reviews_the_worktree_base_and_requires_a_known_checkout() {
     let store = Store::default();
     let frame = FrameIn::new(1200.0, 900.0);
     for _ in 0..3 {
-        ui.frame(&frame, &mut |ui| { sheet.draw(ui, &store); }).unwrap();
+        ui.frame(&frame, &mut |ui| { sheet.draw(ui, &store, &Crew::default()); }).unwrap();
     }
     assert!(testing::find(&ui, Role::Label, "main · /work/agentpack").is_some());
     assert!(testing::find(&ui, Role::Toggle, "Bring 1 uncommitted change").is_some());
@@ -1140,7 +1256,7 @@ fn new_session_reviews_the_worktree_base_and_requires_a_known_checkout() {
     sheet.start = true;
     assert_eq!(sheet.take_start().unwrap().1.worktree.as_ref(), "new");
     sheet.recent[0].checkouts = None;
-    ui.frame(&frame, &mut |ui| { sheet.draw(ui, &store); }).unwrap();
+    ui.frame(&frame, &mut |ui| { sheet.draw(ui, &store, &Crew::default()); }).unwrap();
     assert!(testing::find(&ui, Role::Button, "Choose checkout").is_some());
     assert!(!sheet.start_enabled(&store));
     sheet.start = true;
@@ -1184,7 +1300,7 @@ fn new_session_github_preserves_the_branch_and_checkout_preview() {
     let mut sheet = github_fixture();
     let store = Store::default();
     let frame = doc::frames(3, &mut |ui| {
-        sheet.draw(ui, &store);
+        sheet.draw(ui, &store, &Crew::default());
     });
     assert!(testing::find(&frame, Role::Button, "Clone and start chat").is_some());
     assert!(testing::find(&frame, Role::Button, "feature/native").is_some());
@@ -1211,7 +1327,7 @@ fn new_session_packages_separate_pins_and_servers_and_offer_sign_in() {
     let mut sheet = packages_fixture();
     let store = Store::default();
     let frame = doc::frames(3, &mut |ui| {
-        sheet.draw(ui, &store);
+        sheet.draw(ui, &store, &Crew::default());
     });
     assert!(testing::find(&frame, Role::Button, "Sign in").is_some());
     assert!(testing::find(&frame, Role::Button, "Packages").is_some());
@@ -1243,7 +1359,7 @@ fn new_session_folder_creation_picks_the_created_path() {
     use pxui::{doc, testing, ui::Role};
     let mut sheet = browse_fixture();
     let frame = doc::frames(3, &mut |ui| {
-        sheet.draw(ui, &Store::default());
+        sheet.draw(ui, &Store::default(), &Crew::default());
     });
     assert!(testing::find(&frame, Role::Button, "Create folder").is_some());
     sheet.finish_read(

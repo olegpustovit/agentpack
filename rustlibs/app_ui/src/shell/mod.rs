@@ -588,7 +588,11 @@ impl Shell {
         store: &Store,
         chat: &mut Option<&mut dyn FnMut(&mut Ui, &Route, ChatPart<'_>)>,
     ) -> bool {
-        if self.new_sheet.open { return self.new_sheet.draw(ui, store); }
+        if self.new_sheet.open {
+            let dirty = self.new_sheet.draw(ui, store, &self.crew);
+            if std::mem::take(&mut self.new_sheet.new_agent) { self.navigate(Route::CrewEdit { id: "new".into() }); }
+            return dirty;
+        }
         match &self.route {
             // The chat that waits for the person, else the new chat; a phone stays on the list.
             Route::Sessions { .. } if kit::phone() => false,

@@ -12,6 +12,9 @@ pub struct Agents {
 /// A character's own drawing parameters, laid over its seed's; kept as sent, unknown ones included.
 pub type Traits = serde_json::Map<String, serde_json::Value>;
 
+/// Traits written as JSON.
+pub fn traits(json: &str) -> Traits { serde_json::from_str(json).unwrap_or_default() }
+
 #[derive(Default, Deserialize)]
 #[serde(default)]
 pub struct Agent {

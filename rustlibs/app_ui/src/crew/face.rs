@@ -2,6 +2,7 @@
 //! A face is rastered in device pixels, because its body is a blurred union of circles under a threshold, and painted as runs.
 use app_core::readers::crew::Traits;
 use pxui::geom::{Rect, Rgba};
+use pxui::theme::ColorToken;
 use pxui::ui::Node;
 use pxui::{Fill, Handle, Key, Ui};
 use std::cell::RefCell;
@@ -66,6 +67,9 @@ enum Orbit { Orbit, Drift, Rise }
 pub struct Look {
     seed: i64,
     key: u64,
+    /// An agent CLI's own colour in place of the hue's.
+    tint: Option<ColorToken>,
+    base: Option<[f64; 3]>,
     hue: f64, size: f64, squash: f64, lobes: f64, lobe_size: f64, lobe_spread: f64, lumpy: f64, peak: f64,
     ears: Ears, arms: bool, legs: bool, antenna: bool, sats: f64, sat_mode: Orbit,
     float: f64, speed: f64, chaos: f64, merge: f64, spin: f64,
@@ -109,12 +113,29 @@ fn roll(seed: i64) -> (String, Look) {
     let _top = r.pick(5);
     let muzzle = r.chance(0.15);
     (name, Look {
-        seed, key: 0, hue, size, squash, lobes, lobe_size, lobe_spread, lumpy, peak, ears, arms, legs, antenna, sats, sat_mode,
+        seed, key: 0, tint: None, base: None, hue, size, squash, lobes, lobe_size, lobe_spread, lumpy, peak, ears, arms, legs, antenna, sats, sat_mode,
         float, speed, chaos, merge, spin, eye_size, eye_gap, eye_y, lid, gaze, blink, mouth, mouth_size, tilt, eye_tilt, mouth_shift, blush, muzzle,
     })
 }
 
 impl Look {
+    /// The character of an agent CLI (web "MASCOTS").
+    pub fn mascot(harness: &str) -> Self {
+        let (seed, traits) = match harness {
+            "codex" => (33, r#"{"hue":268,"lobes":0,"peak":1,"lid":0.45,"mouth":"smirk","tilt":-4,"lumpy":0.1,"ears":"none","arms":false,"legs":false,"antenna":false,"sats":0,"squash":-0.1,"muzzle":false,"mouthShift":0.12}"#),
+            "cursor" => (21, r#"{"lid":0,"hue":162,"lobes":0,"arms":true,"antenna":true,"legs":false,"ears":"none","peak":0,"sats":0,"mouth":"wavy","eyeGap":0.36,"eyeSize":0.19,"tilt":8,"float":0.6,"muzzle":false,"squash":0.05}"#),
+            "grok" => (42, r#"{"lid":0,"hue":112,"lobes":0,"sats":4,"satMode":"rise","mouth":"blep","eyeSize":0.17,"tilt":6,"chaos":0.6,"ears":"none","peak":0,"arms":false,"legs":false,"antenna":false,"squash":0.12,"muzzle":false}"#),
+            "opencode" => (56, r#"{"lid":0,"hue":300,"lobes":0,"legs":true,"squash":0.25,"mouth":"o","eyeGap":0.58,"eyeSize":0.13,"ears":"none","peak":0,"arms":false,"antenna":false,"sats":0,"muzzle":false}"#),
+            "omp" => (18, "{}"),
+            "agy" => (27, "{}"),
+            _ => (4, "{}"),
+        };
+        let mut look = Self::new(seed, &app_core::readers::crew::traits(traits));
+        let color = crate::theme::harness_color(if harness == "agent" { "cursor" } else { harness });
+        (look.tint, look.key) = (Some(color), look.key ^ (u64::from(color.0) + 1));
+        look
+    }
+
     /// How much of `preset` this character has, from 0 to 1.
     pub(super) fn likeness(&self, preset: &Traits) -> f64 {
         let score = preset.iter().map(|(key, value)| {
@@ -236,7 +257,10 @@ pub fn face<K: Into<Key>>(ui: &mut Ui, key: K, look: &Look, name: &str, size: f3
             _ => {}
         }
     }
-    let (look, input) = (*look, (look.key, mood, time.map(f64::to_bits), size.to_bits()));
+    let tint = look.tint.map(|token| ui.color(token));
+    let mut look = *look;
+    look.base = tint.map(|c| [c.r, c.g, c.b].map(|part| f64::from(part) / 255.0));
+    let input = ((look.key, mood, time.map(f64::to_bits), size.to_bits(), tint.map(|c| [c.r, c.g, c.b])),);
     ui.within(&node, &mut |ui| {
         ui.view_of("face", &input, |ui| {
             let art = ui.node("art", Node::DEFAULT.w_px(size).h_px(size));
@@ -658,7 +682,7 @@ fn raster(p: &Look, mood: Mood, time: Option<f64>, size: f32, density: f32, run:
         .moved(50.0 + 2.0 * lx, 90.0).times(skew).moved(mx, my).turned(turn).scaled(sx, sy).moved(-50.0, -90.0)
         .moved(tx, ty).scaled(fit, fit);
     let lit = body.moved(-1.6 * lx, -1.4 * ly);
-    let base = oklch(((0.66 + 0.19 * ((p.hue - 95.0).to_radians().cos()).max(0.0)) * 1000.0).round() / 1000.0, 0.24, p.hue);
+    let base = p.base.unwrap_or_else(|| oklch(((0.66 + 0.19 * ((p.hue - 95.0).to_radians().cos()).max(0.0)) * 1000.0).round() / 1000.0, 0.24, p.hue));
 
     SCRATCH.with_borrow_mut(|scratch| {
         let Scratch { mask, spare, color, points } = scratch;
