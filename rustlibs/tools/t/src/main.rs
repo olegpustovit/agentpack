@@ -204,7 +204,7 @@ fn build_codemode(deadline: Instant) -> Result<PathBuf, String> {
 // Build the replay libraries from this workspace and point every unset AGENTPACK_RUST_* at them,
 // so a replay runs instead of passing early; AP_T_ALLOW_SKIP=1 keeps the old opt-in behavior.
 fn replay_environment(deadline: Instant) -> Result<Vec<(OsString, OsString)>, String> {
-    if std::env::var_os("AP_T_ALLOW_SKIP").is_some() {
+    if std::env::var("AP_T_ALLOW_SKIP").as_deref() == Ok("1") {
         return Ok(Vec::new());
     }
     let mut env = vec![("AGENTPACK_REQUIRE_PARITY_REPLAY".into(), "1".into())];
