@@ -570,6 +570,7 @@ impl LiveView {
                 let around = Around {
                     earlier: before.is_some().then_some(&mut offer),
                     sending: (filters.sub.is_none() && sending(live).next().is_some()).then_some(&mut sends),
+                    model: ChatConfig::model_name(live.configuration()),
                 };
                 if let Some(next) = self.rows.draw_with(ui, earlier, rows, images, store, sub, around) {
                     action = Some(Action::Navigate(next));
@@ -726,7 +727,11 @@ impl LiveView {
             Action::Message(MessageAction::Fork) if writable(store, runtime) => {
                 if let Some(row) = session(store, runtime) { shell.fork_session(row); }
             }
-            Action::Message(MessageAction::Retry { text, files }) if writable(store, runtime) && can_retry_message(runtime) => {
+            Action::Message(MessageAction::Stop) if writable(store, runtime) => { runtime.send(Operation::Stop); }
+            Action::Message(MessageAction::StopHelper(id)) if writable(store, runtime) => { runtime.send(Operation::StopHelper(id)); }
+            Action::Message(MessageAction::ChangeModel) => self.configuration.show_model(),
+            Action::Message(MessageAction::Retry { text, files, stop }) if writable(store, runtime) && can_retry_message(runtime) => {
+                if stop { runtime.send(Operation::Stop); }
                 let operation = match files {
                     Some(files) => Operation::RepeatPrompt { text, files },
                     None => Operation::Prompt { text, files: Vec::new(), steer: false, image_supported: None },
