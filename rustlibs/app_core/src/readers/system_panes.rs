@@ -177,7 +177,7 @@ pub struct McpLoginResult {
 
 /// "Linear" for https://mcp.linear.app/sse: what a server is called.
 pub fn server_name(address: &str) -> Box<str> {
-    let Some(host) = address.parse::<Uri>().ok().and_then(|uri| uri.host().map(str::to_owned)) else { return address.into() };
+    let Some(host) = address.parse::<Uri>().ok().filter(|uri| uri.scheme().is_some()).and_then(|uri| uri.host().map(str::to_owned)) else { return address.into() };
     let host = ["mcp.", "api."].iter().find_map(|prefix| host.strip_prefix(prefix)).unwrap_or(&host);
     let name = host.rsplit('.').nth(1).unwrap_or(host);
     if name == "githubcopilot" { return "GitHub".into(); }

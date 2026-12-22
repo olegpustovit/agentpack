@@ -284,7 +284,7 @@ mod tests {
     #[test]
     fn settings_theme_menu_selects_dark() {
         let mut page = page();
-        page.press(Role::ComboBox, "Theme");
+        page.press(Role::ComboBox, "Theme: Auto");
         page.press(Role::MenuItem, "Dark");
         assert_eq!(page.settings.take_theme_change(), Some(ThemePreference::Dark));
     }

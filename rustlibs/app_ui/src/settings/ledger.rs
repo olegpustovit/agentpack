@@ -352,11 +352,13 @@ pub(super) fn value(ui: &mut Ui, key: &'static str, name: &str, text: &str) -> O
 /// A value that opens its choices: filled, its text and a chevron. Returns its box when pressed.
 pub(super) fn popup<K: Into<Key>>(ui: &mut Ui, key: K, name: &str, value: &str, width: Size) -> Option<Rect> {
     let press = ui.pressable(key, Node::row().w(width).h_px(*CTL).padding(Edges::new(S[3], 0.0, S[2], 0.0)).gap(S[2]).align(Align::Center), &Pressable::DEFAULT.look(&FILLED), |ui, _| {
-        ui.label(value, if matches!(width, Size::Fit) { *BODY } else { BODY.grow().ellipsis() });
+        // At the end of a form row it is quiet, as everything there.
+        let color = if matches!(width, Size::Fit) { TEXT2 } else { TEXT };
+        ui.label(value, if color == TEXT2 { BODY.color(color) } else { BODY.grow().ellipsis() });
         let mark = ui.node("chevron", Node::DEFAULT.w_px(12.0).h_px(12.0));
-        ui.canvas(&mark, |paint, rect| {
+        ui.canvas(&mark, move |paint, rect| {
             let (x, y) = (rect.x + 6.0, rect.y + 7.5);
-            let line = pxui::Stroke::new(ink(TEXT));
+            let line = pxui::Stroke::new(ink(color));
             paint.line((x - 3.0, y - 3.0), (x, y), line);
             paint.line((x, y), (x + 3.0, y - 3.0), line);
         });
