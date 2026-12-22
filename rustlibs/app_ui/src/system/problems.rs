@@ -167,13 +167,12 @@ impl Problems {
                         for row in rows {
                             let marked = self.last.as_ref() == Some(&row.issue.fingerprint);
                             let node = Node::column().w(Size::Grow).min_h(*kit::ROW_LIST).justify(Justify::Start).gap(S[0]).pad_x(*kit::MARGIN).pad_y(S[1]);
-                            let press = ui.pressable(key_of(0, &row.issue.fingerprint), node, &Pressable::DEFAULT.look(&kit::WASH).selected(marked), |ui, _| {
+                            let press = kit::press(ui, key_of(0, &row.issue.fingerprint), &row.issue.title, node, &Pressable::DEFAULT.look(&kit::WASH).selected(marked), |ui, _| {
                                 let weight = if marked { 600 } else { 400 };
                                 ui.label(&row.issue.title, BODY.weight(weight).grow().ellipsis());
                                 ui.label_fmt(format_args!("{} · {}", status(row.issue.status, row.issue.regressed), row.seen), META.weight(weight).grow().ellipsis());
                             });
                             if marked { kit::left_bar(ui, &press.handle, 3.0, kit::TEXT, 0.0); }
-                            ui.a11y_name(&press.handle, &row.issue.title);
                             if press.clicked { next = Some(SystemQuery { issue: Some(row.issue.fingerprint.clone()), ..current.clone() }); }
                         }
                     });
@@ -316,11 +315,10 @@ fn detail(ui: &mut Ui, problem: &Problem, resolution: &mut Option<Resolution>, s
     }
     if let Some(event) = &issue.sample {
         ui.column(Node::column().w(Size::Grow).gap(S[2]), |ui| {
-            let press = ui.pressable("sample", kit::FIT.align(Align::Center), &Pressable::DEFAULT, |ui, _| {
+            let press = kit::press(ui, "sample", "Sample event", kit::FIT.align(Align::Center), &Pressable::DEFAULT, |ui, _| {
                 ui.label(if *sample { "▼" } else { "▶" }, META.size(10.0).color(kit::TEXT).font(kit::MONO).w_px(15.0).role(Role::Unknown));
                 ui.label("Sample event", BODY.weight(500));
             });
-            ui.a11y_name(&press.handle, "Sample event");
             if press.clicked {
                 *sample = !*sample;
                 ui.request_frame();
@@ -335,13 +333,12 @@ fn detail(ui: &mut Ui, problem: &Problem, resolution: &mut Option<Resolution>, s
         });
     }
     if !issue.recent_traces.is_empty() {
-        section(ui, "Recent traces", |ui| ui.column(Node::column().gap(S[1]), |ui| {
+        section(ui, "Recent traces", |ui| { ui.column(Node::column().gap(S[1]), |ui| {
             for trace in &issue.recent_traces {
-                let copy = ui.pressable(key_of(0, trace), kit::FIT, &Pressable::DEFAULT.look(&kit::WASH), |ui, _| { ui.label(trace, code().line_height(20.3)); });
-                ui.a11y_name(&copy.handle, "Copy trace");
+                let copy = kit::press(ui, key_of(0, trace), "Copy trace", kit::FIT, &Pressable::DEFAULT.look(&kit::WASH), |ui, _| { ui.label(trace, code().line_height(20.3)); });
                 if copy.clicked { let _ = ui.request_clipboard_write(trace); }
             }
-        }));
+        }); });
     }
 }
 

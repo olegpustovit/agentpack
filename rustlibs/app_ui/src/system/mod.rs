@@ -13,7 +13,7 @@ pub use machines::{Cli, Machine, MachineDetail, Machines};
 pub use machine_jobs::{MachineAction, Maintenance, WorktreeRow, Worktrees};
 pub use usage::{cli_rank, AgentLimit, Hour, LimitWindow, Period, UsageReport, Window};
 
-use crate::kit::{self, Level, BODY, CTL, META, S, TEXT, TEXT2};
+use crate::kit::{self, Level, BODY, CTL, META, S, TEXT};
 use crate::settings::{AgentTarget, LoginState, Pane, Settings};
 use crate::{Route, SystemQuery};
 use app_core::store::Store;
@@ -125,7 +125,7 @@ impl System {
             for (index, (id, name)) in SECTIONS.into_iter().enumerate().filter(|(index, _)| *index != 2 || self.memory_available) {
                 let on = index == selected;
                 let row = if phone { kit::FIT.min_h(*CTL).padding(Edges::ZERO.b(3.0)) } else { Node::row().w(Size::Grow).min_h(*kit::ROW_LIST).pad_x(S[4]) };
-                let press = ui.pressable(id, row.align(Align::Center), &Pressable::DEFAULT.look(&kit::WASH).selected(on), |ui, _| {
+                let press = ui.pressable(id, row.align(Align::Center).role(Role::Tab), &Pressable::DEFAULT.look(&kit::WASH).selected(on), |ui, _| {
                     ui.label(name, BODY.weight(if on { 700 } else { 500 }));
                 });
                 ui.a11y_name(&press.handle, name);

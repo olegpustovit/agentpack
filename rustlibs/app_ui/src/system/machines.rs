@@ -158,8 +158,8 @@ impl Machines {
             ui.column(Node::column().padding(Edges::ZERO.t(S[4])), |ui| kit::working_line(ui));
             return None;
         }
-        let list = ui.column(Node::column().w(Size::Grow).padding(Edges::ZERO.t(S[4])).role(Role::List), |ui| {
-            line(ui, |ui, column| { ui.label(["Name", "Online", "Running", "Version", ""][column], *META); });
+        let list = ui.column(Node::column().w(Size::Grow).padding(Edges::ZERO.t(if kit::phone() { 0.0 } else { S[4] })).role(Role::List), |ui| {
+            if !kit::phone() { line(ui, |ui, column| { ui.label(["Name", "Online", "Running", "Version", ""][column], *META); }); }
             let running = |id: &str| store.sessions.iter().filter(|row| row.running && row.node_id.as_ref() == id).count();
             for (index, row) in self.rows.iter().enumerate() {
                 let job = self.maintenance.job(&row.gateway.id);
@@ -317,6 +317,17 @@ const COLUMNS: [f32; 4] = [64.0, 72.0, 80.0, 128.0];
 
 /// The table's columns: the name takes the rest.
 fn line(ui: &mut Ui, mut cell: impl FnMut(&mut Ui, usize)) {
+    if kit::phone() {
+        ui.column(Node::column().w(Size::Grow).min_h(*kit::ROW_LIST).pad_y(S[3]).justify(Justify::Center), |ui| {
+            cell(ui, 0);
+            ui.row(Node::row().w(Size::Grow).gap(S[4]).align(Align::Center), |ui| {
+                cell(ui, 1);
+                cell(ui, 2);
+                ui.row(Node::row().w(Size::Grow).justify(Justify::End), |ui| cell(ui, 4));
+            });
+        });
+        return;
+    }
     ui.row(Node::row().w(Size::Grow).min_h(*kit::ROW_LIST).gap(S[4]).align(Align::Center), |ui| {
         ui.column(Node::column().w(Size::Grow), |ui| cell(ui, 0));
         for (index, width) in COLUMNS.into_iter().enumerate() {
@@ -345,7 +356,7 @@ fn machine_line(
             if let Some((label, since)) = job { super::working(ui, label, since); }
         }
         1 => { ui.label(if gateway.online { "Online" } else { "Offline" }, BODY.color(color)); }
-        2 => if running > 0 { ui.label_fmt(format_args!("{running}"), *BODY); },
+        2 => if running > 0 { ui.label_fmt(format_args!("{running}{}", if kit::phone() { " running" } else { "" }), *BODY); },
         3 => { ui.label(gateway.version.as_deref().unwrap_or_default(), BODY.color(TEXT2).grow().ellipsis()); }
         _ => action(ui),
     });

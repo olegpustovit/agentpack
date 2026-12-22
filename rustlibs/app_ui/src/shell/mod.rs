@@ -325,7 +325,7 @@ impl Shell {
                         return;
                     }
                     // System keeps the Agents / Build switch instead of a back word.
-                    Route::System { .. } => dirty |= self.column_head(ui, false),
+                    Route::System { .. } | Route::Machine { .. } => dirty |= self.column_head(ui, false),
                     // A chat and a thread carry their own way back in their head.
                     Route::Session { .. } | Route::Thread { .. } | Route::Login { .. } => {}
                     _ => dirty |= self.back_word(ui),
@@ -527,7 +527,7 @@ impl Shell {
         let find = if agents { self.crew.find.clone() } else { self.build.query.find.clone() };
         let mut next = None;
         ui.column(Node::column().w(Size::Grow).pad_x(*LIST_PAD).padding(pxui::geom::Edges::new(*LIST_PAD, if phone { S[2] } else { S[6] }, *LIST_PAD, S[2])), |ui| {
-            ui.row(Node::row().w(Size::Grow).h_px(if find.is_some() && list && !phone { 32.0 } else { f32::max(40.0, *CTL) }).gap(S[4]).align(Align::Center), |ui| {
+            ui.row(Node::row().w(Size::Grow).h_px(if find.is_some() && list && !phone { 32.0 } else if list { f32::max(40.0, *CTL) } else { 40.0 }).gap(S[4]).align(Align::Center), |ui| {
                 ui.row(Node::row().w(Size::Grow).gap(S[4]).align(Align::Center), |ui| {
                     if crew && view_word(ui, "view-agents", "Agents", agents && !system) { go = Some(Route::Agents); }
                     if !crew && !system {
