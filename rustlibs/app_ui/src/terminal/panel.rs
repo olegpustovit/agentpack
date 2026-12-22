@@ -718,8 +718,8 @@ fn terminal_view_routes_wheel_and_touch_to_scrollback() {
     ]), Some(6));
     let mut trackpad = Event::pointer(Event::TRACKPAD_SCROLLED, 1, 0.0, -32.0);
     trackpad.value = 0.1;
-    assert_eq!(frame(&[trackpad]), Some(-3), "32 px are three lines of 10 px");
-    for (phase, y, expected) in [(0, 150.0, None), (1, 172.0, Some(2)), (2, 172.0, None)] {
+    assert_eq!(frame(&[trackpad]), Some(-2), "32 px in lines of the built-in font");
+    for (phase, y, expected) in [(0, 150.0, None), (1, 172.0, Some(1)), (2, 172.0, None)] {
         let packet = Touch::new(1, 1, [90.0, y], phase as f64, 1.0, phase);
         let mut event = Event::new(Event::TOUCH);
         event.text = Str { ptr: (&packet as *const Touch).cast(), len: size_of::<Touch>() };
