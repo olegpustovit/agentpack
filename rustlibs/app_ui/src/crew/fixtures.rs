@@ -141,3 +141,31 @@ fn crew_editor_allows_only_new_agents_to_omit_a_name() {
     draft.job.clear();
     assert!(!draft.valid());
 }
+
+#[test]
+fn crew_new_thread_keeps_the_first_member_and_allows_adding_others() {
+    use pxui::{FrameIn, Role, testing};
+    let mut crew = crew_fixture();
+    crew.agents.push(Agent {
+        id: "second".into(),
+        rev: 1,
+        name: "Moss".into(),
+        seed: 2,
+        job: "Run the tests".into(),
+        instructions: "".into(),
+        builds: Builds::Ask,
+    });
+    let route = Route::NewThread { with: Some("second".into()) };
+    let store = Store::default();
+    let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
+    ui.set_a11y(true);
+    let mut draw = |ui: &mut Ui| { crew.draw(ui, &store, &route); };
+    ui.frame(&FrameIn::new(480.0, 620.0), &mut draw).unwrap();
+    assert!(testing::find(&ui, Role::Label, "First reply from Moss").is_some());
+    let dana = testing::find(&ui, Role::Button, "Dana").unwrap();
+    for kind in [pxui::Event::POINTER_PRESSED, pxui::Event::POINTER_RELEASED] {
+        let event = pxui::Event::pointer(kind, 0, f64::from(dana.x + dana.w / 2.0), f64::from(dana.y + dana.h / 2.0));
+        ui.frame(&FrameIn::new(480.0, 620.0).events(&[event]), &mut draw).unwrap();
+    }
+    assert_eq!(crew.new_members(Some("second")), [Box::from("second"), Box::from("fixture-agent")]);
+}

@@ -898,7 +898,7 @@ impl App {
             Route::NewThread { with } => (
                 true,
                 None,
-                shell.crew.selected_agent(with.as_deref()).is_some(),
+                !shell.crew.new_members(with.as_deref()).is_empty(),
             ),
             _ => (false, None, false),
         };
@@ -1084,14 +1084,15 @@ impl App {
                 let shell = self.app.shell_mut();
                 match &shell.route {
                     Route::Thread { id, .. } => {
-                        self.crew_view.apply_crew(action, runtime, &self.store, Some(id), shell.crew.recipient(id))
+                        self.crew_view.apply_crew(action, runtime, &self.store, Some(id), shell.crew.recipient(id), &[])
                     }
                     Route::NewThread { with } => self.crew_view.apply_crew(
                         action,
                         runtime,
                         &self.store,
                         None,
-                        shell.crew.selected_agent(with.as_deref()),
+                        shell.crew.new_members(with.as_deref()).first().map(Box::as_ref),
+                        shell.crew.new_members(with.as_deref()),
                     ),
                     _ => {}
                 }

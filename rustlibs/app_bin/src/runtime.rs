@@ -273,6 +273,7 @@ enum PendingSend {
     Crew {
         text: Box<str>,
         agent: Option<Box<str>>,
+        members: Vec<Box<str>>,
     },
 }
 
@@ -1171,8 +1172,8 @@ impl Runtime {
         self.next_send
     }
 
-    pub fn send_crew(&mut self, thread: Option<&str>, agent: Option<&str>, text: &str) -> bool {
-        self.send_crew_from(thread, agent, text, None)
+    pub fn send_crew(&mut self, thread: Option<&str>, agent: Option<&str>, members: &[Box<str>], text: &str) -> bool {
+        self.send_crew_from(thread, agent, members, text, None)
     }
 
     pub fn dispatch_mention(
@@ -1188,6 +1189,7 @@ impl Runtime {
         Some(self.send_crew_from(
             Some(dispatch.thread),
             Some(dispatch.agent),
+            &[],
             &message,
             Some(source.clone()),
         ))
@@ -1197,11 +1199,12 @@ impl Runtime {
         &mut self,
         thread: Option<&str>,
         agent: Option<&str>,
+        members: &[Box<str>],
         text: &str,
         source: Option<ChatKey>,
     ) -> bool {
         let text = text.trim();
-        if text.is_empty() || (thread.is_none() && agent.is_none()) {
+        if text.is_empty() || (thread.is_none() && members.is_empty()) {
             return false;
         }
         let tag = self.next_send.wrapping_add(1);
@@ -1214,6 +1217,7 @@ impl Runtime {
             tag,
             thread: thread.map(Box::from),
             agent: agent.clone(),
+            members: members.to_vec(),
             text: text.into(),
         }) {
             self.show_error(
@@ -1229,6 +1233,7 @@ impl Runtime {
             operation: PendingSend::Crew {
                 text: text.into(),
                 agent,
+                members: members.to_vec(),
             },
             id: None,
             source,
@@ -1248,10 +1253,11 @@ impl Runtime {
         };
         let command = match (&send.operation, send.id) {
             (PendingSend::Crew { .. }, Some(id)) => Command::CrewRetry { tag, id },
-            (PendingSend::Crew { text, agent }, None) => Command::CrewPost {
+            (PendingSend::Crew { text, agent, members }, None) => Command::CrewPost {
                 tag,
                 thread: (!send.key.session.is_empty()).then(|| send.key.session.clone()),
                 agent: agent.clone(),
+                members: members.clone(),
                 text: text.clone(),
             },
             (PendingSend::Chat(_), Some(id)) => Command::Retry { tag, id },

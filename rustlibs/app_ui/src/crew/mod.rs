@@ -23,6 +23,7 @@ pub struct Crew {
     action: Option<Action>,
     recipient: Option<(Box<str>, Box<str>)>,
     harness_pending: Option<Box<str>>,
+    new_members: Option<Vec<Box<str>>>,
 }
 
 pub struct Agent {
@@ -108,6 +109,9 @@ impl Crew {
         self.available = Some(true);
         self.agents = agents;
         self.threads = threads;
+        if let Some(members) = &mut self.new_members {
+            members.retain(|id| self.agents.iter().any(|agent| agent.id == *id));
+        }
     }
 
     pub fn unavailable(&mut self) {
@@ -127,10 +131,17 @@ impl Crew {
         self.action.take()
     }
 
-    pub fn selected_agent(&self, with: Option<&str>) -> Option<&str> {
+    pub(crate) fn reset_new_thread(&mut self) {
+        self.new_members = None;
+    }
+
+    pub fn new_members(&self, with: Option<&str>) -> &[Box<str>] {
+        if let Some(members) = &self.new_members {
+            return members;
+        }
         with.and_then(|id| self.agents.iter().find(|row| row.id.as_ref() == id))
             .or(self.agents.first())
-            .map(|row| row.id.as_ref())
+            .map_or(&[], |row| std::slice::from_ref(&row.id))
     }
 
     pub fn recipient(&self, thread: &str) -> Option<&str> {
@@ -225,29 +236,34 @@ impl Crew {
                 }
                 Route::NewThread { with } => {
                     ui.label("New thread", Label::TITLE);
-                    let agent = with
-                        .as_deref()
-                        .and_then(|id| self.agents.iter().find(|row| row.id.as_ref() == id))
-                        .or(self.agents.first());
-                    if let Some(agent) = agent {
-                        ui.label_fmt(format_args!("With {}", agent.name), Label::BODY);
-                    } else {
+                    if self.agents.is_empty() {
                         ui.label("Create a Crew agent to start a thread", Label::BODY);
+                        return;
                     }
-                    for agent in &self.agents {
-                        if ui
-                            .button(
-                                pxui::ui::key_of(0, &agent.id),
-                                &agent.name,
-                                &Button::DEFAULT
-                                    .selected(with.as_deref() == Some(agent.id.as_ref())),
-                            )
-                            .clicked
-                        {
-                            next = Some(Route::NewThread {
-                                with: Some(agent.id.clone()),
-                            });
+                    let members = self.new_members(with.as_deref());
+                    if let Some(lead) = members.first() {
+                        ui.label_fmt(format_args!("First reply from {}", agent_name(&self.agents, lead)), Label::BODY);
+                    } else {
+                        ui.label("Choose an agent to start", Label::BODY);
+                    }
+                    let mut picked = None;
+                    ui.row(Node::row().gap(8.0).wrap(), |ui| {
+                        for agent in &self.agents {
+                            if ui.button(key_of(0, &agent.id), &agent.name,
+                                &Button::DEFAULT.selected(members.contains(&agent.id))).clicked {
+                                picked = Some(&agent.id);
+                            }
                         }
+                    });
+                    if let Some(id) = picked {
+                        let mut members = self.new_members.take().unwrap_or_else(|| self.new_members(with.as_deref()).to_vec());
+                        if let Some(index) = members.iter().position(|row| row == id) {
+                            members.remove(index);
+                        } else {
+                            members.push(id.clone());
+                        }
+                        self.new_members = Some(members);
+                        ui.repaint_after(0.0);
                     }
                 }
                 Route::Crew => next = self.draw_agents(ui),

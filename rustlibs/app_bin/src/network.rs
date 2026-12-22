@@ -64,6 +64,7 @@ pub(super) enum Command {
         tag: u64,
         thread: Option<Box<str>>,
         agent: Option<Box<str>>,
+        members: Vec<Box<str>>,
         text: Box<str>,
     },
     CrewRetry {
@@ -484,9 +485,10 @@ impl Network {
                 tag,
                 thread,
                 agent,
+                members,
                 text,
             } => {
-                self.crew_post(tag, thread, agent, &text, publish);
+                self.crew_post(tag, thread, agent, &members, &text, publish);
             }
             Command::CrewRetry { tag, id } => {
                 let result = self
@@ -555,6 +557,7 @@ impl Network {
         tag: u64,
         thread: Option<Box<str>>,
         agent: Option<Box<str>>,
+        members: &[Box<str>],
         text: &str,
         publish: &dyn Fn(Message),
     ) {
@@ -566,9 +569,9 @@ impl Network {
             ));
             return;
         };
-        let thread = match (thread, agent.as_ref()) {
-            (Some(thread), _) => thread,
-            (None, Some(agent)) => {
+        let thread = match thread {
+            Some(thread) => thread,
+            None => {
                 let title: String = text
                     .lines()
                     .next()
@@ -578,7 +581,7 @@ impl Network {
                     .collect();
                 match self
                     .client
-                    .create_crew_thread(std::slice::from_ref(agent), &title)
+                    .create_crew_thread(members, &title)
                 {
                     Ok(thread) => {
                         publish(Message::CrewOpened(tag, thread.id.clone()));
@@ -589,14 +592,6 @@ impl Network {
                         return;
                     }
                 }
-            }
-            (None, None) => {
-                publish(Message::CrewPosted(
-                    tag,
-                    None,
-                    Err(ErrorKind::InvalidResponse.into()),
-                ));
-                return;
             }
         };
         let id = queue

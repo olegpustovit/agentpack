@@ -369,7 +369,8 @@ impl Client {
         agents: &[Box<str>],
         title: &str,
     ) -> Result<threads::Thread, Error> {
-        let body = json!({"title":title,"agents":agents}).to_string();
+        let lead = agents.first().ok_or(ErrorKind::InvalidResponse)?;
+        let body = json!({"title":title,"agents":agents,"lead":lead}).to_string();
         decode(self.request(
             Method::POST,
             "/api/crew/threads",

@@ -185,12 +185,13 @@ impl LiveView {
         store: &Store,
         thread: Option<&str>,
         agent: Option<&str>,
+        members: &[Box<str>],
     ) {
         match action {
             Action::Compose(ComposerAction::Submit(_)) => {
                 if let Some(i) = self.draft {
                     let slot = &mut self.drafts[i];
-                    if runtime.send_crew(thread, agent, slot.composer.input().0) {
+                    if runtime.send_crew(thread, agent, members, slot.composer.input().0) {
                         slot.composer.sent_live();
                         slot.touched = true;
                         slot.clear_after = Some(runtime.submitted_tag());
