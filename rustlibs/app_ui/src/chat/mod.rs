@@ -21,6 +21,16 @@ pub use composer::{Composer, Edit as ComposerAction};
 pub use config::ConfigAction;
 pub use panels::{inspector, live_goal_header, Goal, GoalAction, Inspection, Panel};
 use pxui::Label;
+
+pub fn context_meter(ui: &mut pxui::Ui, label: &str, fraction: Option<f32>) {
+    ui.progress("context", label, fraction, &pxui::Progress::DEFAULT);
+}
+
+#[test]
+fn context_meter_renders_the_prepared_usage_label() {
+    let ui = pxui::doc::frames(2, &mut |ui| context_meter(ui, "25% context", Some(0.25)));
+    assert!(pxui::testing::find(&ui, pxui::Role::Progress, "25% context").is_some());
+}
 pub use requests::{Answer, Dock, RequestAction, Value};
 pub use review::{Review, ReviewAction};
 

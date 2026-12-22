@@ -582,6 +582,9 @@ impl LiveView {
                 });
             }
             if editable {
+                if let Some((percent, label)) = live.context() {
+                    app_ui::chat::context_meter(ui, label, Some(f32::from(percent) / 100.0));
+                }
                 if let Some(composer) = self.draft.map(|i| &mut self.drafts[i].composer) {
                     if let Some(edit) = composer.draw_with_attachments(ui) {
                         action = Some(Action::Compose(edit));
@@ -594,7 +597,8 @@ impl LiveView {
             if inspector(
                 ui,
                 Inspection {
-                    context: details.and_then(|value| value.context.as_deref()),
+                    context: live.context().map(|(_, label)| label)
+                        .or_else(|| details.and_then(|value| value.context.as_deref())),
                     context_detail: details.and_then(|value| value.context_detail.as_deref()),
                     cost: details.and_then(|value| value.cost.as_deref()),
                     plan: details.and_then(|value| value.plan.as_deref()),

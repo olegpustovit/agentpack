@@ -131,14 +131,9 @@ fn details(events: &[Value], project: &str) -> Details {
         match event["kind"].as_str().unwrap_or_default() {
             "prompt" if payload["steered"] != true => turn += 1,
             "usage_update" => {
-                if let (Some(amount), Some(size)) =
-                    (payload["used"].as_f64(), payload["size"].as_f64())
-                {
-                    if size > 0.0 {
-                        let percentage = (amount / size).clamp(0.0, 1.0) * 100.0;
-                        details.context = Some(format!("{percentage:.0}% context").into());
-                        used = Some(amount as u64);
-                    }
+                if let Some((fraction, amount)) = crate::context::usage(payload) {
+                    details.context = Some(format!("{:.0}% context", fraction * 100.0).into());
+                    used = Some(amount);
                 }
             }
             "plan" | "plan_update" => {

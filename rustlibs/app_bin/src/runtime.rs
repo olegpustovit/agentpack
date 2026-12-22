@@ -42,6 +42,7 @@ pub(super) struct ChatInbox {
     reset: bool,
     history_ready: bool,
     pub controls: Controls,
+    context: Option<(u8, Box<str>)>,
     sign_in: Option<app_core::store::Request>,
 }
 
@@ -52,6 +53,7 @@ impl ChatInbox {
             reset: true,
             history_ready: false,
             controls: Controls::default(),
+            context: None,
             sign_in: None,
         }
     }
@@ -63,6 +65,7 @@ impl ChatInbox {
             reset: false,
             history_ready: true,
             controls: Controls::default(),
+            context: None,
             sign_in: None,
         }
     }
@@ -115,6 +118,11 @@ impl ChatInbox {
             for mut change in delivery.changes.into_iter().flatten() {
                 if let Patch::SignIn(request) = change.patch {
                     self.sign_in = Some(request);
+                    count += 1;
+                    continue;
+                }
+                if let Patch::Context(percent, label) = change.patch {
+                    self.context = Some((percent, label));
                     count += 1;
                     continue;
                 }
@@ -1610,6 +1618,10 @@ impl Runtime {
         self.send_system(SystemRequest::Settings(settings::Action::Start(
             target, method,
         )));
+    }
+
+    pub fn context(&self) -> Option<(u8, &str)> {
+        self.chat.as_ref()?.context.as_ref().map(|(percent, label)| (*percent, label.as_ref()))
     }
 
     pub fn controls(&self) -> Option<&Controls> {

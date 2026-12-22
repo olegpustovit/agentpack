@@ -80,6 +80,7 @@ pub enum Patch {
     Update(Row),
     Controls(Controls, Option<Row>),
     SignIn(crate::store::Request),
+    Context(u8, Box<str>),
 }
 
 pub struct RowsChanged {
@@ -107,7 +108,7 @@ impl RowsChanged {
                     ..Row::default()
                 })
             }
-            Patch::SignIn(_) => None,
+            Patch::SignIn(_) | Patch::Context(..) => None,
             Patch::Controls(_, row) => row.map(|row| std::mem::replace(&mut rows[self.first], row)),
             Patch::Update(row) => Some(std::mem::replace(&mut rows[self.first], row)),
         }
@@ -122,6 +123,7 @@ pub struct Conversation {
     tools: HashMap<String, usize>,
     queue: Vec<QueuedPrompt>,
     requests_open: bool,
+    context_percent: Option<u8>,
     after_prompt: bool,
     current: Option<usize>,
     current_capacity: usize,
@@ -159,6 +161,18 @@ impl Conversation {
                     count: 0,
                     patch: Patch::SignIn(request),
                 }));
+            }
+        }
+        if kind == "usage_update" && payload["_subagent"].is_null() {
+            if let Some((fraction, _)) = crate::context::usage(payload) {
+                let percent = (fraction * 100.0).round() as u8;
+                if self.context_percent.replace(percent) != Some(percent) {
+                    return Ok(Some(RowsChanged {
+                        first: self.rows.len(),
+                        count: 0,
+                        patch: Patch::Context(percent, format!("{percent}% context").into()),
+                    }));
+                }
             }
         }
         let controls = match kind {
@@ -742,6 +756,21 @@ fn update_row(row: &mut Row, payload: &Value, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn context_patch_tracks_parent_usage_without_building_transcript_rows() {
+        let mut conversation = Conversation::default();
+        let mut feed = |line: &[u8]| conversation.ingest(line).unwrap();
+        let patch = feed(br#"{"seq":1,"kind":"usage_update","payload":{"used":251,"size":1000}}"#).unwrap();
+        assert_eq!(patch.count, 0);
+        assert!(matches!(patch.patch, Patch::Context(25, label) if label.as_ref() == "25% context"));
+        assert!(feed(br#"{"seq":2,"kind":"usage_update","payload":{"used":252,"size":1000}}"#).is_none());
+        assert!(feed(br#"{"seq":3,"kind":"usage_update","payload":{"used":800,"size":1000,"_subagent":"helper"}}"#).is_none());
+        let patch = feed(br#"{"seq":4,"kind":"usage_update","payload":{"contextTokens":1002,"contextLimit":1000}}"#).unwrap();
+        assert!(matches!(patch.patch, Patch::Context(100, _)));
+        assert!(feed(br#"{"seq":5,"kind":"usage_update","payload":{"used":22,"size":0}}"#).is_none());
+        assert!(conversation.rows().is_empty());
+    }
 
     #[test]
     fn auth_notice_carries_the_gateway_harness_and_offered_methods() {

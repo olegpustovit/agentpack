@@ -1,7 +1,7 @@
 use app_core::store::{Chat, ConfigKind, ConfigRole};
 use pxui::{
     ui::{Node, Overlay, Pick},
-    Button, PickRow, Picker, Progress, Segment, Segmented, Slider, Toggle, Ui,
+    Button, PickRow, Picker, Segment, Segmented, Slider, Toggle, Ui,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -125,7 +125,7 @@ impl Config {
                 });
             }
             if let Some(text) = &chat.context {
-                ui.progress("context", text, chat.context_fraction, &Progress::DEFAULT);
+                super::context_meter(ui, text, chat.context_fraction);
             }
         });
         action
