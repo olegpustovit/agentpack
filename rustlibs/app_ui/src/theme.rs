@@ -87,7 +87,7 @@ impl Theme {
     }
 
     pub fn ui_desc() -> UiDesc<'static> {
-        UiDesc::DEFAULT.font_size(14.0).fonts(&FONT_DATA)
+        UiDesc::DEFAULT.font_size(14.0).static_fonts(&FONT_DATA)
     }
 
     pub fn apply(&self, ui: &mut Ui) -> Result<(), String> {

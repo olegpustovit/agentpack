@@ -106,7 +106,9 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
     }
     mem_sys::set_peer(pxui::library_counter);
     // Synthetic frames should reach Metal even if another window takes the desktop.
-    let mut window = Window::open_with("Agentpack", 1200, 800, true, true, true)?;
+    let high_density = scenario != Scenario::Memory
+        || std::env::var_os("AGENTPACK_APP_MEMORY_PROBE_1X").is_none();
+    let mut window = Window::open_with("Agentpack", 1200, 800, true, true, high_density)?;
     let store = scenario.store(store);
     let sessions = store.sessions.len();
     let mut app = App::open(&mut window, store, None)?;

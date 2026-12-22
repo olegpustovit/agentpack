@@ -58,9 +58,22 @@ The settled Rust allocation totals were identical at each matching screen. The e
 
 The shared dyld cache causes `vmmap`'s system framework regions to report resident pages shared by multiple processes. The window’s RSS has a separate kernel ledger. The individual shared region sizes give examples of what is mapped and cannot be added to recreate RSS. The same applies to the renderer atlas counter and the graphics categories in `footprint`. Native dirty charges include compressed pages.
 
-The two drawables are the minimum accepted by CAMetalLayer, and the 2× app probes used 29.30 MiB of configured drawable texels and no retained canvas. The app embeds one 752 KiB Source Sans 3 collection and the current Ui creation API copies it into the font service. The separately mapped fonts in the idle process are Apple’s SFNS and Helvetica. A trial of `malloc_zone_pressure_relief` released zero bytes from the idle sample. The glyph atlases on this Apple Silicon Mac are shared Metal textures. Clearing them in 128 KiB row groups removes the atlas-sized Rust zero buffer. The native regression measured 135,330 peak mask setup bytes and 131,819 color setup bytes and verified the cleared texels through the partial tail rows. The atlas dimensions and GPU texel bytes are unchanged. Private Metal textures are a separate transfer path with at most 1 MiB of retained scratch and the existing 4 MiB transfer chunks.
+The two drawables are the minimum accepted by CAMetalLayer, and the 2× app probes used 29.30 MiB of configured drawable texels and no retained canvas. The app embedded one 752 KiB Source Sans 3 collection, which Ui creation still copied into the font service at the measured revision. The separately mapped fonts in the idle process are Apple’s SFNS and Helvetica. A trial of `malloc_zone_pressure_relief` released zero bytes from the idle sample. The glyph atlases on this Apple Silicon Mac are shared Metal textures. Clearing them in 128 KiB row groups removes the atlas-sized Rust zero buffer. The native regression measured 135,330 peak mask setup bytes and 131,819 color setup bytes and verified the cleared texels through the partial tail rows. The atlas dimensions and GPU texel bytes are unchanged. Private Metal textures are a separate transfer path with at most 1 MiB of retained scratch and the existing 4 MiB transfer chunks.
 
 
 ## Verification
 
 `cargo t` passed separately for `app_core`, `app_ui` and `app_bin`. `scripts/check-app-deps.sh` and `cargo run -p gate -- all` in pxui passed. The full `make app-perf` recipe exited 2. All 77 warm allocation reports were zero. The only timing failure was fixture chat streaming, with 21.108 ms work-wall p99 against 8 ms. In adjacent repeats, the baseline exceeded the build-CPU ceiling twice. The follow-up passed once and exceeded the build and frame CPU ceilings once. The image-cache scenario delivered 136 previews and rendered 100 warm frames with zero allocations.
+
+## Borrowed Source Sans 3
+
+The font-borrow follow-up uses `UiDesc::static_fonts` from pxui ABI 2.32 to keep the 770,104-byte embedded Source Sans 3 collection in the executable’s backing storage. The existing regular and semibold layout test still passes after the change. The gallery and iOS spike use libpxui’s bundled Pragmasevka and no longer embed another copy.
+
+Five adjacent pairs per density compared release counting builds of `a8910ebca` and this branch in fresh fixture homes on the same Mac mini. Both used the same probe density switch. Run `--performance-memory` at 2×, or set `AGENTPACK_APP_MEMORY_PROBE_1X=1` to use a 1200×800 drawable at 1×. The probe verifies 30 Build rows and zero idle frames and allocations. Pair order alternated, and the 1-minute host load was recorded before and after each process.
+
+| Density | Baseline RSS | Borrowed RSS | Median paired RSS change | Median paired footprint change | 1-minute load |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1× | 88.7–98.3 MiB | 96.8–97.8 MiB | −1.1 MiB | −0.9 MiB | 8.89–9.32 |
+| 2× | 97.8–98.2 MiB | 96.7–96.9 MiB | −1.2 MiB | −1.0 MiB | 8.50–8.98 |
+
+The first 1× baseline sample was the low outlier at 88.7 MiB. All samples exceeded the 45 MiB RSS ceiling. The pxui allocator held 770,112 fewer live bytes in every pair at both densities. The app allocator held 641,789 bytes in every sample. `--performance-build-history` and `--performance-session-list` each passed with 100 warm frames and zero allocations. The simulated idle probe also passed with zero frames and allocations and verified that a worker woke the window.
