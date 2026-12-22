@@ -301,9 +301,14 @@ impl Usage {
         ui.row(Node::row().gap(S[3]).wrap().align(Align::Baseline).padding(Edges::ZERO.t(S[3])), |ui| {
             ui.label(period.amounts.get(index).map_or("No", |text| text), kit::HERO.size(56.0).line_height(56.0));
             ui.label("output tokens", *BODY);
-            if shown.is_none() && kit::value(ui, "range", range.name(), BODY.weight(700), *CTL).clicked {
-                self.pinned = None;
-                request = Some(Request::Range(range.next()));
+            if shown.is_none() {
+                // Its container ends on the baseline of its text.
+                ui.row(kit::FIT.h_px(*CTL / 2.0 + if kit::phone() { 5.0 } else { 4.0 }), |ui| {
+                    if kit::value(ui, "range", range.name(), BODY.weight(700), *CTL).clicked {
+                        self.pinned = None;
+                        request = Some(Request::Range(range.next()));
+                    }
+                });
             }
             let note = shown.map_or(&period.cost, |index| &period.labels[index].1);
             if !note.is_empty() { ui.label(note, *META); }

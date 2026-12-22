@@ -11,25 +11,36 @@ const MARGIN_HEAD: f32 = 136.0;
 
 pub(crate) fn wide() -> bool { !kit::phone() }
 
-/// `kit::page` on the web's column: the thumb of a pxui scroll view takes 10 px, a browser's floats.
-pub(crate) fn page(ui: &mut Ui, key: &'static str, mut f: impl FnMut(&mut Ui)) -> Handle {
-    kit::page(ui, key, |ui| {
-        ui.column(Node::column().w(Size::Grow).align(Align::Center).margin(Edges::new(0.0, 0.0, -10.0, 0.0)), |ui| {
-            ui.column(Node::column().w(Size::Grow).max_w(*MEASURE), |ui| f(ui));
-        });
-    })
+/// What a line holds after its subject. A wide line sets its parts on one baseline, which a container has none of here, so each kind
+/// knows how far its subject drops, and a head how far it drops beside it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Line {
+    /// Nothing: the subject says it all.
+    Plain,
+    /// Text.
+    Fact,
+    /// Words and values that act.
+    Acts,
 }
 
-/// Rows under one head. Returns the head, to scroll to.
-pub(crate) fn group(ui: &mut Ui, title: &str, mut f: impl FnMut(&mut Ui)) -> Handle {
+impl Line {
+    fn subject(self) -> f32 { match self { Self::Plain => 0.0, Self::Fact => 1.0, Self::Acts => 4.75 } }
+    fn head(self) -> f32 { match self { Self::Plain => 1.0, Self::Fact => 1.5, Self::Acts => 5.0 } }
+}
+
+/// Lines under one head, the first of them of kind `first`. Returns the head, to scroll to.
+pub(crate) fn group(ui: &mut Ui, title: &str, first: Line, mut f: impl FnMut(&mut Ui)) -> Handle {
     let wide = wide();
     let mut head = None;
-    let node = if wide { Node::row().gap(S[5]).align(Align::Baseline) } else { Node::column() };
+    let node = if wide { Node::row().gap(S[5]) } else { Node::column() };
     ui.id(key_of(0, title), |ui| {
         let section = ui.node("group", node.w(Size::Grow).max_w(*MEASURE).padding(Edges::ZERO.t(S[7])).role(Role::Group));
         ui.within(&section, &mut |ui| {
-            let style = if wide { HEAD.line_height(*CTL).w_px(MARGIN_HEAD) } else { *GROUP };
-            head = Some(ui.label(title, style.role(Role::Heading)));
+            let margin = if wide { Node::column().w_px(MARGIN_HEAD).padding(Edges::ZERO.t(first.head())) } else { Node::column() };
+            ui.column(margin, |ui| {
+                let style = if wide { HEAD.line_height(*CTL) } else { *GROUP };
+                head = Some(ui.label(title, style.role(Role::Heading)));
+            });
             ui.column(Node::column().w(Size::Grow), |ui| f(ui));
         });
         ui.a11y_name(&section, title);
@@ -37,24 +48,25 @@ pub(crate) fn group(ui: &mut Ui, title: &str, mut f: impl FnMut(&mut Ui)) -> Han
     head.expect("a row runs its content")
 }
 
-/// One line: the subject with an optional quiet note under it, then its value or actions.
-pub(crate) fn row(ui: &mut Ui, label: &str, note: &str, mut f: impl FnMut(&mut Ui)) {
+/// One line: the subject with an optional quiet note under it, then what `line` says it holds.
+pub(crate) fn row(ui: &mut Ui, label: &str, note: &str, line: Line, mut f: impl FnMut(&mut Ui)) {
     let wide = wide();
-    let node = if wide { Node::row().align(Align::Baseline).pad_y(S[2]) } else { Node::row().align(Align::Center).min_h(*kit::ROW_LIST) };
+    let node = if wide { Node::row().pad_y(S[2]) } else { Node::row().align(Align::Center).min_h(*kit::ROW_LIST) };
     ui.row(node.w(Size::Grow).gap(S[3]), |ui| {
-        let subject = if wide { Node::column().w_px(SUBJECT) } else { Node::column().w(Size::Grow).pad_y(S[1]) };
+        let subject = if wide { Node::column().w_px(SUBJECT).padding(Edges::ZERO.t(line.subject())) } else { Node::column().w(Size::Grow).pad_y(S[1]) };
         ui.column(subject, |ui| {
-            ui.label(label, BODY.line_height(19.25).grow().wrap());
+            ui.label(label, BODY.line_height(if wide { 19.25 } else { 23.375 }).grow().wrap());
             if !note.is_empty() { ui.label(note, META.grow().wrap()); }
         });
-        let controls = Node::row().gap(if wide { S[3] } else { S[2] }).align(Align::Baseline);
+        if line == Line::Plain { return; }
+        let controls = kit::FIT.gap(if wide { S[3] } else { S[2] });
         ui.row(if wide { controls.w(Size::Grow) } else { controls.justify(Justify::End) }, |ui| f(ui));
     });
 }
 
 /// A line that states a fact.
 pub(crate) fn fact(ui: &mut Ui, label: &str, value: &str) {
-    row(ui, label, "", |ui| { ui.label(value, BODY.color(kit::TEXT2).grow().wrap()); });
+    row(ui, label, "", Line::Fact, |ui| { ui.label(value, if wide() { BODY.grow().wrap() } else { *BODY }.color(kit::TEXT2)); });
 }
 
 /// A dangerous word: red, the last on its line.

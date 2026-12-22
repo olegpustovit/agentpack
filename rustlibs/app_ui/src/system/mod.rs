@@ -81,7 +81,7 @@ const SECTIONS: [(&str, &str); 4] = [("usage", "Usage"), ("machines", "Machines"
 
 /// Work under way: the progress line, its step and how long it has taken.
 fn working(ui: &mut Ui, label: &str, since: Instant) {
-    let row = ui.row(Node::row().gap(S[2]).align(Align::Center).role(Role::StatusBar), |ui| {
+    let row = ui.row(kit::FIT.gap(S[2]).align(Align::Center).role(Role::StatusBar), |ui| {
         kit::working_line(ui);
         ui.label(label, META.ellipsis());
         let seconds = since.elapsed().as_secs();
@@ -122,7 +122,7 @@ impl System {
         ui.within(&nav, &mut |ui| {
             for (index, (id, name)) in SECTIONS.into_iter().enumerate().filter(|(index, _)| *index != 2 || self.memory_available) {
                 let on = index == selected;
-                let row = if phone { Node::row().min_h(*CTL).padding(Edges::ZERO.b(3.0)) } else { Node::row().w(Size::Grow).min_h(*kit::ROW_LIST).pad_x(S[4]) };
+                let row = if phone { kit::FIT.min_h(*CTL).padding(Edges::ZERO.b(3.0)) } else { Node::row().w(Size::Grow).min_h(*kit::ROW_LIST).pad_x(S[4]) };
                 let press = ui.pressable(id, row.align(Align::Center), &Pressable::DEFAULT.look(&kit::WASH).selected(on), |ui, _| {
                     ui.label(name, BODY.weight(if on { 700 } else { 500 }));
                 });
@@ -198,7 +198,7 @@ impl System {
         if requested.is_none() { self.reset_reveal(); }
         let mut next = None;
         let mut heading = None;
-        let content = ledger::page(ui, SECTIONS[selected].0, |ui| {
+        let content = kit::page(ui, SECTIONS[selected].0, |ui| {
             if kit::phone() {
                 ui.row(Node::row().w(Size::Grow).margin(Edges::new(0.0, S[4] - S[7], 0.0, S[5])), |ui| next = self.draw_nav(ui, &route));
             }

@@ -5,7 +5,8 @@ use pxui::{KeyCode, MenuItem, Mods, Ui};
 use std::collections::{BTreeMap, VecDeque};
 use std::time::{Duration, Instant};
 
-use super::{ledger, Machine};
+use super::ledger::{self, Line};
+use super::Machine;
 use crate::kit::{self, Level, Tone, BODY, CTL, S};
 
 pub enum MachineAction {
@@ -258,13 +259,13 @@ impl MaintenanceUi {
     pub(super) fn draw_worktrees<'a>(&mut self, ui: &mut Ui, row: &'a Machine) -> Option<&'a WorktreeRow> {
         let mut remove = None;
         let node = row.gateway.id.as_ref();
-        ledger::group(ui, "Worktrees", |ui| {
+        ledger::group(ui, "Worktrees", Line::Acts, |ui| {
             let Some(trees) = &row.maintenance.worktrees else {
                 if row.needs_update { ui.label("Needs update", *BODY); }
                 return;
             };
             if !trees.rows.is_empty() {
-                ledger::row(ui, &trees.summary, "", |ui| {
+                ledger::row(ui, &trees.summary, "", Line::Acts, |ui| {
                     if trees.rows.iter().any(|row| removable(&row.tree)) && kit::word(ui, "clean-worktrees", "Clean up").clicked {
                         self.change(node, WorktreeAction::Clean);
                     }
@@ -272,8 +273,10 @@ impl MaintenanceUi {
             }
             for row in &trees.rows {
                 let tree = &row.tree;
-                ui.id(key_of(0, &tree.path), |ui| ledger::row(ui, &row.name, &row.note, |ui| {
-                    if tree.unpushed > 0 && !tree.merged && !tree.orphaned && !tree.parked && kit::word(ui, "worktree-push", "Push").clicked {
+                let push = tree.unpushed > 0 && !tree.merged && !tree.orphaned && !tree.parked;
+                let line = if push || removable(tree) { Line::Acts } else { Line::Plain };
+                ui.id(key_of(0, &tree.path), |ui| ledger::row(ui, &row.name, &row.note, line, |ui| {
+                    if push && kit::word(ui, "worktree-push", "Push").clicked {
                         self.change(node, WorktreeAction::Push(tree.path.clone()));
                     }
                     if removable(tree) && kit::word(ui, "worktree-remove", "Remove…").clicked { remove = Some(row); }
@@ -286,7 +289,7 @@ impl MaintenanceUi {
 
     fn draw_settings(&mut self, ui: &mut Ui, node: &str, settings: &WorktreeSettings) {
         let editing = self.folder.as_ref().is_some_and(|(target, _)| target.as_ref() == node);
-        ledger::row(ui, "Folder", if editing { "" } else { &settings.folder }, |ui| {
+        ledger::row(ui, "Folder", if editing { "" } else { &settings.folder }, if editing { Line::Plain } else { Line::Acts }, |ui| {
             if !editing && kit::word(ui, "change-worktree-folder", "Change…").clicked {
                 self.folder = Some((node.into(), settings.folder.to_string()));
                 ui.request_frame();
@@ -312,7 +315,7 @@ impl MaintenanceUi {
         }
         const CHOICES: [(&str, &str); 5] = [("1d", "After 1 day"), ("3d", "After 3 days"), ("7d", "After 1 week"), ("30d", "After 1 month"), ("never", "Never")];
         let current = CHOICES.iter().position(|(key, _)| *key == settings.clean_after.as_ref());
-        ledger::row(ui, "Clean up idle worktrees", "", |ui| {
+        ledger::row(ui, "Clean up idle worktrees", "", Line::Acts, |ui| {
             let text = current.map_or(settings.clean_after.as_ref(), |index| CHOICES[index].1);
             let press = kit::value(ui, "worktree-cleanup", text, kit::SMALL.weight(700), *CTL);
             if press.clicked { self.cleanup = Some(ui.rect(&press.handle)); }
