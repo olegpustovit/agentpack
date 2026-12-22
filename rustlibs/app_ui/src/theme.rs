@@ -50,6 +50,10 @@ colors! {
     TEXT = 0x0a0a0aff 0xffffffff;
     /// Quiet ink: metadata only.
     TEXT2 = 0x545454ff 0xa8a8a8ff;
+    /// The browser's own radio button: its fill, its ring, and the ring while it cannot be chosen.
+    CONTROL = 0xffffffff 0x3b3b3bff;
+    CONTROL_EDGE = 0x767676ff 0x858585ff;
+    CONTROL_OFF = 0xd1d1d1ff 0x626262ff;
     /// "Your move" fill, never text.
     SIGNAL = 0xc6f432ff 0xc6f432ff;
     ON_SIGNAL = 0x0a0a0aff 0x0a0a0aff;
@@ -182,6 +186,7 @@ field.selection = #c6f432
 field.checked.text = #0a0a0a
 search.selection = #c6f432
 search.border_w = 0
+scroll_view.border_w = 0
 text_area.selection = #c6f432
 text_field.body = galley
 search_field.body = galley

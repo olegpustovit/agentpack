@@ -315,7 +315,7 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
         use app_ui::settings::Pane;
         app.perf_show_settings_pane(Pane::Vault);
         let settings = &mut app.app.shell_mut().system.settings;
-        settings.panes.set_needs_update(Pane::Git, true);
+        settings.panes.needs_update_fixture();
         settings.shared_agents = Some(Err(app_core::client::ErrorKind::NeedsUpdate.into()));
     }
     if let Scenario::Crew(name, path) = scenario {

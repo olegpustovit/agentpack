@@ -59,8 +59,16 @@ pub struct Issue {
     pub note: Box<str>,
     #[serde(default)]
     pub counts: Vec<Occurrence>,
+    /// One recorded event, as indented JSON.
+    #[serde(default, deserialize_with = "indented")]
+    pub sample: Option<Box<str>>,
     #[serde(default)]
     pub recent_traces: Vec<Box<str>>,
+}
+
+fn indented<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Option<Box<str>>, D::Error> {
+    let value = Option::<serde_json::Value>::deserialize(from)?;
+    Ok(value.map(|value| format!("{value:#}").into()))
 }
 
 #[derive(Deserialize)]

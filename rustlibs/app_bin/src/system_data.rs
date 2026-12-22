@@ -1,8 +1,9 @@
-#[cfg(any(target_os = "macos", target_os = "ios"))]
-use crate::apple::usage_calendar;
-#[cfg(target_os = "linux")]
-#[path = "usage_calendar_linux.rs"]
-mod usage_calendar;
+mod machines;
+mod settings;
+mod usage;
+pub(crate) use usage::{set_local_time, time_of_day};
+use machines::machines;
+use usage::{now, usage};
 use app_core::client::{Client, Error, ErrorKind};
 use app_core::conversation::{valid_id, Kind as RowKind, Row};
 use app_core::markdown::{Block, Markdown, Span};
@@ -14,7 +15,7 @@ use app_core::readers::project::{Target, snapshots::{SnapshotAction, SnapshotRep
 use app_core::readers::system_actions::MutationKind;
 use app_ui::Route;
 use app_ui::shell::project::{Action as ProjectAction, Details, Reply as ProjectReply};
-use app_ui::{crew, settings, system};
+use app_ui::{crew, settings as ui, system};
 use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -24,7 +25,7 @@ pub(super) enum Page {
     Machines,
     Machine(Box<str>),
     Settings,
-    Pane(settings::Pane),
+    Memory,
     Problems(problems::Query),
     Project(Target),
     Crew,
@@ -39,9 +40,8 @@ impl Page {
                 None | Some("usage") => Self::Usage,
                 Some("machines") => Self::Machines,
                 Some("problems") => Self::Problems(system::problems::query_for(query)),
-                Some(anchor) => {
-                    settings::Pane::from_anchor(anchor).map_or(Self::Settings, Self::Pane)
-                }
+                Some("memory") => Self::Memory,
+                Some(_) => Self::Settings,
             },
             Route::Machine { id } => Self::Machine(id.clone()),
             Route::Project { machine, folder, .. } => Self::Project(Target { machine: machine.clone(), directory: folder.clone() }),
@@ -56,25 +56,32 @@ impl Page {
 }
 
 pub(super) enum Data {
+    Done(&'static str),
     MovePreview(app_core::readers::session_actions::MovePreview),
     Usage(system::UsageReport),
     Machines(Vec<system::Machine>),
     MachineUpdate(Box<str>, Result<machine_read::UpdateStatus, Error>),
     MachinePoll(Box<str>, Result<machine_read::UpdateStatus, Error>, Option<Box<str>>),
     WorktreesChanged(Box<str>, Result<Vec<system::Machine>, Error>),
-    Settings(Option<Vec<settings::Agent>>, Option<settings::Network>),
-    PaneNeedsUpdate(settings::Pane),
+    Settings(Option<ui::Machine>, Option<ui::Network>),
+    Agents(Vec<ui::Agent>),
+    /// How the open sheet's request ended, and what to say when it is gone.
+    Sheet(Result<(), Error>, &'static str),
+    FoundAgent(Box<str>, Result<Option<ui::Agent>, Error>),
     Defaults(Result<settings_read::AgentDefaults, Error>),
     DefaultChanged(Result<settings_read::AgentDefaults, Error>),
-    Git(Vec<settings::GitIdentity>),
-    GitImportChoices(Result<Vec<system_panes::GitImportCandidate>, Error>),
+    Git(Result<Vec<ui::GitIdentity>, Error>),
+    GitCreated(Option<Box<str>>),
+    GitImportChoices(Result<system_panes::GitImport, Error>),
     GitHubAttached(Box<str>),
-    SharedAgents(Result<Vec<(Box<str>, app_core::readers::agents::SharedSignIn)>, Error>),
-    Connections(Vec<settings::Connection>),
-    Omp(Result<Vec<settings::OmpSetting>, Error>),
+    SharedAgents(Result<Vec<ui::SharedAgent>, Error>),
+    /// Where OAuth apps send people back, and what is stored.
+    Connections(Result<(Box<str>, Vec<ui::Connection>), Error>),
+    Installed(Vec<ui::Installed>),
+    Omp(Result<Vec<ui::OmpSetting>, Error>),
     OmpChanged(Box<str>, Result<(), Error>),
     OmpModels(Result<system_panes::OmpCatalog, Error>),
-    Memory(Result<Vec<settings::Fact>, Error>),
+    Memory(Result<Vec<ui::Fact>, Error>),
     MemoryChanged(Box<str>, Result<(), Error>),
     Crew(Vec<crew::Agent>, Vec<crew::Thread>),
     CrewUnavailable,
@@ -83,11 +90,11 @@ pub(super) enum Data {
     ThreadProgress(Box<str>, Box<str>, Result<Option<threads::Progress>, Error>),
     ReceiptFactChanged(Box<str>, Result<(), Error>),
     ThreadError(Box<str>, Error),
-    Login(Option<settings::Login>),
-    LoginChecked(settings::AgentTarget, Box<str>, Result<settings::Login, Error>),
-    Public(settings::PublicAction, Result<system_actions::PublicReport, Error>),
-    Problems(problems::Query, Result<problems::Response, Error>),
-    ProblemChanged(Box<str>, Result<problems::Issue, Error>),
+    Login(Option<ui::Login>),
+    LoginChecked(ui::AgentTarget, Box<str>, Result<ui::Login, Error>),
+    Public(ui::PublicAction, Result<system_actions::PublicReport, Error>),
+    Problems(problems::Query, Result<system::problems::Response, Error>),
+    ProblemChanged(Box<str>, Result<system::problems::Problem, Error>),
     ConnectionStarted(Result<system_panes::McpLogin, Error>),
     ConnectionStatus(Box<str>, Result<system_panes::McpLoginState, Error>),
     SecretSaved(Option<Error>),
@@ -124,10 +131,10 @@ pub(super) enum Request {
     CheckRemoval(Box<Request>),
     TrackedMutation { request: Box<Request>, outcome: MutationOutcome, id: Box<str> },
     CheckMutation(MutationOutcome, Box<str>),
-    Settings(settings::Action),
+    Settings(ui::Action),
     ConnectionStatus(Box<str>),
     Problems(system::problems::Action),
-    LoginStatus(settings::AgentTarget, Box<str>, Option<settings::GitHubLoginPurpose>),
+    LoginStatus(ui::AgentTarget, Box<str>, Option<ui::GitHubLoginPurpose>),
     ChangePeer(Box<str>, bool),
     Machine(system::MachineAction),
     MachinePoll(Box<str>),
@@ -141,7 +148,7 @@ pub(super) enum Request {
     DeleteThread(Box<str>),
     AnswerThread(threads::ThreadAnswer),
     ThreadProgress(Box<str>, Box<str>),
-    ChangeReceiptFact(Box<str>, settings::MemoryChange),
+    ChangeReceiptFact(Box<str>, ui::MemoryChange),
     CrewHarness { thread: Box<str>, rev: u64, harness: &'static str },
     Project(Target, ProjectAction),
     MovePreview(app_core::store::SessionRow, Vec<app_core::store::Gateway>),
@@ -149,7 +156,7 @@ pub(super) enum Request {
 
 impl Request {
     pub fn failure(&self) -> &'static str {
-        use settings::Action;
+        use ui::Action;
         match self {
             Self::Read(_) => "Couldn't load the gateway view",
             Self::MovePreview(..) => "Couldn't check the destination checkout",
@@ -165,11 +172,12 @@ impl Request {
             Self::Settings(Action::Public(_)) => "Couldn't update Public access",
             Self::Settings(Action::Sharing(_)) => "Couldn't update Tailscale sharing",
             Self::Settings(Action::Pane(action)) => match action {
-                settings::PaneAction::Omp(..) | settings::PaneAction::ReadOmp | settings::PaneAction::ReadOmpModels => "Couldn't update Oh My Pi settings",
-                settings::PaneAction::Memory(..) | settings::PaneAction::ReadMemory => "Couldn't update memory",
-                settings::PaneAction::CreateGit { .. } | settings::PaneAction::DefaultGit(_) | settings::PaneAction::DeleteGit(_)
-                | settings::PaneAction::DisconnectGitHub(_) | settings::PaneAction::GitEmail(..)
-                | settings::PaneAction::GitHubStart { .. } | settings::PaneAction::GitHubAttach { .. } | settings::PaneAction::GitHubCreate(_) => "Couldn't update Git identities",
+                ui::PaneAction::Omp(..) | ui::PaneAction::ReadOmp | ui::PaneAction::ReadOmpModels => "Couldn't update Oh My Pi settings",
+                ui::PaneAction::Memory(..) | ui::PaneAction::ReadMemory => "Couldn't update memory",
+                ui::PaneAction::CreateGit(_) | ui::PaneAction::DefaultGit(_) | ui::PaneAction::DeleteGit { .. }
+                | ui::PaneAction::DisconnectGitHub(_) | ui::PaneAction::GitEmail(..) | ui::PaneAction::GitAliases(..)
+                | ui::PaneAction::CreateGitKey { .. } | ui::PaneAction::UploadGitKey(_) | ui::PaneAction::ScanGit | ui::PaneAction::ImportGit { .. }
+                | ui::PaneAction::GitHubStart { .. } | ui::PaneAction::GitHubAttach { .. } => "Couldn't update Git identities",
                 _ => "Couldn't update the connection",
             },
             Self::Settings(_) => "Couldn't update settings",
@@ -177,6 +185,11 @@ impl Request {
             Self::ChangePeer(_, false) => "Couldn't remove the machine",
             Self::Machine(system::MachineAction::Update(_)) | Self::MachinePoll(_) => "Couldn't update Agentpack",
             Self::Machine(system::MachineAction::Worktrees(..)) => "Couldn't update the worktrees",
+            Self::Machine(system::MachineAction::Sync(_)) => "Couldn't sync the machine",
+            Self::Machine(system::MachineAction::CheckAccounts(_)) => "Couldn't check the CLI accounts",
+            Self::Machine(system::MachineAction::SignOut(..)) => "Couldn't sign the CLI out",
+            Self::Machine(system::MachineAction::StopChats) => "Couldn't stop the chats",
+            Self::Machine(system::MachineAction::StopGateway) => "Couldn't stop the gateway",
             Self::SaveAgent(_) | Self::RetireAgent(_) => "Couldn't update the Crew agent",
             Self::SaveWake(_) | Self::DeleteWake(..) => "Couldn't update the wake",
             Self::RunWake(_) => "Couldn't run the wake",
@@ -193,7 +206,7 @@ impl Request {
 
     pub fn retry(&self) -> Option<Self> {
         use app_core::readers::{machines::WorktreeAction, project::{apps::AppAction, artifacts::ArtifactAction, packages::PackageAction}};
-        use settings::{Action, PaneAction};
+        use ui::{Action, PaneAction};
         Some(match self {
             Self::Read(page) => Self::Read(page.clone()),
             Self::CheckRemoval(request) => return request.retry(),
@@ -213,7 +226,7 @@ impl Request {
                 Action::ReadDefaults => Action::ReadDefaults,
                 Action::ChangeDefault(setting, on) => Action::ChangeDefault(*setting, *on),
                 Action::Pane(PaneAction::DefaultGit(id)) => Action::Pane(PaneAction::DefaultGit(id.clone())),
-                Action::Pane(PaneAction::DeleteGit(id)) => return Some(Self::CheckRemoval(Box::new(Self::Settings(Action::Pane(PaneAction::DeleteGit(id.clone())))))),
+                Action::Pane(PaneAction::DeleteGit { id, remove_key }) => return Some(Self::CheckRemoval(Box::new(Self::Settings(Action::Pane(PaneAction::DeleteGit { id: id.clone(), remove_key: *remove_key }))))),
                 Action::Pane(PaneAction::DisconnectGitHub(id)) => return Some(Self::CheckRemoval(Box::new(Self::Settings(Action::Pane(PaneAction::DisconnectGitHub(id.clone())))))),
                 Action::Pane(PaneAction::RemoveConnection(id)) => return Some(Self::CheckRemoval(Box::new(Self::Settings(Action::Pane(PaneAction::RemoveConnection(id.clone())))))),
                 _ => return None,
@@ -279,7 +292,7 @@ impl Request {
                 MutationOutcome::Pack(target.clone()),
             Self::Project(target, ProjectAction::Snapshot(SnapshotAction::Resolve { pack, .. })) =>
                 MutationOutcome::Resolve(target.clone(), pack.clone()),
-            Self::Settings(settings::Action::SignOutEverywhere) => MutationOutcome::SignOutEverywhere,
+            Self::Settings(ui::Action::SignOutEverywhere) => MutationOutcome::SignOutEverywhere,
             _ => return None,
         })
     }
@@ -287,7 +300,7 @@ impl Request {
     pub fn replayable(&self) -> Option<(Option<&str>, app_core::intents::SystemChange)> {
         use app_core::intents::SystemChange as Write;
         use machine_read::WorktreeAction;
-        use settings::{Action, OmpChange, PaneAction};
+        use ui::{Action, OmpChange, PaneAction};
         Some(match self {
             Self::Settings(Action::Sharing(on)) => (None, Write::Sharing(*on)),
             Self::Settings(Action::ChangeDefault(setting, on)) => (None, Write::AgentDefault(*setting, *on)),
@@ -313,10 +326,15 @@ impl Request {
     }
 
     pub fn replayable_result(self, client: &mut Client, result: Result<(), Error>) -> Result<Vec<Data>, Error> {
-        use settings::{Action, PaneAction};
+        use ui::{Action, PaneAction};
         Ok(match self {
             Self::Settings(Action::ChangeDefault(..)) => vec![Data::DefaultChanged(result.and_then(|_| client.agent_defaults()))],
-            Self::Settings(Action::Pane(PaneAction::Omp(key, _))) => vec![Data::OmpChanged(key, result)],
+            Self::Settings(Action::Pane(PaneAction::Omp(key, _))) => {
+                let saved = result.is_ok();
+                let mut rows = vec![Data::OmpChanged(key, result)];
+                if saved { rows.push(Data::Omp(settings::omp(client))); }
+                rows
+            }
             Self::Machine(system::MachineAction::Worktrees(node, _)) => {
                 let data = result.and_then(|_| machines(client, Some(&node)));
                 vec![Data::WorktreesChanged(node, data)]
@@ -324,9 +342,9 @@ impl Request {
             request => {
                 result?;
                 match request {
-                    Self::Settings(Action::Sharing(_)) => vec![settings(client, false)?],
-                    Self::Settings(Action::Pane(PaneAction::DefaultGit(_) | PaneAction::GitEmail(..))) => vec![git(client)?],
-                    Self::Settings(Action::Pane(PaneAction::Approval { .. })) => vec![connections(client)?],
+                    Self::Settings(Action::Sharing(_)) => vec![settings::network(client)?],
+                    Self::Settings(Action::Pane(PaneAction::DefaultGit(_) | PaneAction::GitEmail(..))) => vec![settings::git(client)?],
+                    Self::Settings(Action::Pane(PaneAction::Approval { .. })) => vec![settings::connections(client)?],
                     Self::ChangePeer(id, true) => collect(client, &Page::Machine(id))?,
                     _ => return Err(ErrorKind::InvalidResponse.into()),
                 }
@@ -371,6 +389,7 @@ impl Request {
     fn run_with_receipt(self, client: &mut Client, receipt: Option<&str>) -> Result<Vec<Data>, Error> {
         use system_actions::AgentLogin;
         use system_panes::GitHubLogin;
+        let failure = self.failure();
         let rows = match self {
             Self::CheckRemoval(request) => return request.check_removal(client),
             Self::TrackedMutation { request, id, .. } => return request.run_with_receipt(client, Some(&id)),
@@ -390,11 +409,11 @@ impl Request {
             }
             Self::Problems(action) => match action {
                 system::problems::Action::Read(query) => {
-                    let result = client.problems(&query);
+                    let result = read_problems(client, &query);
                     vec![Data::Problems(query, result)]
                 }
                 system::problems::Action::Change(id, change) => {
-                    let result = client.change_problem(&id, &change);
+                    let result = client.change_problem(&id, &change).map(|issue| problem(client, issue));
                     vec![Data::ProblemChanged(id, result)]
                 }
             },
@@ -437,8 +456,8 @@ impl Request {
                     return Err(ErrorKind::SignedOut.into());
                 }
                 let checked = result.and_then(|step| {
-                    let mut login = login_step(target.clone(), step.ok_or(ErrorKind::InvalidResponse)?, github_identity);
-                    if login.github_identity.is_some() && login.state == settings::LoginState::Done {
+                    let mut login = settings::login(target.clone(), step.ok_or(ErrorKind::InvalidResponse)?, github_identity);
+                    if login.github_identity.is_some() && login.state == ui::LoginState::Done {
                         login.github_account = Some(client.github_identity_profile(&id)?);
                     }
                     Ok(login)
@@ -456,6 +475,27 @@ impl Request {
             Self::Machine(system::MachineAction::Worktrees(id, action)) => {
                 let result = client.change_worktrees_with_receipt(&id, action, receipt).and_then(|_| machines(client, Some(&id)));
                 vec![Data::WorktreesChanged(id, result)]
+            }
+            Self::Machine(system::MachineAction::Sync(id)) => {
+                client.sync_peer(&id)?;
+                vec![Data::Done("Sync requested.")]
+            }
+            Self::Machine(system::MachineAction::CheckAccounts(id)) => {
+                client.agents(Some(&id), true)?;
+                client.machine_info(Some(&id), true)?;
+                collect(client, &Page::Machine(id))?
+            }
+            Self::Machine(system::MachineAction::SignOut(id, harness)) => {
+                client.agent_login(&harness, Some(&id), AgentLogin::SignOut)?;
+                collect(client, &Page::Machine(id))?
+            }
+            Self::Machine(system::MachineAction::StopChats) => {
+                client.stop_chats()?;
+                vec![Data::Done("Agents on the gateway machine have been stopped.")]
+            }
+            Self::Machine(system::MachineAction::StopGateway) => {
+                client.stop_gateway()?;
+                vec![Data::Done("Gateway stopped. CLI sessions keep running. Run ap gateway start on the gateway machine to reconnect.")]
             }
             Self::MachinePoll(id) => {
                 let state = client.machine_update(&id);
@@ -512,31 +552,23 @@ impl Request {
                 vec![Data::WakeDeleted(id)]
             }
             Self::Settings(action) => match action {
-                settings::Action::SignOut => {
+                ui::Action::SignOut => {
                     client.sign_out()?;
                     vec![Data::SignedOut]
                 }
-                settings::Action::SignOutEverywhere => {
+                ui::Action::SignOutEverywhere => {
                     client.sign_out_everywhere_with_receipt(receipt)?;
                     vec![Data::SignedOut]
                 }
-                settings::Action::Start(target, method) => {
-                    let step = client.agent_login(
-                        &target.harness,
-                        target.node.as_deref(),
-                        AgentLogin::Start(&method),
-                    )?;
-                    vec![login_data(target, step)]
+                ui::Action::Start(target, method) => {
+                    let step = client.agent_login(&target.harness, target.node.as_deref(), AgentLogin::Start(&method));
+                    login_data(target, step)
                 }
-                settings::Action::Paste(target, id, input) => {
-                    let step = client.agent_login(
-                        &target.harness,
-                        target.node.as_deref(),
-                        AgentLogin::Submit(&id, &input),
-                    )?;
-                    vec![login_data(target, step)]
+                ui::Action::Paste(target, id, input) => {
+                    let step = client.agent_login(&target.harness, target.node.as_deref(), AgentLogin::Submit(&id, &input));
+                    login_data(target, step)
                 }
-                settings::Action::Cancel(target, id) => {
+                ui::Action::Cancel(target, id) => {
                     if target.harness.as_ref() == "github" && target.node.is_none() {
                         client.github_identity_login(GitHubLogin::Cancel(&id))?;
                     } else {
@@ -544,94 +576,107 @@ impl Request {
                     }
                     vec![Data::Login(None)]
                 }
-                settings::Action::CheckAgents => vec![settings(client, true)?, shared_agents(client)],
-                settings::Action::ReadDefaults => vec![Data::Defaults(client.agent_defaults())],
-                settings::Action::CheckLogin => return Err(ErrorKind::InvalidResponse.into()),
-                settings::Action::ChangeDefault(setting, on) => {
+                ui::Action::CheckAgents => vec![settings::agents(client, true)?, settings::shared_agents(client)?],
+                ui::Action::FindAgent(harness) => {
+                    let found = settings::find_agent(client, &harness);
+                    vec![Data::FoundAgent(harness, found)]
+                }
+                ui::Action::ReadDefaults => vec![Data::Defaults(client.agent_defaults())],
+                ui::Action::CheckLogin => return Err(ErrorKind::InvalidResponse.into()),
+                ui::Action::ChangeDefault(setting, on) => {
                     vec![Data::DefaultChanged(client.change_agent_default(setting, on))]
                 }
-                settings::Action::AgentSignOut(target) => {
+                ui::Action::AgentSignOut(target) => {
                     client.agent_login(
                         &target.harness,
                         target.node.as_deref(),
                         AgentLogin::SignOut,
                     )?;
-                    vec![settings(client, true)?, shared_agents(client)]
+                    vec![settings::agents(client, true)?, settings::shared_agents(client)?]
                 }
-                settings::Action::Sharing(enabled) => {
+                ui::Action::Sharing(enabled) => {
                     client.change_sharing(enabled)?;
-                    vec![settings(client, false)?]
+                    vec![settings::network(client)?]
                 }
-                settings::Action::Public(action) => {
+                ui::Action::Public(action) => {
                     let report = client.change_public(action.change());
                     vec![Data::Public(action, report)]
                 }
-                settings::Action::Pane(action) => match action {
-                    settings::PaneAction::Memory(id, change) => {
+                ui::Action::Pane(action) => match action {
+                    ui::PaneAction::Memory(id, change) => {
                         let result = change_memory(client, &id, &change);
                         vec![Data::MemoryChanged(id, result)]
                     }
-                    settings::PaneAction::ReadMemory => vec![Data::Memory(memory(client))],
-                    settings::PaneAction::Omp(key, change) => {
+                    ui::PaneAction::ReadMemory => vec![Data::Memory(memory(client))],
+                    ui::PaneAction::Omp(key, change) => {
                         let (kind, value) = match &change {
-                            settings::OmpChange::Reset => (None, ""),
-                            settings::OmpChange::Toggle(value) => {
+                            ui::OmpChange::Reset => (None, ""),
+                            ui::OmpChange::Toggle(value) => {
                                 (Some("boolean"), if *value { "true" } else { "false" })
                             }
-                            settings::OmpChange::Edit { kind, value } => {
+                            ui::OmpChange::Edit { kind, value } => {
                                 (Some(kind.as_ref()), value.as_ref())
                             }
                         };
                         let result = client.edit_omp(&key, kind, value);
-                        vec![Data::OmpChanged(key, result)]
+                        return Self::Settings(ui::Action::Pane(ui::PaneAction::Omp(key, change))).replayable_result(client, result);
                     }
-                    settings::PaneAction::ReadOmp => vec![Data::Omp(omp(client))],
-                    settings::PaneAction::ReadOmpModels => vec![Data::OmpModels(client.omp_models())],
-                    settings::PaneAction::OmpSignIn(_) => return Err(ErrorKind::InvalidResponse.into()),
-                    settings::PaneAction::CreateGit { label, name, email } => {
-                        client.create_git_identity(&label, &name, &email)?;
-                        vec![git(client)?]
+                    ui::PaneAction::ReadOmp => vec![Data::Omp(settings::omp(client))],
+                    ui::PaneAction::ReadOmpModels => vec![Data::OmpModels(client.omp_models())],
+                    ui::PaneAction::OmpSignIn(_) => return Err(ErrorKind::InvalidResponse.into()),
+                    ui::PaneAction::CreateGit(draft) => match client.create_git_identity(&draft) {
+                        Ok(key) => vec![settings::git(client)?, Data::GitCreated(key)],
+                        Err(error) => vec![Data::Sheet(Err(error), failure)],
+                    },
+                    ui::PaneAction::GitAliases(id, aliases) => sheet(client.set_git_aliases(&id, &aliases).and_then(|_| Ok(vec![settings::git(client)?])), failure),
+                    ui::PaneAction::CreateGitKey { id, upload } => {
+                        client.create_git_key(&id, upload)?;
+                        vec![settings::git(client)?]
                     }
-                    settings::PaneAction::DefaultGit(id) => {
+                    ui::PaneAction::UploadGitKey(id) => {
+                        client.upload_git_key(&id)?;
+                        vec![settings::git(client)?]
+                    }
+                    ui::PaneAction::DefaultGit(id) => {
                         client.default_git_identity(&id)?;
-                        vec![git(client)?]
+                        vec![settings::git(client)?]
                     }
-                    settings::PaneAction::DeleteGit(id) => {
-                        client.delete_git_identity(&id)?;
-                        vec![git(client)?]
+                    ui::PaneAction::DeleteGit { id, remove_key } => {
+                        client.delete_git_identity(&id, remove_key)?;
+                        vec![settings::git(client)?]
                     }
-                    settings::PaneAction::DisconnectGitHub(id) => {
+                    ui::PaneAction::DisconnectGitHub(id) => {
                         client.disconnect_github_identity(&id)?;
-                        vec![git(client)?]
+                        vec![settings::git(client)?]
                     }
-                    settings::PaneAction::GitEmail(id, email) => {
+                    ui::PaneAction::GitEmail(id, email) => {
                         client.update_git_identity_email(&id, &email)?;
-                        vec![git(client)?]
+                        vec![settings::git(client)?]
                     }
-                    settings::PaneAction::GitHubStart { target: purpose, scopes } => {
-                        let target = settings::AgentTarget { harness: "github".into(), node: None };
-                        let step = client.github_identity_login(GitHubLogin::Start(&scopes))?
-                            .ok_or(ErrorKind::InvalidResponse)?;
-                        vec![Data::Login(Some(login_step(target, step, Some(purpose))))]
+                    ui::PaneAction::GitHubStart { target: purpose, scopes } => {
+                        let target = ui::AgentTarget { harness: "github".into(), node: None };
+                        match client.github_identity_login(GitHubLogin::Start(&scopes)).and_then(|step| step.ok_or(ErrorKind::InvalidResponse.into())) {
+                            Ok(step) => vec![Data::Login(Some(settings::login(target, step, Some(purpose))))],
+                            Err(error) => vec![Data::Sheet(Err(error), failure)],
+                        }
                     }
-                    settings::PaneAction::GitHubAttach { identity, login } => {
-                        client.attach_github_identity(&identity, &login)?;
-                        vec![Data::GitHubAttached(login), git(client)?]
+                    ui::PaneAction::GitHubAttach { identity, login } => {
+                        let attached = client.attach_github_identity(&identity, &login).and_then(|_| Ok(vec![settings::git(client)?]));
+                        let mut rows = sheet(attached, failure);
+                        if rows.len() > 1 { rows.push(Data::GitHubAttached(login)); }
+                        rows
                     }
-                    settings::PaneAction::GitHubCreate(draft) => {
-                        client.create_github_identity(&draft)?;
-                        vec![Data::GitHubAttached(draft.login), git(client)?]
+                    ui::PaneAction::ScanGit => vec![Data::GitImportChoices(client.git_import_candidates())],
+                    ui::PaneAction::ImportGit { rows, default } => sheet(client.import_git_identities(&rows, default.as_deref()).and_then(|_| Ok(vec![settings::git(client)?])), failure),
+                    ui::PaneAction::Connect(to) => vec![Data::ConnectionStarted(client.start_mcp_app_login(
+                        &to.address, &to.label, "/settings/connections", &to.client_id, &to.client_secret, &to.modules,
+                    ))],
+                    ui::PaneAction::RevokeLogins => {
+                        client.revoke_connections()?;
+                        vec![settings::connections(client)?]
                     }
-                    settings::PaneAction::ScanGit => vec![Data::GitImportChoices(client.git_import_candidates())],
-                    settings::PaneAction::ImportGit(rows) => {
-                        client.import_git_identities(&rows)?;
-                        vec![git(client)?]
-                    }
-                    settings::PaneAction::Connect { address, label } => {
-                        vec![Data::ConnectionStarted(client.start_mcp_login(&address, &label, "/settings/connections"))]
-                    }
-                    settings::PaneAction::StopConnectionWait => return Err(ErrorKind::InvalidResponse.into()),
-                    settings::PaneAction::SaveSecret { id, kind, address, label, values, share } => {
+                    ui::PaneAction::StopConnectionWait => return Err(ErrorKind::InvalidResponse.into()),
+                    ui::PaneAction::SaveSecret { id, kind, address, label, values, share, given } => sheet((|| {
                         use system_panes::{AGENT_APPROVAL, SecretKind};
                         if share && (kind != SecretKind::Variable || values.iter().any(|(name, _)| !system_panes::can_share_with_agents(name.trim()))) {
                             return Err(ErrorKind::InvalidResponse.into());
@@ -641,24 +686,28 @@ impl Request {
                         {
                             return Err(ErrorKind::Status(409).into());
                         }
+                        // Agents stop getting the secret before it holds new values.
+                        if let Some(id) = id.as_deref().filter(|_| given && !share) { client.change_connection_approval(id, AGENT_APPROVAL, false)?; }
                         let added = client.save_secret(id.as_deref(), kind, &address, &label, &values)?;
-                        let error = if share && id.is_none() { client.change_connection_approval(&added.id, AGENT_APPROVAL, true).err() } else { None };
-                        vec![Data::SecretSaved(error)]
-                    }
-                    settings::PaneAction::Approval { credential, module, grant } => {
+                        let error = if share && !given { client.change_connection_approval(&added.id, AGENT_APPROVAL, true).err() } else { None };
+                        Ok(vec![settings::connections(client)?, Data::SecretSaved(error)])
+                    })(), failure),
+                    ui::PaneAction::Approval { credential, module, grant } => {
                         client.change_connection_approval(&credential, &module, grant)?;
-                        vec![connections(client)?]
+                        vec![settings::connections(client)?]
                     }
-                    settings::PaneAction::RemoveConnection(id) => {
+                    ui::PaneAction::RemoveConnection(id) => {
                         client.remove_connection(&id)?;
-                        vec![connections(client)?]
+                        vec![settings::connections(client)?]
                     }
                 },
-                settings::Action::OpenLogin(_)
-                | settings::Action::Notifications(_)
-                | settings::Action::NotificationEvent(..)
-                | settings::Action::SystemNotificationEvent(..)
-                | settings::Action::TestNotification => {
+                ui::Action::OpenLogin(_)
+                | ui::Action::Read
+                | ui::Action::TerminalReader(_)
+                | ui::Action::Notifications(_)
+                | ui::Action::NotificationEvent(..)
+                | ui::Action::SystemNotificationEvent(..)
+                | ui::Action::TestNotification => {
                     return Err(ErrorKind::InvalidResponse.into());
                 }
             },
@@ -711,7 +760,7 @@ fn snapshot_result(client: &mut Client, target: Target, reply: Result<SnapshotRe
 impl Request {
     fn check_removal(self, client: &mut Client) -> Result<Vec<Data>, Error> {
         use app_core::readers::project::{EnvChange, apps::{AppAction, AppReply}, packages::{PackageAction, PackageReply}};
-        use settings::{Action, PaneAction};
+        use ui::{Action, PaneAction};
 
         match self {
             Self::ChangePeer(id, false) => {
@@ -749,7 +798,7 @@ impl Request {
                 let row = rows.iter().find(|row| row.harness == target.harness && row.installed && !row.check_required && row.error.is_none())
                     .ok_or(ErrorKind::InvalidResponse)?;
                 if row.signed_in { return Err(ErrorKind::ReviewRequired.into()); }
-                Ok(vec![settings(client, false)?, shared_agents(client)])
+                Ok(vec![settings::agents(client, false)?, settings::shared_agents(client)?])
             }
             Self::Project(target, ProjectAction::Package(change)) => {
                 let result = (|| {
@@ -782,18 +831,20 @@ impl Request {
                 })();
                 Ok(vec![Data::Project(target, result, "Couldn't verify the removal")])
             }
-            Self::Settings(Action::Pane(action @ (PaneAction::DeleteGit(_) | PaneAction::DisconnectGitHub(_)))) => {
-                let deleting = matches!(&action, PaneAction::DeleteGit(_));
-                let (PaneAction::DeleteGit(id) | PaneAction::DisconnectGitHub(id)) = action else { unreachable!() };
-                let data = git(client)?;
-                if matches!(&data, Data::Git(rows) if rows.iter().any(|row| row.id == id && (deleting || row.github.as_ref().is_some_and(|github| github.connected)))) {
+            Self::Settings(Action::Pane(action @ (PaneAction::DeleteGit { .. } | PaneAction::DisconnectGitHub(_)))) => {
+                let deleting = matches!(&action, PaneAction::DeleteGit { .. });
+                let (PaneAction::DeleteGit { id, .. } | PaneAction::DisconnectGitHub(id)) = action else { unreachable!() };
+                let data = settings::git(client)?;
+                let Data::Git(Ok(rows)) = &data else { return Ok(vec![data]) };
+                if rows.iter().any(|row| row.id == id && (deleting || row.github.as_ref().is_some_and(|github| github.connected))) {
                     return Err(ErrorKind::ReviewRequired.into());
                 }
                 Ok(vec![data])
             }
             Self::Settings(Action::Pane(PaneAction::RemoveConnection(id))) => {
-                let data = connections(client)?;
-                if matches!(&data, Data::Connections(rows) if rows.iter().any(|row| row.id == id)) {
+                let data = settings::connections(client)?;
+                let Data::Connections(Ok((_, rows))) = &data else { return Ok(vec![data]) };
+                if rows.iter().any(|row| row.id == id) {
                     return Err(ErrorKind::ReviewRequired.into());
                 }
                 Ok(vec![data])
@@ -809,45 +860,24 @@ pub(super) fn refresh_open(
     topics: app_core::events::Queries,
 ) -> Result<Vec<Data>, Error> {
     use app_core::events::Queries as Q;
-    use settings::Pane;
     if topics == Q::ALL {
         return collect(client, page);
     }
     let affected = match page {
         Page::Usage => Q::USAGE.union(Q::LIMITS),
         Page::Machines | Page::Machine(_) => Q::NODES.union(Q::AGENTS),
-        Page::Problems(_) => Q::ISSUES,
+        Page::Problems(_) => Q::ISSUES.union(Q::AGENTS).union(Q::STATUS).union(Q::DEFAULTS),
         Page::Project(_) => Q::PROJECTS.union(Q::CHECKOUT).union(Q::MCP),
-        Page::Pane(Pane::Git) => Q::GIT,
-        Page::Pane(Pane::Connections) => Q::MCP,
-        Page::Pane(Pane::Memory) => Q::MEMORY,
-        Page::Pane(Pane::Omp) => return if topics.contains(Q::OMP) {
-            Ok(vec![settings_pane(client, Pane::Omp)?])
-        } else { Ok(Vec::new()) },
+        Page::Memory => Q::MEMORY,
         Page::Settings => {
             let mut rows = Vec::new();
-            if topics.contains(Q::AGENTS.union(Q::STATUS)) {
-                rows.push(settings(client, false)?);
-            }
-            if topics.contains(Q::DEFAULTS) {
-                rows.push(Data::Defaults(client.agent_defaults()));
-            }
-            return Ok(rows);
-        }
-        Page::Pane(Pane::Vault) => {
-            let mut rows = Vec::new();
-            if topics.contains(Q::GIT) {
-                rows.push(settings_pane(client, Pane::Git)?);
-            }
-            if topics.contains(Q::MCP) {
-                rows.push(settings_pane(client, Pane::Connections)?);
-            }
-            if topics.contains(Q::AGENTS.union(Q::STATUS)) {
-                rows.push(settings(client, false)?);
-            }
-            if topics.contains(Q::AGENTS) {
-                rows.push(shared_agents(client));
-            }
+            if topics.contains(Q::AGENTS.union(Q::STATUS)) { rows.push(settings::network(client)?); }
+            if topics.contains(Q::AGENTS) { rows.push(settings::agents(client, false)?); rows.push(settings::shared_agents(client)?); }
+            if topics.contains(Q::DEFAULTS) { rows.push(Data::Defaults(client.agent_defaults())); }
+            if topics.contains(Q::GIT) { rows.push(settings::git(client)?); }
+            if topics.contains(Q::MCP) { rows.push(settings::connections(client)?); }
+            if topics.contains(Q::OMP) { rows.push(Data::Omp(settings::omp(client))); }
+            if topics.contains(Q::ISSUES) { rows.push(Data::Problems(OPEN_PROBLEMS, read_problems(client, &OPEN_PROBLEMS))); }
             return Ok(rows);
         }
         Page::CrewEditor if !topics.contains(Q::CREW) && topics.contains(Q::MCP) => {
@@ -875,16 +905,13 @@ pub(super) fn collect(client: &mut Client, page: &Page) -> Result<Vec<Data>, Err
         Page::Project(target) => vec![Data::Project(target.clone(), project(client, target).map(|details| ProjectReply::Details(details, false)), "Couldn't load project")],
         Page::Machines => vec![Data::Machines(machines(client, None)?)],
         Page::Machine(id) => vec![Data::Machines(machines(client, Some(id))?)],
-        Page::Settings => vec![settings(client, false)?, Data::Defaults(client.agent_defaults())],
-        Page::Pane(settings::Pane::Vault) => vec![
-            settings_pane(client, settings::Pane::Git)?,
-            settings_pane(client, settings::Pane::Connections)?,
-            settings(client, false)?,
-            shared_agents(client),
-        ],
-        Page::Pane(settings::Pane::Omp) => vec![settings_pane(client, settings::Pane::Omp)?, Data::OmpModels(client.omp_models())],
-        Page::Pane(pane) => vec![settings_pane(client, *pane)?],
-        Page::Problems(query) => vec![Data::Problems(query.clone(), client.problems(query))],
+        Page::Settings => settings::collect(client)?,
+        Page::Memory => vec![Data::Memory(memory(client))],
+        Page::Problems(query) => {
+            let mut rows = collect(client, &Page::Settings)?;
+            if *query != OPEN_PROBLEMS { rows.push(Data::Problems(query.clone(), read_problems(client, query))); }
+            rows
+        }
         Page::Crew => vec![crew(client)?],
         Page::CrewEditor => {
             let crew = crew(client)?;
@@ -913,18 +940,24 @@ pub(super) fn collect(client: &mut Client, page: &Page) -> Result<Vec<Data>, Err
     Ok(rows)
 }
 
-fn settings_pane(client: &mut Client, pane: settings::Pane) -> Result<Data, Error> {
-    let rows = match pane {
-        settings::Pane::Git => git(client),
-        settings::Pane::Connections => connections(client),
-        settings::Pane::Omp => Ok(Data::Omp(omp(client))),
-        settings::Pane::Memory => Ok(Data::Memory(memory(client))),
-        settings::Pane::Vault => unreachable!("Vault combines Git identities and Connections"),
-    };
-    match rows {
-        Err(error) if error.kind == ErrorKind::NeedsUpdate => Ok(Data::PaneNeedsUpdate(pane)),
-        result => result,
+/// What `page` can show without, read after it.
+pub(super) fn late(client: &mut Client, page: &Page) -> Option<Result<Vec<Data>, Error>> {
+    matches!(page, Page::Settings | Page::Problems(_)).then(|| settings::late(client))
+}
+
+/// A sheet's request: what it changed and that it is done, or why the sheet stays.
+fn sheet(result: Result<Vec<Data>, Error>, failure: &'static str) -> Vec<Data> {
+    match result {
+        Ok(mut rows) => { rows.push(Data::Sheet(Ok(()), failure)); rows }
+        Err(error) => vec![Data::Sheet(Err(error), failure)],
     }
+}
+
+fn login_data(target: ui::AgentTarget, step: Result<Option<system_actions::LoginStep>, Error>) -> Vec<Data> {
+    vec![match step {
+        Ok(step) => Data::Login(step.map(|step| settings::login(target, step, None))),
+        Err(error) => Data::Sheet(Err(error), "Couldn't update the agent sign-in"),
+    }]
 }
 
 fn project(client: &mut Client, target: &Target) -> Result<Details, Error> {
@@ -943,410 +976,8 @@ fn project(client: &mut Client, target: &Target) -> Result<Details, Error> {
     Ok(Details { row, apps, vault, vault_needs_update })
 }
 
-/// The local time of day the web shows beside a reply, "02:32 PM".
-// shortcut: always the 12-hour clock, read the system's time format when a person asks for 24 hours.
-pub(super) fn time_of_day(ms: i64) -> String {
-    let seconds = ms / 1000;
-    let Some(day) = usage_calendar::boundaries(0, seconds, None) else { return String::new() };
-    let hour = day.starts[..day.count].partition_point(|start| *start <= seconds).max(1) - 1;
-    let (mark, minute) = (day.marks[hour], (seconds - day.starts[hour]) / 60);
-    format!("{:02}:{minute:02} {}", (mark + 11) % 12 + 1, if mark < 12 { "AM" } else { "PM" })
-}
-
-/// Tells the views what this machine's clock shows.
-pub(crate) fn set_local_time() {
-    let now = app_core::time::now_ms();
-    if let Some(day) = usage_calendar::boundaries(0, (now / 1000) as i64, None) { app_core::time::set_local_midnight(day.starts[0] as u64 * 1000); }
-}
-
-fn usage(client: &mut Client) -> Result<system::UsageReport, Error> {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|_| ErrorKind::InvalidResponse)?
-        .as_secs() as i64;
-    let windows = [0, 1, 2].map(|range| usage_calendar::boundaries(range, now, None));
-    let [Some(day), Some(week), Some(month)] = windows else {
-        return Err(ErrorKind::InvalidResponse.into());
-    };
-    let from = day.starts[0].min(week.starts[0]).min(month.starts[0]);
-    let end = day.starts[day.count]
-        .max(week.starts[week.count])
-        .max(month.starts[month.count]);
-    let data = client.usage(from, end)?;
-    let hours: Vec<_> = data
-        .hourly
-        .as_deref()
-        .unwrap_or_default()
-        .iter()
-        .map(|row| system::Hour {
-            start: row.hour,
-            agent: harness_name(&row.metrics.harness),
-            output_tokens: row.metrics.output_tokens,
-            cost_micros: row.metrics.cost_micros,
-        })
-        .collect();
-    let labels = day.marks[..day.count]
-        .iter()
-        .map(|hour| format!("{hour:02}:00"))
-        .collect::<Vec<_>>();
-    let day_labels = labels.iter().map(String::as_str).collect::<Vec<_>>();
-    let month_labels = month.marks[..month.count]
-        .iter()
-        .map(|day| format!("Day {day}"))
-        .collect::<Vec<_>>();
-    let month_labels = month_labels.iter().map(String::as_str).collect::<Vec<_>>();
-    let period = |bound: usage_calendar::Boundaries, labels| {
-        system::Period::prepare(
-            system::Window {
-                starts: &bound.starts[..bound.count],
-                labels,
-                end: bound.starts[bound.count],
-            },
-            &hours,
-        )
-    };
-    let limits = client
-        .limits(None)?
-        .into_iter()
-        .flat_map(|limit| {
-            let name = limit.harness;
-            limit
-                .windows
-                .unwrap_or_default()
-                .into_iter()
-                .map(move |window| system::AgentLimit {
-                    agent: harness_name(&name).into(),
-                    window: window.label,
-                    usage: window
-                        .used_percent
-                        .map(|percent| format!("{percent:.0}%").into())
-                        .unwrap_or_else(|| "—".into()),
-                    reset: window
-                        .reset_text
-                        .or(window.reset_at)
-                        .unwrap_or_else(|| "—".into()),
-                })
-        })
-        .collect();
-    Ok(system::UsageReport {
-        day: period(day, &day_labels),
-        week: period(
-            week,
-            &[
-                "Monday",
-                "Tuesday",
-                "Wednesday",
-                "Thursday",
-                "Friday",
-                "Saturday",
-                "Sunday",
-            ],
-        ),
-        month: period(month, &month_labels),
-        limits,
-    })
-}
-
-fn optional_machine_read<T>(result: Result<T, Error>, needs_update: &mut bool) -> Result<Option<T>, Error> {
-    match result {
-        Ok(value) => Ok(Some(value)),
-        Err(error) if error.kind == ErrorKind::NeedsUpdate => {
-            *needs_update = true;
-            Ok(None)
-        }
-        Err(error) if error.kind == ErrorKind::Status(403) => Ok(None),
-        Err(error) => Err(error),
-    }
-}
-
-fn machines(client: &mut Client, detail: Option<&str>) -> Result<Vec<system::Machine>, Error> {
-    let mut local = client.identity()?.node;
-    local.online = true;
-    let mut mesh_needs_update = false;
-    let (contacts, peers) = optional_machine_read(client.replication_status(), &mut mesh_needs_update)?
-        .map(|status| (status.contacts.unwrap_or_default(), status.peers.unwrap_or_default()))
-        .unwrap_or_default();
-    let settings = optional_machine_read(client.settings(), &mut mesh_needs_update)?;
-    let can_manage = settings.as_ref().is_some_and(|settings| settings.can_manage);
-    let sharing = settings.is_some_and(|settings| settings.sharing_enabled);
-    let removed = optional_machine_read(client.removed_peers(), &mut mesh_needs_update)?
-        .unwrap_or_default();
-    let schema = local.schema_version;
-    let local_id = local.id.clone();
-    let mut rows: Vec<_> = std::iter::once(local)
-        .chain(client.nodes()?.into_iter().filter(|row| row.id != local_id))
-        .map(|mut gateway| {
-            let contact = contacts.get(gateway.id.as_ref());
-            gateway.online &= contact.and_then(|row| row.reachable) != Some(false);
-            let can_change_mesh = can_manage && gateway.id != local_id
-                && peers.iter().any(|peer| peer.mesh && peer.node == gateway.id);
-            let theirs = contact
-                .and_then(|row| row.schema_version)
-                .or(gateway.schema_version);
-            let schema_mismatch = match (schema, theirs) {
-                (Some(ours), Some(theirs)) if ours != theirs => {
-                    Some(format!("schema {theirs}").into())
-                }
-                _ => None,
-            };
-            let lag = contact
-                .filter(|row| row.reachable != Some(false))
-                .and_then(|row| row.lag)
-                .unwrap_or(0);
-            let behind = if lag > 0 {
-                Some(if lag == 1 {
-                    "1 batch behind".into()
-                } else {
-                    format!("{lag} batches behind").into()
-                })
-            } else {
-                None
-            };
-            let needs_update = gateway.needs_update || contact.is_some_and(|row| row.needs_update)
-                || (gateway.id == local_id && mesh_needs_update);
-            let details = gateway
-                .version
-                .as_ref()
-                .map(|version| vec![("Version".into(), version.clone())])
-                .unwrap_or_default();
-            system::Machine {
-                gateway,
-                behind,
-                needs_update,
-                schema_mismatch,
-                removed: false,
-                can_change_mesh,
-                details,
-                maintenance: Default::default(),
-            }
-        })
-        .collect();
-    rows.retain(|row| !removed.iter().any(|gateway| gateway.id == row.gateway.id));
-    rows.extend(removed.into_iter().map(|gateway| system::Machine {
-        gateway,
-        behind: None,
-        needs_update: false,
-        schema_mismatch: None,
-        removed: true,
-        can_change_mesh: can_manage && sharing,
-        details: Vec::new(),
-        maintenance: Default::default(),
-    }));
-    if let Some(row) = detail.and_then(|id| {
-        rows.iter_mut()
-            .find(|row| row.gateway.id.as_ref() == id && row.gateway.online && !row.removed)
-    }) {
-        let node = (row.gateway.id != local_id).then_some(row.gateway.id.as_ref());
-        if let Some(info) = optional_machine_read(client.machine_info(node, false), &mut row.needs_update)? {
-            row.details = vec![
-                ("Version".into(), info.version),
-                ("OS".into(), info.os),
-                ("Architecture".into(), info.arch),
-            ];
-            if info.cores != 0 { row.details.push(("CPU cores".into(), info.cores.to_string().into())); }
-            for (label, bytes) in [("Memory", info.memory), ("Free disk", info.disk_free), ("Disk capacity", info.disk_total)] {
-                if let Some(bytes) = bytes {
-                    row.details.push((
-                        label.into(),
-                        format!("{:.1} GiB", bytes as f64 / (1_u64 << 30) as f64).into(),
-                    ));
-                }
-            }
-            for agent in info.agents.unwrap_or_default() {
-                row.details.push((harness_name(&agent.harness).into(), if agent.installed {
-                    agent.version.unwrap_or_else(|| "Installed".into())
-                } else { "Not installed".into() }));
-            }
-        }
-        let key = row.gateway.id.as_ref();
-        row.maintenance = system::Maintenance {
-            can_manage,
-            update: optional_machine_read(client.machine_update(key), &mut row.needs_update)?,
-            worktrees: optional_machine_read(client.machine_worktrees(key), &mut row.needs_update)?,
-            settings: optional_machine_read(client.machine_worktree_settings(key), &mut row.needs_update)?,
-        };
-    }
-    Ok(rows)
-}
-
-fn settings(client: &mut Client, fresh: bool) -> Result<Data, Error> {
-    let settings = match client.settings() {
-        Ok(settings) => settings,
-        Err(error) if error.kind == ErrorKind::NeedsUpdate => return Ok(Data::Settings(None, None)),
-        Err(error) => return Err(error),
-    };
-    let agents = if settings.can_manage {
-        match client.agents(None, fresh) {
-            Ok(rows) => Some(rows),
-            Err(error) if error.kind == ErrorKind::NeedsUpdate => None,
-            Err(error) => return Err(error),
-        }
-    } else {
-        None
-    };
-    let agents = agents.map(|rows| rows
-        .into_iter()
-        .filter(|row| row.installed)
-        .map(|row| settings::Agent {
-            name: harness_name(&row.harness).into(),
-            harness: row.harness,
-            node: None,
-            signed_in: row.signed_in,
-            check_required: row.check_required,
-            sign_out: row.sign_out,
-            methods: row
-                .methods
-                .unwrap_or_default()
-                .into_iter()
-                .map(|method| {
-                    let label = format!("Sign in with {}", method.label).into();
-                    (method.id, label)
-                })
-                .collect(),
-        })
-        .collect());
-    Ok(Data::Settings(
-        agents,
-        Some(settings::Network {
-            can_manage: settings.can_manage,
-            sharing: settings.sharing_enabled,
-            allowed_peers: settings.allowed_peers.unwrap_or_default(),
-            public: settings.public,
-        }),
-    ))
-}
-
-fn shared_agents(client: &mut Client) -> Data {
-    Data::SharedAgents(client.shared_agent_sign_ins().map(|rows| rows.into_iter()
-        .filter(|row| matches!(row.harness.as_ref(), "claude" | "codex" | "cursor" | "grok" | "opencode" | "agy"))
-        .map(|row| (harness_name(&row.harness).into(), row))
-        .collect()))
-}
-
-fn git(client: &mut Client) -> Result<Data, Error> {
-    let data = client.git_identities()?;
-    Ok(Data::Git(
-        data.identities
-            .unwrap_or_default()
-            .into_iter()
-            .map(|row| settings::GitIdentity {
-                label: if row.label.is_empty() {
-                    row.name.clone()
-                } else {
-                    row.label
-                },
-                name: row.name,
-                email: row.email,
-                default: data.default.as_ref() == Some(&row.id),
-                id: row.id,
-                github: row.github.map(|row| settings::GitHub {
-                    login: row.login,
-                    connected: row.connected,
-                    verified_emails: row.verified_emails.unwrap_or_default(),
-                    noreply: row.noreply.unwrap_or_default(),
-                    scopes: row.scopes,
-                }),
-                public_key: row.key.as_ref().map(|key| key.public_key.clone()).filter(|key| !key.is_empty()),
-                fingerprint: row.key.map(|key| key.fingerprint),
-                github_ssh_aliases: row.github_ssh_aliases,
-            })
-            .collect(),
-    ))
-}
-
-fn connections(client: &mut Client) -> Result<Data, Error> {
-    let data = client.connections()?;
-    Ok(Data::Connections(
-        data.credentials
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|row| {
-                let kind = match row.kind.as_ref() {
-                    "oauth" => settings::ConnectionKind::Oauth,
-                    "header" => settings::ConnectionKind::Header,
-                    "env" => settings::ConnectionKind::Env,
-                    _ => return None,
-                };
-                Some(settings::Connection {
-                    id: row.id,
-                    label: row.label,
-                    kind,
-                    status: row.status,
-                    server: row
-                        .server
-                        .as_deref()
-                        .and_then(system_panes::connection_host),
-                    address: row.server,
-                    names: row.names.unwrap_or_default(),
-                    approvals: row.plugins.unwrap_or_default(),
-                })
-            })
-            .collect(),
-    ))
-}
-
-fn omp(client: &mut Client) -> Result<Vec<settings::OmpSetting>, Error> {
-    let mut data = client.omp_settings()?;
-    Ok(data
-        .schema
-        .take()
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|row| {
-            matches!(
-                row.tab.as_ref(),
-                "roles"
-                    | "model"
-                    | "interaction"
-                    | "context"
-                    | "memory"
-                    | "files"
-                    | "shell"
-                    | "tools"
-                    | "tasks"
-                    | "providers"
-            )
-        })
-        .map(|row| {
-            let override_value = data.overridden(&row.key);
-            let inherited = data.inherited(&row.key).or(row.default.as_ref());
-            let format = |value: Option<_>| -> Box<str> {
-                let Some(value) = value else {
-                    return "Not set".into();
-                };
-                system_panes::format_omp(value)
-            };
-            let label = row.label.unwrap_or_else(|| row.key.clone());
-            let search = format!(
-                "{label} {} {}",
-                row.description.as_deref().unwrap_or_default(),
-                row.key
-            )
-            .to_lowercase()
-            .into();
-            settings::OmpSetting {
-                kind: row.kind,
-                editable_value: override_value.or(inherited).map(|value| {
-                    value
-                        .as_str()
-                        .map_or_else(|| value.to_string().into(), Box::from)
-                }),
-                label,
-                group: row
-                    .group
-                    .filter(|group| !group.is_empty())
-                    .unwrap_or(row.tab),
-                value: format(override_value.or(inherited)),
-                inherited: override_value.map(|_| format(inherited)),
-                key: row.key,
-                search,
-            }
-        })
-        .collect())
-}
-
-fn change_memory(client: &mut Client, id: &str, change: &settings::MemoryChange) -> Result<(), Error> {
-    use settings::MemoryChange::*;
+fn change_memory(client: &mut Client, id: &str, change: &ui::MemoryChange) -> Result<(), Error> {
+    use ui::MemoryChange::*;
     let (op, text) = match change {
         Approve => ("approve", None),
         Dismiss => ("dismiss", None),
@@ -1366,71 +997,56 @@ fn change_memory(client: &mut Client, id: &str, change: &settings::MemoryChange)
     client.edit_memory(id, op, text)
 }
 
-fn memory(client: &mut Client) -> Result<Vec<settings::Fact>, Error> {
-    let data = client.crew_memories()?;
-    let mut rows = data.memories.unwrap_or_default();
-    let agents = if rows.iter().any(|row| row.scope.as_ref() == "agent") {
-        match client.crew_agents() {
-            Ok(rows) => rows.agents.unwrap_or_default(),
-            Err(error) if error.kind == ErrorKind::SignedOut => return Err(error),
-            Err(_) => Vec::new(),
-        }
-    } else { Vec::new() };
-    let threads = if rows.iter().any(|row| row.scope.as_ref() == "thread") {
-        match client.crew_threads() {
-            Ok(rows) => rows.threads.unwrap_or_default(),
-            Err(error) if error.kind == ErrorKind::SignedOut => return Err(error),
-            Err(_) => Vec::new(),
-        }
-    } else { Vec::new() };
-    rows.sort_by_key(|row| {
-        let scope = match row.scope.as_ref() {
-            "owner" => 0,
-            "agent" => 1,
-            "project" => 2,
-            _ => 3,
+fn memory(client: &mut Client) -> Result<Vec<ui::Fact>, Error> {
+    let mut rows = client.crew_memories()?.memories.unwrap_or_default();
+    // A name that can't be read leaves its ID; the facts themselves stay readable.
+    let agents = match client.crew_agents() {
+        Err(error) if error.kind == ErrorKind::SignedOut => return Err(error),
+        result => result.ok().and_then(|rows| rows.agents).unwrap_or_default(),
+    };
+    let threads = match client.crew_threads() {
+        Err(error) if error.kind == ErrorKind::SignedOut => return Err(error),
+        result => result.ok().and_then(|rows| rows.threads).unwrap_or_default(),
+    };
+    let agent = |id: &str| agents.iter().find(|agent| agent.id.as_ref() == id).map_or_else(|| id.into(), |agent| agent.name.clone());
+    let now = now();
+    rows.sort_by_key(|row| (
+        ["owner", "agent", "project"].iter().position(|scope| *scope == row.scope.as_ref()).unwrap_or(3),
+        !row.pinned,
+    ));
+    Ok(rows.into_iter().filter_map(|row| {
+        let state = match row.status.as_ref() {
+            "active" => ui::MemoryState::Active,
+            "proposed" | "unsure" => ui::MemoryState::Proposed,
+            "forgotten" => ui::MemoryState::Forgotten,
+            "superseded" => ui::MemoryState::Replaced,
+            _ => return None,
         };
-        (
-            row.status.as_ref() != "proposed" && row.status.as_ref() != "unsure",
-            scope,
-            !row.pinned,
-        )
-    });
-    Ok(rows
-        .into_iter()
-        .filter_map(|row| {
-            let state = match row.status.as_ref() {
-                "active" => settings::MemoryState::Active,
-                "proposed" | "unsure" => settings::MemoryState::Proposed,
-                "forgotten" => settings::MemoryState::Forgotten,
-                "superseded" => settings::MemoryState::Replaced,
-                _ => return None,
-            };
-            Some(settings::Fact {
-                id: row.id,
-                text: row.text,
-                scope: match row.scope.as_ref() {
-                    "owner" => "You".into(),
-                    "agent" => agents.iter().find(|agent| agent.id == row.scope_id)
-                        .map_or_else(|| row.scope_id.clone(), |agent| agent.name.clone()),
-                    "thread" => threads.iter().find(|thread| thread.id == row.scope_id)
-                        .map_or_else(|| "Deleted thread".into(), |thread| thread.title.clone()),
-                    "project" => row.scope_id.rsplit(['/', '\\']).find(|part| !part.is_empty())
-                        .unwrap_or(&row.scope_id).into(),
-                    _ => row.scope_id,
-                },
-                source: if row.recorded_at.is_empty() {
-                    (if row.stated { "you said" } else { "guessed" }).into()
-                } else {
-                    format!("{} · {}", if row.stated { "you said" } else { "guessed" }, row.recorded_at).into()
-                },
-                origin: valid_id(&row.source_thread).then_some((row.source_thread, row.source_seq)),
-                source_quote: row.source_quote,
-                pinned: row.pinned,
-                state,
-            })
+        let scope: Box<str> = match row.scope.as_ref() {
+            "owner" => "You".into(),
+            "agent" => agent(&row.scope_id),
+            "thread" => threads.iter().find(|thread| thread.id == row.scope_id).map_or_else(|| "a deleted thread".into(), |thread| thread.title.clone()),
+            _ => basename(row.scope_id.strip_prefix("folder:").unwrap_or(&row.scope_id)).into(),
+        };
+        let from = threads.iter().find(|thread| thread.id == row.source_thread && valid_id(&thread.id) && thread.title != scope)
+            .map(|thread| (thread.id.clone(), thread.title.clone()));
+        let source = if row.stated { "you said" } else { "guessed" };
+        let source = app_core::time::utc_time_ms(&row.recorded_at).map_or_else(|| source.into(), |at| format!("{source} · {}", short_age((at / 1000) as i64, now)));
+        let (lead, before) = match state {
+            ui::MemoryState::Proposed => {
+                let scope = if row.scope.as_ref() == "owner" { "all agents" } else { &scope };
+                (Some(format!("{} proposes · for {scope}", agent(&row.author)).into()), String::new())
+            }
+            ui::MemoryState::Active => (None, format!("{scope} · ")),
+            ui::MemoryState::Forgotten => (None, format!("{scope} · forgotten · ")),
+            ui::MemoryState::Replaced => (None, format!("{scope} · replaced · ")),
+        };
+        let link = if from.is_some() { " · from " } else { "" };
+        Some(ui::Fact {
+            id: row.id, text: row.text, lead, from, pinned: row.pinned, state,
+            meta: ["", "pinned · "].map(|pinned| format!("{before}{pinned}{source}{link}").into()),
         })
-        .collect())
+    }).collect())
 }
 
 fn crew(client: &mut Client) -> Result<Data, Error> {
@@ -1686,27 +1302,25 @@ fn crew_asks(items: &[threads::Item], agents: &[crew::Agent]) -> Vec<app_core::s
                     (!lines.is_empty()).then(|| lines.join("\n").into())
                 },
                 options: [("start", "Start", true), ("not now", "Not now", false)].into_iter().map(|(id, label, primary)| {
-                    RequestOption { id: id.into(), label: label.into(), primary, ..Default::default() }
+                    RequestOption { id: id.into(), label: label.into(), primary, remembered: false }
                 }).collect(),
-                ..Default::default()
+                fields: Vec::new(),
             }),
             "question" => {
                 let mut options = Vec::new();
                 for option in item.body.get("options").and_then(|value| value.as_array()).into_iter().flatten() {
                     let Some(value) = option.as_str().filter(|value| !value.trim().is_empty()) else { continue };
                     if !options.iter().any(|entry: &RequestOption| entry.id.as_ref() == value) {
-                        options.push(RequestOption { id: value.into(), label: value.into(), ..Default::default() });
+                        options.push(RequestOption { id: value.into(), label: value.into(), primary: false, remembered: false });
                     }
                 }
                 let fields = if options.is_empty() { vec![RequestField {
                     id: "answer".into(), label: "Answer".into(), kind: RequestFieldKind::Text, required: true,
-                    ..Default::default()
                 }] } else { Vec::new() };
                 Some(Request {
                     id, kind: RequestKind::Elicitation,
                     title: field("question").or_else(|| field("prompt")).or_else(|| field("text")).unwrap_or("Input needed").into(),
                     detail: None, options, fields,
-                    ..Default::default()
                 })
             }
             _ => None,
@@ -1873,56 +1487,113 @@ fn crew_rows_keep_build_position_and_show_the_latest_state() {
     assert_eq!(rows[3].text, "Build checks");
 }
 
+const OPEN_PROBLEMS: problems::Query = problems::Query::List(problems::Status::Open);
+
+fn read_problems(client: &mut Client, query: &problems::Query) -> Result<system::problems::Response, Error> {
+    Ok(match client.problems(query)? {
+        problems::Response::List(rows) => system::problems::Response::List(rows.into_iter().map(|issue| problem_named(issue, &[])).collect()),
+        problems::Response::Detail(issue) => system::problems::Response::Detail(problem(client, issue)),
+    })
+}
+
+/// A problem with its machines named; an ID stands in for a machine that cannot be read.
+fn problem(client: &mut Client, issue: problems::Issue) -> system::problems::Problem {
+    let mut machines = client.nodes().unwrap_or_default();
+    machines.extend(client.identity().ok().map(|identity| identity.node));
+    problem_named(issue, &machines)
+}
+
+fn problem_named(issue: problems::Issue, machines: &[app_core::store::Gateway]) -> system::problems::Problem {
+    let name = |id: &str| machines.iter().find(|node| node.id.as_ref() == id).map(|node| node.name.as_ref());
+    let time = |text: &str| app_core::time::utc_time_ms(text).map(|at| (at / 1000) as i64);
+    let shown = |text: &str| time(text).map_or_else(|| text.into(), |at| usage::full_time(at).into());
+    let last = time(&issue.last_seen).map_or(String::new(), |at| format!(" · {}", relative_time(at, now())));
+    system::problems::Problem {
+        seen: format!("{} · {}{last}", plural(issue.count, "occurrence"), plural(issue.counts.len() as u64, "machine")).into(),
+        count: grouped(issue.count).into(),
+        machines: issue.counts.iter().map(|row| name(&row.node_id).unwrap_or(&row.node_id)).collect::<Vec<_>>().join(", ").into(),
+        first: shown(&issue.first_seen),
+        last: shown(&issue.last_seen),
+        counts: issue.counts.iter().map(|row| [
+            name(&row.node_id).unwrap_or("Machine").into(),
+            row.node_id.clone(),
+            format!(" · {} · {}", plural(row.count, "occurrence"), if row.last_version.is_empty() { "Version unknown" } else { &row.last_version }).into(),
+        ]).collect(),
+        issue,
+    }
+}
+
+/// 1234567 as "1,234,567"
+fn grouped(value: u64) -> String {
+    let digits = value.to_string();
+    let mut text = String::new();
+    for (index, digit) in digits.chars().enumerate() {
+        if index != 0 && (digits.len() - index) % 3 == 0 { text.push(','); }
+        text.push(digit);
+    }
+    text
+}
+
+fn plural(count: u64, word: &str) -> String {
+    format!("{count} {word}{}", if count == 1 { "" } else { "s" })
+}
+
+fn basename(path: &str) -> &str {
+    path.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or_default()
+}
+
+/// "2 hours ago", "yesterday": the largest unit that fits, rounded.
+fn relative_time(at: i64, now: i64) -> String {
+    const UNITS: [(&str, i64); 7] = [
+        ("year", 365 * 86_400), ("month", 30 * 86_400), ("week", 7 * 86_400), ("day", 86_400), ("hour", 3_600), ("minute", 60), ("second", 1),
+    ];
+    let seconds = now - at;
+    let (unit, size) = UNITS.into_iter().find(|(_, size)| seconds.abs() >= *size).unwrap_or(("second", 1));
+    let count = (seconds as f64 / size as f64 + 0.5).floor() as i64;
+    match (count, unit) {
+        (0, _) => "now".into(),
+        (1, "day") => "yesterday".into(),
+        (-1, "day") => "tomorrow".into(),
+        (1, "year" | "month" | "week") => format!("last {unit}"),
+        (-1, "year" | "month" | "week") => format!("next {unit}"),
+        (1.., _) => format!("{} ago", plural(count as u64, unit)),
+        _ => format!("in {}", plural(count.unsigned_abs(), unit)),
+    }
+}
+
+/// "now", "12 m", "2 h", "3 d".
+fn short_age(at: i64, now: i64) -> String {
+    let minutes = (now - at + 30).max(0) / 60;
+    let hours = (minutes + 30) / 60;
+    match minutes {
+        0 => "now".into(),
+        1..60 => format!("{minutes} m"),
+        _ if hours < 48 => format!("{hours} h"),
+        _ => format!("{} d", (hours + 12) / 24),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn ages_match_the_words_of_the_web_app() {
+    let ago = |seconds| relative_time(0, seconds);
+    assert_eq!([ago(0), ago(1), ago(90), ago(7_200), ago(86_400), ago(3 * 86_400), ago(8 * 86_400), ago(-7_200)],
+        ["now", "1 second ago", "2 minutes ago", "2 hours ago", "yesterday", "3 days ago", "last week", "in 2 hours"]);
+    assert_eq!([0, 29, 720, 7_200, 6 * 86_400].map(|age| short_age(0, age)), ["now", "now", "12 m", "2 h", "6 d"]);
+    assert_eq!((basename("/work/demo/"), basename("C:\\work\\demo"), basename("")), ("demo", "demo", ""));
+}
+
 pub(crate) fn harness_name(id: &str) -> &str {
     match id {
-        "claude" => "Claude Code",
+        "claude" => "Claude",
         "codex" => "Codex",
         "grok" => "Grok",
-        "cursor" | "agent" => "Cursor",
+        "cursor" | "agent" => "Cursor CLI",
         "opencode" => "OpenCode",
         "omp" => "Oh My Pi",
         "agy" => "Antigravity",
         _ => id,
     }
-}
-
-fn login_data(
-    target: settings::AgentTarget,
-    step: Option<system_actions::LoginStep>,
-) -> Data {
-    Data::Login(step.map(|step| login_step(target, step, None)))
-}
-
-fn login_step(target: settings::AgentTarget, step: system_actions::LoginStep, github_identity: Option<settings::GitHubLoginPurpose>) -> settings::Login {
-    settings::Login {
-        github_identity,
-        github_account: None,
-        target,
-        id: step.id,
-        url: step.url,
-        code: step.code,
-        state: match step.state {
-            system_actions::LoginState::Waiting => settings::LoginState::Waiting,
-            system_actions::LoginState::Done => settings::LoginState::Done,
-            system_actions::LoginState::Failed => settings::LoginState::Failed,
-            system_actions::LoginState::Expired => settings::LoginState::Expired,
-        },
-        input: match step.input.as_ref() {
-            "code" => settings::LoginInput::Code,
-            "url" => settings::LoginInput::Address,
-            _ => settings::LoginInput::None,
-        },
-        expires: step.expires_at.as_deref().and_then(utc_clock).map(Into::into),
-    }
-}
-
-fn utc_clock(timestamp: &str) -> Option<&str> {
-    let time = timestamp.strip_suffix("+00:00").or_else(|| timestamp.strip_suffix('Z'))?;
-    let (_, clock) = time.split_once('T')?;
-    let hours = clock.get(..2)?.parse::<u8>().ok()?;
-    let minutes = clock.get(3..5)?.parse::<u8>().ok()?;
-    (hours < 24 && minutes < 60 && clock.as_bytes().get(2) == Some(&b':'))
-        .then(|| &clock[..5])
 }
 
 #[test]

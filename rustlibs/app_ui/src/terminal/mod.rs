@@ -345,7 +345,10 @@ impl TerminalView {
     fn inks(&self) -> (Rgba, Rgba) { let palette = Palette::of(self.dark); (hex(palette.ink), hex(palette.paper)) }
 
     /// The screen in the space its parent leaves.
-    pub fn draw(&self, ui: &mut Ui) -> Handle {
+    pub fn draw(&self, ui: &mut Ui) -> Handle { self.draw_for(ui, true) }
+
+    // `read`: a screen reader gets the lines.
+    fn draw_for(&self, ui: &mut Ui, read: bool) -> Handle {
         let (w, h) = self.cell;
         let (ink, paper) = self.inks();
         let label = mono(self.font).line_height(h);
@@ -354,11 +357,11 @@ impl TerminalView {
         let root = ui.stack(node, |ui| {
             ui.column(Node::column().w(Size::Grow).look(Look::NONE.fill(paper)), |ui| {
                 for (index, row) in self.rows.iter().enumerate() {
-                    ui.view_of(index as u64, &(row.revision, self.font.to_bits(), self.dark), |ui| {
-                        let line = ui.node("terminal-line", Node::DEFAULT.w(Size::Grow).h_px(h).look(Look::NONE.text(ink)).role(Role::Label));
+                    ui.view_of(index as u64, &(row.revision, self.font.to_bits(), self.dark, read), |ui| {
+                        let line = ui.node("terminal-line", Node::DEFAULT.w(Size::Grow).h_px(h).look(Look::NONE.text(ink)).role(if read { Role::Label } else { Role::Unknown }));
                         let text = if row.spans.is_empty() { row.text.trim_end_matches(' ') } else { &row.text };
                         let _ = ui.text_line_box(&line, text, label, &row.spans);
-                        ui.a11y_name(&line, text.trim_end_matches(' '));
+                        if read { ui.a11y_name(&line, text.trim_end_matches(' ')); }
                     });
                 }
             });
