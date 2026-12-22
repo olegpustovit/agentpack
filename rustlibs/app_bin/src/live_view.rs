@@ -322,7 +322,7 @@ impl LiveView {
 
     pub(super) fn draw_loading(&mut self, ui: &mut Ui, pending: bool) -> bool {
         let mut shown = false;
-        app_ui::chat::column(ui, pxui::ui::Edges::ZERO.t(if pending { 12.0 } else { 0.0 }), |ui| shown = self.loading.draw(ui, pending, "Loading conversation"));
+        app_ui::chat::column(ui, pxui::ui::Edges::ZERO.t(if pending { 12.0 } else { 0.0 }), |ui| shown = self.loading.lines(ui, pending, "Loading conversation", 3));
         shown
     }
 

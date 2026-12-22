@@ -58,6 +58,19 @@ pub fn clock(ms: u64) -> String {
     }
 }
 
+static LOCAL_MIDNIGHT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The host names one local midnight, in milliseconds; until then local times are UTC.
+pub fn set_local_midnight(ms: u64) { LOCAL_MIDNIGHT.store(ms, std::sync::atomic::Ordering::Relaxed); }
+
+/// "17:59" on this machine's clock.
+// shortcut: one offset for every day, an hour off across a clock change; ask the host per time when that matters.
+pub fn local_clock(ms: u64) -> String {
+    const DAY: i64 = 86_400_000;
+    let minutes = (ms as i64 - LOCAL_MIDNIGHT.load(std::sync::atomic::Ordering::Relaxed) as i64).rem_euclid(DAY) / 60_000;
+    format!("{:02}:{:02}", minutes / 60, minutes % 60)
+}
+
 #[cfg(test)]
 #[test]
 fn gateway_time_accepts_utc_and_rejects_an_invalid_day() {

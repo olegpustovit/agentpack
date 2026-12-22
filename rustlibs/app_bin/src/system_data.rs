@@ -953,6 +953,12 @@ pub(super) fn time_of_day(ms: i64) -> String {
     format!("{:02}:{minute:02} {}", (mark + 11) % 12 + 1, if mark < 12 { "AM" } else { "PM" })
 }
 
+/// Tells the views what this machine's clock shows.
+pub(crate) fn set_local_time() {
+    let now = app_core::time::now_ms();
+    if let Some(day) = usage_calendar::boundaries(0, (now / 1000) as i64, None) { app_core::time::set_local_midnight(day.starts[0] as u64 * 1000); }
+}
+
 fn usage(client: &mut Client) -> Result<system::UsageReport, Error> {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)

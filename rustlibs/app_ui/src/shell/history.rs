@@ -1,5 +1,8 @@
 use app_core::client::{Error, ErrorKind};
-use pxui::{Button, Label, Ui};
+use pxui::Ui;
+use pxui::ui::{Align, Node, Size};
+
+use crate::kit::{self, BODY, META};
 
 #[derive(Default)]
 pub(super) struct Paging {
@@ -35,22 +38,18 @@ impl Paging {
     pub(super) fn draw(&mut self, ui: &mut Ui) -> bool {
         if let Some(error) = &self.error {
             if matches!(error.kind, ErrorKind::NeedsUpdate | ErrorKind::Status(404)) {
-                ui.label("Update agentpack to find older chats.", Label::CAPTION);
+                ui.label("Update agentpack to find older chats.", META.wrap());
             } else {
-                ui.label("Couldn't load older chats.", Label::CAPTION);
-                if let Some(trace) = &error.trace {
-                    ui.label(trace, Label::CAPTION);
-                }
-                self.more = ui
-                    .button("retry-history", "Retry", &Button::DEFAULT)
-                    .clicked;
+                ui.row(Node::row().w(Size::Grow).wrap().align(Align::Center), |ui| {
+                    ui.label("Couldn't load older chats. ", *BODY);
+                    self.more = kit::word(ui, "retry-history", "Retry").clicked;
+                    if let Some(trace) = &error.trace { ui.label_fmt(format_args!(" · Trace {trace}"), *BODY); }
+                });
             }
         } else if self.loading {
             self.loading_rows.draw(ui, true, "Loading older chats");
         } else if !self.next.is_empty() {
-            self.more = ui
-                .button("find-older", "Find older", &Button::DEFAULT)
-                .clicked;
+            self.more = kit::word(ui, "find-older", "Find older").clicked;
         }
         self.more
     }

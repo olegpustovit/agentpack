@@ -283,6 +283,14 @@ impl Shell {
                     dirty = true;
                 }
             }
+            // Backspace stays the text's own key while one is being edited.
+            let close = ui.key_pressed(KeyCode::Delete, palette::COMMAND) || (!ui.text_input_focused() && ui.key_pressed(KeyCode::Backspace, palette::COMMAND));
+            if let Route::Session { machine, id, .. } = &self.route {
+                if let Some(row) = store.session(machine, id).filter(|row| close && row.reachable && row.closed_at.is_none() && row.archived_at.is_none()) {
+                    if let Some(change) = self.row_menu.close(store, row) { self.visibility.queue(change); }
+                    dirty = true;
+                }
+            }
         }
         if self.crew.denied()
             && matches!(
@@ -365,6 +373,18 @@ impl Shell {
                 filters: self.build.query.clone(),
             });
             dirty = true;
+        }
+        match self.build.place.take() {
+            Some(build_list::Place::NewChat { node, folder }) => {
+                self.navigate(Route::Sessions { filters: SessionQuery { new: true, ..self.build.query.clone() } });
+                self.new_sheet.place(&node, folder);
+                dirty = true;
+            }
+            Some(build_list::Place::Settings { node, folder }) => {
+                self.navigate(Route::Project { machine: node, folder, install: false, find: None });
+                dirty = true;
+            }
+            None => {}
         }
         if self.build.query_changed() {
             let filters = match &mut self.route {
@@ -511,7 +531,10 @@ impl Shell {
             }
         });
         dirty |= self.alerts.draw_activity(ui) | self.visibility.draw(ui);
-        let foot = ui.row(Node::row().w(Size::Grow).pad_x(*LIST_PAD).pad_y(if kit::phone() { S[1] } else { S[2] }).gap(S[5]).align(Align::Center), |ui| {
+        let y = if kit::phone() { S[1] } else { S[2] };
+        // The rule over it takes a point of its own.
+        let foot_pad = pxui::geom::Edges::xy(*LIST_PAD, y).t(y + 1.0);
+        let foot = ui.row(Node::row().w(Size::Grow).padding(foot_pad).gap(S[5]).align(Align::Center), |ui| {
             let crew = matches!(self.route, Route::Crew { .. } | Route::CrewAgent { .. } | Route::CrewEdit { .. });
             let system = matches!(self.route, Route::System { .. } | Route::Machine { .. });
             if self.crew.available() && foot_word(ui, "nav-crew", "Crew", crew) {
@@ -592,7 +615,8 @@ impl Shell {
         chat: &mut Option<&mut dyn FnMut(&mut Ui, &Route, ChatPart)>,
     ) -> bool {
         match &self.route {
-            // The chat that waits for the person, else the new chat.
+            // The chat that waits for the person, else the new chat; a phone stays on the list.
+            Route::Sessions { .. } if kit::phone() => false,
             Route::Sessions { filters } => {
                 let waiting = (!filters.new).then(|| store.sessions.iter().find(|row| {
                     filters.on.as_ref().is_none_or(|node| *node == row.node_id) && palette::needs_you(row)
