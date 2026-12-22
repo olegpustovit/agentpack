@@ -81,7 +81,6 @@ pub(super) enum Data {
     Thread(Box<str>, Option<crew::Context>, CrewFeed),
     ThreadAnswered(threads::ThreadAnswer, Result<(), Error>),
     ThreadProgress(Box<str>, Box<str>, Result<Option<threads::Progress>, Error>),
-    ReceiptFactChanged(Box<str>, Result<(), Error>),
     ThreadError(Box<str>, Error),
     Login(Option<settings::Login>),
     LoginChecked(settings::AgentTarget, Box<str>, Result<settings::Login, Error>),
@@ -141,7 +140,6 @@ pub(super) enum Request {
     DeleteThread(Box<str>),
     AnswerThread(threads::ThreadAnswer),
     ThreadProgress(Box<str>, Box<str>),
-    ChangeReceiptFact(Box<str>, settings::MemoryChange),
     CrewHarness { thread: Box<str>, rev: u64, harness: &'static str },
     Project(Target, ProjectAction),
     MovePreview(app_core::store::SessionRow, Vec<app_core::store::Gateway>),
@@ -190,7 +188,6 @@ impl Request {
             Self::DeleteThread(_) => "Couldn't delete thread",
             Self::AnswerThread(_) => "Couldn't send the answer",
             Self::ThreadProgress(..) => "Couldn't load the Crew step",
-            Self::ChangeReceiptFact(..) => "Couldn't update this fact",
             Self::CrewHarness { .. } => "Couldn't change coding agent",
             Self::Project(..) => "Couldn't update the project",
         }
@@ -384,10 +381,6 @@ impl Request {
                 let update = client.crew_progress(&id);
                 vec![Data::ThreadProgress(id, turn, update)]
             }
-            Self::ChangeReceiptFact(id, change) => {
-                let result = change_memory(client, &id, &change);
-                vec![Data::ReceiptFactChanged(id, result)]
-            }
             Self::Read(page) => {
                 return page
                     .as_ref()
@@ -506,9 +499,15 @@ impl Request {
                         crew::Builds::Ask => "ask",
                         crew::Builds::Auto => "auto",
                     },
-                    builds_max: draft.builds_max.trim().parse().map_err(|_| ErrorKind::InvalidResponse)?,
-                    harness: &draft.harness,
-                    model: &draft.model,
+                    builds_max: draft.builds_max,
+                    seed: draft.seed,
+                    traits: &draft.traits,
+                    handles: draft.handles.lines().map(str::trim).filter(|line| !line.is_empty()).take(5).collect(),
+                    hands_off: &draft.hands_off,
+                    done_when: &draft.done_when,
+                    projects: &draft.projects,
+                    exclude_projects: &draft.exclude_projects,
+                    exclude_machines: &draft.exclude_machines,
                 })?;
                 vec![Data::CrewSaved(draft.id, crew_agent(row))]
             }
@@ -1218,7 +1217,8 @@ fn memory(client: &mut Client) -> Result<Vec<settings::Fact>, Error> {
         let link = if from.is_some() { " · from " } else { "" };
         Some(settings::Fact {
             id: row.id, text: row.text, lead, from, pinned: row.pinned, state,
-            meta: ["", "pinned · "].map(|pinned| format!("{before}{pinned}{source}{link}").into()),
+            line: format!("{scope} · {source}").into(), meta: [before.into(), format!("{source}{link}").into()],
+            scope: row.scope, scope_id: row.scope_id, author: row.author, supersedes: row.supersedes,
         })
     }).collect())
 }
@@ -1232,7 +1232,7 @@ fn crew(client: &mut Client) -> Result<Data, Error> {
         Err(error) => return Err(error),
     };
     let threads = client.crew_threads()?.threads.unwrap_or_default();
-    let agents: Vec<_> = agents.into_iter().filter(|agent| agent.retired_at.is_none()).map(crew_agent).collect();
+    let agents: Vec<_> = agents.into_iter().map(crew_agent).collect();
     let threads = threads
             .into_iter()
             .filter(|row| row.archived_at.is_none())
@@ -1262,10 +1262,12 @@ fn crew(client: &mut Client) -> Result<Data, Error> {
                     let agent = build.agent_id.as_ref().and_then(|id| agents.iter().find(|agent| agent.id == *id));
                     crew::dispatch::build_origin(build.session_id, agent, &row.title)
                 }).collect();
-                let last_message = row.last_item.as_ref().and_then(|item| {
-                    let text = item.body.get("text")?;
-                    text.as_str().or_else(|| text.get("text").and_then(|text| text.as_str()))
-                }).unwrap_or_default().into();
+                let last = row.last_item.as_ref();
+                let last_message = last.map(item_words).unwrap_or_default().into();
+                // The person's own post has no agent.
+                let last_author = last.and_then(|item| if item.author_kind.as_ref() == "owner" { Some("".into()) } else { Some(item.author_id.clone()).filter(|id| !id.is_empty()) });
+                let asking_agent = row.asking_agent.or_else(|| Some(row.asks.as_array().and_then(|asks| asks.first()?.get("author_id")?.as_str())?.into())).unwrap_or_default();
+                let working_agent = row.working.get("agent_id").and_then(|id| id.as_str()).map_or(row.working_agent, Box::from);
                 crew::Thread {
                     id: row.id,
                     title: row.title,
@@ -1273,7 +1275,13 @@ fn crew(client: &mut Client) -> Result<Data, Error> {
                     members,
                     needs_you,
                     working,
-                    working_agent: row.working_agent,
+                    working_agent,
+                    asking_agent,
+                    lead: row.lead,
+                    last_author,
+                    working_builds: row.working_builds.unwrap_or_default(),
+                    last_turn: row.last_turn.unwrap_or_default(),
+                    replied: Vec::new(),
                     working_since: None,
                     activity: None,
                     context: None,
@@ -1285,6 +1293,12 @@ fn crew(client: &mut Client) -> Result<Data, Error> {
             })
             .collect();
     Ok(Data::Crew(agents, threads))
+}
+
+/// The words an item shows in a list: its text, question or objective.
+fn item_words(item: &threads::Item) -> &str {
+    let field = |key| item.body.get(key).and_then(|value| value.as_str().or_else(|| value.get("text")?.as_str())).filter(|text| !text.is_empty());
+    ["text", "question", "prompt", "objective", "title"].into_iter().find_map(field).unwrap_or_default()
 }
 
 fn crew_connections(client: &mut Client) -> Data {
@@ -1307,6 +1321,14 @@ fn crew_agent(row: crew_read::Agent) -> crew::Agent {
         rev: row.rev,
         name: row.name,
         seed: row.seed,
+        traits: row.traits.unwrap_or_default(),
+        handles: row.handles.unwrap_or_default(),
+        hands_off: row.hands_off,
+        done_when: row.done_when,
+        projects: row.projects.unwrap_or_default(),
+        exclude_projects: row.exclude_projects.unwrap_or_default(),
+        exclude_machines: row.exclude_machines.unwrap_or_default(),
+        retired: row.retired_at.is_some(),
         connectors: row.connectors.unwrap_or_default(),
         job: row.job,
         instructions: row.instructions,
@@ -1316,6 +1338,7 @@ fn crew_agent(row: crew_read::Agent) -> crew::Agent {
         model: row.model,
         workspace: row.workspace.filter(|workspace| valid_id(&workspace.node) && !workspace.path.is_empty())
             .map(|workspace| Target { machine: workspace.node, directory: workspace.path }),
+        ..Default::default()
     }
 }
 
@@ -1373,21 +1396,10 @@ fn thread(
             Ok(row) => {
             context.instructions = row.instructions;
             context.summary = row.summary;
-            context.context_size = row.usage.and_then(|usage| {
-                Some(format!("{} of {} tokens", usage.used?, usage.size?).into())
-            });
-            context.harness = row.harness.filter(|value| !value.is_empty())
-                .map(|value| harness_name(&value).into());
+            context.usage = row.usage.and_then(|usage| usage.used.zip(usage.size));
+            context.harness = row.harness.filter(|value| !value.is_empty());
             context.harness_reason = row.harness_reason.filter(|value| !value.is_empty());
-            context.model = row.model.filter(|value| !value.is_empty());
             context.detail = row.detail;
-            if inspecting && context.detail.memories.as_ref().is_some_and(|rows| !rows.is_empty()) {
-                match client.crew_memories() {
-                    Ok(rows) => context.facts = receipt_facts(&context.detail, rows.memories.as_deref().unwrap_or_default()),
-                    Err(error) if error.kind == ErrorKind::SignedOut => return Err(error),
-                    Err(error) => context.receipt_error = Some(error),
-                }
-            }
             }
         }
         Some(context)
@@ -1420,25 +1432,6 @@ fn crew_activity(turns: &[threads::Turn], now: u64) -> Option<crew::TurnActivity
         return None;
     }
     Some(crew::TurnActivity { id: turn.id.clone(), agent: turn.agent_id.clone(), elapsed, done, ..Default::default() })
-}
-
-fn receipt_facts(detail: &system_panes::ReceiptDetail, rows: &[crew_read::Memory]) -> Vec<crew::ReceiptFact> {
-    use system_panes::ReceiptMemory;
-    let by_id: HashMap<_, _> = rows.iter().map(|row| (row.id.as_ref(), row)).collect();
-    let mut active = HashMap::new();
-    for row in rows.iter().filter(|row| matches!(row.status.as_ref(), "active" | "proposed" | "unsure")) {
-        let mut ancestor = row;
-        while let std::collections::hash_map::Entry::Vacant(slot) = active.entry(ancestor.id.as_ref()) {
-            slot.insert(row);
-            let Some(parent) = by_id.get(ancestor.supersedes.as_ref()) else { break };
-            ancestor = parent;
-        }
-    }
-    detail.memories.iter().flatten().filter_map(|memory| {
-        let id = match memory { ReceiptMemory::Legacy(id) | ReceiptMemory::Fact { id, .. } => id };
-        let row = active.get(id.as_ref())?;
-        Some(crew::ReceiptFact { recorded_id: id.clone(), live_id: row.id.clone(), text: row.text.clone(), scope: row.scope.clone() })
-    }).collect()
 }
 
 fn crew_asks(items: &[threads::Item], agents: &[crew::Agent]) -> Vec<app_core::store::Request> {

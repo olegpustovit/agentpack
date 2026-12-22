@@ -75,7 +75,6 @@ pub struct Memory {
     pub status: Box<str>,
     pub supersedes: Box<str>,
     pub pinned: bool,
-    pub author: Box<str>,
     pub recorded_at: Box<str>,
     pub stated: bool,
     pub author: Box<str>,

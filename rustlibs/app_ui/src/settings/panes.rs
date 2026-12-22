@@ -196,8 +196,15 @@ pub struct Fact {
     pub lead: Option<Box<str>>,
     /// The thread it came from, as ID and title.
     pub from: Option<(Box<str>, Box<str>)>,
-    /// Its line while not pinned, and while pinned.
+    /// Its line before and after the word that says it is pinned.
     pub meta: [Box<str>; 2],
+    /// Its scope and source, as a thread shows it.
+    pub line: Box<str>,
+    pub scope: Box<str>,
+    pub scope_id: Box<str>,
+    pub author: Box<str>,
+    /// The fact it replaced.
+    pub supersedes: Box<str>,
     pub pinned: bool,
     pub state: MemoryState,
 }

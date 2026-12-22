@@ -168,7 +168,7 @@ impl Crew {
                         toggle |= kit::text_button(ui, "resume", "Resume", meta.color(TEXT).weight(700), TEXT, if wide { 20.0 } else { *CTL }, true).clicked;
                     });
                 }
-                let at = |at: Option<&str>| at.and_then(utc_time_ms).map(|at| if at <= now { format!("{} ago", short_age(at, now)) } else { (self.clock)(at) });
+                let at = |at: Option<&str>| at.and_then(utc_time_ms).map(|at| if at <= now { format!("{} ago", short_age(at, now)) } else { (self.clock.0)(at) });
                 let due = at(wake.next_due.as_deref()).or_else(|| (wake.kind.as_ref() == "build_finished").then(|| "when one ends".into())).filter(|_| wake.enabled);
                 let last = [at(wake.last_slot.as_deref()), wake.last_status.as_deref().filter(|text| !text.is_empty()).map(str::to_owned)].into_iter().flatten().collect::<Vec<_>>().join(", ");
                 let rest = [due.map(|due| format!("next {due}")), (!last.is_empty()).then(|| format!("last {last}"))].into_iter().flatten().collect::<Vec<_>>().join(" · ");

@@ -47,7 +47,7 @@ impl AppUi {
         &mut self,
         ui: &mut Ui,
         store: &Store,
-        session: &mut dyn FnMut(&mut Ui, &Route),
+        session: &mut crew::Body<'_>,
     ) -> bool {
         self.shell.frame_with_session(ui, store, Some(session))
     }

@@ -13,6 +13,7 @@ pub struct BuildOrigin {
     pub label: Box<str>,
     /// The agent that started the build, empty when unknown.
     pub agent: Box<str>,
+    pub agent_id: Box<str>,
 }
 
 #[derive(Default)]
@@ -43,6 +44,13 @@ impl Crew {
             .find(|(_, agent)| row.members.contains(&agent.id))
             .map(|(_, agent)| agent.id.as_ref())
             .or_else(|| self.recipient(thread))
+    }
+
+    /// The members a text names, in its order.
+    pub(super) fn named(&self, text: &str, members: &[Box<str>]) -> Vec<Box<str>> {
+        let mut out: Vec<Box<str>> = Vec::new();
+        for (_, agent) in mentions(&self.agents, text) { if members.contains(&agent.id) && !out.contains(&agent.id) { out.push(agent.id.clone()); } }
+        out
     }
 
     pub fn preview_addressing(&mut self, thread: &str, text: &str) {
@@ -174,6 +182,7 @@ pub fn build_origin(session: Box<str>, agent: Option<&Agent>, thread: &str) -> B
         session,
         label: label.into_boxed_str(),
         agent: agent.map(|agent| agent.name.clone()).unwrap_or_default(),
+        agent_id: agent.map(|agent| agent.id.clone()).unwrap_or_default(),
     }
 }
 
@@ -296,7 +305,7 @@ fn crew_thread_targets_the_first_mention_of_a_member() {
     ui.set_a11y(true);
     let route = crate::Route::Thread { id: "fixture-thread".into(), context: None };
     ui.frame(&pxui::FrameIn::new(740.0, 960.0), &mut |ui| {
-        crew.draw(ui, &Default::default(), &route);
+        crew.draw(ui, &Default::default(), &route, &mut Default::default(), Some(&mut |ui, _, side| side.crew.draw_to(ui, "fixture-thread")));
     }).unwrap();
     for value in ["To Dana Lee", "Outside isn't in this thread", "Auto · Codex"] {
         assert!(pxui::testing::find(&ui, pxui::Role::Label, value).is_some(), "missing {value}");

@@ -236,7 +236,7 @@ impl Shell {
         &mut self,
         ui: &mut Ui,
         store: &Store,
-        mut session: Option<&mut dyn FnMut(&mut Ui, &Route)>,
+        mut session: Option<&mut crate::crew::Body<'_>>,
     ) -> bool {
         crate::kit::fit(ui);
         #[cfg(any(test, feature = "fixtures"))]
@@ -384,26 +384,16 @@ impl Shell {
             }
         }
         self.system.machines.schedule(ui);
-        let crew_confirm = self.crew.confirmation();
         self.system.settings.collect_pane_action();
         let settings_confirm = self.system.settings.confirmation();
         if !self.alerts.confirm.open {
-            if let Some((title, body)) = crew_confirm {
-                dirty = true;
-                self.alerts.confirm_irreversible(title, body);
-            } else if let Some((title, body)) = settings_confirm {
+            if let Some((title, body)) = settings_confirm {
                 dirty = true;
                 self.alerts.confirm_irreversible(title, body);
             }
         }
-        if crew_confirm.is_some() || settings_confirm.is_some() {
-            if let Some(confirmed) = self.alerts.take_confirmation() {
-                if crew_confirm.is_some() {
-                    self.crew.confirm(confirmed);
-                } else {
-                    self.system.settings.confirm(confirmed);
-                }
-            }
+        if settings_confirm.is_some() {
+            if let Some(confirmed) = self.alerts.take_confirmation() { self.system.settings.confirm(confirmed); }
         }
         dirty |= self.new_sheet.draw(ui, store);
         if self.new_sheet.take_dismissed() {
@@ -574,7 +564,7 @@ impl Shell {
         &mut self,
         ui: &mut Ui,
         store: &Store,
-        chat: &mut Option<&mut dyn FnMut(&mut Ui, &Route)>,
+        chat: &mut Option<&mut crate::crew::Body<'_>>,
     ) -> bool {
         match &self.route {
             // The chat that waits for the person, else the new chat.
@@ -637,7 +627,7 @@ impl Shell {
                 let mut draw_chat = |ui: &mut Ui| {
                     dirty |= self.session_tools.draw(ui);
                     if let Some(draw) = chat.as_mut() {
-                        draw(ui, &self.route);
+                        draw(ui, &self.route, crate::crew::Side { crew: &mut self.crew, panes: &mut self.system.settings.panes });
                         self.system.settings.draw_chat_login(ui, machine, id);
                         return;
                     }
@@ -681,12 +671,7 @@ impl Shell {
                         return true;
                     }
                 }
-                let next = self.crew.draw(ui, store, &self.route);
-                if matches!(self.route, Route::Thread { .. } | Route::NewThread { .. }) {
-                    if let Some(draw) = chat.as_mut() {
-                        draw(ui, &self.route);
-                    }
-                }
+                let next = self.crew.draw(ui, store, &self.route, &mut self.system.settings.panes, chat.as_deref_mut());
                 if let Some(route) = next {
                     self.navigate(route);
                     true

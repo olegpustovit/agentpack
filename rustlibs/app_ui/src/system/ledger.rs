@@ -21,7 +21,10 @@ pub(crate) fn page(ui: &mut Ui, key: &'static str, mut f: impl FnMut(&mut Ui)) -
 }
 
 /// Rows under one head. Returns the head, to scroll to.
-pub(crate) fn group(ui: &mut Ui, title: &str, mut f: impl FnMut(&mut Ui)) -> Handle {
+pub(crate) fn group(ui: &mut Ui, title: &str, f: impl FnMut(&mut Ui)) -> Handle { group_with(ui, title, |_| {}, f) }
+
+/// `group` with an action under its head.
+pub(crate) fn group_with(ui: &mut Ui, title: &str, mut action: impl FnMut(&mut Ui), mut f: impl FnMut(&mut Ui)) -> Handle {
     let wide = wide();
     let mut head = None;
     let node = if wide { Node::row().gap(S[5]).align(Align::Baseline) } else { Node::column() };
@@ -29,7 +32,10 @@ pub(crate) fn group(ui: &mut Ui, title: &str, mut f: impl FnMut(&mut Ui)) -> Han
         let section = ui.node("group", node.w(Size::Grow).max_w(*MEASURE).padding(Edges::ZERO.t(S[7])).role(Role::Group));
         ui.within(&section, &mut |ui| {
             let style = if wide { HEAD.line_height(*CTL).w_px(MARGIN_HEAD) } else { *GROUP };
-            head = Some(ui.label(title, style.role(Role::Heading)));
+            ui.column(if wide { Node::column().w_px(MARGIN_HEAD) } else { Node::column() }, |ui| {
+                head = Some(ui.label(title, style.role(Role::Heading)));
+                action(ui);
+            });
             ui.column(Node::column().w(Size::Grow), |ui| f(ui));
         });
         ui.a11y_name(&section, title);

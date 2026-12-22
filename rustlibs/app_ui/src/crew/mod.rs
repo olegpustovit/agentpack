@@ -2,24 +2,25 @@
 pub mod dispatch;
 pub mod face;
 mod agent;
-mod builder;
+pub mod builder;
 mod context;
+mod field;
 mod list;
-mod memory;
 mod pick;
 mod thread;
 mod wakes;
 
+use crate::settings::Panes;
 use crate::Route;
 use app_core::client::Error;
-use app_core::readers::crew::{AgentProject, Memory, Traits, Wake, WakeDraft, WakeRun};
+use app_core::readers::crew::{AgentProject, Traits, Wake, WakeDraft, WakeRun};
 use app_core::readers::system_panes::Connection;
 use app_core::readers::project::Target;
 use app_core::store::Store;
 use face::Look;
 use pxui::{Label, Ui};
 
-pub use thread::ThreadBody;
+pub use thread::{Ask, AskKind, Body, Post, PostKind, Saved, Side};
 
 #[cfg(any(test, feature = "fixtures"))]
 mod fixtures;
@@ -36,8 +37,6 @@ pub struct Crew {
     /// The words in the column's Find field; `None` while it is closed.
     pub(crate) find: Option<Box<str>>,
     thread_matches: Vec<usize>,
-    pub memories: Option<Vec<Memory>>,
-    memory: memory::Editor,
     draft: Option<Draft>,
     drafted_for: Option<Box<str>>,
     action: Option<Action>,
@@ -57,6 +56,29 @@ pub struct Crew {
     retry_wake: Option<WakeRun>,
     pub connections: Option<Result<Vec<Connection>, Error>>,
     connector_change: Option<(Box<str>, Vec<Box<str>>)>,
+    pick: pick::Open,
+    /// Where something drawn inside a thread's log leads.
+    next: Option<Route>,
+    head_menu: Option<(thread::HeadMenu, pxui::Rect)>,
+    /// The rows of the log that are open.
+    expanded: Vec<u64>,
+    /// The notice whose Continue was pressed.
+    continued: Option<u64>,
+    /// The latest reply: its agent and row.
+    pub latest: Option<(Box<str>, u64)>,
+    /// The answer being written, for the request it is for.
+    reply: (u64, String),
+    /// Start was pressed on an unfinished new thread.
+    tried: bool,
+    first_to: Option<Box<str>>,
+    /// Writes a time as the web does ("12:04 AM"); the host knows the time zone.
+    pub clock: Clock,
+}
+
+pub struct Clock(pub fn(u64) -> String);
+
+impl Default for Clock {
+    fn default() -> Self { Self(|_| String::new()) }
 }
 
 /// What an open confirmation removes.
@@ -116,6 +138,8 @@ pub struct Thread {
     pub working_builds: u32,
     /// How the latest turn ended when it did not end well: "failed" or "interrupted".
     pub last_turn: Box<str>,
+    /// The members that have replied, in the thread's order.
+    pub replied: Vec<Box<str>>,
     pub working_since: Option<f64>,
     pub activity: Option<TurnActivity>,
     pub context: Option<Context>,
@@ -144,6 +168,8 @@ impl TurnActivity {
 #[derive(Default)]
 pub struct Context {
     pub key: Box<str>,
+    /// The message its turn answered.
+    pub sent: Option<Box<str>>,
     pub instructions: Option<Box<str>>,
     pub summary: Option<Box<str>>,
     /// Tokens used and the size of the window.
@@ -178,6 +204,7 @@ pub struct Draft {
     look: Look,
     /// Saving was tried, so empty fields say what they need.
     tried: bool,
+    /// More is open.
     more: bool,
 }
 
@@ -188,11 +215,12 @@ pub enum Action {
     DeleteWake(Box<str>, u64),
     DeleteThread(Box<str>),
     CheckThreadDeletion(Box<str>),
+    StopThread(Box<str>),
+    ContinueThread(Box<str>),
     RunWake(WakeRun),
     ChangeConnectors { agent: Box<str>, rev: u64, ids: Vec<Box<str>> },
     ReadConnections,
     ReadThread,
-    ChangeMemory(Box<str>, crate::settings::MemoryChange),
     ThreadHarness {
         thread: Box<str>,
         rev: u64,
@@ -319,7 +347,15 @@ impl Crew {
     }
 
     pub(crate) fn reset_new_thread(&mut self) {
-        self.new_members = None;
+        (self.new_members, self.first_to, self.tried) = (None, None, false);
+    }
+
+    pub fn finish_connectors(&mut self) { self.connector_change = None; }
+
+    /// The rows of a thread that are open belong to it alone.
+    pub(crate) fn left_thread(&mut self) {
+        self.expanded.clear();
+        (self.continued, self.latest, self.head_menu) = (None, None, None);
     }
 
     pub fn new_members(&self, with: Option<&str>) -> &[Box<str>] {
@@ -405,11 +441,16 @@ impl Crew {
     /// The name of the agent `id`, or the id when nobody knows it.
     fn name<'a>(&'a self, id: &'a str) -> &'a str { self.agent(id).map_or(id, |agent| agent.name.as_ref()) }
 
-    /// A page of the Agents section; a thread is `draw_thread`.
-    pub(crate) fn draw(&mut self, ui: &mut Ui, store: &Store, route: &Route) -> Option<Route> {
+    /// A page of the Agents section. The host draws the log and the fields of a thread with `body`.
+    pub(crate) fn draw(&mut self, ui: &mut Ui, store: &Store, route: &Route, panes: &mut Panes, body: Option<&mut Body<'_>>) -> Option<Route> {
         let next = match route {
+            Route::Thread { .. } => self.draw_thread(ui, store, route, panes, body),
+            Route::NewThread { .. } => {
+                if let Some(body) = body { body(ui, route, Side { crew: self, panes }); }
+                self.next.take()
+            }
             Route::Crew { saved } => self.draw_sheet(ui, saved.as_deref()),
-            Route::CrewAgent { id, .. } => self.draw_agent(ui, store, id),
+            Route::CrewAgent { id, .. } => self.draw_agent(ui, store, id, panes),
             Route::CrewEdit { id } if id.as_ref() == "new" => self.draw_new_agent(ui),
             Route::CrewEdit { id } => self.draw_builder(ui, store, id),
             _ => None,
@@ -424,7 +465,7 @@ pub fn agent_name<'a>(agents: &'a [Agent], id: &'a str) -> &'a str {
 }
 
 /// The last part of a project key: "github.com/acme/deck" is "deck".
-fn project_label(key: &str) -> &str {
+pub(crate) fn project_label(key: &str) -> &str {
     key.strip_prefix("folder:").unwrap_or(key).split('/').rfind(|part| !part.is_empty()).unwrap_or(key)
 }
 

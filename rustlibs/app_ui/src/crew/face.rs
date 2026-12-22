@@ -115,6 +115,32 @@ fn roll(seed: i64) -> (String, Look) {
 }
 
 impl Look {
+    /// How much of `preset` this character has, from 0 to 1.
+    pub(super) fn likeness(&self, preset: &Traits) -> f64 {
+        let score = preset.iter().map(|(key, value)| {
+            let number = match key.as_str() {
+                "squash" => self.squash, "lobes" => self.lobes, "lobeSize" => self.lobe_size, "lobeSpread" => self.lobe_spread, "peak" => self.peak,
+                "sats" => self.sats, "spin" => self.spin, "eyeSize" => self.eye_size, "eyeGap" => self.eye_gap, "lid" => self.lid, _ => 0.0,
+            };
+            let same = match key.as_str() {
+                "ears" => self.ears == if value.as_str() == Some("round") { Ears::Round } else { Ears::None },
+                "satMode" => self.sat_mode == Orbit::Orbit,
+                "muzzle" => value.as_bool() == Some(self.muzzle),
+                "arms" => value.as_bool() == Some(self.arms),
+                "legs" => value.as_bool() == Some(self.legs),
+                "antenna" => value.as_bool() == Some(self.antenna),
+                _ => return 1.0 - (number - value.as_f64().unwrap_or(0.0)).abs().min(1.0),
+            };
+            f64::from(u8::from(same))
+        });
+        score.sum::<f64>() / preset.len().max(1) as f64
+    }
+
+    /// The mouth's place among smile, cat, o, wavy, blep and smirk.
+    pub(super) fn mouth_index(&self) -> usize {
+        [Mouth::Smile, Mouth::Cat, Mouth::O, Mouth::Wavy, Mouth::Blep, Mouth::Smirk].iter().position(|mouth| *mouth == self.mouth).unwrap_or(0)
+    }
+
     pub fn new(seed: i64, traits: &Traits) -> Self {
         let mut p = roll(seed).1;
         let mut hash = std::hash::DefaultHasher::new();

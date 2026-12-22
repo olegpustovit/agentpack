@@ -1,0 +1,73 @@
+//! Crew's text fields (web crew/builder.tsx): surface fill over a 2 px ink rule.
+use crate::kit::{self, BODY, CTL, S, TEXT};
+use pxui::theme::Look;
+use pxui::ui::{Align, Node, Size};
+use pxui::{Fill, Handle, KeyCode, Label, Mods, ProseArea, Rect, Ui};
+
+fn rule(ui: &mut Ui, node: &Handle, focused: bool) {
+    let h = if focused { 3.0 } else { 2.0 };
+    ui.canvas_over(node, move |paint, rect| paint.fill(Rect::new(rect.x, rect.y + rect.h - h, rect.w, h), Fill::new(kit::ink(TEXT))));
+}
+
+/// One line `w` wide. Returns whether Enter was pressed in it.
+pub(super) fn line(ui: &mut Ui, key: &'static str, name: &str, placeholder: &str, value: &mut String, w: Size, grab: bool) -> bool {
+    let mut focused = false;
+    let node = Node::row().w(w).h_px(*CTL).pad_x(S[3]).align(Align::Center).look(Look::NONE.fill(kit::ink(kit::SURFACE)));
+    let line = ui.row(node, |ui| {
+        let field = kit::field(ui, key, value, &kit::Field { name, placeholder, underlined: true, grab, ..Default::default() });
+        if let Some(text) = field.changed { *value = text; }
+        focused = field.focused;
+    });
+    rule(ui, &line, focused);
+    focused && ui.key_pressed(KeyCode::Enter, Mods::NONE)
+}
+
+/// A field of several lines: as high as its text between `min` and `max`, `pad` above and below it.
+pub(super) struct Area<'a> {
+    pub name: &'a str,
+    pub placeholder: &'a str,
+    pub body: Label,
+    pub min: f32,
+    pub max: f32,
+    pub pad: f32,
+    pub grab: bool,
+    /// Leaves Enter to the caller; Shift+Enter still breaks the line.
+    pub enter: bool,
+}
+
+impl Area<'_> {
+    pub const DEFAULT: Self = Self { name: "", placeholder: "", body: Label::BODY, min: 0.0, max: f32::MAX, pad: S[1], grab: false, enter: false };
+}
+
+/// Draws an `Area`. Returns whether Enter was pressed in it, when it leaves Enter to the caller.
+pub(super) fn area(ui: &mut Ui, key: &'static str, value: &mut String, options: &Area<'_>) -> bool {
+    let mut enter = false;
+    let field = ui.node(key, Node::column().w(Size::Grow));
+    let w = ui.rect(&field).w;
+    let text = if value.is_empty() { "x" } else { value.as_str() };
+    // The last line break has no line of its own in a measure.
+    let tail = if text.ends_with('\n') { options.body.line_height } else { 0.0 };
+    let lines = ui.text_service().measure(text, options.body.wrap(), (w > 0.0).then_some(w - 2.0 * S[3])).map_or(options.body.line_height, |size| size.height) + tail;
+    let h = (lines + 2.0 * options.pad + 2.0).clamp(options.min, options.max.max(options.min));
+    ui.within(&field, &mut |ui| {
+        let prose = ProseArea {
+            body: options.body, name: options.name, placeholder: options.placeholder, placeholder_ink: kit::ink(kit::TEXT2), menu_input: options.enter,
+            caret_ink: kit::ink(TEXT), focus: options.grab.then_some(true), selection_inks: [kit::ink(kit::SIGNAL), kit::ink(kit::SIGNAL), kit::ink(kit::ON_SIGNAL)],
+            ..ProseArea::DEFAULT
+        };
+        let node = Node::column().w(Size::Grow).h_px(h).pad_x(S[3]).padding(pxui::ui::Edges::new(S[3], options.pad, S[3], options.pad + 2.0)).look(Look::NONE.fill(kit::ink(kit::SURFACE)));
+        let area = ui.text_area_prose("text", value, node, &prose).expect("the field is laid out");
+        let (changed, focused, handle) = (area.changed.map(str::to_owned), area.response.focused, area.response.handle);
+        if let Some(text) = changed { *value = text; ui.request_frame(); }
+        rule(ui, &handle, focused);
+        enter = options.enter && focused && ui.key_pressed(KeyCode::Enter, Mods::NONE);
+    });
+    // Its height follows the width it was given.
+    if ui.rect(&field).w != w { ui.request_frame(); }
+    enter
+}
+
+/// What a field needs before its form can go out.
+pub(super) fn error(ui: &mut Ui, text: &str) {
+    ui.row(Node::row().padding(pxui::ui::Edges::ZERO.t(S[0])), |ui| { ui.label(text, kit::SMALL.color(kit::DANGER)); });
+}
