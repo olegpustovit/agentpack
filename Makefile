@@ -236,6 +236,7 @@ check-release-targets:
 ci: check-release-targets lint host-smoke check-app-counting
 	sh scripts/check-pxui-remote.sh
 	bash scripts/check-app-deps.sh
+	$(PYTHON) -B scripts/test_app_deps.py
 	$(PYTHON) -B scripts/test_rust_release.py
 	$(PYTHON) -B scripts/test_host_parity.py
 	$(PYTHON) -B scripts/host-parity.py

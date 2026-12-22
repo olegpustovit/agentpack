@@ -106,8 +106,12 @@ class IOSCommandTests(unittest.TestCase):
                     path = root / name
                     path.parent.mkdir(parents=True, exist_ok=True)
                     path.touch()
-                with patch.object(ios, "ROOT", root), patch.object(ios, "target_root", return_value=shared.resolve()), patch.object(ios.subprocess, "check_call") as call, patch.object(ios.subprocess, "check_output", return_value="\n".join(ios.TARGETS.values())), patch.object(ios, "verify_bundle"), patch.object(ios, "verify_push_environment") as push, contextlib.redirect_stdout(io.StringIO()):
+                with patch.object(ios, "ROOT", root), patch.object(ios, "target_root", return_value=shared.resolve()), patch.object(ios.subprocess, "check_call") as call, patch.object(ios.subprocess, "check_output", return_value="\n".join(ios.TARGETS.values())), patch.object(ios, "verify_bundle"), patch.object(ios, "verify_executable_size") as size, patch.object(ios, "verify_push_environment") as push, contextlib.redirect_stdout(io.StringIO()):
                     bundle = ios.build(sdk, profile, ios.BUNDLE_ID, "phone-1" if team else None, team)
+                if profile == "release":
+                    size.assert_called_once_with(shared / ios.TARGETS[sdk] / profile / "agentpack-app")
+                else:
+                    size.assert_not_called()
                 self.assertEqual(push.call_count, int(team is not None))
                 if team:
                     push.assert_called_once_with(bundle, "development")
@@ -164,6 +168,28 @@ class IOSCommandTests(unittest.TestCase):
                     ios.main()
                 discover.assert_not_called()
                 build.assert_not_called()
+
+    def test_stripped_device_executable_size_budget(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            budgets = root / "scripts/app-size-budget.txt"
+            budgets.parent.mkdir()
+            binary = root / "agentpack-app"
+
+            def strip(command):
+                self.assertEqual(command[:5], ["xcrun", "strip", "-S", "-x", "-o"])
+                self.assertEqual(Path(command[-1]), binary)
+                Path(command[-2]).write_bytes(b"stripped")
+
+            with patch.object(ios, "ROOT", root), patch.object(ios.subprocess, "check_call", side_effect=strip), contextlib.redirect_stdout(io.StringIO()) as output:
+                budgets.write_text("ios-arm64 pending\n")
+                ios.verify_executable_size(binary)
+                self.assertIn("size 8 bytes", output.getvalue())
+                budgets.write_text("ios-arm64 8\n")
+                ios.verify_executable_size(binary)
+                budgets.write_text("ios-arm64 7\n")
+                with self.assertRaisesRegex(ValueError, "8 > 7 bytes"):
+                    ios.verify_executable_size(binary)
 
     def test_archive_requires_distribution_and_versions(self):
         cases = (

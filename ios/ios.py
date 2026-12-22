@@ -160,7 +160,28 @@ def rust_executable(sdk, profile, aps_environment="development"):
                           env=dict(os.environ, SDL3_DIR=str(sdl), IPHONEOS_DEPLOYMENT_TARGET="18.0", CARGO_TARGET_DIR=str(build_root),
                                    AGENTPACK_APS_ENVIRONMENT=aps_environment if sdk == "iphoneos" else "",
                                    RUSTUP_TOOLCHAIN="1.99.1"))
-    return build_root / target / profile / "agentpack-app"
+    binary = build_root / target / profile / "agentpack-app"
+    if sdk == "iphoneos" and profile == "release":
+        verify_executable_size(binary)
+    return binary
+
+
+def verify_executable_size(binary):
+    limits = (ROOT / "scripts/app-size-budget.txt").read_text().splitlines()
+    budgets = [line.split()[1] for line in limits if line.split()[:1] == ["ios-arm64"]]
+    if len(budgets) != 1 or not re.fullmatch(r"pending|[1-9][0-9]*", budgets[0]):
+        raise ValueError("Invalid ios-arm64 executable budget in scripts/app-size-budget.txt.")
+    with tempfile.TemporaryDirectory(prefix="agentpack-ios-size-") as directory:
+        stripped = Path(directory) / binary.name
+        subprocess.check_call(["xcrun", "strip", "-S", "-x", "-o", str(stripped), str(binary)])
+        size = stripped.stat().st_size
+    budget = budgets[0]
+    if budget == "pending":
+        print(f"Stripped iOS executable size {size} bytes (ios-arm64 budget pending reference Mac measurement)", flush=True)
+    elif size > int(budget):
+        raise ValueError(f"Stripped iOS executable exceeds ios-arm64 budget: {size} > {budget} bytes.")
+    else:
+        print(f"Stripped iOS executable size {size} / {budget} bytes (ios-arm64)", flush=True)
 
 
 def build(sdk, profile, bundle_id, device=None, team=None):
