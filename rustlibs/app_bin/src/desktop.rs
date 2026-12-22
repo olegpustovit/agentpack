@@ -722,6 +722,8 @@ impl App {
     }
 
     fn handle_host_events(&mut self, window: &mut Window) -> Result<bool, String> {
+        #[cfg(not(target_os = "ios"))]
+        follow_visibility(&mut self.events, self.startup_visible, window.visible().map_err(|error| error.to_string())?);
         #[cfg(target_os = "macos")]
         let mut quit = false;
         let mut refresh_service = false;
@@ -1472,6 +1474,28 @@ impl App {
 fn open_thread(route: &Route) -> Option<crate::network::ChatKey> {
     let Route::Thread { id, .. } = route else { return None };
     (id.as_ref() != app_ui::crew::STARTING).then(|| crate::network::ChatKey { node: "".into(), session: id.clone() })
+}
+
+/// A window hears that it was covered and never that it came back, so its own state decides what the app is told:
+/// a hidden app stops loading chats, replies and everything else.
+#[cfg(not(target_os = "ios"))]
+fn follow_visibility(events: &mut Vec<input::Event>, was: bool, visible: bool) {
+    events.retain(|event| !matches!(event, input::Event::VisibilityChanged(_)));
+    if visible != was { events.push(input::Event::VisibilityChanged(visible)); }
+}
+
+#[cfg(all(test, not(target_os = "ios")))]
+#[test]
+fn a_window_uncovered_without_an_event_is_visible_again() {
+    use input::Event::{FocusGained, VisibilityChanged};
+    let mut events = vec![VisibilityChanged(false)];
+    follow_visibility(&mut events, true, false);
+    assert_eq!(events, [VisibilityChanged(false)]);
+    let mut events = vec![FocusGained];
+    follow_visibility(&mut events, false, true);
+    assert_eq!(events, [FocusGained, VisibilityChanged(true)]);
+    follow_visibility(&mut events, true, true);
+    assert_eq!(events, [FocusGained]);
 }
 
 fn build_route() -> Route {

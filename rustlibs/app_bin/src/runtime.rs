@@ -376,8 +376,7 @@ fn post(platform: &Platform, notice: Notice) {
         "agentpack://sessions/{}/{}",
         key.node, key.session
     );
-    let title = if title.is_empty() { &key.session } else { &title };
-    let _ = notify::post(platform, &url, title, body, Some(&url));
+    let _ = notify::post(platform, &url, &title, body, Some(&url));
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -2380,7 +2379,8 @@ impl Runtime {
                         self.show_error(error, "Couldn't update push notifications");
                     }
                 }
-                Message::Notice(key, title, kind) if self.notifications_enabled && !cfg!(target_os = "ios") && self.local_preferences[notice_index(kind)] => {
+                Message::Notice(key, kind) if self.notifications_enabled && !cfg!(target_os = "ios") && self.local_preferences[notice_index(kind)] => {
+                    let title = store.session(&key.node, &key.session).map_or_else(|| "Chat".into(), |row| app_ui::shell::session_label(row).into());
                     self.notices.enqueue(
                         Notice::Chat { key, title, kind },
                         self.focused,

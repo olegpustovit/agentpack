@@ -1318,6 +1318,7 @@ impl<T: Send + 'static> ConversationWorker<T> {
                 let history = std::cell::RefCell::new(Some(Vec::new()));
                 loop {
                     let through = conversation.through;
+                    let opened = Instant::now();
                     let result = conversation.follow_with_checkpoint(
                         &mut client,
                         &owner,
@@ -1341,6 +1342,9 @@ impl<T: Send + 'static> ConversationWorker<T> {
                     if !matches!(stopped.try_recv(), Err(mpsc::TryRecvError::Empty)) { break; }
                     if conversation.through != through {
                         checkpoint(&conversation);
+                    }
+                    // A stream that held for a while had connected, though a quiet chat sent nothing.
+                    if conversation.through != through || opened.elapsed() > Duration::from_secs(15) {
                         backoff = Backoff::default();
                     }
                     match result {

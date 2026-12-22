@@ -28,7 +28,9 @@ use pxui::{Point, Rect};
 
 #[derive(Clone, Debug)]
 pub enum Read {
+    /// The agents, then the folders used before.
     Recent,
+    Agents,
     Browse(Box<str>),
     CreateFolder { parent: Box<str>, name: Box<str> },
     Found,
@@ -40,7 +42,8 @@ pub enum Read {
 }
 
 pub enum Data {
-    Recent(Vec<Project>, Vec<AgentAccount>, Vec<GitIdentity>),
+    Recent(Vec<Project>),
+    Agents(Vec<AgentAccount>, Vec<GitIdentity>),
     Browse(FolderPage),
     CreatedFolder(FolderPage),
     Found(Vec<Project>),
@@ -90,6 +93,8 @@ pub struct NewSheet {
     attachment_target: u64,
     directory: Box<str>,
     harness: Box<str>,
+    /// The agent was chosen by hand, so what loads later leaves it.
+    picked_agent: bool,
     /// The Crew agent the chat starts with, in place of an agent CLI alone.
     own: Option<OwnAgent>,
     /// "New agent…" was chosen.
@@ -329,12 +334,17 @@ impl NewSheet {
         std::mem::take(&mut self.dismissed)
     }
 
-    pub fn next_read(&mut self, _store: &Store) -> Option<(u64, Box<str>, Read)> {
+    pub fn next_read(&mut self, store: &Store) -> Option<(u64, Box<str>, Read)> {
         if !self.open {
             return None;
         }
         if self.node.is_empty() {
             self.choose_machine(LOCAL);
+        }
+        // This machine's folders are known already, and reading them again can take seconds.
+        if &*self.node == LOCAL && matches!(self.read, Some(Read::Recent)) && !store.projects.is_empty() {
+            self.read = Some(Read::Agents);
+            self.show_recent(store.projects.clone());
         }
         if self.read.is_none() {
             if let Some(read) = self.packages.take_read() {
@@ -380,24 +390,18 @@ impl NewSheet {
         if generation != self.generation {
             return;
         }
-        self.reading = false;
+        self.reading = matches!((&read, &result), (Read::Recent, Ok(Data::Agents(..))));
         let searching = std::mem::take(&mut self.searching);
         match result {
-            Ok(Data::Recent(projects, agents, identities)) => {
-                self.recent = projects;
+            Ok(Data::Agents(agents, identities)) => {
                 self.agents = agents;
                 self.identities = identities;
-                if let Some(folder) = self.placed.take().or_else(|| self.recent.iter().find(|project| project.available).map(|project| project.directory.clone())) {
-                    self.pick_project(folder);
-                } else {
-                    self.harness = self
-                        .agents
-                        .iter()
-                        .find(|agent| agent.installed)
-                        .map_or_else(|| "claude".into(), |agent| agent.harness.clone());
-                    self.mode = "default".into();
+                let mut installed = self.agents.iter().filter(|agent| agent.installed);
+                if !self.picked_agent && !installed.clone().any(|agent| agent.harness == self.harness) {
+                    self.harness = installed.next().map_or_else(|| "claude".into(), |agent| agent.harness.clone());
                 }
             }
+            Ok(Data::Recent(projects)) => self.show_recent(projects),
             Ok(Data::Browse(page)) => self.browsed(page),
             Ok(Data::CreatedFolder(page)) => {
                 let directory = page.path.clone();
@@ -431,6 +435,20 @@ impl NewSheet {
         }
     }
 
+    /// Offers these folders and starts in the one asked for, else the last one used with the agent it had.
+    fn show_recent(&mut self, projects: Vec<Project>) {
+        self.recent = projects;
+        if !self.directory.is_empty() { return; }
+        match self.placed.take().or_else(|| self.recent.iter().find(|project| project.available).map(|project| project.directory.clone())) {
+            Some(folder) => {
+                let harness = (!self.picked_agent).then(|| std::mem::take(&mut self.harness)).unwrap_or_default();
+                self.pick_project(folder);
+                if self.harness.is_empty() { self.harness = harness; }
+            }
+            None => self.mode = "default".into(),
+        }
+    }
+
     fn queue(&mut self, read: Read) {
         self.generation = self.generation.wrapping_add(1);
         self.read = Some(read);
@@ -458,7 +476,7 @@ impl NewSheet {
         self.folder = None;
         self.new_folder = None;
         self.directory = "".into();
-        self.harness = "".into();
+        (self.harness, self.picked_agent) = ("".into(), false);
         self.identity = None;
         self.github = github::Picker::default();
         self.packages = packages::Packages::default();
@@ -731,7 +749,7 @@ impl NewSheet {
         if packages { dirty |= self.packages.draw(ui); }
         dirty |= self.draw_worktree(ui);
         if self.resuming && !self.terminal && self.source != Source::Github { dirty |= self.draw_past(ui); }
-        let hint = if self.directory().is_empty() && !self.reading { "Open a folder to start a session." }
+        let hint = if self.directory().is_empty() && !self.reading && !self.node.is_empty() { "Open a folder to start a session." }
             else if store.gateways.iter().any(|row| row.id == self.node && !row.online) { "This machine is offline." }
             else if self.imports != 0 { "Loading attachments…" } else { "" };
         if !hint.is_empty() { ui.label(hint, META.grow().wrap()); }
@@ -796,7 +814,7 @@ impl NewSheet {
             dirty = true;
         }
         ui.label("with", PLAIN);
-        let agent = harness_name(&self.harness);
+        let agent = if self.harness.is_empty() { "an agent" } else { harness_name(&self.harness) };
         let agent = match &self.own { Some(own) => own.name.to_string(), None if self.terminal => format!("{agent} in a terminal"), None => agent.to_owned() };
         let mascots: Vec<_> = self.agents.iter().filter(|row| row.installed).map(|row| Look::mascot(&row.harness)).collect();
         let own = crew.agents.len();
@@ -814,9 +832,9 @@ impl NewSheet {
         if let Some(index) = picker_foot(ui, "start-agent", picking, "Agent", &agent, WORD, items, current, foot) {
             if let Some(row) = crew.agents.get(index) {
                 self.own = Some(OwnAgent { id: row.id.clone(), name: row.name.clone(), instructions: row.instructions.clone() });
-                if self.agents.iter().any(|agent| agent.installed && agent.harness == row.harness) { self.harness = row.harness.clone(); }
+                if self.agents.iter().any(|agent| agent.installed && agent.harness == row.harness) { (self.harness, self.picked_agent) = (row.harness.clone(), true); }
             } else if let Some(row) = agents.clone().nth(index - own) {
-                (self.own, self.harness) = (None, row.harness.clone());
+                (self.own, self.harness, self.picked_agent) = (None, row.harness.clone(), true);
             } else if index + 1 == own + count + foot.len() {
                 self.terminal = !self.terminal;
             } else {
@@ -1130,13 +1148,7 @@ pub fn fixture() -> NewSheet {
     sheet.finish_read(
         sheet.generation,
         Read::Recent,
-        Ok(Data::Recent(
-            vec![Project {
-                directory: "/work/agentpack".into(),
-                name: "Agentpack".into(),
-                available: true,
-                ..Project::default()
-            }],
+        Ok(Data::Agents(
             vec![AgentAccount {
                 harness: "codex".into(),
                 label: Some("Codex".into()),
@@ -1145,6 +1157,16 @@ pub fn fixture() -> NewSheet {
             }],
             Vec::new(),
         )),
+    );
+    sheet.finish_read(
+        sheet.generation,
+        Read::Recent,
+        Ok(Data::Recent(vec![Project {
+            directory: "/work/agentpack".into(),
+            name: "Agentpack".into(),
+            available: true,
+            ..Project::default()
+        }])),
     );
     sheet.prompt.push_str("Check the fixture");
     sheet.option_target = Some(StartOptions { directory: sheet.directory.clone(), harness: sheet.harness.clone(), mode: sheet.mode.clone() });
@@ -1449,4 +1471,31 @@ fn new_session_folder_creation_picks_the_created_path() {
     );
     assert_eq!(sheet.directory.as_ref(), "/work/agentpack/new-fixture");
     assert!(sheet.new_folder.is_none());
+}
+
+#[cfg(test)]
+#[test]
+fn agents_show_before_the_folders_and_the_last_launch_then_chooses() {
+    use app_core::readers::sessions::ProjectLaunch;
+    let agent = |id: &str| AgentAccount { harness: id.into(), installed: true, ..AgentAccount::default() };
+    let project = Project {
+        directory: "/work/agentpack".into(), name: "Agentpack".into(), available: true,
+        launches: Some(vec![ProjectLaunch { harness: "codex".into(), mode: "review".into(), ..Default::default() }]),
+        ..Project::default()
+    };
+    let mut sheet = NewSheet { open: true, ..NewSheet::default() };
+    let (generation, _, read) = sheet.next_read(&Store::default()).unwrap();
+    assert!(matches!(read, Read::Recent));
+    sheet.finish_read(generation, Read::Recent, Ok(Data::Agents(vec![agent("claude"), agent("codex")], Vec::new())));
+    assert!(&*sheet.harness == "claude" && sheet.reading, "the folders are still on their way");
+    sheet.finish_read(generation, Read::Recent, Ok(Data::Recent(vec![project.clone()])));
+    assert!(&*sheet.harness == "codex" && !sheet.reading);
+    // An agent chosen by hand stays, and this machine's known folders need no reading.
+    let store = Store { projects: vec![project], ..Store::default() };
+    sheet.choose_machine(LOCAL);
+    let (generation, _, read) = sheet.next_read(&store).unwrap();
+    assert!(matches!(read, Read::Agents) && &*sheet.directory == "/work/agentpack" && &*sheet.harness == "codex");
+    (sheet.harness, sheet.picked_agent) = ("claude".into(), true);
+    sheet.finish_read(generation, read, Ok(Data::Agents(vec![agent("claude"), agent("codex")], Vec::new())));
+    assert!(&*sheet.harness == "claude" && !sheet.reading);
 }

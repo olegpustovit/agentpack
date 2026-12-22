@@ -110,7 +110,7 @@ pub(super) enum Message {
     EventState(StreamState),
     Chat(u64, ConversationWorker<Option<Layout>>),
     ChatFailed(u64, Error),
-    Notice(ChatKey, Box<str>, Kind),
+    Notice(ChatKey, Kind),
     IntentRecorded(u64, Id),
     RecoveredPrompt(app_core::intents::PendingPrompt),
     RecoveredResult(Id, Result<(), Error>),
@@ -683,6 +683,10 @@ impl Network {
                 publish(Message::GitChanged(target, action, result));
             }
             Command::LaunchRead(generation, node, request) => self.beside(publish, move |client, publish| {
+                if matches!(request, app_ui::shell::new_session::Read::Recent) {
+                    let agents = crate::launch::read(client, &node, &app_ui::shell::new_session::Read::Agents);
+                    publish(Message::LaunchRead(generation, request.clone(), agents));
+                }
                 let result = crate::launch::read(client, &node, &request);
                 publish(Message::LaunchRead(generation, request, result));
                 None
@@ -1064,7 +1068,6 @@ impl Network {
                 .observe(&self.notice_rows, ms, &mut |row, kind| {
                     publish(Message::Notice(
                         ChatKey::from_row(row),
-                        row.name.clone(),
                         kind,
                     ));
                 })

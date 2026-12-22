@@ -10,6 +10,7 @@ pub mod session_tools;
 pub mod visibility;
 
 pub use alerts::{copy_trace, Alerts, Retry as HudRetry};
+pub use build_list::session_label;
 
 use app_core::store::Store;
 use pxui::ui::{Align, Node, Size};
@@ -71,6 +72,8 @@ pub struct Shell {
     find_focused: bool,
     /// What the column shows: System, else Agents or Build.
     column: (bool, bool),
+    /// The chat last on screen, which Build comes back to.
+    last_chat: Option<(Box<str>, Box<str>)>,
 }
 
 /// The page a route shows, whatever is chosen on it.
@@ -150,6 +153,7 @@ impl Shell {
             find_grab: false,
             find_focused: false,
             column: (false, false),
+            last_chat: None,
         };
         shell.sync_route_bits();
         shell
@@ -183,6 +187,7 @@ impl Shell {
     }
 
     fn sync_route_bits(&mut self) {
+        if let Route::Session { machine, id, .. } = &self.route { self.last_chat = Some((machine.clone(), id.clone())); }
         self.build.sync_route(&self.route);
         self.new_sheet.sync(&self.route);
         self.project.sync(&self.route);
@@ -627,13 +632,18 @@ impl Shell {
             return dirty;
         }
         match &self.route {
-            // The chat that waits for the person, else the new chat; a phone stays on the list.
+            // The chat last opened, else one that waits for the person, else the latest; a phone stays on the list.
             Route::Sessions { .. } if kit::phone() => false,
             Route::Sessions { filters } => {
-                let waiting = (!filters.new).then(|| store.sessions.iter().filter(|row| {
-                    filters.on.as_ref().is_none_or(|node| *node == row.node_id) && palette::needs_you(row)
-                }).min_by_key(|row| build_list::machine_rank(store, row))).flatten();
-                let Some(row) = waiting else { return false };
+                if filters.new { return false; }
+                let open = || store.sessions.iter().filter(|row| {
+                    filters.on.as_ref().is_none_or(|node| *node == row.node_id) && row.closed_at.is_none() && row.archived_at.is_none()
+                });
+                let last = open().find(|row| self.last_chat.as_ref().is_some_and(|(node, id)| *node == row.node_id && *id == row.id));
+                let Some(row) = last
+                    .or_else(|| open().filter(|row| palette::needs_you(row)).min_by_key(|row| build_list::machine_rank(store, row)))
+                    .or_else(|| open().filter(|row| row.parent_id.is_empty()).max_by_key(|row| (row.reachable, build_list::last_activity(row))))
+                else { return false };
                 self.navigate(Route::Session { machine: row.node_id.clone(), id: row.id.clone(), filters: filters.clone() });
                 true
             }
@@ -1123,6 +1133,31 @@ mod frame_tests {
         shell.build.pending_open = Some(0);
         doc::frames(2, &mut |ui| { let _ = shell.frame(ui, &store); });
         assert!(matches!(&shell.route, Route::Session { filters, .. } if !filters.new));
+    }
+
+    #[test]
+    fn build_opens_the_last_chat_then_another_once_it_closes() {
+        let mut store = fixtures::store();
+        for row in &mut store.sessions { row.conversation_state = "idle".into(); row.closed_at = None; row.archived_at = None; }
+        let build = || Route::Sessions { filters: SessionQuery::default() };
+        let open = |shell: &Shell| match &shell.route { Route::Session { id, .. } => id.clone(), route => panic!("no chat is open: {route:?}") };
+        let draw = |shell: &mut Shell, store: &Store| {
+            let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
+            for _ in 0..2 { ui.frame(&FrameIn::new(1200.0, 800.0), &mut |ui| { shell.frame(ui, store); }).unwrap(); }
+        };
+        let mut shell = Shell::new(build());
+        draw(&mut shell, &store);
+        let latest = open(&shell);
+        let other = store.sessions.iter().position(|row| row.id != latest).unwrap();
+        shell.navigate(palette::session_route(&store.sessions[other]));
+        shell.navigate(Route::System { query: Default::default(), anchor: None });
+        shell.navigate(build());
+        draw(&mut shell, &store);
+        assert_eq!(open(&shell), store.sessions[other].id);
+        store.sessions[other].closed_at = Some("fixture".into());
+        shell.navigate(build());
+        draw(&mut shell, &store);
+        assert_eq!(open(&shell), latest);
     }
 
     #[test]
