@@ -55,8 +55,6 @@ fn ringed_area(ui: &mut Ui, key: &'static str, value: &str, node: pxui::Node, op
     changed
 }
 
-/// A line that gives way to what shares its row, as a truncated flex item does; `f` draws a label that grows.
-fn giving(ui: &mut Ui, f: impl FnMut(&mut Ui)) { ui.column(pxui::ui::Node::column().shrink(1.0), f); }
 
 /// The web's `opacity` on one label; a look's opacity stops at its own node.
 pub(crate) fn fade(ui: &mut Ui, label: &Handle, color: pxui::theme::ColorToken, opacity: f32) {
