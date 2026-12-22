@@ -109,7 +109,7 @@ pub(super) fn read(g: &mut Gateway, call: &Call) -> Result<String, Failure> {
                 .min(200),
         };
         let mut sql = format!(
-            "SELECT {COLUMNS} FROM sessions WHERE hidden=0 AND transport='acp' AND parent_id=''
+            "SELECT {COLUMNS} FROM sessions WHERE (hidden=0 OR closed_at>0) AND transport='acp' AND parent_id=''
              AND {VISIBLE}"
         );
         let incarnation = text_param(&viewer.incarnation);
@@ -269,7 +269,7 @@ pub(super) fn lookup(
 ) -> Result<Option<SessionRow>, Failure> {
     let mut sql = format!("SELECT {COLUMNS} FROM sessions WHERE id=?");
     if visible_only {
-        sql.push_str(" AND hidden=0");
+        sql.push_str(" AND (hidden=0 OR closed_at>0)");
     }
     let mut result = None;
     query_rows(db, &sql, &[&text_param(id)], local, |row, _| {

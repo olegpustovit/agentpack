@@ -690,18 +690,12 @@ pub(in crate::gateway) fn end_worker_session(
 }
 
 fn end(db: &mut Handle, id: &str, state: &str, param: &[u8]) -> Result<(), String> {
-    let local = "node_id=(SELECT node_id FROM local_node WHERE id=1)";
-    execute(db, DB_EXEC, &[b"BEGIN IMMEDIATE"])?;
-    let result = execute(db, DB_EXEC, &[format!("UPDATE sessions SET ended_at=?,state={state},conversation_state=CASE WHEN transport='acp' THEN 'idle' ELSE conversation_state END,subagents='',waiting='' WHERE id=? AND {local} AND ended_at=0").as_bytes(), &integer(now_nanos()), param, &text_param(id)])
-        .and_then(|()| execute(db, DB_EXEC, &[format!("UPDATE sessions SET hidden=1 WHERE id=? AND transport='acp' AND hidden=0 AND {local}
- AND NOT EXISTS (SELECT 1 FROM conversation_events WHERE session_id=sessions.id AND (kind IN ('prompt','user_message_chunk') OR kind='notice' AND json_extract(body,'$.payload.severity')='error'))").as_bytes(), &text_param(id)]));
-    match result {
-        Ok(()) => execute(db, DB_EXEC, &[b"COMMIT"]),
-        Err(e) => {
-            let _ = execute(db, DB_EXEC, &[b"ROLLBACK"]);
-            Err(e)
-        }
-    }
+    execute(db, DB_EXEC, &[format!("UPDATE sessions SET ended_at=?,state={state},
+ conversation_state=CASE WHEN transport='acp' THEN 'idle' ELSE conversation_state END,subagents='',waiting='',
+ hidden=CASE WHEN transport='acp' AND closed_at=0 AND NOT EXISTS (
+ SELECT 1 FROM conversation_events WHERE session_id=sessions.id AND (kind IN ('prompt','user_message_chunk') OR kind='notice' AND json_extract(body,'$.payload.severity')='error')
+ ) THEN 1 ELSE hidden END
+ WHERE id=? AND node_id=(SELECT node_id FROM local_node WHERE id=1) AND ended_at=0").as_bytes(), &integer(now_nanos()), param, &text_param(id)])
 }
 
 // network.RecordConversationStop: an optional notice, then agent_exit.

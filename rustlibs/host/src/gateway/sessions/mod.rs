@@ -117,9 +117,9 @@ fn rename(g: &mut Gateway, id: &str, name: &str) -> Result<Reply, Failure> {
 fn set_closed(g: &mut Gateway, id: &str, closed: bool) -> Result<Reply, Failure> {
     let stamp = if closed { now_nanos() } else { 0 };
     let sql: &[u8] = if closed {
-        b"UPDATE sessions SET closed_at=CASE WHEN closed_at=0 THEN ? ELSE closed_at END WHERE id=? AND archived_at=0 RETURNING closed_at"
+        b"UPDATE sessions SET closed_at=CASE WHEN closed_at=0 THEN ? ELSE closed_at END,hidden=0 WHERE id=? AND archived_at=0 RETURNING closed_at"
     } else {
-        b"UPDATE sessions SET closed_at=? WHERE id=? AND archived_at=0 RETURNING closed_at"
+        b"UPDATE sessions SET closed_at=?,hidden=CASE WHEN closed_at>0 THEN 0 ELSE hidden END WHERE id=? AND archived_at=0 RETURNING closed_at"
     };
     let mut saved = None;
     if bound_rows(

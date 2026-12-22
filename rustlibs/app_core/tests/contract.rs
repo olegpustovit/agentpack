@@ -994,6 +994,60 @@ fn native_session_close_and_reopen_round_trips_the_gateway_flag() {
 }
 
 #[test]
+fn native_empty_chat_stays_in_history_when_closed_in_either_order() {
+    use app_core::readers::launch::Start;
+    let Some((_process, gateway)) = serve() else {
+        eprintln!("AP_NATIVE_TEST_HOST is required for the live gateway contract");
+        return;
+    };
+    let mut client = Client::new(gateway, STORAGE).unwrap();
+    client.claim(EMAIL, PASSWORD, PASSWORD, None).unwrap();
+    client.sign_in(EMAIL, PASSWORD).unwrap();
+    for close_first in [true, false] {
+        let mut input = Start {
+            directory: std::env::var("HOME").unwrap().into(),
+            harness: "codex".into(),
+            mode: "default".into(),
+            transport: "acp".into(),
+            ..Start::default()
+        };
+        input.assign_id().unwrap();
+        client.start_session("local", &input).unwrap();
+        if close_first {
+            client.set_session_closed("local", &input.id, true).unwrap();
+        } else {
+            client.stop_session("local", &input.id).unwrap();
+        }
+        let until = std::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            match client.session_row(None, &input.id) {
+                Ok(Some(row)) if row.ended_at.is_some() => {
+                    assert!(close_first, "an unclosed empty chat stayed visible");
+                    break;
+                }
+                Err(error) if error.kind == ErrorKind::NeedsUpdate => {
+                    assert!(!close_first, "a closed empty chat disappeared");
+                    break;
+                }
+                Ok(Some(_)) => (),
+                Err(error) => panic!("unexpected session error: {error:?}"),
+                Ok(None) => panic!("session detail returned no row"),
+            }
+            assert!(std::time::Instant::now() < until, "worker did not exit");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        if !close_first {
+            assert!(!client.session_history(None).unwrap().sessions.iter().any(|row| row.id == input.id));
+            client.set_session_closed("local", &input.id, true).unwrap();
+        }
+        assert!(client.session_history(None).unwrap().sessions.iter().any(|row| row.id == input.id && row.closed_at.is_some()));
+        assert!(client.session_row(None, &input.id).unwrap().unwrap().closed_at.is_some());
+        client.set_session_closed("local", &input.id, false).unwrap();
+        assert!(client.session_row(None, &input.id).unwrap().unwrap().closed_at.is_none());
+    }
+}
+
+#[test]
 fn crew_wake_retry_reuses_its_key_and_access_updates_only_connectors() {
     use app_core::auth::TokenStorage;
     use app_core::readers::{crew::WakeRun, threads::ThreadAnswer};
