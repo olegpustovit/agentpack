@@ -159,6 +159,8 @@ def install_macos_app(source, destination, force):
 
 def release_notes(version, repository):
     base = f'https://github.com/{repository}/releases/download/v{version}'
+    desktop = (SCRIPTS.parent / 'linux/space.microapps.agentpack.desktop').read_text(encoding='utf-8').rstrip()
+    desktop = desktop.replace('Exec=agentpack-app %u', 'Exec="$HOME/.local/share/agentpack-app/agentpack-app" %u')
     return f'''## Install agentpack {version}
 
 ### macOS and Linux
@@ -193,6 +195,17 @@ d=~/.local/share/agentpack-app && mkdir -p "$d" && \
 curl -fLo "$d/agentpack-app" {base}/agentpack-app-linux-arm64 && \
 curl -fLo "$d/libpxui.so.2" {base}/libpxui.so.2-linux-arm64 && \
 chmod +x "$d/agentpack-app"
+```
+
+After installing either Linux pair, register `agentpack://` links for your account with `xdg-mime`.
+
+```sh
+applications_dir="${{XDG_DATA_HOME:-$HOME/.local/share}}/applications"
+mkdir -p "$applications_dir" "${{XDG_CONFIG_HOME:-$HOME/.config}}" &&
+cat > "$applications_dir/space.microapps.agentpack.desktop" <<EOF &&
+{desktop}
+EOF
+xdg-mime default space.microapps.agentpack.desktop x-scheme-handler/agentpack
 ```
 
 [Download Agentpack for macOS (Apple Silicon)]({base}/agentpack_{version}_darwin_arm64.dmg)

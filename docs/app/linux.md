@@ -1,8 +1,8 @@
 # Agentpack links on Linux
 
-Install the native executable and its matching pxui library from the same Linux release. Make `agentpack-app` available on the desktop session’s `PATH`, or put its absolute path on the desktop file’s `Exec` line and keep the `%u` argument.
+Install the native executable and its matching pxui library from the same Linux release. The release notes include a command to register links for the app installed under `$HOME/.local/share/agentpack-app`.
 
-From the source checkout, register the desktop entry for this account.
+When installing from a source checkout, register the desktop entry for this account. Its `Exec` line assumes the desktop session can already find `agentpack-app` on `PATH`. For an app installed elsewhere, put its absolute path on the `Exec` line and keep the `%u` argument.
 
 ```sh
 applications_dir="${XDG_DATA_HOME:-$HOME/.local/share}/applications"

@@ -4,18 +4,18 @@ Migrations are contiguous, additive SQL files. Replicated tables may only gain
 columns with defaults; local authentication and synchronization cursors never
 become replicated tables.
 
-Use plain `ALTER TABLE` for additive changes. Declare a new replicated table
-in `internal/state/fields.go` and update the UI's generated table list. Local
-tables stay outside the capture policy. The migration runner rebuilds capture
-triggers in the same schema transaction. Generated columns stay derived.
+Use plain `ALTER TABLE` for additive changes and define the replication policy
+in the migration SQL. Local tables stay outside the capture policy. Install
+capture triggers in the same schema transaction. Generated columns stay derived.
 
-The Rust DB embeds these numbered files and the generated fresh bootstrap
-policy. After changing capture, seed policy, or the Crew full-text indexes,
-regenerate the policy and run DB qualification.
+The Rust DB embeds the numbered migrations and `rustlibs/db/src/bootstrap.sql`.
+Keep the bootstrap policy in sync when changing capture, seed policy, or the
+Crew full-text indexes. Exercise both bootstrap and upgrade paths.
 
 ```sh
-AGENTPACK_UPDATE_DB_BOOTSTRAP=1 go test -count=1 ./internal/state -run '^TestFreshBootstrapPolicyMatchesGo$'
-make db-qualification
+cd rustlibs
+cargo t -p ap_db
+cargo t -p ap-host recorded_fresh_bootstrap recorded_state_upgrade
 ```
 
 Migration 0059 keeps the materialized rows intact, converts retained archive
@@ -65,10 +65,10 @@ owned field requires its recorded owner. A handoff dependency or archive guard
 can defer a batch while the cursor advances. Acknowledged tombstones can shed
 their field clocks. Retain the compact delete record for peers that join later.
 
-push_keys and push_subscriptions replicate Web Push VAPID key pairs and browser
-endpoints, secrets included, so Main can notify every device. The oldest key pair
-(created_at, then public_key) is current; each subscription records the key it was
-made with, and its creating node for meshes without a Main.
+`push_keys` and `push_subscriptions` replicate the APNs signing key and device tokens,
+including secrets. Main sends to every device. Without Main, each gateway sends
+to subscriptions it created. The gateway deletes retired Web Push subscriptions
+and VAPID keys through the same replicated tables.
 
 omp_settings replicates network-wide Oh My Pi settings, one sparse JSON row per changed key.
 Each gateway renders the rows into its own `omp/settings.yml` overlay.
@@ -82,10 +82,10 @@ agent in on one node signs it in on all of them. Each publish raises the row's `
 the local `agent_credential_installs` table records what this machine last installed or
 published, so a changed local file is published and an unchanged one takes the latest
 revision, without comparing clocks across machines. A sign-out
-from the web UI leaves a newer empty row that stops sharing without deleting other
+from Settings in the app leaves a newer empty row that stops sharing without deleting other
 nodes' files.
 
-The mesh wire version is `ReplicationVersion`, a hash of the protocol and the replicated tables'
-columns and policies. A local-only migration leaves it unchanged; adding or changing a
-replicated column fails `TestReplicationVersionIsPinned` until the constant is
-updated, and peers on the old value show Needs update until they upgrade.
+The gateway advertises the mesh wire version as `schema_version` from
+`SCHEMA` in `rustlibs/host/src/gateway/replication/mod.rs`. A local-only
+migration leaves it unchanged. Update the version when changing the replicated
+schema or protocol. Peers on the old value show Needs update until they upgrade.

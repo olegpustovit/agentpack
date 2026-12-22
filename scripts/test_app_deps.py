@@ -8,9 +8,17 @@ import tempfile
 import unittest
 
 GATE = Path(__file__).with_name("check-app-deps.sh")
+ROOT = GATE.resolve().parent.parent
 
 
 class AppDependencyGate(unittest.TestCase):
+    def test_full_ci_runs_the_native_suites_and_pxui_gate(self):
+        plan = subprocess.check_output(["make", "--dry-run", "ci-full-run"], cwd=ROOT, text=True)
+        self.assertIn("for crate in ap_thread app_core app_ui app_bin", plan)
+        self.assertIn("cargo t -p $crate", plan)
+        self.assertIn("cargo run --locked -p gate -- all", plan)
+        self.assertLess(plan.index("cargo run --locked -p gate -- all"), plan.index("gate.sh stamp"))
+
     def test_rejects_pxui_in_core_and_filesystem_or_network_in_ui(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

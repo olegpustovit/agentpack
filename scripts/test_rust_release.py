@@ -3,7 +3,9 @@ import json
 import os
 from pathlib import Path
 import runpy
+import shlex
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -23,6 +25,19 @@ def touch_linux_app_assets(output):
 
 
 class RustReleaseTest(unittest.TestCase):
+    def test_documented_candidate_build_reaches_library_validation(self):
+        guide = (SCRIPTS.parent / 'docs/research/rust-host-parity.md').read_text()
+        example = next(line for line in guide.splitlines() if line.startswith('make rust-release VERSION='))
+        version, release_args = (arg.split('=', 1)[1] for arg in shlex.split(example)[2:])
+        argv = ['rust-release.py', 'build', '--version', version, *shlex.split(release_args)]
+
+        def reached_library_validation(*_):
+            raise RuntimeError('checking the library pins')
+
+        with patch.object(sys, 'argv', argv), patch.dict(qualifier, independent_pin=reached_library_validation):
+            with self.assertRaisesRegex(RuntimeError, 'checking the library pins'):
+                builder['main']()
+
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -170,11 +185,29 @@ class RustReleaseTest(unittest.TestCase):
         self.assertIn(prefix + 'libpxui.so.2-linux-arm64', notes)
         self.assertIn('d=~/.local/share/agentpack-app', notes)
 
+    def test_macos_dmg_checks_the_sparkle_build_before_bundling(self):
+        script = (SCRIPTS.parent / "scripts/build-macos-dmg.sh").read_text()
+        build = script.index("APP_PROFILE=app APP_FEATURES=sparkle")
+        check = script.index('CARGO_TARGET_DIR="$target_dir" bash "$root/scripts/check-app-deps.sh"')
+        bundle = script.index('cp "$target_dir/app/agentpack-app" "$app_binary"')
+        self.assertLess(build, check)
+        self.assertLess(check, bundle)
+
     def test_linux_desktop_release_notes_state_the_runtime_floor(self):
         notes = builder['release_notes']('1.2.3', 'example/agentpack')
         self.assertIn('glibc 2.39 or newer', notes)
         for dependency in ('Vulkan', 'Wayland', 'libxkbcommon'):
             self.assertIn(dependency, notes)
+
+    def test_linux_desktop_release_notes_register_a_user_local_handler(self):
+        notes = builder['release_notes']('1.2.3', 'example/agentpack')
+        name = 'space.microapps.agentpack.desktop'
+        template = (SCRIPTS.parent / 'linux' / name).read_text()
+        entry = template.replace('Exec=agentpack-app %u', 'Exec="$HOME/.local/share/agentpack-app/agentpack-app" %u')
+        self.assertIn('applications_dir="${XDG_DATA_HOME:-$HOME/.local/share}/applications"', notes)
+        self.assertIn('mkdir -p "$applications_dir" "${XDG_CONFIG_HOME:-$HOME/.config}"', notes)
+        self.assertIn(f'cat > "$applications_dir/{name}" <<EOF &&\n{entry}EOF\n', notes)
+        self.assertIn(f'xdg-mime default {name} x-scheme-handler/agentpack', notes)
 
     def test_cli_build_can_write_checksums_without_desktop_assets(self):
         output = self.root / 'cli-dist'
