@@ -207,6 +207,7 @@ impl LiveView {
                         false
                     }
                 };
+                self.rows.prepare(&[], &feed.rows, "");
                 self.rows.allow_message_actions(writable, false, false, false);
                 action = self.rows.draw_with(ui, &[], &feed.rows, images, store, None, Some(&mut around)).map(Action::Navigate);
                 action = action.take().or(retry.map(Action::Retry)).or(self.rows.take_message_action().map(Action::Message));

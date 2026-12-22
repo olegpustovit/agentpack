@@ -50,10 +50,12 @@ pub(super) fn area(ui: &mut Ui, key: &'static str, value: &mut String, options: 
     let tail = if text.ends_with('\n') { options.line } else { 0.0 };
     let lines = ui.text_service().measure(text, options.body.wrap(), (w > 0.0).then_some(w - 2.0 * S[3])).map_or(options.line, |size| size.height) + tail;
     let h = (lines + 2.0 * options.pad + 2.0).clamp(options.min, options.max.max(options.min));
+    // The keyboard comes a frame after the field is laid out; it is asked for a few frames, then left to the person.
+    let tries = if options.grab { 4 } else { ui.state(&field, 0) };
     ui.within(&field, &mut |ui| {
         let prose = ProseArea {
             body: options.body, name: options.name, placeholder: options.placeholder, placeholder_ink: kit::ink(kit::TEXT2), menu_input: options.enter,
-            caret_ink: kit::ink(TEXT), focus: options.grab.then_some(true), selection_inks: [kit::ink(kit::SIGNAL), kit::ink(kit::SIGNAL), kit::ink(kit::ON_SIGNAL)],
+            caret_ink: kit::ink(TEXT), focus: (tries > 0).then_some(true), selection_inks: [kit::ink(kit::SIGNAL), kit::ink(kit::SIGNAL), kit::ink(kit::ON_SIGNAL)],
             ..ProseArea::DEFAULT
         };
         let node = Node::column().w(Size::Grow).h_px(h).pad_x(S[3]).padding(pxui::ui::Edges::new(S[3], options.pad, S[3], options.pad + 2.0)).look(Look::NONE.fill(kit::ink(kit::SURFACE)));
@@ -61,6 +63,10 @@ pub(super) fn area(ui: &mut Ui, key: &'static str, value: &mut String, options: 
         let (changed, focused, handle) = (area.changed.map(str::to_owned), area.response.focused, area.response.handle);
         if let Some(text) = changed { *value = text; ui.request_frame(); }
         rule(ui, &handle, focused);
+        if tries > 0 {
+            ui.set_state(&field, if focused { 0 } else { tries - 1 });
+            ui.request_frame();
+        }
         enter = options.enter && focused && ui.key_pressed(KeyCode::Enter, Mods::NONE);
     });
     // Its height follows the width it was given.
@@ -70,5 +76,5 @@ pub(super) fn area(ui: &mut Ui, key: &'static str, value: &mut String, options: 
 
 /// What a field needs before its form can go out.
 pub(super) fn error(ui: &mut Ui, text: &str) {
-    ui.row(Node::row().padding(pxui::ui::Edges::ZERO.t(S[0])), |ui| { ui.label(text, kit::SMALL.color(kit::DANGER)); });
+    ui.row(kit::FIT.padding(pxui::ui::Edges::ZERO.t(S[0])), |ui| { ui.label(text, kit::SMALL.color(kit::DANGER)); });
 }

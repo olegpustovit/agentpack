@@ -106,7 +106,7 @@ impl Crew {
                     face(ui, "face", &draft.look, if draft.name.trim().is_empty() { "New agent" } else { draft.name.trim() }, 96.0, Mood::Idle);
                     ui.column(Node::column().w(Size::Grow).gap(S[1]), |ui| {
                         submit |= line(ui, "agent-name", "Name", "Name", &mut draft.name, Size::Grow, false);
-                        ui.row(Node::row().gap(S[3]).align(Align::Center), |ui| {
+                        ui.row(kit::FIT.gap(S[3]).align(Align::Center), |ui| {
                             let mut seed = draft.seed;
                             if kit::word(ui, "shuffle", "Shuffle").clicked { seed = random_seed(); }
                             let mut text = draft.seed.to_string();
@@ -127,7 +127,7 @@ impl Crew {
                     let job = Area { name: "What should it do?", placeholder: "What should it do?", body: *BODY, min: 96.0, max, pad: S[2], grab: fresh, enter: true, ..Area::DEFAULT };
                     submit |= area(ui, "agent-job", &mut draft.job, &job);
                     if draft.tried && draft.job.trim().is_empty() { error(ui, "Say what it should do."); }
-                    ui.column(Node::column().padding(Edges::ZERO.t(S[1])), |ui| {
+                    ui.column(Node::column().w(Size::Fit).padding(Edges::ZERO.t(S[1])), |ui| {
                         for (index, text) in EXAMPLES.iter().enumerate() { if kit::quiet(ui, index as i64, text).clicked { example = Some(*text); } }
                     });
                     if let Some(text) = example {
@@ -199,7 +199,7 @@ impl Crew {
                     if more.clicked { draft.more = !draft.more; ui.request_frame(); }
                     if draft.more { submit |= more_rows(ui, store, pick, draft); }
                 });
-                ui.row(Node::row().gap(S[4]).align(Align::Center), |ui| {
+                ui.row(kit::FIT.gap(S[4]).align(Align::Center), |ui| {
                     submit |= primary(ui, "save-agent", "Save", false).clicked;
                     if kit::quiet(ui, "cancel-agent", "Cancel").clicked { next = Some(Route::Crew { saved: None }); }
                 });
@@ -272,10 +272,10 @@ fn more_rows(ui: &mut Ui, store: &Store, pick: &mut super::pick::Open, draft: &m
                     Limit::NotProject(index) => (100 + index, format!("Remove exclusion {}", project_label(&draft.exclude_projects[index]))),
                     Limit::NotMachine(index) => (200 + index, format!("Remove exclusion {}", machine_name(store, &draft.exclude_machines[index]))),
                 };
-                ui.id(at as i64, |ui| { ui.row(Node::row().min_h(*CTL).gap(S[2]).align(Align::Center), |ui| {
+                ui.id(at as i64, |ui| { ui.row(kit::FIT.min_h(*CTL).gap(S[2]).align(Align::Center), |ui| {
                     words(ui);
                     if at == 0 { return; }
-                    let cross = ui.pressable("remove", Node::row().h_px(*CTL).pad_x(S[2]).align(Align::Center), &Pressable::DEFAULT.look(&kit::WASH), |ui, _| { ui.label("×", *BODY); });
+                    let cross = ui.pressable("remove", kit::FIT.h_px(*CTL).pad_x(S[2]).align(Align::Center), &Pressable::DEFAULT.look(&kit::WASH), |ui, _| { ui.label("×", *BODY); });
                     ui.a11y_name(&cross.handle, &name);
                     if cross.clicked { remove = Some(limit); }
                 }); });

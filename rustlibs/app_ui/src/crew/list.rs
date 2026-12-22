@@ -52,19 +52,23 @@ impl Crew {
     }
 
     /// The faces of a thread's members: one, or two that share the slot with the active one in front.
-    fn faces(&self, ui: &mut Ui, thread: &Thread, active: Option<&str>, mood: Mood) {
+    fn faces(&self, ui: &mut Ui, thread: &Thread, active: Option<&str>, mood: Mood) -> Mood {
         let phone = kit::phone();
         let slot = if phone { 52.0 } else { 44.0 };
         let mut members = self.agents.iter().chain(&self.retired).filter(|agent| thread.members.contains(&agent.id));
         let lead = members.clone().find(|agent| Some(agent.id.as_ref()) == active).or_else(|| members.clone().next());
         let other = members.find(|agent| lead.is_some_and(|lead| lead.id != agent.id));
         let size = if other.is_none() { slot } else if phone { 36.0 } else { 31.0 };
+        let mut shown = mood;
         ui.stack(Node::stack().w_px(slot).h_px(slot), |ui| {
+            let memory = ui.node("landing", Node::DEFAULT.w_px(0.0));
+            shown = landing(ui, &memory, mood, 2.4);
             if let Some(other) = other {
-                ui.column(Node::column().at(slot - size, slot - size), |ui| { face(ui, "other", &other.look, &other.name, size, Mood::Idle); });
+                ui.column(Node::column().w(Size::Fit).at(slot - size, slot - size), |ui| { face(ui, "other", &other.look, &other.name, size, Mood::Idle); });
             }
-            if let Some(lead) = lead { ui.column(Node::column().at(0.0, 0.0), |ui| { face(ui, "lead", &lead.look, &lead.name, size, mood); }); }
+            if let Some(lead) = lead { ui.column(Node::column().w(Size::Fit).at(0.0, 0.0), |ui| { face(ui, "lead", &lead.look, &lead.name, size, shown); }); }
         });
+        shown
     }
 
     fn draw_row(&self, ui: &mut Ui, store: &Store, thread: &Thread, selected: bool, now: u64) -> pxui::Response {
@@ -74,10 +78,7 @@ impl Crew {
         let mut landed = false;
         let node = Node::row().w(Size::Grow).h_px(h).pad_x(pad).gap(S[3]).align(Align::Center);
         let row = ui.pressable("open-thread", node, &Pressable::DEFAULT.look(&WASH).selected(selected), |ui, _| {
-            let slot = ui.node("landing", Node::DEFAULT);
-            let shown = landing(ui, &slot, mood, 2.4);
-            landed = shown == Mood::Found && !thread.working && builds == 0;
-            self.faces(ui, thread, active, shown);
+            landed = self.faces(ui, thread, active, mood) == Mood::Found && !thread.working && builds == 0;
             let width = if phone { ui.content_rect().w } else { LIST_W } - 2.0 * pad - S[3] - if phone { 52.0 } else { 44.0 };
             let step = thread.activity.as_ref().filter(|turn| !turn.done).and_then(|turn| turn.step.as_deref());
             let author = thread.last_author.as_deref().and_then(|id| if id.is_empty() { Some("You") } else { self.agent(id).map(|agent| agent.name.as_ref()) });
@@ -88,7 +89,7 @@ impl Crew {
             let weight = if thread.needs_you { 700 } else if selected { 650 } else { 500 };
             let shows = (thread.title(), actor, step, thread.last_message.as_ref(), (mood, builds, landed, weight), age, width.to_bits());
             ui.view_of("words", &shows, |ui| {
-                ui.column(Node::column().w(Size::Grow), |ui| {
+                ui.column(Node::column().w(Size::Grow).h_px(h).justify(Justify::Center), |ui| {
                     ui.label(thread.title(), BODY.weight(weight).line_height(20.0).grow().ellipsis());
                     ui.row(Node::row().w(Size::Grow).gap(S[1]), |ui| {
                         let meta = META.line_height(17.0);
@@ -102,10 +103,10 @@ impl Crew {
                             Mood::Stopped => "stopped".into(),
                             _ => thread.last_message.replace('\n', " "),
                         };
-                        let text = if failed { format!("{actor} ·") } else if status.is_empty() { actor.to_owned() } else { format!("{actor} · {status}") };
+                        let text = if failed { format!("{actor} · failed") } else if status.is_empty() { actor.to_owned() } else { format!("{actor} · {status}") };
                         let style = if landed { meta.weight(650).color(TEXT) } else { meta };
-                        clipped(ui, &text, style, width - age_w);
-                        if failed { ui.label("failed", meta.color(kit::DANGER)); }
+                        let label = clipped(ui, &text, style, width - age_w);
+                        if failed { let _ = ui.text_line_box(&label, &text, style, &[pxui::TextSpan::new((text.len() - "failed".len()) as u32, text.len() as u32).color(kit::ink(kit::DANGER))]); }
                         if let Some(age) = &age { ui.label(age, meta); }
                     });
                 });
@@ -122,7 +123,7 @@ impl Crew {
         let filtered = self.find.as_deref().is_some_and(|find| !find.trim().is_empty());
         let count = if filtered { self.thread_matches.len() } else { self.threads.len() };
         if filtered && count == 0 {
-            ui.row(Node::row().pad_x(*LIST_PAD).pad_y(S[4]), |ui| { ui.label("No thread matches.", BODY.color(TEXT2)); });
+            ui.row(kit::FIT.pad_x(*LIST_PAD).pad_y(S[4]), |ui| { ui.label("No thread matches.", BODY.color(TEXT2)); });
         }
         let row = |index: usize| &self.threads[if filtered { self.thread_matches[index] } else { index }];
         let open = if let Route::Thread { id, .. } = route { Some(id) } else { None };
@@ -270,7 +271,7 @@ fn agent_row(ui: &mut Ui, agent: &Agent, saved: bool) -> pxui::Response {
 pub(super) fn primary(ui: &mut Ui, key: &'static str, text: &str, dim: bool) -> pxui::Response {
     const FILLED: States = States::of(Look::NONE.fill(kit::ink(TEXT)));
     const DIM: States = States::of(Look::NONE.fill(kit::ink(TEXT)).opacity(0.4));
-    let press = ui.pressable(key, Node::row().h_px(*CTL).pad_x(S[4]).align(Align::Center), &Pressable::DEFAULT.look(if dim { &DIM } else { &FILLED }), |ui, _| {
+    let press = ui.pressable(key, kit::FIT.h_px(*CTL).pad_x(S[4]).align(Align::Center), &Pressable::DEFAULT.look(if dim { &DIM } else { &FILLED }), |ui, _| {
         ui.label(text, BODY.weight(650).color(kit::BG));
     });
     ui.a11y_name(&press.handle, text);

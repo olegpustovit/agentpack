@@ -251,7 +251,7 @@ impl Panes {
 fn loaded(ui: &mut Ui, text: &str, line: &str, actions: &mut dyn FnMut(&mut Ui)) {
     ui.column(Node::column().w(Size::Grow).pad_y(S[1]).role(Role::ListItem), |ui| {
         ui.label(text, SMALL.line_height(20.0).grow().wrap());
-        ui.row(Node::row().w(Size::Grow).gap(S[4]).align(Align::Baseline), |ui| {
+        ui.row(Node::row().w(Size::Grow).gap(S[4]).align(Align::Center), |ui| {
             ui.label(line, META.grow().wrap());
             actions(ui);
         });

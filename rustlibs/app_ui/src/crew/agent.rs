@@ -44,7 +44,7 @@ impl Crew {
                     ui.label(&agent.job, BODY.grow().wrap());
                 });
                 // The words stand at the top of the line, beside the name.
-                ui.row(Node::row().h(Size::Grow).gap(S[3]), |ui| {
+                ui.row(kit::FIT.h(Size::Grow).gap(S[3]), |ui| {
                     if let Some(workspace) = &agent.workspace {
                         if kit::word(ui, "agent-packages", "Packages").clicked {
                             next = Some(Route::Project { machine: workspace.machine.clone(), folder: workspace.directory.clone(), install: false, find: Some("".into()) });
@@ -70,15 +70,15 @@ impl Crew {
         let vault = || Route::System { query: Default::default(), anchor: Some("connections".into()) };
         let mut connect = false;
         group_with(ui, "MCP access", Line::Plain, |ui| {
+            if !wide(ui) { connect |= kit::word(ui, "connect-server", "Connect server").clicked; return; }
             // It shares the margin with the head, so its words stand on two lines.
-            let press = ui.pressable("connect-server", Node::row().min_h(*CTL).w(if wide(ui) { Size::Grow } else { Size::Fit }), &Pressable::DEFAULT.look(&kit::WASH), |ui, _| {
-                let text = SMALL.weight(700);
-                ui.label("Connect server", if wide(ui) { text.align(pxui::TextAlign::Center).grow().wrap() } else { text });
+            let press = ui.pressable("connect-server", Node::row().w_px(50.0).padding(Edges::ZERO.t(5.0)), &Pressable::DEFAULT.look(&kit::WASH), |ui, _| {
+                ui.label("Connect server", SMALL.weight(700).line_height(20.8).align(pxui::TextAlign::Center).grow().wrap());
             });
             ui.a11y_name(&press.handle, "Connect server");
             connect |= press.clicked;
         }, |ui| {
-            ui.label_fmt(format_args!("Allow Vault connections in {}’s Crew chats and builds. Project packages have their own settings.", agent.name), META.grow().wrap());
+            ui.row(Node::row().w(Size::Grow).padding(if wide(ui) { Edges::ZERO.t(7.0).b(2.0) } else { Edges::ZERO }), |ui| { ui.label_fmt(format_args!("Allow Vault connections in {}’s Crew chats and builds. Project packages have their own settings.", agent.name), META.grow().wrap()); });
             match &self.connections {
                 Some(Ok(rows)) => {
                     if rows.is_empty() { ui.label("No remote connections", BODY.line_height(19.25)); }
@@ -141,13 +141,13 @@ impl Crew {
         let meta = META.line_height(20.0);
         let mut toggle = false;
         let node = Node::row().w(Size::Grow).gap(S[4]);
-        let item = ui.node("wake", if wide { node.align(Align::Baseline).pad_y(S[2]) } else { node.align(Align::Center).pad_y(S[1]).min_h(*kit::ROW_LIST) });
+        let item = ui.node("wake", if wide { node.pad_y(S[2]) } else { node.align(Align::Center).pad_y(S[1]).min_h(*kit::ROW_LIST) });
         ui.within(&item, &mut |ui| {
             let state = |ui: &mut Ui, toggle: &mut bool| {
                 ui.row(if wide { Node::row().w_px(STATE) } else { Node::row() }, |ui| {
                     if paused { return; }
                     let word = if wake.enabled { "On" } else { "Off" };
-                    let press = ui.pressable("wake-state", Node::row().h_px(*CTL).min_w(32.0).align(Align::Center), &Pressable::DEFAULT.look(&kit::WASH), |ui, _| {
+                    let press = ui.pressable("wake-state", kit::FIT.h_px(*CTL).min_w(32.0).align(Align::Center), &Pressable::DEFAULT.look(&kit::WASH), |ui, _| {
                         let style = SMALL.weight(650).color(if wake.enabled { TEXT } else { TEXT2 });
                         let text = ui.label(word, style);
                         kit::underline(ui, &text, style);
@@ -157,13 +157,13 @@ impl Crew {
                 });
             };
             if wide { state(ui, &mut toggle); }
-            ui.column(if wide { Node::column().w_px(SUBJECT) } else { Node::column().w(Size::Grow) }, |ui| {
+            ui.column(if wide { Node::column().w_px(SUBJECT).padding(Edges::ZERO.t(3.6)) } else { Node::column().w(Size::Grow) }, |ui| {
                 let words = format!("{} · {}", wake.name, when(wake));
                 let line = BODY.line_height(20.0).grow().wrap();
                 let text = ui.label(&words, line);
                 let _ = ui.text_line_box(&text, &words, line, &[pxui::TextSpan::new(wake.name.len() as u32, words.len() as u32).color(kit::ink(TEXT2))]);
                 if paused {
-                    ui.row(Node::row().gap(S[2]).align(Align::Baseline), |ui| {
+                    ui.row(kit::FIT.gap(S[2]).align(Align::Center), |ui| {
                         ui.label_fmt(format_args!("Paused after {} failures ·", wake.failures), meta.color(TEXT));
                         toggle |= kit::text_button(ui, "resume", "Resume", meta.color(TEXT).weight(700), TEXT, if wide { 20.0 } else { *CTL }, true).clicked;
                     });
@@ -205,7 +205,7 @@ fn waits(ui: &mut Ui, row: &Handle) {
 
 /// Text that opens something, underlined under the pointer.
 pub(super) fn link(ui: &mut Ui, key: &'static str, text: &str, style: Label) -> bool {
-    let press = ui.pressable(key, Node::row().role(Role::Link), &Pressable::DEFAULT, |ui, state| {
+    let press = ui.pressable(key, kit::FIT.role(Role::Link), &Pressable::DEFAULT, |ui, state| {
         let label = ui.label(text, style);
         if state.hovered {
             ui.canvas_over(&label, |paint, rect| paint.fill(Rect::new(rect.x, rect.y + 15.0, rect.w, 1.0), Fill::new(kit::ink(TEXT2))));
@@ -217,7 +217,7 @@ pub(super) fn link(ui: &mut Ui, key: &'static str, text: &str, style: Label) -> 
 
 fn charter(ui: &mut Ui, store: &Store, agent: &Agent) {
     let body = BODY.line_height(20.0).grow().wrap();
-    ui.column(Node::column().w(Size::Grow).gap(S[2]), |ui| {
+    ui.column(Node::column().w(Size::Grow).gap(S[2]).padding(Edges::ZERO.t(if wide(ui) { 6.0 } else { 0.0 })), |ui| {
         let line = |ui: &mut Ui, name: &str, f: &mut dyn FnMut(&mut Ui)| {
             ui.id(key_of(0, name), |ui| { ui.row(Node::row().w(Size::Grow).gap(S[2]), |ui| {
                 ui.label(name, META.line_height(20.0).w_px(120.0));
@@ -261,7 +261,7 @@ pub(super) fn scope(ui: &mut Ui, store: &Store, only: &[app_core::readers::crew:
     if only.is_empty() { line(ui, Limit::All, &mut |ui| { ui.label("All projects and machines", body); }); }
     for (index, project) in only.iter().enumerate() {
         line(ui, Limit::Only(index), &mut |ui| {
-            ui.row(Node::row(), |ui| {
+            ui.row(kit::FIT, |ui| {
                 ui.label_fmt(format_args!("Only {}", project_label(&project.project_key)), body);
                 if project.machines.is_empty() { return; }
                 let names: Vec<_> = project.machines.iter().map(|node| machine_name(store, node)).collect();
@@ -277,9 +277,9 @@ pub(super) fn scope(ui: &mut Ui, store: &Store, only: &[app_core::readers::crew:
 fn state_row(ui: &mut Ui, label: &str, note: &str, mut state: impl FnMut(&mut Ui)) {
     let wide = wide(ui);
     let node = Node::row().w(Size::Grow).gap(S[3]);
-    ui.row(if wide { node.align(Align::Baseline).pad_y(S[2]) } else { node.align(Align::Center).min_h(*kit::ROW_LIST) }, |ui| {
+    ui.row(if wide { node.pad_y(S[2]) } else { node.align(Align::Center).min_h(*kit::ROW_LIST) }, |ui| {
         if wide { ui.row(Node::row().w_px(STATE), |ui| state(ui)); }
-        ui.column(Node::column().w(Size::Grow).pad_y(if wide { 0.0 } else { S[1] }), |ui| {
+        ui.column(Node::column().w(Size::Grow).padding(if wide { Edges::ZERO.t(4.4) } else { Edges::ZERO.t(S[1]).b(S[1]) }), |ui| {
             ui.label(label, BODY.line_height(19.25).grow().wrap());
             ui.label(note, META.grow().wrap());
         });
@@ -290,7 +290,7 @@ fn state_row(ui: &mut Ui, label: &str, note: &str, mut state: impl FnMut(&mut Ui
 /// A square switch with its word.
 fn on_off(ui: &mut Ui, name: &str, on: bool) -> bool {
     let wide = wide(ui);
-    let press = ui.pressable("on-off", Node::row().h_px(*CTL).gap(S[3]).align(Align::Center), &Pressable::DEFAULT.look(&kit::WASH), |ui, _| {
+    let press = ui.pressable("on-off", kit::FIT.h_px(*CTL).gap(S[3]).align(Align::Center), &Pressable::DEFAULT.look(&kit::WASH), |ui, _| {
         let word = |ui: &mut Ui| { ui.label(if on { "On" } else { "Off" }, SMALL.weight(700).w_px(24.0).align(if wide { pxui::TextAlign::Start } else { pxui::TextAlign::End })); };
         if !wide { word(ui); }
         let knob = ui.node("switch", Node::DEFAULT.w_px(28.0).h_px(16.0));

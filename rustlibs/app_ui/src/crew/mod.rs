@@ -487,8 +487,12 @@ pub(crate) fn project_label(key: &str) -> &str {
 }
 
 /// The name of the machine `node`, or its id.
+/// The gateway lists its peers, never itself, so a machine that is not among them is its own.
 fn machine_name<'a>(store: &'a Store, node: &'a str) -> &'a str {
-    store.gateways.iter().find(|row| row.id.as_ref() == node && !row.name.is_empty()).map_or(node, |row| row.name.as_ref())
+    match store.gateways.iter().find(|row| row.id.as_ref() == node) {
+        Some(row) => if row.name.is_empty() { node } else { &row.name },
+        None => store.status.as_ref().and_then(|status| status.node_name.as_deref()).unwrap_or(node),
+    }
 }
 
 /// A one-line label as wide as its text, cut at `max` with an ellipsis.

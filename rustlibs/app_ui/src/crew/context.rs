@@ -36,7 +36,7 @@ fn section(ui: &mut Ui, title: &str, size: Option<u64>, mut f: impl FnMut(&mut U
 /// A name and its number at the end of the line.
 fn line(ui: &mut Ui, name: &str, value: &str) {
     ui.row(Node::row().w(Size::Grow).min_h(24.0).justify(Justify::SpaceBetween).align(Align::Baseline).gap(S[3]), |ui| {
-        ui.label(name, SMALL.line_height(24.0).grow().ellipsis());
+        ui.label(name, SMALL.grow().ellipsis());
         ui.label(value, META.tabular());
     });
 }
@@ -59,15 +59,15 @@ impl Crew {
         let aside = ui.node("context", node.h(Size::Grow).look(pxui::theme::Look::NONE.fill(kit::ink(kit::BG))).role(Role::Group));
         ui.a11y_name(&aside, &format!("{}'s context", agent.name));
         ui.within(&aside, &mut |ui| {
-            ui.scroll_view("context-details", Node::column().w(Size::Grow).h(Size::Grow).padding(Edges::new(pad, 0.0, pad, S[5])), |ui| {
+            kit::scroll(ui, "context-details", Node::column().w(Size::Grow).h(Size::Grow).padding(Edges::new(pad, 0.0, pad, S[5])), |ui| {
                 ui.row(Node::row().w(Size::Grow).h_px(if phone { 44.0 } else { 40.0 }).justify(Justify::SpaceBetween).align(Align::Center), |ui| {
                     ui.label("Context", kit::HEAD.role(Role::Heading));
                     if kit::quiet(ui, "close-context", "Close").clicked { next = to(None); }
                 });
                 if thread.replied.len() > 1 {
-                    ui.row(Node::row().gap(S[4]), |ui| for id in &thread.replied {
+                    ui.row(kit::FIT.gap(S[4]), |ui| for id in &thread.replied {
                         let on = id.as_ref() == shown;
-                        let pick = ui.pressable(key_of(0, id), Node::row().h_px(*CTL).align(Align::Center), &Pressable::DEFAULT.selected(on), |ui, _| {
+                        let pick = ui.pressable(key_of(0, id), kit::FIT.h_px(*CTL).align(Align::Center), &Pressable::DEFAULT.selected(on), |ui, _| {
                             let style = SMALL.weight(700).color(if on { kit::TEXT } else { TEXT2 });
                             let text = ui.label(self.name(id), style);
                             if on { kit::underline(ui, &text, style); }

@@ -900,14 +900,20 @@ pub(super) fn refresh_open(
             if topics.contains(Q::ISSUES) { rows.push(Data::Problems(OPEN_PROBLEMS, read_problems(client, &OPEN_PROBLEMS))); }
             return Ok(rows);
         }
-        Page::CrewEditor if !topics.contains(Q::CREW) && topics.contains(Q::MCP) => {
-            return Ok(vec![crew_connections(client)]);
+        Page::CrewEditor if !topics.contains(Q::CREW) => {
+            let mut rows = Vec::new();
+            if topics.contains(Q::MCP) { rows.push(crew_connections(client)); }
+            if topics.contains(Q::MEMORY) { rows.push(Data::Memory(memory(client))); }
+            return Ok(rows);
         }
         Page::Crew | Page::CrewEditor => Q::CREW,
         Page::Thread(id, context) => {
             if topics.contains(Q::CREW) || context.is_some() && topics.contains(Q::MEMORY) {
-                return collect(client, page);
+                let mut rows = collect(client, page)?;
+                if topics.contains(Q::MEMORY) { rows.push(Data::Memory(memory(client))); }
+                return Ok(rows);
             }
+            if topics.contains(Q::MEMORY) { return Ok(vec![Data::Memory(memory(client))]); }
             if topics.contains(Q::CREW_PROGRESS) {
                 if let Some(step) = client.crew_progress(id)? {
                     return Ok(vec![Data::ThreadProgress(id.clone(), step.turn_id.clone(), Ok(Some(step)))]);
@@ -962,7 +968,11 @@ pub(super) fn collect(client: &mut Client, page: &Page) -> Result<Vec<Data>, Err
 
 /// What `page` can show without, read after it.
 pub(super) fn late(client: &mut Client, page: &Page) -> Option<Result<Vec<Data>, Error>> {
-    matches!(page, Page::Settings | Page::Problems(_)).then(|| settings::late(client))
+    match page {
+        Page::Settings | Page::Problems(_) => Some(settings::late(client)),
+        Page::CrewEditor | Page::Thread(..) => Some(Ok(vec![Data::Memory(memory(client))])),
+        _ => None,
+    }
 }
 
 /// A sheet's request: what it changed and that it is done, or why the sheet stays.

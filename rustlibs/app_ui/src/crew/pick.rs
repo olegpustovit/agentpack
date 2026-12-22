@@ -29,7 +29,7 @@ const SHOWN: usize = 7;
 /// Draws `value` underlined; pressed, it lists `items` under itself. Returns the one chosen.
 pub(super) fn picker<'a, K: Into<Key>>(ui: &mut Ui, key: K, open: &mut Open, name: &str, value: &str, style: Label, items: impl Iterator<Item = Choice<'a>> + Clone, current: Option<usize>) -> Option<usize> {
     let key = key.into();
-    let word = ui.pressable(key, Node::row().align(Align::Center), &Pressable::DEFAULT, |ui, _| {
+    let word = ui.pressable(key, kit::FIT.align(Align::Center), &Pressable::DEFAULT, |ui, _| {
         let text = ui.label(value, style);
         kit::underline(ui, &text, style);
     });
@@ -72,7 +72,7 @@ pub(super) fn picker<'a, K: Into<Key>>(ui: &mut Ui, key: K, open: &mut Open, nam
                 ui.a11y_name(&row.handle, item.label);
                 if row.clicked { pick = Some(index); }
             }
-            if count == 0 { ui.row(Node::row().pad_x(S[3]).pad_y(S[1]), |ui| { ui.label("Nothing matches.", *META); }); }
+            if count == 0 { ui.row(kit::FIT.pad_x(S[3]).pad_y(S[1]), |ui| { ui.label("Nothing matches.", *META); }); }
         });
     }).open;
     open.fresh = false;

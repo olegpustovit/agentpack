@@ -6,9 +6,11 @@ use super::pick::{picker, Choice};
 use super::{harness_name, Action, Confirming, Crew, Thread, TurnActivity};
 use crate::kit::{self, BODY, CTL, HERO, META, S, SMALL, TEXT2};
 use crate::settings::{MemoryChange, Panes};
+use crate::shell::build_list::{self, Glyph};
 use crate::Route;
 use app_core::client::Error;
 use app_core::store::Store;
+use app_core::time::now_ms;
 use pxui::theme::{Look, States};
 use pxui::ui::{key_of, Align, Edges, Justify, Node, Size};
 use pxui::{Fill, Label, MenuItem, Pressable, Rect, Role, Ui};
@@ -99,7 +101,7 @@ impl Crew {
         let back = kit::sticky_head(ui, "thread-head", "Back to Agents", |ui| {
             ui.row(Node::row().w(Size::Grow).gap(S[3]).align(Align::Center), |ui| {
                 if !phone {
-                    ui.row(Node::row(), |ui| for agent in thread.members.iter().filter_map(|id| self.agent(id)).take(3) { face(ui, key_of(0, &agent.id), &agent.look, &agent.name, 24.0, Mood::Idle); });
+                    ui.row(kit::FIT, |ui| for agent in thread.members.iter().filter_map(|id| self.agent(id)).take(3) { face(ui, key_of(0, &agent.id), &agent.look, &agent.name, 24.0, Mood::Idle); });
                 }
                 ui.label(thread.title(), BODY.weight(650).grow().ellipsis().role(Role::Heading));
             });
@@ -163,11 +165,11 @@ impl Crew {
     /// Draws what `post` adds around its message, or all of it when it is not one. Returns whether the host still draws the message.
     pub fn draw_post(&mut self, ui: &mut Ui, post: &Post, thread: &str, context: Option<&str>, store: &Store, panes: &mut Panes) -> bool {
         let writable = self.thread_unavailable(thread).is_none();
+        let start = context.and(self.threads.iter().find(|row| row.id.as_ref() == thread)).and_then(|row| row.context.as_ref());
+        if let Some(start) = start.filter(|row| row.detail.context_start_seq == Some(post.id)) { self.context_start(ui, start.key.split('@').next().unwrap_or_default(), matches!(post.kind, PostKind::Yours)); }
         match &post.kind {
             PostKind::Yours => return true,
             PostKind::Reply { first } => {
-                let start = context.and(self.threads.iter().find(|row| row.id.as_ref() == thread)).and_then(|row| row.context.as_ref());
-                if let Some(start) = start.filter(|row| row.detail.context_start_seq == Some(post.id)) { self.context_start(ui, start.key.split('@').next().unwrap_or_default()); }
                 if *first { self.draw_author(ui, post, thread, context); }
                 return true;
             }
@@ -180,7 +182,7 @@ impl Crew {
                 if used.is_empty() { return false; }
                 let open = self.expanded.contains(&post.id);
                 let text = format!("Used {} {}", used.len(), if used.len() == 1 { "memory" } else { "memories" });
-                let press = ui.pressable("used", Node::row().min_h(*CTL).align(Align::Center), &Pressable::DEFAULT.look(&kit::WASH), |ui, _| { ui.label(&text, SMALL.color(TEXT2)); });
+                let press = ui.pressable("used", kit::FIT.min_h(*CTL).align(Align::Center), &Pressable::DEFAULT.look(&kit::WASH), |ui, _| { ui.label(&text, SMALL.color(TEXT2)); });
                 kit::expandable(ui, &press.handle, open);
                 ui.a11y_name(&press.handle, &text);
                 if press.clicked { self.toggle(post.id); }
@@ -209,16 +211,18 @@ impl Crew {
         if let Some(index) = self.expanded.iter().position(|row| *row == id) { self.expanded.swap_remove(index); } else { self.expanded.push(id); }
     }
 
-    fn context_start(&self, ui: &mut Ui, agent: &str) {
-        let line = ui.row(Node::row().w(Size::Grow).padding(Edges::ZERO.t(2.0)), |ui| { ui.label_fmt(format_args!("{}'s context starts here", self.name(agent)), META.weight(600).color(kit::TEXT).line_height(19.2)); });
+    fn context_start(&self, ui: &mut Ui, agent: &str, yours: bool) {
+        // It stands 12 px after the entry before it; the room before the person's message comes after it.
+        let node = if yours { Node::row().margin(Edges::ZERO.t(S[4] - 32.0)).padding(Edges::ZERO.t(2.0).b(32.0)) } else { Node::row().padding(Edges::ZERO.t(2.0).b(S[4])) };
+        let line = ui.row(node.w(Size::Grow), |ui| { ui.label_fmt(format_args!("{}'s context starts here", self.name(agent)), META.weight(600).color(kit::TEXT).line_height(19.2)); });
         ui.canvas_over(&line, |paint, rect| paint.fill(Rect::new(rect.x, rect.y, rect.w, 2.0), Fill::new(kit::ink(kit::TEXT))));
     }
 
     fn draw_author(&mut self, ui: &mut Ui, post: &Post, thread: &str, context: Option<&str>) {
         let Some(agent) = self.agent(&post.by) else { return };
         let mut next = None;
-        ui.row(Node::row().gap(S[4]).align(Align::Center), |ui| {
-            let link = ui.pressable("author", Node::row().gap(S[2]).align(Align::Center).role(Role::Link), &Pressable::DEFAULT.look(&kit::WASH), |ui, _| {
+        ui.row(kit::FIT.gap(S[4]).align(Align::Center), |ui| {
+            let link = ui.pressable("author", kit::FIT.gap(S[2]).align(Align::Center).role(Role::Link), &Pressable::DEFAULT.look(&kit::WASH), |ui, _| {
                 face(ui, "face", &agent.look, "", 24.0, Mood::Idle);
                 ui.label(&agent.name, BODY.weight(650).line_height(22.4));
             });
@@ -228,7 +232,7 @@ impl Crew {
             let own = format!("{}@{}", agent.id, post.id);
             // The bare agent means its latest reply.
             let shown = context == own || (context == agent.id.as_ref() && self.latest.as_ref().is_some_and(|(by, id)| *by == agent.id && *id == post.id));
-            let show = ui.pressable("show-context", Node::row().min_h(if kit::phone() { *CTL } else { 0.0 }).align(Align::Center), &Pressable::DEFAULT.look(&kit::WASH).selected(shown), |ui, _| {
+            let show = ui.pressable("show-context", kit::FIT.min_h(if kit::phone() { *CTL } else { 0.0 }).align(Align::Center), &Pressable::DEFAULT.look(&kit::WASH).selected(shown), |ui, _| {
                 let style = if shown { META.weight(700).color(kit::TEXT) } else { *META };
                 let text = ui.label(if shown { "Shown in context" } else { "Show context" }, style);
                 if shown { kit::underline(ui, &text, style); }
@@ -241,14 +245,19 @@ impl Crew {
 
     /// The card of a build: its newest state, or what its chat does now.
     fn draw_build(&mut self, ui: &mut Ui, store: &Store, node: &str, id: &str, title: &str, state: &str, result: &str) {
-        let live = store.sessions.iter().chain(&store.history).find(|row| row.id.as_ref() == id);
-        let (mut state, mut bold) = (state.replace('_', " "), !matches!(state, "done" | "completed" | "finished" | ""));
-        if let Some(row) = live {
-            let now = match row.conversation_state.as_ref() { "needs_you" => "needs you", "working" => "working", _ => "" };
-            if !now.is_empty() { (state, bold) = (now.into(), true); } else if state == "working" || state == "started" { (state, bold) = ("done".into(), false); }
-        }
-        let title = if !title.is_empty() { title } else { live.map_or("Build", |row| if row.name.is_empty() { &row.title } else { &row.name }) };
-        let place: Vec<_> = live.into_iter().flat_map(|row| [crate::shell::build_list::project_label(row), super::machine_name(store, &row.node_id)]).filter(|text| !text.is_empty()).collect();
+        let live = store.sessions.iter().find(|row| row.id.as_ref() == id);
+        let label = live.map(build_list::session_label);
+        let title = label.as_deref().unwrap_or(if title.is_empty() { "Build" } else { title });
+        let state = match live.map(|row| build_list::glyph(store, row, now_ms())) {
+            Some(Glyph::NeedsYou) => "needs you",
+            Some(Glyph::Running) => "working",
+            Some(_) => "done",
+            None => state,
+        };
+        let bold = !matches!(state, "done" | "completed");
+        let chats = live.map_or(0, |row| started(store, &row.id));
+        let chats = match chats { 0 => String::new(), 1 => "1 chat".into(), _ => format!("{chats} chats") };
+        let place = live.map_or([result, "", ""], |row| [chats.as_str(), build_list::project_label(row), build_list::machine_name(store, row)]);
         let node = live.map_or(node, |row| &row.node_id);
         let card = ui.pressable("build-card", Node::column().w(Size::Grow).padding(Edges::new(2.0 + S[4], S[0], 0.0, S[0])).role(Role::Link), &Pressable::DEFAULT.look(&kit::WASH), |ui, _| {
             let style = SMALL.weight(650).line_height(20.0);
@@ -259,9 +268,9 @@ impl Crew {
                 ui.label("Build", meta);
                 if !state.is_empty() {
                     ui.label(" · ", meta);
-                    ui.label(&state, if bold { meta.weight(700).color(kit::TEXT) } else { meta });
+                    ui.label(state, if bold { meta.weight(700).color(kit::TEXT) } else { meta });
                 }
-                let rest = std::iter::once(result).filter(|text| !text.is_empty()).chain(place.iter().copied()).fold(String::new(), |mut all, text| { all.push_str(" · "); all.push_str(text); all });
+                let rest = place.iter().filter(|text| !text.is_empty()).fold(String::new(), |mut all, text| { all.push_str(" · "); all.push_str(text); all });
                 ui.label(&rest, meta.grow().ellipsis());
             });
         });
@@ -275,7 +284,7 @@ impl Crew {
         let open = self.expanded.contains(&id);
         let looks = if messages.is_empty() { const { &pxui::theme::States::of(Look::NONE) } } else { &kit::WASH };
         let row = ui.pressable("handoff", Node::row().w(Size::Grow).min_h(*CTL).gap(S[3]).align(Align::Center), &Pressable::DEFAULT.look(looks), |ui, _| {
-            ui.row(Node::row(), |ui| {
+            ui.row(kit::FIT, |ui| {
                 ui.label_fmt(format_args!("{} → ", self.name(from)), *SMALL);
                 ui.label(self.name(to), SMALL.weight(650));
             });
@@ -359,7 +368,7 @@ impl Crew {
             let name = self.name(who);
             let line = ui.row(row, |ui| {
                 shows(ui, mood);
-                ui.row(Node::row(), |ui| match step {
+                ui.row(kit::FIT, |ui| match step {
                     Some(step) => {
                         ui.label(name, chat.weight(600));
                         ui.label_fmt(format_args!(" · {step}"), chat.color(TEXT2));
@@ -376,7 +385,7 @@ impl Crew {
         } else if mood == Mood::Found {
             ui.row(row, |ui| {
                 shows(ui, mood);
-                ui.row(Node::row(), |ui| {
+                ui.row(kit::FIT, |ui| {
                     ui.label(self.name(who), chat.weight(600));
                     ui.label(" · Done", chat.color(TEXT2));
                 });
@@ -409,7 +418,7 @@ impl Crew {
         crate::chat::column(ui, Edges::ZERO, |ui| {
             let card = ui.column(slab, |ui| match &ask.kind {
                 AskKind::Build { objective, scope, project, machine, harness, done_when } => {
-                    let node = if phone { Node::column() } else { Node::row().align(Align::Center) };
+                    let node = if phone { Node::column().w(Size::Fit) } else { kit::FIT.align(Align::Center) };
                     ui.row(node.w(Size::Grow).gap(if phone { S[3] } else { S[5] }), |ui| {
                         ui.column(Node::column().w(Size::Grow), |ui| {
                             ui.row(Node::row().w(Size::Grow).gap(S[3]), |ui| {
@@ -433,14 +442,14 @@ impl Crew {
                                 ui.label(&text, ink(*META).grow().wrap());
                             }
                         });
-                        ui.row(if phone { Node::row().w(Size::Grow).gap(S[3]) } else { Node::row().gap(S[3]) }, |ui| {
+                        ui.row(if phone { Node::row().w(Size::Grow) } else { kit::FIT }.gap(S[3]), |ui| {
                             if slab_button(ui, "not-now", "Not now", false, SMALL.weight(700), phone) { answer = Some("not now".into()); }
                             if slab_button(ui, "start", "Start", true, SMALL.weight(700), phone) { answer = Some("start".into()); }
                         });
                     });
                 }
                 AskKind::Question { text, options } => {
-                    ui.row(Node::row().gap(S[3]).align(Align::Center).padding(Edges::ZERO.b(S[1])), |ui| {
+                    ui.row(kit::FIT.gap(S[3]).align(Align::Center).padding(Edges::ZERO.b(S[1])), |ui| {
                         if let Some(look) = &look { face(ui, "face", look, "", 24.0, Mood::Needs); }
                         ui.label_fmt(format_args!("{who} asks"), ink(*SMALL));
                     });
@@ -488,7 +497,7 @@ impl Crew {
         let label = |index: usize| if index == 0 { lead_name.as_str() } else { order[index].name.as_ref() };
         let current = self.recipient(id).and_then(|id| order.iter().position(|agent| agent.id.as_ref() == id)).unwrap_or(0);
         let mut chosen = None;
-        ui.row(Node::row().gap(S[1]).align(Align::Center), |ui| {
+        ui.row(kit::FIT.gap(S[1]).align(Align::Center), |ui| {
             ui.label("To", *SMALL);
             match tagged {
                 Some(agent) => { ui.label(&agent.name, *SMALL); }
@@ -511,15 +520,15 @@ impl Crew {
         let (ready, named) = (!text.trim().is_empty() && count > 0, self.named(text, &members));
         kit::page(ui, "crew-pane", |ui| { ui.column(Node::column().w(Size::Grow).gap(S[5]), |ui| {
             ui.label("New thread", HERO.role(Role::Heading));
-            ui.row(Node::row().w(Size::Grow).gap(S[3]).align(Align::Baseline).wrap(), |ui| {
+            ui.row(Node::row().w(Size::Grow).gap(S[3]).wrap(), |ui| {
                 let big = BODY.size(20.0).line_height(34.0).tracking(-0.015);
                 ui.label("With", big.color(TEXT2));
                 let mut gone = None;
                 for (index, id) in members.iter().enumerate() {
                     let name = self.name(id);
-                    ui.id(key_of(0, id), |ui| { ui.row(Node::row().gap(S[2]).align(Align::Baseline), |ui| {
+                    ui.id(key_of(0, id), |ui| { ui.row(kit::FIT.gap(S[2]), |ui| {
                         ui.label(name, big.weight(650));
-                        let cross = ui.pressable("remove", Node::row().pad_x(S[1]), &Pressable::DEFAULT.look(&kit::WASH), |ui, _| { ui.label("×", big.weight(650)); });
+                        let cross = ui.pressable("remove", kit::FIT.pad_x(S[1]), &Pressable::DEFAULT.look(&kit::WASH), |ui, _| { ui.label("×", big.weight(650)); });
                         ui.a11y_name(&cross.handle, &format!("Remove {name}"));
                         if cross.clicked { gone = Some(index); }
                     }); });
@@ -535,7 +544,7 @@ impl Crew {
                 let max = ui.content_rect().h * 0.4;
                 submit |= area(ui, "first-message", text, &Area { name: "First message", placeholder: "Message", body: *kit::CHAT, line: 21.75, min: 120.0, max, pad: S[3], grab: fresh, enter: true });
                 ui.row(Node::row().w(Size::Grow).justify(Justify::SpaceBetween).align(Align::Center).gap(S[5]).padding(Edges::ZERO.t(S[2])), |ui| {
-                    ui.row(Node::row().gap(S[1]).align(Align::Center), |ui| {
+                    ui.row(kit::FIT.gap(S[1]).align(Align::Center), |ui| {
                         if members.is_empty() { return; }
                         ui.label("To", *SMALL);
                         if !named.is_empty() || members.len() < 2 {
@@ -585,9 +594,24 @@ fn harness_label(thread: &Thread, pending: bool) -> String {
     thread.context.as_ref().and_then(|row| row.harness.as_deref()).map_or_else(|| "Auto".into(), |harness| format!("Auto · {}", harness_name(harness)))
 }
 
+/// How many open chats `id` and those it started have started.
+fn started(store: &Store, id: &str) -> usize {
+    let mut family = vec![id];
+    let mut at = 0;
+    while let Some(parent) = family.get(at).copied() {
+        for row in store.sessions.iter().filter(|row| row.closed_at.is_none() && row.parent_id.as_ref() == parent) {
+            if !family.contains(&row.id.as_ref()) { family.push(&row.id); }
+        }
+        at += 1;
+    }
+    family.len() - 1
+}
+
 fn one_line(ui: &mut Ui, bar: f32, mut f: impl FnMut(&mut Ui)) {
     let pad = if bar > 0.0 { bar + S[4] } else { 0.0 };
-    let row = ui.row(Node::row().w(Size::Grow).min_h(*CTL).gap(S[3]).align(Align::Center).wrap().padding(Edges::ZERO.l(pad)), |ui| f(ui));
+    let row = ui.row(Node::row().w(Size::Grow).min_h(*CTL).align(Align::Center).padding(Edges::ZERO.l(pad).t(1.0)), |ui| {
+        ui.row(Node::row().w(Size::Grow).gap(S[3]).align(Align::Center).wrap(), |ui| f(ui));
+    });
     if bar > 0.0 { kit::left_bar(ui, &row, bar, kit::SIGNAL, 0.0); }
 }
 
@@ -596,7 +620,7 @@ fn settled(ui: &mut Ui, mut f: impl FnMut(&mut Ui)) { ui.row(Node::row().w(Size:
 /// A quiet word that stays pressed while what it opens is open.
 fn quiet_pressed(ui: &mut Ui, key: &'static str, text: &str, on: bool) -> pxui::Response {
     const ON: States = States::of(Look::NONE.fill(kit::ink(kit::PRESS)));
-    let press = ui.pressable(key, Node::row().h_px(*CTL).align(Align::Center), &Pressable::DEFAULT.look(if on { &ON } else { &kit::WASH }).selected(on), |ui, state| {
+    let press = ui.pressable(key, kit::FIT.h_px(*CTL).align(Align::Center), &Pressable::DEFAULT.look(if on { &ON } else { &kit::WASH }).selected(on), |ui, state| {
         ui.label(text, SMALL.weight(500).color(if on || state.hovered { kit::TEXT } else { TEXT2 }));
     });
     ui.a11y_name(&press.handle, text);
