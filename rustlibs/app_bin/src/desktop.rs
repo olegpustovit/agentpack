@@ -437,6 +437,10 @@ impl App {
         shell.navigate(app_ui::parse(path).expect("valid Crew fixture route"));
         self.crew_view.crew_target(&shell.route);
         if matches!(shell.route, Route::Thread { .. }) {
+            let thread = &mut shell.crew.threads[0];
+            thread.working = true;
+            thread.needs_you = false;
+            thread.working_agent = "fixture-agent".into();
             shell.crew.agents.push(app_ui::crew::Agent {
                 id: "fixture-visitor".into(), name: "Visitor".into(), ..Default::default()
             });

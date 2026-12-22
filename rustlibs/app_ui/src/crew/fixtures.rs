@@ -337,6 +337,40 @@ fn crew_editor_runs_wakes_and_rolls_back_mcp_access() {
 }
 
 #[test]
+fn crew_working_line_uses_the_reported_agent_and_survives_refresh() {
+    use pxui::{FrameIn, Role, testing};
+
+    let mut crew = crew_fixture();
+    crew.agents.push(Agent { id: "second".into(), name: "Moss".into(), ..Agent::default() });
+    crew.threads[0].members.push("second".into());
+    crew.threads[0].working = true;
+    crew.threads[0].working_agent = "second".into();
+    crew.threads[0].needs_you = false;
+    let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
+    ui.set_a11y(true);
+    let store = Store::default();
+    for time in [1.0, 3.0] {
+        ui.frame(&FrameIn::new(740.0, 960.0).time(time), &mut |ui| {
+            crew.draw_thread(ui, &store, "fixture-thread", None);
+        }).unwrap();
+    }
+    assert!(testing::find(&ui, Role::Label, "Moss").is_some());
+    assert!(testing::find(&ui, Role::Label, "Thinking").is_some());
+    assert_eq!(crew.threads[0].working_since, Some(1.0));
+    let mut refreshed = crew_fixture().threads;
+    refreshed[0].working = true;
+    refreshed[0].working_agent = "second".into();
+    refreshed[0].needs_you = false;
+    crew.replace(Vec::new(), refreshed);
+    assert_eq!(crew.threads[0].working_since, Some(1.0));
+    crew.threads[0].working = false;
+    ui.frame(&FrameIn::new(740.0, 960.0).time(4.0), &mut |ui| {
+        crew.draw_thread(ui, &store, "fixture-thread", None);
+    }).unwrap();
+    assert!(testing::find(&ui, Role::Label, "Thinking").is_none());
+}
+
+#[test]
 fn crew_thread_menu_opens_member_settings_and_inspector_shows_the_receipt() {
     use pxui::{FrameIn, Role, testing};
 

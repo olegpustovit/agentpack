@@ -1055,6 +1055,8 @@ fn crew(client: &mut Client) -> Result<Data, Error> {
                     members,
                     needs_you,
                     working,
+                    working_agent: row.working_agent,
+                    working_since: None,
                     context: None,
                     builds,
                     updated_at: row.updated_at,

@@ -14,6 +14,7 @@ mod review;
 mod rows;
 mod state;
 pub use state::working;
+pub(crate) use state::working_detail;
 
 pub use composer::{Composer, Edit as ComposerAction};
 #[cfg(any(test, feature = "fixtures"))]

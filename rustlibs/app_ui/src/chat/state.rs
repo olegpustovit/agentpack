@@ -8,6 +8,14 @@ pub fn working(ui: &mut Ui, since: f64, step: &str) {
 
 fn working_at(ui: &mut Ui, now: f64, since: f64, step: &str) {
     ui.spinner("working", "Working", &Spinner::DEFAULT);
+    draw_step(ui, now, since, step);
+}
+
+pub(crate) fn working_detail(ui: &mut Ui, since: f64, step: &str) {
+    draw_step(ui, ui.now(), since, step);
+}
+
+fn draw_step(ui: &mut Ui, now: f64, since: f64, step: &str) {
     ui.label(step, Label::CAPTION);
     let elapsed = (now - since).max(0.0) as u64;
     ui.label_digits(format_args!("{}:{:02}", elapsed / 60, elapsed % 60), Label::MONO);

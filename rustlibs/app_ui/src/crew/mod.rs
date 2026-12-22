@@ -77,6 +77,8 @@ pub struct Thread {
     pub members: Vec<Box<str>>,
     pub needs_you: bool,
     pub working: bool,
+    pub working_agent: Box<str>,
+    pub working_since: Option<f64>,
     pub context: Option<Context>,
     pub builds: Vec<dispatch::BuildOrigin>,
     pub updated_at: Box<str>,
@@ -143,9 +145,14 @@ const HARNESS_CHOICES: [Segment<'static>; 8] = [
 
 impl Crew {
     pub fn replace(&mut self, agents: Vec<Agent>, mut threads: Vec<Thread>) {
-        for prior in self.threads.iter_mut().filter(|row| row.context.is_some()) {
-            if let Some(row) = threads.iter_mut().find(|row| row.id == prior.id && row.context.is_none()) {
-                row.context = prior.context.take();
+        for prior in self.threads.iter_mut().filter(|row| row.working || row.context.is_some()) {
+            if let Some(row) = threads.iter_mut().find(|row| row.id == prior.id) {
+                if row.working && prior.working_agent == row.working_agent {
+                    row.working_since = prior.working_since;
+                }
+                if row.context.is_none() {
+                    row.context = prior.context.take();
+                }
             }
         }
         threads.sort_by_key(|row| (!row.needs_you, !row.working));
@@ -456,10 +463,17 @@ impl Crew {
         id: &str,
         context: Option<&str>,
     ) -> Option<Route> {
-        let Some(thread) = self.threads.iter().find(|row| row.id.as_ref() == id) else {
+        let Some(thread_index) = self.threads.iter().position(|row| row.id.as_ref() == id) else {
             ui.label("Thread is unavailable", Label::TITLE);
             return None;
         };
+        let working = &mut self.threads[thread_index];
+        if working.working {
+            working.working_since.get_or_insert_with(|| ui.now());
+        } else {
+            working.working_since = None;
+        }
+        let thread = &self.threads[thread_index];
         ui.row(Node::row().gap(8.0).wrap(), |ui| {
             ui.label(thread.title(), Label::TITLE.grow());
             if self.delete_failed.as_deref() == Some(id) {
@@ -470,6 +484,18 @@ impl Crew {
                 self.delete_thread = Some(thread.id.clone());
             }
         });
+        if let Some(since) = thread.working_since.filter(|_| !thread.needs_you) {
+            let agent = if thread.working_agent.is_empty() {
+                thread.members.first().map_or("", Box::as_ref)
+            } else {
+                &thread.working_agent
+            };
+            ui.row(Node::row().gap(8.0), |ui| {
+                face(ui, &self.agents, agent, true);
+                ui.label(agent_name(&self.agents, agent), Label::CAPTION);
+                crate::chat::working_detail(ui, since, "Thinking");
+            });
+        }
         let target = self.recipient(id);
         let mut recipient = None;
         ui.row(Node::row().gap(6.0).wrap(), |ui| {

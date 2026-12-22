@@ -23,6 +23,7 @@ pub struct Thread {
     pub members: Option<Vec<Member>>,
     pub builds: Option<Vec<Build>>,
     pub working: Value,
+    pub working_agent: Box<str>,
     pub asks: Value,
     pub archived_at: Option<Box<str>>,
     pub updated_at: Box<str>,
