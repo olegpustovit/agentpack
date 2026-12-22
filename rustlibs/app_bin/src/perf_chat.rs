@@ -68,9 +68,7 @@ pub(super) fn run_ios() -> Result<(), String> {
     pxui_sdl::ios::run("Agentpack", 1200, 800, Box::new(move |window, signal| {
         match signal {
             Signal::Initialize => {
-                let mut fixture = App::open(window, store.take().unwrap(), None)?;
-                fixture.open_first_chat()?;
-                app = Some(fixture);
+                app = Some(App::open(window, store.take().unwrap(), None)?);
                 return Ok(Schedule::NextFrame);
             }
             Signal::Finish => return Ok(Schedule::Exit),
@@ -78,6 +76,10 @@ pub(super) fn run_ios() -> Result<(), String> {
             _ => return Ok(Schedule::NextFrame),
         }
         let app = app.as_mut().expect("initialized long-chat fixture");
+        if index == 0 {
+            // Fixture images can only upload once the iOS host is active.
+            app.open_first_chat()?;
+        }
         let started = Instant::now();
         mem_sys::local_reset();
         let cpu_start = thread_cpu_time_ns().map_err(|error| error.to_string())?;
