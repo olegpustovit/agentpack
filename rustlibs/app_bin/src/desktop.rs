@@ -488,7 +488,7 @@ impl App {
             shell.crew.preview_addressing("fixture-thread", "@Dana review this with @Visitor");
             self.crew_fixture_rows = crate::system_data::crew_timeline_fixture();
             if let (Some(session), Some(card)) = (self.store.sessions.first(), self.crew_fixture_rows[0].markdown.as_mut()) {
-                if let Some(app_core::markdown::Block::SessionCard { node, id, .. }) = card.blocks.first_mut() {
+                if let Some(app_core::markdown::Block::SessionCard { node, id, .. }) = std::sync::Arc::make_mut(card).blocks.first_mut() {
                     *node = session.node_id.clone();
                     *id = session.id.clone();
                 }
@@ -1301,9 +1301,7 @@ impl App {
         }
         if let Some(runtime) = &mut self.runtime {
             self.redraw |= self.live_view.rows.finish(&self.ui);
-            if let Some(width) = self.live_view.rows.text_width(&self.ui) {
-                runtime.set_chat_width(width);
-            }
+            self.live_view.prewarm(&self.ui, &self.store, runtime, &self.app.shell().route);
             if let Some(action) = action {
                 match action {
                     live_view::Action::Navigate(route) => self.app.shell_mut().navigate(route),

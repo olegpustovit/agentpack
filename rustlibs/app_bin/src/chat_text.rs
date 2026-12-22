@@ -1,4 +1,4 @@
-use app_core::conversation::{Row, ROW_BATCH};
+use app_core::conversation::{MarkdownBand, Row, RowPreparation, PREWARM_ROWS_PER_EDGE, ROW_BATCH};
 use app_ui::chat::{markdown_labels, MarkdownLabel};
 use pxui::{PreparedText, RetiredText, Rgba, Text, TextStyle, Ui};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -27,12 +27,30 @@ struct Worker {
 enum Retirement {
     Replaced(RetiredText),
     Rejected(PreparedText),
+    Prewarmed(Vec<Retirement>),
 }
 
 pub(crate) struct Layout {
     prepared: Option<PreparedText>,
     rich: Vec<PreparedText>,
+    prewarm_retired: Option<Vec<Retirement>>,
     retire: mpsc::SyncSender<Retirement>,
+}
+
+impl Worker {
+    fn recycle(&mut self) {
+        while let Ok(record) = self.retired.try_recv() {
+            self.retire(record);
+        }
+    }
+
+    fn retire(&mut self, record: Retirement) {
+        match record {
+            Retirement::Replaced(record) => self.reusable = Some(record),
+            Retirement::Rejected(record) => drop(record),
+            Retirement::Prewarmed(records) => drop(records),
+        }
+    }
 }
 
 impl ChatText {
@@ -55,11 +73,41 @@ impl ChatText {
         self.width.store(width.to_bits(), Ordering::Relaxed);
     }
 
+    pub fn prepare_request(&self, request: RowPreparation<'_>) -> Option<Layout> {
+        match request {
+            RowPreparation::Changed(row) => self.prepare(row?),
+            RowPreparation::Prewarm { width, markdown } => self.prewarm(width, markdown),
+        }
+    }
+
+    fn prewarm(&self, width: f32, markdown: &MarkdownBand) -> Option<Layout> {
+        let mut worker = self.worker.lock().unwrap();
+        worker.recycle();
+        // shortcut: match the text worker's byte budget and leave larger rows to normal layout.
+        let mut budget = 16 * 1024;
+        let mut rich = Vec::new();
+        for markdown in markdown.iter().flatten() {
+            if markdown.text.len() > budget {
+                continue;
+            }
+            budget -= markdown.text.len();
+            markdown_labels(markdown, width, self.code_background, |value, label, width, spans| {
+                if rich.len() < 2 * PREWARM_ROWS_PER_EDGE {
+                    rich.extend(worker.text.prepare(value, &self.styles[label as usize], width, spans).ok());
+                }
+            });
+        }
+        (!rich.is_empty()).then(|| Layout {
+            prepared: None,
+            prewarm_retired: Some(Vec::with_capacity(rich.len())),
+            rich,
+            retire: self.retire.clone(),
+        })
+    }
+
     pub fn prepare(&self, row: &Row) -> Option<Layout> {
         let mut worker = self.worker.lock().unwrap();
-        while let Ok(record) = worker.retired.try_recv() {
-            worker.recycle(record);
-        }
+        worker.recycle();
         let width = f32::from_bits(self.width.load(Ordering::Relaxed));
         if row.text.is_empty() || width == 0.0 {
             return None;
@@ -102,13 +150,13 @@ impl ChatText {
                 at += 1;
             });
             markdown_keys.truncate(at);
-            return Some(Layout { prepared: first, rich, retire: self.retire.clone() });
+            return Some(Layout { prepared: first, rich, prewarm_retired: None, retire: self.retire.clone() });
         }
         // The next version can arrive while a frame is still presenting the old one.
         // Give that frame a chance to return its layout before starting a cold shape.
         if worker.previous == Some((row.id, None)) && worker.reusable.is_none() {
             if let Ok(record) = worker.retired.recv_timeout(Duration::from_millis(50)) {
-                worker.recycle(record);
+                worker.retire(record);
             }
         }
         let Worker { text, previous, reusable, .. } = &mut *worker;
@@ -118,17 +166,9 @@ impl ChatText {
         Some(Layout {
             prepared: Some(prepared),
             rich: Vec::new(),
+            prewarm_retired: None,
             retire: self.retire.clone(),
         })
-    }
-}
-
-impl Worker {
-    fn recycle(&mut self, record: Retirement) {
-        match record {
-            Retirement::Replaced(record) => self.reusable = Some(record),
-            Retirement::Rejected(record) => drop(record),
-        }
     }
 }
 
@@ -147,7 +187,15 @@ impl Layout {
                 Ok(record) => Retirement::Replaced(record),
                 Err((_, record)) => Retirement::Rejected(record),
             };
-            let _ = self.retire.try_send(record);
+            if let Some(retired) = &mut self.prewarm_retired {
+                retired.push(record);
+            } else {
+                let _ = self.retire.try_send(record);
+            }
+        }
+        // A prewarm uses one slot and leaves stream layout storage available for reuse.
+        if let Some(retired) = self.prewarm_retired.take() {
+            let _ = self.retire.try_send(Retirement::Prewarmed(retired));
         }
     }
 }
@@ -201,14 +249,14 @@ mod tests {
             });
             view.text_width(ui).unwrap()
         };
-        row.markdown = Some(Markdown::parse(&row.text, true, true));
+        row.markdown = Some(Arc::new(Markdown::parse(&row.text, true, true)));
         preparer.set_width(draw(&mut ui, &row));
         let prepare = |row: &Row| std::thread::scope(|scope| scope.spawn(|| preparer.prepare(row).unwrap()).join().unwrap());
         prepare(&row).install(&mut ui);
         draw(&mut ui, &row);
         for suffix in [" has", " more", " text"] {
             row.text.push_str(suffix);
-            row.markdown = Some(Markdown::parse(&row.text, true, true));
+            row.markdown = Some(Arc::new(Markdown::parse(&row.text, true, true)));
             let layout = prepare(&row);
             assert!(layout.prepared.is_some() && layout.rich.is_empty(), "only the changed paragraph needs preparation");
             layout.install(&mut ui);
@@ -235,7 +283,7 @@ mod tests {
             let (done, ready) = mpsc::sync_channel(1);
             let (decoder, sender, rows) = row_channel(Arc::new(move || done.send(()).unwrap()), move |row| {
                 mem_sys::local_reset();
-                let layout = text.prepare(row.unwrap()).expect("prepared layout");
+                let layout = text.prepare_request(row).expect("prepared layout");
                 (layout, mem_sys::local_alloc_count())
             }).unwrap();
             Self { decoder, sender, rows, ready, visible: Vec::new(), seen: 0 }
@@ -322,5 +370,69 @@ mod tests {
         assert_eq!(stream.visible[0].text.len(), 2 * deltas);
         eprintln!("allocations per 1,000 deltas: ingest {:.1}, layout {:.1}", ingest as f64 / 6.0, layout as f64 / 6.0);
         assert!(ingest > 0 && layout > 0, "both counters must record growth");
+    }
+}
+
+#[test]
+fn chat_prepares_styled_rows_beyond_overscan() {
+    use app_core::{conversation::row_channel, store::Store};
+    use app_ui::chat::LiveRows;
+    use pxui::{FrameIn, Node, Size, images::Images};
+    use std::time::Duration;
+
+    #[cfg(feature = "counting")]
+    mem_sys::set_peer(pxui::library_counter);
+    let mut ui = Ui::new(&pxui::UiDesc::DEFAULT).unwrap();
+    let text = ChatText::new(&mut ui).unwrap();
+    let (wake, ready) = mpsc::channel();
+    let (_, _sender, layouts) = row_channel(Arc::new(move || { let _ = wake.send(()); }),
+        move |request| text.prepare_request(request)).unwrap();
+    let rows: Vec<_> = (0..100).map(|id| {
+        let mut row = Row { id, text: format!("**Reply {id}**"), ..Row::default() };
+        row.prepare_markdown(false);
+        row
+    }).collect();
+    let mut view = LiveRows::default();
+    view.prepare(&[], &rows, "");
+    view.jump_to_latest();
+    let images = Images::default();
+    let store = Store::default();
+    for _ in 0..2 {
+        ui.frame(&FrameIn::new(700.0, 320.0), &mut |ui| {
+            ui.column(Node::column().h(Size::Grow), |ui| { view.draw(ui, &[], &rows, &images, &store, None); });
+        }).unwrap();
+        view.finish(&ui);
+    }
+    let width = view.text_width(&ui).unwrap();
+    #[cfg(feature = "counting")]
+    mem_sys::local_reset();
+    view.prewarm(&[], &rows, width, |width, band| {
+        assert!(band.iter().flatten().any(|row| Arc::ptr_eq(row, rows[80].markdown.as_ref().unwrap())));
+        assert!(!band.iter().flatten().any(|row| Arc::ptr_eq(row, rows[40].markdown.as_ref().unwrap())));
+        layouts.prewarm(width, band)
+    });
+    #[cfg(feature = "counting")]
+    assert_eq!(mem_sys::local_alloc_count(), 0);
+    ready.recv_timeout(Duration::from_secs(1)).unwrap();
+    let delivery = layouts.try_recv().unwrap().unwrap();
+    assert!(delivery.changes[0].is_none());
+    delivery.prepared.unwrap().install(&mut ui);
+    for (index, shaped) in [(80, false), (40, true)] {
+        let count = ui.text_layout_count();
+        markdown_labels(rows[index].markdown.as_ref().unwrap(), width, ui.tokens().border(), |value, label, width, spans| {
+            ui.text_service().measure_spans(value, label.style(), Some(width), spans).unwrap();
+        });
+        assert_eq!(ui.text_layout_count() > count, shaped, "row {index}");
+    }
+    for _ in 0..4 {
+        #[cfg(feature = "counting")]
+        mem_sys::local_reset();
+        ui.frame(&FrameIn::new(700.0, 320.0), &mut |ui| {
+            ui.column(Node::column().h(Size::Grow), |ui| { view.draw(ui, &[], &rows, &images, &store, None); });
+        }).unwrap();
+        view.finish(&ui);
+        view.prewarm(&[], &rows, width, |_, _| panic!("steady frames must not enqueue work"));
+        #[cfg(feature = "counting")]
+        assert_eq!(mem_sys::local_alloc_count(), 0);
     }
 }

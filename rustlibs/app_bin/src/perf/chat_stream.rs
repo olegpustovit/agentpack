@@ -113,10 +113,13 @@ impl Stream {
     }
 
     pub fn finish(&mut self, ui: &Ui) -> bool {
+        let redraw = self.view.finish(ui);
         if let (Some(text), Some(width)) = (&self.text, self.view.text_width(ui)) {
             text.set_width(width);
+            self.view.prewarm(&[], &self.rows, width,
+                |width, markdown| self.inbox.prewarm(width, markdown));
         }
-        self.view.finish(ui)
+        redraw
     }
 }
 
@@ -141,7 +144,7 @@ impl Fixture {
             Arc::new(move || {
                 let _ = done.send(());
             }),
-            move |row| row.and_then(|row| worker_text.prepare(row)),
+            move |row| worker_text.prepare_request(row),
         )
         .map_err(|error| error.to_string())?;
         let mut stream = Stream::new(rows, Some(text));
@@ -250,7 +253,7 @@ pub(crate) fn run() -> Result<(), String> {
     let worker_text = text.clone();
     let (mut decoder, send, rows) = row_channel(wake_window(&window), move |row| {
         let before = mem_sys::local_alloc_count();
-        let prepared = row.and_then(|row| worker_text.prepare(row));
+        let prepared = worker_text.prepare_request(row);
         counter.fetch_add(mem_sys::local_alloc_count() - before, Ordering::Relaxed);
         prepared
     })

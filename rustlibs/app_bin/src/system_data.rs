@@ -1778,7 +1778,7 @@ fn crew_rows(items: Vec<threads::Item>, agents: &[crew::Agent]) -> Vec<Row> {
                     if !status.is_empty() {
                         blocks.push(Block::Paragraph(vec![Span { range: 0..status.len(), flags: 0, link: None }]));
                     }
-                    row.markdown = Some(Markdown { text: status, blocks });
+                    row.markdown = Some(std::sync::Arc::new(Markdown { text: status, blocks }));
                     if let Some(previous) = previous {
                         row.id = previous.id;
                         rows[*index] = row;

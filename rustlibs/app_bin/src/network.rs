@@ -457,7 +457,7 @@ impl Network {
                     pump.unpark();
                 }
             },
-            move |row| text.as_ref()?.prepare(row?),
+            move |request| text.as_ref()?.prepare_request(request),
         ) {
             Ok(worker) => publish(Message::Chat(generation, worker)),
             Err(_) => publish(Message::ChatFailed(generation, ErrorKind::Unreachable.into())),
@@ -1498,15 +1498,14 @@ mod tests {
         let client = Client::new(gateway, TokenStorage {
             save: |_, _| Ok(()), load: |_| Ok(Some(format!("app-{}", "a".repeat(64)))),
         }).unwrap();
+        // The worker owns this sender until its thread ends.
+        let (running, ended) = mpsc::channel::<()>();
         let (wake, inbox) = mpsc::channel();
-        let chat = ConversationWorker::start(&client, "desk", "chat", Arc::new(move || { let _ = wake.send(()); }), |_| {}, |_| ()).unwrap();
+        let _chat = ConversationWorker::start(&client, "desk", "chat", Arc::new(move || { let _ = wake.send(()); }), move |_| { let _ = &running; }, |_| ()).unwrap();
         inbox.recv_timeout(Duration::from_secs(2)).unwrap();
         let server = worker.join().unwrap();
-        let deadline = Instant::now() + Duration::from_secs(1);
-        while !matches!(chat.rows.try_recv(), Err(mpsc::TryRecvError::Disconnected)) {
-            assert!(Instant::now() < deadline, "the worker kept retrying the ended chat");
-            thread::sleep(Duration::from_millis(5));
-        }
+        assert_eq!(ended.recv_timeout(Duration::from_secs(1)), Err(mpsc::RecvTimeoutError::Disconnected),
+            "the worker kept retrying the ended chat");
         server.set_nonblocking(true).unwrap();
         assert_eq!(server.accept().unwrap_err().kind(), io::ErrorKind::WouldBlock);
         assert!(inbox.try_recv().is_err());
