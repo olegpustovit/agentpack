@@ -557,6 +557,18 @@ fn events_contract_session_creation_refetches_only_sessions() {
     client.sign_in(EMAIL, PASSWORD).unwrap();
     let mut stream = EventStream::open(&mut client).unwrap();
     while stream.next_change().unwrap() != Some(Queries::ALL) {}
+    use app_core::readers::settings::DefaultSetting;
+    let mut writer = Client::new(gateway.clone(), STORAGE).unwrap();
+    let on = !writer.agent_defaults().unwrap().agentpack_tools;
+    writer.change_agent_default(DefaultSetting::Tools, on).unwrap();
+    loop {
+        let topics = stream.next_change().unwrap().expect("gateway stream closed");
+        if topics.contains(Queries::DEFAULTS) {
+            assert_eq!(topics, Queries::DEFAULTS);
+            assert_eq!(client.agent_defaults().unwrap().agentpack_tools, on);
+            break;
+        }
+    }
     let directory = std::env::var("HOME").unwrap();
     let id = "session-0123456789abcdef0123456789abcdef";
     let body = serde_json::json!({"id": id, "directory": directory, "transport":"acp", "harness":"codex", "tools": false}).to_string();

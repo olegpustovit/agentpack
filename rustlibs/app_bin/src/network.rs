@@ -716,17 +716,13 @@ impl Network {
                 }
             }
             if !signed_out && topics.contains(Queries::CHECKOUT) { publish(Message::CheckoutDirty); }
-            let crew_page = self
-                .system_page
-                .as_ref()
-                .filter(|page| matches!(page, SystemPage::Thread(..) | SystemPage::Crew));
-            if !signed_out
-                && (topics.contains(Queries::CREW) || topics == Queries::ALL && crew_page.is_some())
-            {
-                publish(Message::System(system_data::collect(
-                    &mut self.client,
-                    crew_page.unwrap_or(&SystemPage::Crew),
-                )));
+            if !signed_out {
+                if let Some(page) = &self.system_page {
+                    let changed = system_data::refresh_open(&mut self.client, page, topics);
+                    if !changed.as_ref().is_ok_and(Vec::is_empty) {
+                        publish(Message::System(changed));
+                    }
+                }
             }
         }
         let now = Instant::now();
@@ -1391,6 +1387,25 @@ mod tests {
         assert_eq!(file.lines.iter().map(|line| &file.text[line.clone()]).collect::<Vec<_>>(), ["fixture one", "fixture two"]);
         assert_eq!(client.conversation_file("desk", "chat", "/tmp/../private.md").unwrap_err().kind, ErrorKind::InvalidResponse);
         fake.join().unwrap();
+    }
+
+    #[test]
+    fn settings_events_fetch_only_the_open_vault_reader() {
+        use app_ui::settings::Pane;
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let gateway = Gateway::new(&format!("http://{}", server.local_addr().unwrap()), "", "test").unwrap();
+        let worker = thread::spawn(move || {
+            let (wire, _, _) = incoming_method(&server, "/api/git-identities", Some("GET"));
+            answer(wire, "200 OK", r#"{"identities":[]}"#);
+        });
+        let mut client = Client::new(gateway, TokenStorage {
+            save: |_, _| Ok(()), load: |_| Ok(Some(format!("app-{}", "a".repeat(64)))),
+        }).unwrap();
+        let unrelated = system_data::refresh_open(&mut client, &SystemPage::Usage, Queries::GIT).unwrap();
+        assert!(unrelated.is_empty());
+        let changed = system_data::refresh_open(&mut client, &SystemPage::Pane(Pane::Vault), Queries::GIT).unwrap();
+        assert!(matches!(changed.as_slice(), [SystemData::Git(_)]));
+        worker.join().unwrap();
     }
 
     #[test]

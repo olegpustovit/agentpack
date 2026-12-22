@@ -147,7 +147,10 @@ fn with_attempt<T>(
         if let Some(slot) = slots.get_mut(&thread) {
             match effect {
                 Effect::Wait => slot.cancel.store(true, Ordering::Release),
-                Effect::Progress(text) => slot.progress = text,
+                Effect::Progress(text) => {
+                    slot.progress = text;
+                    g.events.emit(events::Message::topic("crew_progress"));
+                }
                 Effect::Skill => slot.skill_saved = true,
                 _ => {}
             }

@@ -743,6 +743,72 @@ impl Request {
     }
 }
 
+pub(super) fn refresh_open(
+    client: &mut Client,
+    page: &Page,
+    topics: app_core::events::Queries,
+) -> Result<Vec<Data>, Error> {
+    use app_core::events::Queries as Q;
+    use settings::Pane;
+    if topics == Q::ALL {
+        return collect(client, page);
+    }
+    let affected = match page {
+        Page::Usage => Q::USAGE.union(Q::LIMITS),
+        Page::Machines | Page::Machine(_) => Q::NODES.union(Q::AGENTS),
+        Page::Problems(_) => Q::ISSUES,
+        Page::Project(_) => Q::PROJECTS.union(Q::CHECKOUT).union(Q::MCP),
+        Page::Pane(Pane::Git) => Q::GIT,
+        Page::Pane(Pane::Connections) => Q::MCP,
+        Page::Pane(Pane::Memory) => Q::MEMORY,
+        Page::Pane(Pane::Omp) => return if topics.contains(Q::OMP) {
+            Ok(vec![settings_pane(client, Pane::Omp)?])
+        } else { Ok(Vec::new()) },
+        Page::Settings => {
+            let mut rows = Vec::new();
+            if topics.contains(Q::AGENTS.union(Q::STATUS)) {
+                rows.push(settings(client, false)?);
+            }
+            if topics.contains(Q::DEFAULTS) {
+                rows.push(Data::Defaults(client.agent_defaults()));
+            }
+            return Ok(rows);
+        }
+        Page::Pane(Pane::Vault) => {
+            let mut rows = Vec::new();
+            if topics.contains(Q::GIT) {
+                rows.push(settings_pane(client, Pane::Git)?);
+            }
+            if topics.contains(Q::MCP) {
+                rows.push(settings_pane(client, Pane::Connections)?);
+            }
+            if topics.contains(Q::AGENTS.union(Q::STATUS)) {
+                rows.push(settings(client, false)?);
+            }
+            if topics.contains(Q::AGENTS) {
+                rows.push(shared_agents(client));
+            }
+            return Ok(rows);
+        }
+        Page::CrewEditor if !topics.contains(Q::CREW) && topics.contains(Q::MCP) => {
+            return Ok(vec![crew_connections(client)]);
+        }
+        Page::Crew | Page::CrewEditor => Q::CREW,
+        Page::Thread(id, context) => {
+            if topics.contains(Q::CREW) || context.is_some() && topics.contains(Q::MEMORY) {
+                return collect(client, page);
+            }
+            if topics.contains(Q::CREW_PROGRESS) {
+                if let Some(step) = client.crew_progress(id)? {
+                    return Ok(vec![Data::ThreadProgress(id.clone(), step.turn_id.clone(), Ok(Some(step)))]);
+                }
+            }
+            return Ok(Vec::new());
+        }
+    };
+    if topics.contains(affected) { collect(client, page) } else { Ok(Vec::new()) }
+}
+
 pub(super) fn collect(client: &mut Client, page: &Page) -> Result<Vec<Data>, Error> {
     let rows = match page {
         Page::Usage => vec![Data::Usage(usage(client)?)],
@@ -1463,7 +1529,14 @@ fn thread(
         None
     };
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
-    let activity = crew_activity(turns, now);
+    let mut activity = crew_activity(turns, now);
+    if let Some(turn) = activity.as_mut().filter(|turn| !turn.done) {
+        match client.crew_progress(id) {
+            Ok(Some(step)) if step.turn_id == turn.id => turn.step = Some(step.text),
+            Err(error) if error.kind == ErrorKind::SignedOut => return Err(error),
+            _ => (),
+        }
+    }
     let items = data.items.unwrap_or_default();
     let asks = crew_asks(&items, agents);
     Ok(Data::Thread(id.into(), receipt, CrewFeed { rows: crew_rows(items, agents), asks, activity }))

@@ -3,14 +3,14 @@ use crate::readers::{limits::Limit, sessions::Project, status::Status};
 use crate::store::{Gateway, SessionRow};
 use serde::Deserialize;
 use std::io::{self, BufRead, BufReader, Read};
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 use std::sync::{mpsc, Arc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use ureq::http::Method;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Queries(u8);
+pub struct Queries(u32);
 
 impl Queries {
     pub const SESSIONS: Self = Self(1);
@@ -20,8 +20,21 @@ impl Queries {
     pub const LIMITS: Self = Self(16);
     pub const CREW: Self = Self(64);
     pub const CHECKOUT: Self = Self(128);
-    pub const ALL: Self = Self(31);
+    pub const USAGE: Self = Self(1 << 8);
+    pub const DEFAULTS: Self = Self(1 << 9);
+    pub const AGENTS: Self = Self(1 << 10);
+    pub const MCP: Self = Self(1 << 11);
+    pub const GIT: Self = Self(1 << 12);
+    pub const OMP: Self = Self(1 << 13);
+    pub const ISSUES: Self = Self(1 << 14);
+    pub const MEMORY: Self = Self(1 << 15);
+    pub const CREW_PROGRESS: Self = Self(1 << 16);
+    pub const ALL: Self = Self((Self::CREW_PROGRESS.0 << 1) - 1 - Self::SIGNED_OUT.0);
     const SIGNED_OUT: Self = Self(32);
+
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
 
     pub fn contains(self, kind: Self) -> bool {
         self.0 & kind.0 != 0
@@ -50,31 +63,27 @@ fn state_queries(tables: Option<&[Box<str>]>) -> Queries {
             "mesh_nodes" | "mesh_settings" => Queries::NODES.0,
             "users" | "auth_sessions" => Queries::STATUS.0,
             "limits" => Queries::LIMITS.0,
+            "usage_hourly" | "limit_samples" => Queries::USAGE.0,
+            "issues" | "issue_counts" => Queries::ISSUES.0,
+            "mcp_credentials" | "mcp_credential_approvals" => Queries::MCP.0,
+            "git_identities" | "git_identity_defaults" => Queries::GIT.0,
+            "git_identity_bindings" => Queries::GIT.0 | Queries::CHECKOUT.0,
+            "agent_snapshots" | "agent_credentials" | "agent_credential_installs" => Queries::AGENTS.0,
+            "agent_defaults" => Queries::DEFAULTS.0,
+            "omp_settings" => Queries::OMP.0,
+            "crew_memories" | "crew_memory_use" => Queries::MEMORY.0,
             "conversation_events"
-            | "usage_hourly"
-            | "limit_samples"
-            | "issues"
-            | "issue_counts"
             | "acp_session_owners"
             | "archive_blobs"
             | "archive_edits"
             | "archive_event_clocks"
             | "blob_locations"
-            | "mcp_credentials"
-            | "mcp_credential_approvals"
-            | "git_identities"
-            | "git_identity_bindings"
-            | "git_identity_defaults"
-            | "agent_snapshots"
-            | "agent_defaults"
-            | "agent_credentials"
             | "registry_objects"
             | "registry_names"
             | "registry_heads"
             | "registry_tombstones"
             | "registry_drafts"
             | "cache_locations"
-            | "omp_settings"
             | "push_keys"
             | "push_subscriptions" => 0,
             value if value.starts_with("crew_") => Queries::CREW.0,
@@ -171,6 +180,7 @@ impl EventStream {
                 "nodes" => Queries::NODES,
                 "limits" => Queries::LIMITS,
                 "projects" => Queries::PROJECTS,
+                "crew_progress" => Queries::CREW_PROGRESS,
                 // The gateway emits local sessions after the corresponding state event.
                 "sessions" if !message.node.is_empty() && message.node.as_ref() != "local" => {
                     Queries::SESSIONS
@@ -228,7 +238,7 @@ pub enum StreamState {
 }
 
 struct Pending {
-    flags: AtomicU8,
+    flags: AtomicU32,
     stream: AtomicU8,
     signal: Option<mpsc::SyncSender<()>>,
     worker: Option<thread::Thread>,
@@ -239,7 +249,7 @@ impl Updates {
         let (send, receive) = mpsc::sync_channel(1);
         (
             Self(Arc::new(Pending {
-                flags: AtomicU8::new(0),
+                flags: AtomicU32::new(0),
                 stream: AtomicU8::new(StreamState::Disconnected as u8),
                 signal: Some(send),
                 worker: None,
@@ -250,7 +260,7 @@ impl Updates {
 
     pub fn for_worker() -> Self {
         Self(Arc::new(Pending {
-            flags: AtomicU8::new(0),
+            flags: AtomicU32::new(0),
             stream: AtomicU8::new(StreamState::Disconnected as u8),
             signal: None,
             worker: Some(thread::current()),
@@ -411,6 +421,17 @@ mod tests {
             state_queries(Some(&["sessions".into(), "conversation_events".into()])),
             Queries::SESSIONS
         );
+        for (table, reader) in [
+            ("usage_hourly", Queries::USAGE), ("limit_samples", Queries::USAGE),
+            ("agent_defaults", Queries::DEFAULTS), ("agent_credentials", Queries::AGENTS),
+            ("git_identities", Queries::GIT), ("mcp_credential_approvals", Queries::MCP),
+            ("omp_settings", Queries::OMP), ("crew_memories", Queries::MEMORY),
+        ] {
+            assert_eq!(state_queries(Some(&[table.into()])), reader);
+            assert!(Queries::ALL.contains(reader));
+        }
+        assert!(Queries::ALL.contains(Queries::CREW));
+        assert!(Queries::ALL.contains(Queries::CHECKOUT));
         let (updates, receiver) = Updates::channel();
         updates.send(Queries::SESSIONS);
         updates.send(Queries::SESSIONS);

@@ -485,6 +485,7 @@ pub(super) struct Runtime {
     pub crew_items: Option<(Box<str>, crate::system_data::CrewFeed)>,
     crew_answer: Option<(app_core::readers::threads::ThreadAnswer, bool)>,
     crew_poll: Option<(Box<str>, Option<Instant>)>,
+    event_state: app_core::events::StreamState,
     login_due: Option<Instant>,
     connection_login: Option<ConnectionLogin>,
     notifications_enabled: bool,
@@ -569,6 +570,7 @@ impl Runtime {
             crew_items: None,
             crew_answer: None,
             crew_poll: None,
+            event_state: app_core::events::StreamState::Disconnected,
             login_due: None,
             connection_login: None,
             notifications_enabled: notification_preference.exists() == cfg!(target_os = "ios"),
@@ -1157,7 +1159,7 @@ impl Runtime {
         } else {
             None
         };
-        if let Some((id, turn)) = active_crew {
+        if let Some((id, turn)) = active_crew.filter(|_| self.event_state != app_core::events::StreamState::Connected) {
             let now = Instant::now();
             if self.crew_poll.as_ref().is_none_or(|(thread, _)| thread != id) {
                 self.crew_poll = Some((id.clone(), Some(now)));
@@ -1416,7 +1418,7 @@ impl Runtime {
                                 next.observed = old.observed;
                                 next.elapsed = old.elapsed;
                             }
-                            next.step = old.step.take();
+                            if next.step.is_none() { next.step = old.step.take(); }
                         }
                     }
                     row.activity = items.activity.take();
@@ -2129,7 +2131,10 @@ impl Runtime {
         let mut redraw = false;
         while let Ok(message) = self.net.messages.try_recv() {
             match message {
-                Message::EventState(state) => shell.alerts.live_events(state, now),
+                Message::EventState(state) => {
+                    self.event_state = state;
+                    shell.alerts.live_events(state, now);
+                }
                 Message::Refresh(Update::SignedOut) => self.sign_out(store, shell),
                 Message::Refresh(mut update) => {
                     let was_signed_in = store.auth == Auth::SignedIn;
