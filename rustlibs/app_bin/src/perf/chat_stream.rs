@@ -20,8 +20,6 @@ const FRAMES: usize = 30 * HZ;
 const TOTAL: usize = 30 * DELTAS;
 const FIRST_DELTAS: usize = 2 * ROW_BATCH;
 const WARMUP_DELTAS: usize = super::WARMUP_FRAMES * DELTAS / HZ;
-// Growing the fixture to 12,000 bytes grows the retained text and draw buffers.
-pub(super) const STREAM_GROWTH_ALLOCS: u64 = 96;
 
 pub(crate) struct Stream {
     inbox: ChatInbox,
@@ -305,9 +303,9 @@ pub(super) fn run() -> Result<(), String> {
         producer_wall.as_secs_f64(),
         started.elapsed().as_secs_f64()
     );
-    if passed != TOTAL || ui_layouts != 0 || app_allocs != 0 || warm_allocs > STREAM_GROWTH_ALLOCS {
+    if passed != TOTAL || ui_layouts != 0 || app_allocs != 0 || warm_allocs != 0 {
         return Err(format!(
-            "The chat workload requires {TOTAL} deltas, no warm UI shaping or app allocations, and at most {STREAM_GROWTH_ALLOCS} allocations for growing pxui buffers"
+            "The chat workload requires {TOTAL} deltas, zero warm UI layouts and zero warm allocations"
         ));
     }
     Ok(())

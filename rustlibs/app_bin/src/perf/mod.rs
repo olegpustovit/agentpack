@@ -712,7 +712,7 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
             ));
         }
     }
-    let allocation_limit = if let Some(stream) = stream {
+    if let Some(stream) = stream {
         println!("PERF {name} ui_layouts={ui_layouts}");
         if !stream.finished(&app, WARMUP_FRAMES + MEASURED_FRAMES)
             || ui_layouts != 0
@@ -723,13 +723,10 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
                     .into(),
             );
         }
-        chat_stream::STREAM_GROWTH_ALLOCS
-    } else {
-        0
-    };
-    if frames != expected || allocs > allocation_limit {
+    }
+    if frames != expected || allocs != 0 {
         return Err(format!(
-            "Performance workload {name} expected {expected} frames and at most {allocation_limit} allocations"
+            "Performance workload {name} expected {expected} frames and zero allocations"
         ));
     }
     if matches!(
