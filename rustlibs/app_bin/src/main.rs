@@ -83,6 +83,7 @@ fn run() -> Result<(), String> {
                         "--performance-machines" => perf::Scenario::Machines,
                         "--performance-machine" => perf::Scenario::Machine,
                         "--performance-older-machine" => perf::Scenario::OlderMachine,
+                        "--performance-older-settings" => perf::Scenario::OlderSettings,
                         "--performance-older-vault" => perf::Scenario::OlderVault,
                         "--performance-system-retry" => perf::Scenario::SystemRetry,
                         "--performance-settings" => perf::Scenario::Settings,

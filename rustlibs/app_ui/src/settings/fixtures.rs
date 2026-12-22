@@ -325,6 +325,7 @@ fn settings_defaults_rollback_restores_dependent_controls() {
 #[cfg(test)]
 #[test]
 fn older_settings_keep_account_and_supported_vault_sections() {
+    use app_core::readers::settings::DefaultSetting;
     use pxui::ui::Role;
     use pxui::{FrameIn, Ui, testing};
 
@@ -338,6 +339,18 @@ fn older_settings_keep_account_and_supported_vault_sections() {
     assert!(testing::find(&ui, Role::Label, "Needs update").is_some());
     assert!(testing::find(&ui, Role::Button, "Sign out").is_some());
     assert!(testing::find(&ui, Role::Button, "Sign in with Grok").is_none());
+    settings.defaults.begin(DefaultSetting::Tools, false);
+    settings.defaults.finish(Err(ErrorKind::NeedsUpdate.into()));
+    ui.frame(&frame, &mut |ui| { settings.defaults.draw(ui, true, &mut None); }).unwrap();
+    assert!(testing::find(&ui, Role::Label, "New chats").is_some());
+    assert!(testing::find(&ui, Role::Label, "Needs update").is_some());
+    assert!(testing::find(&ui, Role::Toggle, "Agentpack tools").is_none());
+    assert!(testing::find(&ui, Role::Button, "Retry").is_none());
+    settings.shared_agents = Some(Err(ErrorKind::NeedsUpdate.into()));
+    ui.frame(&frame, &mut |ui| { settings.draw_shared_agents(ui); }).unwrap();
+    assert!(testing::find(&ui, Role::Label, "Agent sign-ins").is_some());
+    assert!(testing::find(&ui, Role::Label, "Needs update").is_some());
+    assert!(testing::find(&ui, Role::Button, "Retry").is_none());
     let mut panes = panes_fixture();
     panes.set_needs_update(Pane::Git, true);
     ui.frame(&frame, &mut |ui| { panes.draw(ui, Pane::Vault, None); }).unwrap();

@@ -53,6 +53,7 @@ pub(super) enum Scenario {
     OmpModels,
     Pane(app_ui::settings::Pane),
     OlderMachine,
+    OlderSettings,
     OlderVault,
     SystemRetry,
     Crew(&'static str, &'static str),
@@ -246,8 +247,11 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
     if matches!(scenario, Scenario::Machines | Scenario::Machine | Scenario::OlderMachine) {
         app.perf_show_machines(scenario != Scenario::Machines, scenario == Scenario::OlderMachine);
     }
-    if matches!(scenario, Scenario::Settings | Scenario::SettingsPush | Scenario::SystemRetry) {
+    if matches!(scenario, Scenario::Settings | Scenario::SettingsPush | Scenario::OlderSettings | Scenario::SystemRetry) {
         app.perf_show_settings(scenario == Scenario::SettingsPush);
+    }
+    if scenario == Scenario::OlderSettings {
+        app.app.shell_mut().system.settings.defaults.loaded(Err(app_core::client::ErrorKind::NeedsUpdate.into()));
     }
     if scenario == Scenario::SettingsTheme {
         app.perf_show_dark_settings()?;
@@ -280,7 +284,9 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
     if scenario == Scenario::OlderVault {
         use app_ui::settings::Pane;
         app.perf_show_settings_pane(Pane::Vault);
-        app.app.shell_mut().system.settings.panes.set_needs_update(Pane::Git, true);
+        let settings = &mut app.app.shell_mut().system.settings;
+        settings.panes.set_needs_update(Pane::Git, true);
+        settings.shared_agents = Some(Err(app_core::client::ErrorKind::NeedsUpdate.into()));
     }
     if let Scenario::Crew(name, path) = scenario {
         app.perf_show_crew(path);
@@ -569,6 +575,7 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
         Scenario::OmpModels => ("omp-models", MEASURED_FRAMES),
         Scenario::Pane(pane) => (pane.anchor(), MEASURED_FRAMES),
         Scenario::OlderMachine => ("older-machine", MEASURED_FRAMES),
+        Scenario::OlderSettings => ("older-settings", MEASURED_FRAMES),
         Scenario::OlderVault => ("older-vault", MEASURED_FRAMES),
         Scenario::SystemRetry => ("system-retry", MEASURED_FRAMES),
         Scenario::Crew(name, _) => (name, MEASURED_FRAMES),

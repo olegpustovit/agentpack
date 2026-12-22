@@ -233,7 +233,7 @@ impl Settings {
                 Err(error) => {
                     let message = match error.kind {
                         ErrorKind::Status(403) => "Only the gateway owner can see shared sign-ins",
-                        ErrorKind::NeedsUpdate => "Update this gateway to see shared sign-ins",
+                        ErrorKind::NeedsUpdate => "Needs update",
                         _ => "Couldn't load shared sign-ins",
                     };
                     ui.label(message, Label::CAPTION);

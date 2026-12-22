@@ -32,6 +32,7 @@ impl Defaults {
         if let Some(change) = self.pending.take() {
             match result {
                 Ok(value) => self.loaded(Ok(value)),
+                Err(error) if error.kind == ErrorKind::NeedsUpdate => self.loaded(Err(error)),
                 Err(error) => self.failed = Some((change, error)),
             }
         }
@@ -42,6 +43,10 @@ impl Defaults {
             return;
         }
         ui.label("New chats", Label::TITLE);
+        if self.load_error.as_ref().is_some_and(|error| error.kind == ErrorKind::NeedsUpdate) {
+            ui.label("Needs update", Label::CAPTION);
+            return;
+        }
         if let Some(mut value) = self.value {
             if let Some((setting, on)) = self.pending {
                 value.set(setting, on);
@@ -118,18 +123,14 @@ impl Defaults {
             }
         }
         if let Some(error) = &self.load_error {
-            if error.kind == ErrorKind::NeedsUpdate {
-                ui.label("Update this gateway to change these.", Label::CAPTION);
-            } else {
-                if show_error(
-                    ui,
-                    "Couldn't load new chat defaults",
-                    error,
-                    "retry-read-defaults",
-                    true,
-                ) {
-                    *action = Some(Action::ReadDefaults);
-                }
+            if show_error(
+                ui,
+                "Couldn't load new chat defaults",
+                error,
+                "retry-read-defaults",
+                true,
+            ) {
+                *action = Some(Action::ReadDefaults);
             }
         }
         if let Some(((setting, on), error)) = &self.failed {
