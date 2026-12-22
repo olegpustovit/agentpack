@@ -21,7 +21,7 @@ pub struct LiveRows {
     reveal: bool,
     earliest: Option<u64>,
     prepended: usize,
-    indexed_count: Option<usize>,
+    indexed: Option<(usize, usize)>,
     subagent: String,
     indices: Vec<usize>,
     hidden: bool,
@@ -51,7 +51,7 @@ impl Default for LiveRows {
             reveal: true,
             earliest: None,
             prepended: 0,
-            indexed_count: None,
+            indexed: None,
             subagent: String::new(),
             indices: Vec::new(),
             hidden: false,
@@ -106,16 +106,16 @@ impl LiveRows {
     }
 
     pub fn invalidate_index(&mut self) {
-        self.indexed_count = None;
+        self.indexed = None;
     }
 
     pub fn changed(&mut self) {
         // A first replay batch can replace a short cached transcript at the same length.
         if self
-            .indexed_count
-            .is_some_and(|count| count <= app_core::conversation::ROW_BATCH)
+            .indexed
+            .is_some_and(|(earlier, live)| earlier + live <= app_core::conversation::ROW_BATCH)
         {
-            self.indexed_count = None;
+            self.invalidate_index();
         }
     }
 
@@ -146,23 +146,28 @@ impl LiveRows {
             self.reveal = false;
             self.prepended += added;
         }
-        let count = earlier.len() + rows.len();
-        if scope_changed || self.indexed_count != Some(count) {
-            self.indexed_count = Some(count);
+        let start = if let Some((pages, live)) = self.indexed.filter(|&(pages, live)| {
+            !scope_changed && old_head == earliest && pages == earlier.len() && live <= rows.len()
+        }) {
+            pages + live
+        } else {
             self.indices.clear();
-            self.hidden = earlier.iter().chain(rows).any(|row| row.hidden);
+            self.hidden = false;
             self.visible_indices.clear();
-            if self.hidden {
-                self.visible_indices.extend(earlier.iter().chain(rows).enumerate()
-                    .filter_map(|(i, row)| (!row.hidden).then_some(i)));
+            0
+        };
+        self.indexed = Some((earlier.len(), rows.len()));
+        let added_rows = earlier[start.min(earlier.len())..].iter().chain(&rows[start.saturating_sub(earlier.len())..]);
+        for (i, row) in (start..).zip(added_rows) {
+            if row.hidden {
+                if !self.hidden {
+                    self.visible_indices.extend(0..i);
+                    self.hidden = true;
+                }
+            } else {
+                if self.hidden { self.visible_indices.push(i); }
+                if row.subagent == subagent { self.indices.push(i); }
             }
-            self.indices.extend(
-                earlier
-                    .iter()
-                    .chain(rows)
-                    .enumerate()
-                    .filter_map(|(i, row)| (!row.hidden && row.subagent == subagent).then_some(i)),
-            );
         }
         added > 0
     }
@@ -534,6 +539,32 @@ fn subagent_index_refreshes_after_a_cached_replay_and_scope_change() {
     assert_eq!(view.indices, [0, 3]);
     view.prepare(&[], &rows, "");
     assert_eq!(view.indices, [1]);
+}
+
+#[cfg(test)]
+#[test]
+fn transcript_index_extends_appends_and_rebuilds_after_replacement() {
+    let rows = |id| Row { id, ..Row::default() };
+    let mut live: Vec<_> = (3..=10_000).map(rows).collect();
+    let earlier = [rows(1), rows(2)];
+    let mut view = LiveRows::default();
+    view.prepare(&earlier, &live, "");
+    assert_eq!(view.indices.len(), 10_000);
+
+    live.push(Row { hidden: true, ..rows(10_001) });
+    live.push(Row { subagent: "helper".into(), ..rows(10_002) });
+    view.changed();
+    view.prepare(&earlier, &live, "");
+    assert_eq!(view.indices.len(), 10_000);
+    assert_eq!(view.visible_indices.len(), 10_001);
+    assert_eq!(view.visible_indices.last(), Some(&10_001));
+
+    live[1].subagent = "helper".into();
+    view.invalidate_index();
+    view.prepare(&earlier, &live, "helper");
+    assert_eq!(view.indices, [3, 10_001]);
+    view.prepare(&earlier[..1], &live, "helper");
+    assert_eq!(view.indices, [2, 10_000]);
 }
 
 #[cfg(test)]

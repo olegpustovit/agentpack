@@ -741,7 +741,7 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
         wall[98] as f64 / 1_000_000.0,
         present_wall[98] as f64 / 1_000_000.0,
     );
-    if matches!(scenario, Scenario::LongChat | Scenario::FixtureChatStream | Scenario::FixtureLongChatStream | Scenario::MixedChatStream) {
+    if matches!(scenario, Scenario::Terminal | Scenario::LongChat | Scenario::FixtureChatStream | Scenario::FixtureLongChatStream | Scenario::MixedChatStream) {
         build_passes.sort_unstable();
         prepare.sort_unstable();
         finish.sort_unstable();
