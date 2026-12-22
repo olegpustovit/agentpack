@@ -64,6 +64,11 @@ pub fn crew_fixture() -> Crew {
             ..Thread::default()
         }],
     );
+    crew.connections = Some(Ok(vec![Connection {
+        id: "fixture-mcp".into(), label: "Build metadata".into(), kind: "header".into(),
+        server: Some("https://mcp.example.invalid/tools".into()), status: "connected".into(),
+        names: None, plugins: None,
+    }]));
     crew.wakes = Some(vec![Wake {
         id: "fixture-wake".into(),
         name: "Review completed builds".into(),
@@ -292,6 +297,43 @@ fn crew_thread_opens_a_source_outside_the_list_and_restores_a_rejected_delete() 
     assert!(crew.begin_delete_thread(&id));
     crew.finish_delete_thread(&id, true);
     assert!(crew.threads.is_empty());
+}
+
+#[test]
+fn crew_editor_runs_wakes_and_rolls_back_mcp_access() {
+    use pxui::{A11yStates, Event, FrameIn, Role, testing};
+
+    let mut crew = crew_fixture();
+    let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
+    ui.set_a11y(true);
+    let click = |ui: &mut Ui, role, name, draw: &mut dyn FnMut(&mut Ui)| {
+        ui.frame(&FrameIn::new(740.0, 960.0), draw).unwrap();
+        let at = testing::find(ui, role, name).unwrap();
+        let x = if role == Role::Toggle { at.x + at.w - 24.0 } else { at.x + at.w / 2.0 };
+        for kind in [Event::POINTER_PRESSED, Event::POINTER_RELEASED] {
+            let events = [Event::pointer(kind, 0, f64::from(x), f64::from(at.y + at.h / 2.0))];
+            ui.frame(&FrameIn::new(740.0, 960.0).events(&events), draw).unwrap();
+        }
+    };
+    click(&mut ui, Role::Button, "Run now", &mut |ui| crew.draw_wakes(ui, "fixture-agent"));
+    let Some(Action::RunWake(run)) = crew.take_action() else { panic!("expected a manual wake") };
+    assert_eq!(&*run.id, "fixture-wake");
+    ui.frame(&FrameIn::new(740.0, 960.0), &mut |ui| crew.draw_wakes(ui, "fixture-agent")).unwrap();
+    assert!(testing::find(&ui, Role::Label, "Running trigger").is_some());
+    crew.finish_wake_run(run, true);
+    click(&mut ui, Role::Button, "Retry run", &mut |ui| crew.draw_wakes(ui, "fixture-agent"));
+    assert!(matches!(crew.take_action(), Some(Action::RunWake(run)) if &*run.id == "fixture-wake"));
+
+    click(&mut ui, Role::Toggle, "Build metadata", &mut |ui| { crew.draw_connections(ui, "fixture-agent"); });
+    assert!(matches!(crew.take_action(), Some(Action::ChangeConnectors { agent, rev: 2, ids })
+        if &*agent == "fixture-agent" && ids.as_slice() == [Box::<str>::from("fixture-mcp")]));
+    let checked = |ui: &Ui| ui.a11y_nodes().iter().any(|node| node.is_role(Role::Toggle)
+        && ui.a11y_name_of(node) == "Build metadata" && node.states & A11yStates::CHECKED.bits() != 0);
+    ui.frame(&FrameIn::new(740.0, 960.0), &mut |ui| { crew.draw_connections(ui, "fixture-agent"); }).unwrap();
+    assert!(checked(&ui));
+    crew.finish_connectors();
+    ui.frame(&FrameIn::new(740.0, 960.0), &mut |ui| { crew.draw_connections(ui, "fixture-agent"); }).unwrap();
+    assert!(!checked(&ui));
 }
 
 #[test]

@@ -1,9 +1,12 @@
 pub mod dispatch;
 mod wakes;
+mod connections;
 mod context;
 
 use crate::Route;
-use app_core::readers::crew::{Wake, WakeDraft};
+use app_core::client::Error;
+use app_core::readers::crew::{Wake, WakeDraft, WakeRun};
+use app_core::readers::system_panes::Connection;
 use app_core::readers::project::Target;
 use app_core::store::Store;
 use pxui::ui::{Keyframe, Node, Segment, Size, key_of};
@@ -36,6 +39,10 @@ pub struct Crew {
     thread_menu: Option<(Box<str>, pxui::Point)>,
     deleting: Option<(usize, Thread)>,
     delete_failed: Option<Box<str>>,
+    running_wake: Option<(Box<str>, f64)>,
+    retry_wake: Option<WakeRun>,
+    pub connections: Option<Result<Vec<Connection>, Error>>,
+    connector_change: Option<(Box<str>, Vec<Box<str>>)>,
 }
 
 #[derive(Default)]
@@ -51,6 +58,7 @@ pub struct Agent {
     pub harness: Box<str>,
     pub model: Box<str>,
     pub workspace: Option<Target>,
+    pub connectors: Vec<Box<str>>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -108,6 +116,9 @@ pub enum Action {
     SaveWake(WakeDraft),
     DeleteWake(Box<str>, u64),
     DeleteThread(Box<str>),
+    RunWake(WakeRun),
+    ChangeConnectors { agent: Box<str>, rev: u64, ids: Vec<Box<str>> },
+    ReadConnections,
     ThreadHarness {
         thread: Box<str>,
         rev: u64,
@@ -658,6 +669,9 @@ impl Crew {
                 .clicked
             {
                 self.retire = Some(id.into());
+            }
+            if let Some(route) = self.draw_connections(ui, id) {
+                return Some(route);
             }
             self.draw_wakes(ui, id);
         }

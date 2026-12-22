@@ -89,6 +89,9 @@ pub(super) enum Data {
     Wakes(Vec<crew_read::Wake>),
     WakeSaved(crew_read::Wake),
     WakeDeleted(Box<str>),
+    WakeRan(crew_read::WakeRun, Result<(), Error>),
+    CrewConnections(Result<Vec<system_panes::Connection>, Error>),
+    CrewConnectors(Result<crew::Agent, Error>),
     ThreadDeleted(Box<str>, Result<(), Error>),
     CrewHarness(Box<str>, Result<threads::Thread, Error>),
     Project(Target, Result<ProjectReply, Error>, &'static str),
@@ -108,6 +111,9 @@ pub(super) enum Request {
     RetireAgent(Box<str>),
     SaveWake(crew_read::WakeDraft),
     DeleteWake(Box<str>, u64),
+    RunWake(crew_read::WakeRun),
+    CrewConnections,
+    CrewConnectors { agent: Box<str>, rev: u64, ids: Vec<Box<str>> },
     DeleteThread(Box<str>),
     CrewHarness { thread: Box<str>, rev: u64, harness: &'static str },
     Project(Target, ProjectAction),
@@ -308,6 +314,14 @@ impl Request {
                 vec![Data::CrewRetired(id)]
             }
             Self::SaveWake(draft) => vec![Data::WakeSaved(client.save_crew_wake(&draft)?)],
+            Self::RunWake(mut run) => {
+                let result = client.run_crew_wake(&mut run);
+                vec![Data::WakeRan(run, result)]
+            }
+            Self::CrewConnections => vec![crew_connections(client)],
+            Self::CrewConnectors { agent, rev, ids } => {
+                vec![Data::CrewConnectors(client.set_crew_connectors(&agent, rev, &ids).map(crew_agent))]
+            }
             Self::DeleteThread(id) => {
                 let result = client.delete_crew_thread(&id);
                 vec![Data::ThreadDeleted(id, result)]
@@ -491,6 +505,7 @@ pub(super) fn collect(client: &mut Client, page: &Page) -> Result<Vec<Data>, Err
             let crew = crew(client)?;
             let mut rows = vec![crew];
             if matches!(rows[0], Data::Crew(..)) {
+                rows.push(crew_connections(client));
                 match client.crew_wakes() {
                     Ok(wakes) => rows.push(Data::Wakes(wakes.wakes.unwrap_or_default())),
                     Err(error) if error.kind == ErrorKind::SignedOut => return Err(error),
@@ -1051,6 +1066,15 @@ fn crew(client: &mut Client) -> Result<Data, Error> {
     Ok(Data::Crew(agents, threads))
 }
 
+fn crew_connections(client: &mut Client) -> Data {
+    Data::CrewConnections(client.connections().map(|rows| {
+        rows.credentials.unwrap_or_default().into_iter().filter(|row| {
+            valid_id(&row.id) && matches!(row.kind.as_ref(), "oauth" | "header")
+                && row.server.as_ref().is_some_and(|address| !address.is_empty())
+        }).collect()
+    }))
+}
+
 fn crew_agent(row: crew_read::Agent) -> crew::Agent {
     let builds = match row.builds.as_deref() {
         Some("ask") => crew::Builds::Ask,
@@ -1062,6 +1086,7 @@ fn crew_agent(row: crew_read::Agent) -> crew::Agent {
         rev: row.rev,
         name: row.name,
         seed: row.seed,
+        connectors: row.connectors.unwrap_or_default(),
         job: row.job,
         instructions: row.instructions,
         builds,

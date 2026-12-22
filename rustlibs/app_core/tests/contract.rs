@@ -769,3 +769,58 @@ fn native_session_close_and_reopen_round_trips_the_gateway_flag() {
     reopened.unwrap();
     assert!(reopened_row.unwrap().unwrap().closed_at.is_none());
 }
+
+#[test]
+fn crew_wake_retry_reuses_its_key_and_access_updates_only_connectors() {
+    use app_core::auth::TokenStorage;
+    use app_core::readers::crew::WakeRun;
+    use std::io::{BufRead, BufReader, Read, Write};
+
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let gateway = Gateway::new(&format!("http://{}", server.local_addr().unwrap()), "", "Crew fixture").unwrap();
+    let worker = std::thread::spawn(move || {
+        let mut wake_key = String::new();
+        for (request, payload, status, response) in [
+            ("POST /api/crew/wakes/wake/run", "{}", "503 Unavailable", "{}"),
+            ("POST /api/crew/wakes/wake/run", "{}", "202 Accepted", ""),
+            ("PATCH /api/crew/agents/agent", r#"{"connectors":["server"],"rev":2}"#,
+                "200 OK", r#"{"id":"agent","connectors":["server"],"rev":3}"#),
+        ] {
+            let (mut wire, _) = server.accept().unwrap();
+            wire.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let mut reader = BufReader::new(&mut wire);
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            assert_eq!(line, format!("{request} HTTP/1.1\r\n"));
+            loop {
+                line.clear();
+                assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+                if line == "\r\n" { break; }
+                if let Some((name, value)) = line.split_once(':') {
+                    if name.eq_ignore_ascii_case("idempotency-key") {
+                        if wake_key.is_empty() {
+                            wake_key = value.trim().to_owned();
+                        } else {
+                            assert_eq!(value.trim(), wake_key);
+                        }
+                    }
+                }
+            }
+            if request.starts_with("POST") { assert_eq!(wake_key.len(), 32); }
+            let mut body = vec![0; payload.len()];
+            reader.read_exact(&mut body).unwrap();
+            assert_eq!(body, payload.as_bytes());
+            write!(wire, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}", response.len()).unwrap();
+        }
+    });
+    let mut client = Client::new(gateway, TokenStorage {
+        save: |_, _| Ok(()), load: |_| Ok(Some(format!("app-{}", "a".repeat(64)))),
+    }).unwrap();
+    let mut wake = WakeRun::new("wake".into());
+    assert!(client.run_crew_wake(&mut wake).is_err());
+    client.run_crew_wake(&mut wake).unwrap();
+    let agent = client.set_crew_connectors("agent", 2, &["server".into()]).unwrap();
+    assert_eq!(agent.rev, 3);
+    assert_eq!(agent.connectors.unwrap()[0].as_ref(), "server");
+    worker.join().unwrap();
+}

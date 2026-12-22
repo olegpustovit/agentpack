@@ -908,6 +908,19 @@ impl Runtime {
                 crew::Action::RetireAgent(id) => self.send_system(SystemRequest::RetireAgent(id)),
                 crew::Action::SaveWake(draft) => self.send_system(SystemRequest::SaveWake(draft)),
                 crew::Action::DeleteWake(id, rev) => self.send_system(SystemRequest::DeleteWake(id, rev)),
+                crew::Action::RunWake(run) => {
+                    if !self.net.command(Command::System(SystemRequest::RunWake(run.clone()))) {
+                        shell.crew.finish_wake_run(run, true);
+                        self.show_error(ErrorKind::Unreachable.into(), "Couldn't run the wake");
+                    }
+                }
+                crew::Action::ReadConnections => self.send_system(SystemRequest::CrewConnections),
+                crew::Action::ChangeConnectors { agent, rev, ids } => {
+                    if !self.net.command(Command::System(SystemRequest::CrewConnectors { agent, rev, ids })) {
+                        shell.crew.finish_connectors();
+                        self.show_error(ErrorKind::Unreachable.into(), "Couldn't change MCP access");
+                    }
+                }
                 crew::Action::DeleteThread(id) => {
                     if shell.crew.begin_delete_thread(&id) {
                         if self.net.command(Command::System(SystemRequest::DeleteThread(id.clone()))) {
@@ -1238,6 +1251,31 @@ impl Runtime {
             SystemData::Wakes(wakes) => shell.crew.wakes = Some(wakes),
             SystemData::WakeSaved(wake) => shell.crew.wake_saved(wake),
             SystemData::WakeDeleted(id) => shell.crew.wake_deleted(&id),
+            SystemData::CrewConnections(Err(error)) if error.kind == ErrorKind::SignedOut => self.sign_out(store, shell),
+            SystemData::CrewConnections(rows) => shell.crew.connections = Some(rows),
+            SystemData::CrewConnectors(result) => {
+                shell.crew.finish_connectors();
+                match result {
+                    Ok(agent) => shell.crew.saved(agent),
+                    Err(error) if error.kind == ErrorKind::SignedOut => self.sign_out(store, shell),
+                    Err(error) => {
+                        self.show_error(error, "Couldn't change MCP access");
+                        self.reload_system();
+                    }
+                }
+            }
+            SystemData::WakeRan(run, result) => {
+                shell.crew.finish_wake_run(run, result.is_err());
+                match result {
+                    Ok(()) => {
+                        self.next_hud = self.next_hud.wrapping_add(1);
+                        shell.alerts.hud_success("Wake queued", self.next_hud);
+                        self.reload_system();
+                    }
+                    Err(error) if error.kind == ErrorKind::SignedOut => self.sign_out(store, shell),
+                    Err(error) => self.show_error(error, "Couldn't run the wake"),
+                }
+            }
             SystemData::ThreadDeleted(id, result) => {
                 shell.crew.finish_delete_thread(&id, result.is_ok());
                 match result {

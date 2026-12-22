@@ -12,6 +12,11 @@ const CHOICES: [Segment<'static>; 5] = [
 ];
 
 impl Crew {
+    pub fn finish_wake_run(&mut self, run: super::WakeRun, failed: bool) {
+        self.running_wake = None;
+        self.retry_wake = failed.then_some(run);
+    }
+
     pub fn wake_saved(&mut self, wake: app_core::readers::crew::Wake) {
         let rows = self.wakes.get_or_insert_default();
         if self.wake_draft.as_ref().is_some_and(|draft| {
@@ -52,6 +57,17 @@ impl Crew {
                     );
                     if let Some(next) = &wake.next_due {
                         ui.label(next, Label::CAPTION);
+                    }
+                    if let Some((_, since)) = self.running_wake.as_ref().filter(|(id, _)| id == &wake.id) {
+                        crate::chat::working(ui, *since, "Running trigger");
+                    }
+                    let retry = self.retry_wake.as_ref().filter(|run| run.id == wake.id);
+                    if ui.button("run-wake", if retry.is_some() { "Retry run" } else { "Run now" },
+                        &Button::DEFAULT.disabled(self.running_wake.is_some())).clicked
+                    {
+                        let run = retry.cloned().unwrap_or_else(|| super::WakeRun::new(wake.id.clone()));
+                        self.running_wake = Some((wake.id.clone(), ui.now()));
+                        self.action = Some(Action::RunWake(run));
                     }
                     if ui
                         .button("edit-wake", "Edit wake", &Button::DEFAULT)

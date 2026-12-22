@@ -23,6 +23,7 @@ pub struct Agent {
     pub builds_max: Option<u32>,
     pub workspace: Option<Workspace>,
     pub handles: Option<Vec<Box<str>>>,
+    pub connectors: Option<Vec<Box<str>>>,
     pub rev: u64,
     pub retired_at: Option<Box<str>>,
 }
@@ -114,7 +115,49 @@ pub struct WakeDraft {
     pub rev: u64,
 }
 
+#[derive(Clone)]
+pub struct WakeRun {
+    pub id: Box<str>,
+    key: Box<str>,
+}
+
+impl WakeRun {
+    pub fn new(id: Box<str>) -> Self {
+        Self { id, key: Box::default() }
+    }
+}
+
 impl Client {
+    pub fn run_crew_wake(&mut self, run: &mut WakeRun) -> Result<(), Error> {
+        use crate::intents::{id_hex, new_id};
+        if !valid_id(&run.id) {
+            return Err(ErrorKind::InvalidResponse.into());
+        }
+        if run.key.is_empty() {
+            run.key = id_hex(new_id().map_err(|_| ErrorKind::Storage)?).into();
+        }
+        self.request(
+            Method::POST,
+            &format!("/api/crew/wakes/{}/run", run.id),
+            Some(b"{}"),
+            Options { idempotency_key: Some(&run.key), timeout: Some(std::time::Duration::from_secs(15)), ..Options::default() },
+        )?;
+        Ok(())
+    }
+
+    pub fn set_crew_connectors(&mut self, agent: &str, rev: u64, connectors: &[Box<str>]) -> Result<Agent, Error> {
+        if !valid_id(agent) || rev == 0 || connectors.len() > 64 || connectors.iter().any(|id| !valid_id(id)) {
+            return Err(ErrorKind::InvalidResponse.into());
+        }
+        let body = serde_json::json!({"rev": rev, "connectors": connectors}).to_string();
+        super::decode(self.request(
+            Method::PATCH,
+            &format!("/api/crew/agents/{agent}"),
+            Some(body.as_bytes()),
+            Options::default(),
+        )?)
+    }
+
     pub fn crew_agents(&mut self) -> Result<Agents, Error> {
         super::decode(self.read("/api/crew/agents", None, Timeout::Default)?)
     }
