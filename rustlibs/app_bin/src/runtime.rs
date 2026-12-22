@@ -333,6 +333,11 @@ enum PendingSend {
     },
 }
 
+enum FailureRetry {
+    Send(u64),
+    System(Box<SystemRequest>),
+}
+
 pub(super) struct Sending {
     pub tag: u64,
     pub key: ChatKey,
@@ -408,7 +413,8 @@ pub(super) struct Runtime {
     pub sends: Vec<Sending>,
     pub draft_receipts: Vec<u64>,
     next_send: u64,
-    failure: Option<(Error, &'static str, Option<u64>)>,
+    failure: Option<(Error, &'static str, Option<FailureRetry>)>,
+    system_retry: Option<(i64, Box<SystemRequest>)>,
     next_hud: i64,
     system_route: Option<Route>,
     crew_requested: bool,
@@ -484,6 +490,7 @@ impl Runtime {
             draft_receipts: Vec::new(),
             next_send: 0,
             failure: None,
+            system_retry: None,
             next_hud: 0,
             system_route: None,
             crew_requested: false,
@@ -913,10 +920,13 @@ impl Runtime {
     }
 
     fn send_system(&mut self, request: SystemRequest) {
+        let failure = request.failure();
+        let retry = request.retry().map(Box::new);
         if !self.net.command(Command::System(request)) {
-            self.show_error(
+            self.show_system_error(
                 ErrorKind::Unreachable.into(),
-                "Couldn't send the gateway request",
+                failure,
+                retry,
             );
         }
     }
@@ -1029,6 +1039,7 @@ impl Runtime {
         store: &mut Store,
         shell: &mut Shell,
         platform: &Platform,
+        retry: &mut Option<Box<SystemRequest>>,
     ) {
         match update {
             SystemData::Project(_, Err(error), _) if error.kind == ErrorKind::SignedOut => {
@@ -1052,7 +1063,7 @@ impl Runtime {
                     Ok(reply) => shell.project.replace(&target, reply),
                     Err(error) => {
                         shell.project.failed(&target);
-                        self.show_error(error, failure);
+                        self.show_system_error(error, failure, retry.take());
                     }
                 }
             }
@@ -1065,7 +1076,7 @@ impl Runtime {
                     if error.kind == ErrorKind::SignedOut {
                         self.sign_out(store, shell);
                     } else {
-                        self.show_error(error, "Couldn't update Agentpack");
+                        self.show_system_error(error, "Couldn't update Agentpack", retry.take());
                     }
                 }
             }
@@ -1082,7 +1093,7 @@ impl Runtime {
                     Ok(rows) if matches!(&shell.route, Route::Machine { id } if id == &node) => shell.system.machines.replace(rows),
                     Ok(_) => (),
                     Err(error) if error.kind == ErrorKind::SignedOut => self.sign_out(store, shell),
-                    Err(error) => self.show_error(error, "Couldn't update the worktrees"),
+                    Err(error) => self.show_system_error(error, "Couldn't update the worktrees", retry.take()),
                 }
             }
             SystemData::Settings(agents, network) => {
@@ -1224,7 +1235,7 @@ impl Runtime {
                     if error.kind == ErrorKind::SignedOut {
                         self.sign_out(store, shell);
                     } else {
-                        self.show_error(error, "Couldn't change the coding agent");
+                        self.show_system_error(error, "Couldn't change coding agent", retry.take());
                         self.reload_system();
                     }
                 }
@@ -1603,7 +1614,17 @@ impl Runtime {
 
     fn show_send_error(&mut self, error: Error, text: &'static str, tag: u64) {
         let text = if error.kind == ErrorKind::NeedsUpdate { "Needs update" } else { text };
-        self.failure = Some((error, text, Some(tag)));
+        self.failure = Some((error, text, Some(FailureRetry::Send(tag))));
+    }
+
+    fn show_system_error(&mut self, error: Error, text: &'static str, retry: Option<Box<SystemRequest>>) {
+        if matches!(error.kind, ErrorKind::Unreachable | ErrorKind::Status(500..=599)) {
+            if let Some(request) = retry {
+                self.failure = Some((error, text, Some(FailureRetry::System(request))));
+                return;
+            }
+        }
+        self.show_error(error, text);
     }
 
     pub fn draft_failed(&mut self) {
@@ -1623,12 +1644,49 @@ impl Runtime {
             return false;
         };
         self.next_hud = self.next_hud.wrapping_add(1);
-        if let Some(tag) = retry {
-            shell.alerts.hud_send_failure(text, error.trace, self.next_hud, tag);
-        } else {
-            shell.alerts.hud_failure(text, error.trace, self.next_hud);
+        use app_ui::shell::HudRetry as Retry;
+        self.system_retry = None;
+        let retry = match retry {
+            Some(FailureRetry::Send(tag)) => Some(Retry::Send(tag)),
+            Some(FailureRetry::System(request)) => {
+                self.system_retry = Some((self.next_hud, request));
+                Some(Retry::System(self.next_hud))
+            }
+            None => None,
+        };
+        match retry {
+            Some(retry) => shell.alerts.hud_retry_failure(text, error.trace, self.next_hud, retry),
+            None => shell.alerts.hud_failure(text, error.trace, self.next_hud),
         }
         true
+    }
+
+    pub fn retry_hud(&mut self, retry: app_ui::shell::HudRetry) {
+        use app_ui::shell::HudRetry as Retry;
+        match retry {
+            Retry::Send(tag) => self.retry(tag),
+            Retry::System(id) => {
+                if self.system_retry.as_ref().is_some_and(|(active, _)| *active == id) {
+                    let (_, request) = self.system_retry.take().unwrap();
+                    self.send_system(*request);
+                }
+            }
+        }
+    }
+
+    fn apply_system_result(
+        &mut self, result: Result<Vec<SystemData>, Error>, failure: &'static str,
+        mut retry: Option<Box<SystemRequest>>, store: &mut Store, shell: &mut Shell, platform: &Platform,
+    ) {
+        match result {
+            Ok(updates) => {
+                for update in updates {
+                    self.apply_system(update, store, shell, platform, &mut retry);
+                }
+            }
+            Err(error) if error.kind == ErrorKind::SignedOut => self.sign_out(store, shell),
+            Err(error) => self.show_system_error(error, failure, retry),
+        }
     }
 
     pub fn drain(
@@ -1878,17 +1936,11 @@ impl Runtime {
                         }
                     }
                 }
-                Message::System(Ok(updates)) => {
-                    for update in updates {
-                        self.apply_system(update, store, shell, platform);
-                    }
+                Message::System(result) => self.apply_system_result(result, "Couldn't load the gateway view", None, store, shell, platform),
+                Message::SystemAction(result, failure, retry) if store.auth == Auth::SignedIn => {
+                    self.apply_system_result(result, failure, retry, store, shell, platform);
                 }
-                Message::System(Err(error)) if error.kind == ErrorKind::SignedOut => {
-                    self.sign_out(store, shell)
-                }
-                Message::System(Err(error)) => {
-                    self.show_error(error, "Couldn't update the gateway view")
-                }
+                Message::SystemAction(..) => {},
                 Message::CrewOpened(tag, thread) => {
                     if let Some(send) = self.sends.iter_mut().find(|send| send.tag == tag) {
                         if send.key.session.is_empty()
@@ -2012,6 +2064,8 @@ impl Runtime {
     }
 
     fn sign_out(&mut self, store: &mut Store, shell: &mut Shell) {
+        self.failure = None;
+        self.system_retry = None;
         self.reset_chat_reads();
         self.net.invalidate();
         self.chat = None;

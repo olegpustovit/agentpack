@@ -32,6 +32,12 @@ pub struct Confirm {
     result: Option<bool>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Retry {
+    Send(u64),
+    System(i64),
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Alerts {
     pub hud: Option<Hud>,
@@ -40,8 +46,8 @@ pub struct Alerts {
     stream: Option<StreamState>,
     disconnected_at: Option<f64>,
     retry_events: bool,
-    send_retry: Option<u64>,
-    clicked_send_retry: Option<u64>,
+    retry: Option<Retry>,
+    clicked_retry: Option<Retry>,
 }
 
 impl Alerts {
@@ -51,21 +57,21 @@ impl Alerts {
 
     pub fn hud_failure(&mut self, message: &'static str, trace: Option<Box<str>>, id: i64) {
         self.hud = Some(Hud { sticky: true, message, trace, id });
-        self.send_retry = None;
+        self.retry = None;
     }
 
-    pub fn hud_send_failure(&mut self, message: &'static str, trace: Option<Box<str>>, id: i64, tag: u64) {
+    pub fn hud_retry_failure(&mut self, message: &'static str, trace: Option<Box<str>>, id: i64, retry: Retry) {
         self.hud_failure(message, trace, id);
-        self.send_retry = Some(tag);
+        self.retry = Some(retry);
     }
 
-    pub fn take_send_retry(&mut self) -> Option<u64> {
-        self.clicked_send_retry.take()
+    pub fn take_retry(&mut self) -> Option<Retry> {
+        self.clicked_retry.take()
     }
 
     pub fn hud_success(&mut self, message: &'static str, id: i64) {
         self.hud = Some(Hud { sticky: false, message, trace: None, id });
-        self.send_retry = None;
+        self.retry = None;
     }
 
     pub fn banner_info(&mut self, text: &'static str) {
@@ -125,18 +131,18 @@ impl Alerts {
                 let bar = ui.row(Node::row().gap(8.0).role(Role::StatusBar), |ui| {
                     ui.label(hud.message, pxui::Label::CAPTION);
                     copy_trace(ui, hud.trace.as_deref());
-                    if let Some(tag) = self.send_retry {
+                    if let Some(retry) = self.retry {
                         if ui.button("retry-hud", "Retry", &pxui::Button::DEFAULT).clicked {
-                            self.clicked_send_retry = Some(tag);
+                            self.clicked_retry = Some(retry);
                             dismissed = true;
                         }
                     }
                     dismissed |= ui.button("dismiss-hud", "Dismiss", &pxui::Button::DEFAULT).clicked;
                 });
-                ui.a11y_name(&bar, "Failed. Retry");
+                ui.a11y_name(&bar, if self.retry.is_some() { "Failed. Retry" } else { "Failed" });
                 if dismissed {
                     self.hud = None;
-                    self.send_retry = None;
+                    self.retry = None;
                     dirty = true;
                 }
             } else {

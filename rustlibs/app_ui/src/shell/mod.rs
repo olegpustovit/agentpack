@@ -8,7 +8,7 @@ mod row_menu;
 pub mod session_tools;
 pub mod visibility;
 
-pub use alerts::{copy_trace, Alerts};
+pub use alerts::{copy_trace, Alerts, Retry as HudRetry};
 
 use app_core::store::Store;
 use pxui::ui::{Node, Segment, Size};
@@ -999,7 +999,7 @@ mod frame_tests {
             filters: SessionQuery::default(),
         });
         let trace = String::from("t-fail-1");
-        shell.alerts.hud_error("Save failed", trace, 1);
+        shell.alerts.hud_retry_failure("Save failed", Some(trace.into()), 1, HudRetry::System(1));
         let mut build = |ui: &mut pxui::Ui| {
             let _ = shell.frame(ui, &store);
         };
@@ -1009,6 +1009,13 @@ mod frame_tests {
             .unwrap();
         assert!(testing::find(&ui, Role::Label, "t-fail-1").is_some());
         assert!(testing::find(&ui, Role::StatusBar, "Failed. Retry").is_some());
+        let retry = testing::find(&ui, Role::Button, "Retry").unwrap();
+        for kind in [Event::POINTER_PRESSED, Event::POINTER_RELEASED] {
+            let event = Event::pointer(kind, 0, (retry.x + retry.w / 2.0).into(), (retry.y + retry.h / 2.0).into());
+            ui.frame(&pxui::FrameIn::new(1200.0, 800.0).events(&[event]), &mut build).unwrap();
+        }
+        assert_eq!(shell.alerts.take_retry(), Some(HudRetry::System(1)));
+        assert_eq!(shell.alerts.take_retry(), None);
     }
 
     #[test]

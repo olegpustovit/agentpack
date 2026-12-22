@@ -91,6 +91,7 @@ pub(super) enum Message {
     },
     Error(Error),
     System(Result<Vec<SystemData>, Error>),
+    SystemAction(Result<Vec<SystemData>, Error>, &'static str, Option<Box<SystemRequest>>),
     History(Result<app_core::readers::sessions::History, Error>),
     ChatDetails(u64, Result<app_core::conversation::Details, Error>),
     ChatEarlier(u64, Result<app_core::conversation::Earlier, Error>),
@@ -476,7 +477,11 @@ impl Network {
                     )));
                 }
             }
-            Command::System(request) => publish(Message::System(request.run(&mut self.client))),
+            Command::System(request) => {
+                let retry = request.retry().map(Box::new);
+                let failure = request.failure();
+                publish(Message::SystemAction(request.run(&mut self.client), failure, retry));
+            }
             Command::Terminal(tag, request, wake) => {
                 publish(Message::Terminal(tag, request.run(&mut self.client, tag, wake)))
             }
@@ -813,6 +818,29 @@ mod tests {
         assert!(peer.can_change_mesh && !peer.removed);
         assert_eq!(removed.gateway.id.as_ref(), "removed");
         assert!(removed.removed && removed.can_change_mesh);
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn system_retry_keeps_the_failed_thread_and_expected_revision() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let gateway = Gateway::new(&format!("http://{}", server.local_addr().unwrap()), "", "test").unwrap();
+        let worker = thread::spawn(move || {
+            let (wire, _, first) = incoming(&server, "/api/crew/threads/thread-1");
+            answer(wire, "503 Service Unavailable", "{}");
+            let (wire, _, second) = incoming(&server, "/api/crew/threads/thread-1");
+            assert_eq!(first, second);
+            assert!(second.contains(r#""rev":7"#));
+            answer(wire, "200 OK", r#"{"id":"thread-1","harness":"codex","rev":8}"#);
+        });
+        let mut client = Client::new(gateway, TokenStorage {
+            save: |_, _| Ok(()), load: |_| Ok(Some(format!("app-{}", "a".repeat(64)))),
+        }).unwrap();
+        let first = SystemRequest::CrewHarness { thread: "thread-1".into(), rev: 7, harness: "codex" };
+        let retry = first.retry().unwrap();
+        assert_eq!(first.failure(), "Couldn't change coding agent");
+        assert!(matches!(first.run(&mut client).unwrap().as_slice(), [SystemData::CrewHarness(_, Err(error))] if error.kind == ErrorKind::Status(503)));
+        assert!(matches!(retry.run(&mut client).unwrap().as_slice(), [SystemData::CrewHarness(_, Ok(row))] if row.rev == 8));
         worker.join().unwrap();
     }
 

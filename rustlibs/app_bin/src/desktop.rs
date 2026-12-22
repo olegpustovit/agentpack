@@ -1258,8 +1258,8 @@ impl App {
             if self.app.shell_mut().alerts.take_event_retry() {
                 runtime.retry_events();
             }
-            if let Some(tag) = self.app.shell_mut().alerts.take_send_retry() {
-                runtime.retry(tag);
+            if let Some(retry) = self.app.shell_mut().alerts.take_retry() {
+                runtime.retry_hud(retry);
             }
             self.redraw |= runtime.show_failure(self.app.shell_mut());
             runtime.request_images(&self.graphics, &self.ui);

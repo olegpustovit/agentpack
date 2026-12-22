@@ -112,6 +112,86 @@ pub(super) enum Request {
 }
 
 impl Request {
+    pub fn failure(&self) -> &'static str {
+        use settings::Action;
+        match self {
+            Self::Read(_) => "Couldn't load the gateway view",
+            Self::ConnectionStatus(_) => "Couldn't check the connection",
+            Self::Problems(system::problems::Action::Read(_)) => "Couldn't load problems",
+            Self::Problems(system::problems::Action::Change(..)) => "Couldn't update the issue",
+            Self::LoginStatus(..) | Self::Settings(Action::CheckAgents) => "Couldn't check agent sign-ins",
+            Self::Settings(Action::Start(..) | Action::Paste(..) | Action::Cancel(..)) => "Couldn't update the agent sign-in",
+            Self::Settings(Action::SignOut | Action::SignOutEverywhere | Action::AgentSignOut(_)) => "Couldn't sign out",
+            Self::Settings(Action::Public(_)) => "Couldn't update Public access",
+            Self::Settings(Action::Sharing(_)) => "Couldn't update Tailscale sharing",
+            Self::Settings(Action::Pane(action)) => match action {
+                settings::PaneAction::Omp(..) | settings::PaneAction::ReadOmp | settings::PaneAction::ReadOmpModels => "Couldn't update Oh My Pi settings",
+                settings::PaneAction::Memory(..) | settings::PaneAction::ReadMemory => "Couldn't update memory",
+                settings::PaneAction::CreateGit { .. } | settings::PaneAction::DefaultGit(_) | settings::PaneAction::DeleteGit(_)
+                | settings::PaneAction::DisconnectGitHub(_) | settings::PaneAction::GitEmail(..)
+                | settings::PaneAction::GitHubStart { .. } | settings::PaneAction::GitHubAttach { .. } => "Couldn't update Git identities",
+                _ => "Couldn't update the connection",
+            },
+            Self::Settings(_) => "Couldn't update settings",
+            Self::ChangePeer(_, true) => "Couldn't add the machine",
+            Self::ChangePeer(_, false) => "Couldn't remove the machine",
+            Self::Machine(system::MachineAction::Update(_)) | Self::MachinePoll(_) => "Couldn't update Agentpack",
+            Self::Machine(system::MachineAction::Worktrees(..)) => "Couldn't update the worktrees",
+            Self::SaveAgent(_) | Self::RetireAgent(_) => "Couldn't update the Crew agent",
+            Self::SaveWake(_) | Self::DeleteWake(..) => "Couldn't update the wake",
+            Self::CrewHarness { .. } => "Couldn't change coding agent",
+            Self::Project(..) => "Couldn't update the project",
+        }
+    }
+
+    pub fn retry(&self) -> Option<Self> {
+        use app_core::readers::{machines::WorktreeAction, project::{apps::AppAction, artifacts::ArtifactAction, packages::PackageAction, snapshots::SnapshotAction}};
+        use settings::{Action, PaneAction};
+        Some(match self {
+            Self::Read(page) => Self::Read(page.clone()),
+            Self::LoginStatus(target, id, identity) => Self::LoginStatus(target.clone(), id.clone(), identity.clone()),
+            Self::ConnectionStatus(id) => Self::ConnectionStatus(id.clone()),
+            Self::Problems(system::problems::Action::Read(query)) => {
+                Self::Problems(system::problems::Action::Read(query.clone()))
+            }
+            Self::Settings(action) => Self::Settings(match action {
+                Action::SignOut => Action::SignOut,
+                Action::SignOutEverywhere => Action::SignOutEverywhere,
+                Action::CheckAgents => Action::CheckAgents,
+                Action::AgentSignOut(target) => Action::AgentSignOut(target.clone()),
+                Action::Sharing(enabled) => Action::Sharing(*enabled),
+                Action::Public(action) => Action::Public(action.clone()),
+                Action::ReadDefaults => Action::ReadDefaults,
+                Action::ChangeDefault(setting, on) => Action::ChangeDefault(*setting, *on),
+                Action::Pane(PaneAction::DefaultGit(id)) => Action::Pane(PaneAction::DefaultGit(id.clone())),
+                _ => return None,
+            }),
+            Self::ChangePeer(node, true) => Self::ChangePeer(node.clone(), true),
+            Self::Machine(system::MachineAction::Worktrees(node, action)) => {
+                let action = match action {
+                    WorktreeAction::SetFolder(path) => WorktreeAction::SetFolder(path.clone()),
+                    WorktreeAction::SetCleanup(policy) => WorktreeAction::SetCleanup(policy),
+                    _ => return None,
+                };
+                Self::Machine(system::MachineAction::Worktrees(node.clone(), action))
+            }
+            Self::CrewHarness { thread, rev, harness } => Self::CrewHarness { thread: thread.clone(), rev: *rev, harness },
+            Self::Project(target, action) => Self::Project(target.clone(), match action {
+                ProjectAction::Env(change) => ProjectAction::Env(change.clone()),
+                ProjectAction::App(AppAction::Logs { name, directory, run_id }) => ProjectAction::App(AppAction::Logs {
+                    name: name.clone(), directory: directory.clone(), run_id: run_id.clone(),
+                }),
+                ProjectAction::Snapshot(action @ (SnapshotAction::List | SnapshotAction::History(_) | SnapshotAction::Preview { .. })) =>
+                    ProjectAction::Snapshot(action.clone()),
+                ProjectAction::Artifact(ArtifactAction::List) => ProjectAction::Artifact(ArtifactAction::List),
+                ProjectAction::Package(PackageAction::Search(query)) => ProjectAction::Package(PackageAction::Search(query.clone())),
+                _ => return None,
+            }),
+            // A lost response cannot tell us whether a create or destructive action committed.
+            _ => return None,
+        })
+    }
+
     pub fn run(self, client: &mut Client) -> Result<Vec<Data>, Error> {
         use system_actions::AgentLogin;
         use system_panes::GitHubLogin;
