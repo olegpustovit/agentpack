@@ -148,15 +148,7 @@ fn run() -> Result<(), String> {
     if let Some(scenario) = performance {
         return perf::run(scenario, app_core::store::Store::default());
     }
-    #[cfg(feature = "fixtures")]
-    let (store, setup) = if fixtures {
-        (app_core::fixtures::store(), None)
-    } else {
-        startup::restore()
-    };
-    #[cfg(not(feature = "fixtures"))]
-    let (store, setup) = startup::restore();
-    desktop::run(smoke, store, setup, fixtures, initial_route)
+    desktop::run(smoke, fixtures, initial_route)
 }
 
 fn main() -> std::process::ExitCode {

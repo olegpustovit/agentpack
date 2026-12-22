@@ -3,7 +3,7 @@ use app_core::gateway::Gateway;
 use app_core::snapshot::Cache;
 use app_core::store::{SessionRow, Store};
 use pxui_host::MetalWarmup;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::net::TcpListener;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -59,20 +59,27 @@ fn measure(scratch: &std::path::Path) -> Result<(), String> {
 
 fn paint(scratch: &std::path::Path, gateway: Gateway, snapshot: Cache) -> Result<(), String> {
     let started = Instant::now();
-    let restored = std::thread::spawn(move || snapshot.load())
-        .join()
-        .map_err(|_| "snapshot reader failed")?
-        .map_err(|error| error.to_string())?;
+    let warmup = MetalWarmup::start_device();
+    let (mut window, mut app, restored, restore_wall, window_at, app_at) = std::thread::scope(|scope| {
+        let restore = scope.spawn(move || {
+            let started = Instant::now();
+            let loaded = snapshot.load().map(Store::from_snapshot);
+            (loaded, started.elapsed())
+        });
+        let mut window = open_startup_window()?;
+        let window_at = Instant::now();
+        let app = App::open(&mut window, Store::default(), None)?;
+        let app_at = Instant::now();
+        let (restored, restore_wall) = restore.join().map_err(|_| "snapshot reader failed")?;
+        let restored = restored.map_err(|error| error.to_string())?;
+        Ok::<_, String>((window, app, restored, restore_wall, window_at, app_at))
+    })?;
     if restored.sessions.len() != 300 {
         return Err("The cold-start fixture needs 300 saved sessions".into());
     }
-    let restored_at = Instant::now();
-    let warmup = MetalWarmup::start_device();
-    let mut window = open_startup_window()?;
-    let window_at = Instant::now();
-    let mut app = App::open(&mut window, Store::from_snapshot(restored), None)?;
+    app.store = restored;
     drop(warmup);
-    let app_at = Instant::now();
+    let restored_at = Instant::now();
     let first = reveal_startup(&mut app, &mut window)?;
     let revealed_at = Instant::now();
     let deadline = window.time() + 1.0;
@@ -135,13 +142,14 @@ fn paint(scratch: &std::path::Path, gateway: Gateway, snapshot: Cache) -> Result
     let elapsed = first_paint - started;
     let millis = |duration: Duration| duration.as_secs_f64() * 1000.0;
     println!(
-        "PERF cold-start sessions=300 first_paint_ms={:.3} live_paint_ms={:.3} restore_ms={:.3} window_ms={:.3} app_ms={:.3} reveal_ms={:.3} present_ms={:.3} pump_ms={:.3} frame_ms={:.3} acquire_ms={:.3} wait_ms={:.3}",
+        "PERF cold-start sessions=300 first_paint_ms={:.3} live_paint_ms={:.3} restore_ms={:.3} restore_wait_ms={:.3} window_ms={:.3} app_ms={:.3} reveal_ms={:.3} present_ms={:.3} pump_ms={:.3} frame_ms={:.3} acquire_ms={:.3} wait_ms={:.3}",
         millis(elapsed),
         live_paint.map_or(f64::INFINITY, millis),
-        millis(restored_at - started),
-        millis(window_at - restored_at),
+        millis(restore_wall),
+        millis(restored_at - app_at),
+        millis(window_at - started),
         millis(app_at - window_at),
-        millis(revealed_at - app_at),
+        millis(revealed_at - restored_at),
         millis(first_paint - revealed_at),
         millis(pump_wall),
         millis(frame_wall),
@@ -197,10 +205,12 @@ fn loopback(server: TcpListener, stop: &AtomicBool) {
                 break;
             }
         }
+        // The gateway buffers short HTTP headers and bodies into one write.
+        let mut wire = BufWriter::with_capacity(1024, wire);
         let _ = write!(
             wire,
             "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
-        );
+        ).and_then(|_| wire.flush());
     }
 }

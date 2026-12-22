@@ -1534,19 +1534,23 @@ pub(super) fn reveal_startup(app: &mut App, window: &mut Window) -> Result<Optio
 #[cfg(not(target_os = "ios"))]
 pub(super) fn run(
     smoke: bool,
-    store: Store,
-    setup: Option<crate::startup::Setup>,
     fixtures: bool,
     initial_route: Option<Route>,
 ) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     let warmup = MetalWarmup::start_device();
-    #[cfg(target_os = "macos")]
-    let mut window = open_startup_window()?;
-    #[cfg(not(target_os = "macos"))]
-    let mut window = Window::open("Agentpack", 1200, 800)?;
-    let config = (!fixtures && !smoke).then(app_core::gateway::config_dir).and_then(Result::ok);
-    let mut app = App::open(&mut window, store, config)?;
+    let (mut window, mut app, setup) = std::thread::scope(|scope| {
+        let restore = scope.spawn(|| crate::startup::restore(fixtures));
+        #[cfg(target_os = "macos")]
+        let mut window = open_startup_window()?;
+        #[cfg(not(target_os = "macos"))]
+        let mut window = Window::open("Agentpack", 1200, 800)?;
+        let config = (!fixtures && !smoke).then(app_core::gateway::config_dir).and_then(Result::ok);
+        let mut app = App::open(&mut window, Store::default(), config)?;
+        let (store, setup) = restore.join().unwrap_or_default();
+        app.store = store;
+        Ok::<_, String>((window, app, setup))
+    })?;
     #[cfg(target_os = "macos")]
     drop(warmup);
     #[cfg(feature = "fixtures")]
@@ -1601,13 +1605,12 @@ fn warn_platform_once(error: &dyn std::fmt::Display) {
 #[cfg(target_os = "ios")]
 pub(super) fn run(
     smoke: bool,
-    store: Store,
-    setup: Option<crate::startup::Setup>,
     fixtures: bool,
     mut initial_route: Option<Route>,
 ) -> Result<(), String> {
     use pxui_sdl::ios::{Schedule, Signal};
 
+    let (store, setup) = std::thread::spawn(move || crate::startup::restore(fixtures)).join().unwrap_or_default();
     let (mut store, mut setup) = (Some(store), setup);
     let mut app = None;
     let mut active = true;

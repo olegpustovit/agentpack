@@ -23,8 +23,14 @@ pub(super) struct Setup {
     pub data: PathBuf,
 }
 
-pub(super) fn restore() -> (Store, Option<Setup>) {
-    std::thread::spawn(|| {
+pub(super) fn restore(fixtures: bool) -> (Store, Option<Setup>) {
+    #[cfg(feature = "fixtures")]
+    if fixtures {
+        return (app_core::fixtures::store(), None);
+    }
+    #[cfg(not(feature = "fixtures"))]
+    let _ = fixtures;
+    let saved = || {
         let data = gateway::config_dir().ok()?;
         let gateway = gateway::load(&data).ok()?.into_iter().next()?;
         let saved = (TOKEN_STORAGE.load)(gateway.origin()).ok().flatten();
@@ -37,11 +43,8 @@ pub(super) fn restore() -> (Store, Option<Setup>) {
             Store::default()
         };
         Some((store, Some(Setup { gateway, data })))
-    })
-    .join()
-    .ok()
-    .flatten()
-    .unwrap_or_default()
+    };
+    saved().unwrap_or_default()
 }
 
 #[derive(Default)]
