@@ -1,6 +1,6 @@
 //! What the agents remember (web `ui/src/features/crew/ledger.tsx`, its System page).
 use super::{ErrorKind, Fact, MemoryChange, MemoryState, PaneAction, Panes};
-use crate::kit::{self, BODY, CTL, META, S, SMALL, TEXT2};
+use crate::kit::{self, BODY, META, S, SMALL, TEXT2};
 use crate::system::ledger::{wide, SUBJECT};
 use crate::crew::{project_label, Agent, Thread};
 use pxui::geom::Edges;

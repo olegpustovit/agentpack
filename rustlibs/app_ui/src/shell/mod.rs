@@ -338,8 +338,8 @@ impl Shell {
                     }
                     // System keeps the Agents / Build switch instead of a back word.
                     Route::System { .. } | Route::Machine { .. } => dirty |= self.column_head(ui, false),
-                    // A chat and a thread carry their own way back in their head.
-                    Route::Session { .. } | Route::Thread { .. } | Route::Login { .. } => {}
+                    // These carry their own way back.
+                    Route::Session { .. } | Route::Thread { .. } | Route::CrewAgent { .. } | Route::CrewEdit { .. } | Route::Login { .. } => {}
                     _ => dirty |= self.back_word(ui),
                 }
                 dirty |= self.alerts.draw_connection(ui) | self.alerts.draw_activity(ui) | self.visibility.draw(ui, store);

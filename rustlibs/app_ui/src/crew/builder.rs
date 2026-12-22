@@ -1,5 +1,5 @@
 //! Making and editing an agent (web crew/builder.tsx).
-use super::agent::{scope, Limit};
+use super::agent::{pair, scope, Limit};
 use super::face::{face, Mood};
 use super::field::{area, error, line, Area};
 use super::list::primary;
@@ -10,7 +10,7 @@ use crate::Route;
 use app_core::readers::crew::Traits;
 use app_core::store::Store;
 use pxui::ui::{key_of, Align, Edges, Node, Size};
-use pxui::{Label, Pressable, Role, Ui};
+use pxui::{Pressable, Role, Ui};
 use std::hash::{BuildHasher, Hasher};
 
 const EXAMPLES: [&str; 3] = ["Tell me when main breaks on CI", "Every morning, summarise what my builds did", "Review my open PRs and flag risky ones"];
@@ -20,7 +20,6 @@ const EYES: [&str; 4] = ["Big", "Wide", "Small", "Sleepy"];
 const MOUTHS: [&str; 6] = ["Smile", "Cat", "O", "Wavy", "Blep", "Smirk"];
 /// Stands for an agent until its gateway has made it.
 pub const PENDING: &str = "pending-agent";
-const PICK: Label = Label::BODY;
 
 fn random_seed() -> i64 { (std::hash::RandomState::new().build_hasher().finish() % 1_000_000) as i64 }
 
@@ -73,7 +72,7 @@ fn overlap<'a>(draft: &Draft, agents: &'a [Agent]) -> Option<(&'a str, &'a str)>
 }
 
 fn row(ui: &mut Ui, label: &str, mut f: impl FnMut(&mut Ui)) {
-    ui.id(key_of(0, label), |ui| { ui.row(Node::row().w(Size::Grow).min_h(*CTL).gap(S[2]).align(Align::Center), |ui| {
+    ui.id(key_of(0, label), |ui| { pair(ui, Align::Center, *CTL, |ui| {
         ui.label(label, META.w_px(120.0));
         ui.column(Node::column().w(Size::Grow), |ui| f(ui));
     }); });
@@ -251,8 +250,8 @@ fn character(ui: &mut Ui, pick: &mut super::pick::Open, draft: &mut Draft) {
 
 fn choose(ui: &mut Ui, pick: &mut super::pick::Open, label: &str, names: &[&str], current: usize) -> Option<usize> {
     let mut chosen = None;
-    row(ui, label, |ui| { ui.column(Node::column().w(Size::Fit).padding(Edges::ZERO.t(0.5)), |ui| {
-        chosen = picker(ui, "pick", pick, label, names[current], PICK.weight(650), names.iter().map(|name| Choice::new(name)), Some(current));
+    row(ui, label, |ui| { ui.column(Node::column().w(Size::Fit).padding(Edges::ZERO.t(if kit::phone() { 0.0 } else { 0.5 })), |ui| {
+        chosen = picker(ui, "pick", pick, label, names[current], BODY.weight(650), names.iter().map(|name| Choice::new(name)), Some(current));
     }); });
     chosen
 }
