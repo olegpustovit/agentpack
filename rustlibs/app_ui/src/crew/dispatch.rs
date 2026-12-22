@@ -298,7 +298,7 @@ fn crew_dispatch_frame_opens_the_builds_source_thread() {
         filters: Default::default(),
     });
     shell.crew = super::crew_fixture();
-    let mut ui = doc::frames(1, &mut |_| {});
+    let mut ui = crate::doc::frames(1, &mut |_| {});
     let mut frame = |ui: &mut pxui::Ui, events: &[pxui::Event]| {
         ui.frame(&pxui::FrameIn::new(1200.0, 800.0).events(events), &mut |ui| { shell.frame(ui, &store); }).unwrap();
     };

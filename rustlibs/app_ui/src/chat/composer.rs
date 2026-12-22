@@ -301,7 +301,7 @@ impl Composer {
             field = Some(line);
             if self.asked && !ready { ui.row(kit::FIT.padding(Edges::ZERO.t(S[1])), |ui| { ui.label("Write a message first.", *META); }); }
             });
-            ui.row(Node::row().w(Size::Grow).min_h(*CTL).margin(Edges::ZERO.t(if kit::phone() { S[2] } else { S[1] })).align(Align::Center).gap(S[6]), |ui| {
+            ui.row(Node::row().w(Size::Grow).min_h(*CTL).margin(Edges::ZERO.t(S[1])).align(Align::Center).gap(S[6]), |ui| {
                 if ask.attachments {
                     let attach = kit::quiet(ui, "attach", "Attach");
                     ui.a11y_name(&attach.handle, "Attach files");
