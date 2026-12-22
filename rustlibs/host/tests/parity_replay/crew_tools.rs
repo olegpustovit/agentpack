@@ -151,7 +151,7 @@ fn replay_tools(case: Case) {
         sql(&mut db, &format!("INSERT INTO sessions(id,node_id,directory,folder_id,harness,transport,agent_session_id,conversation_state,state,started_by,crew_link,tools,code_mode,replace_shell) VALUES ('{chat}','fixture-tools-node','{}','{identity}','claude','acp','fixture-{agent}','idle','{{}}','{actor}','{link}',1,{code_mode},{code_mode})", workspace.display()));
         chats.push(chat);
     }
-    // The test starts these chats before posting, alongside the gateway's initial reap.
+    // Keep the seeded chats through the gateway's initial reap.
     sql(
         &mut db,
         "UPDATE sessions SET last_event_at=unixepoch('now')*1000000000 WHERE ended_at=0",
@@ -205,8 +205,9 @@ fn replay_tools(case: Case) {
         fs::write(&peer_events, format!("{}\n", json!({"seq":1,"ts":27,"kind":"agent_message_chunk","payload":{"text":{"text":text}}}))).unwrap();
     }
     let workers = StopWorkers(&replay.home);
-    let (gateway, address, agents) = std::thread::scope(|scope| {
-        let server = scope.spawn(|| serve(command));
+    // Workers need the listening gateway's node record to open their tools relay.
+    let (gateway, address) = serve(command);
+    let agents = std::thread::scope(|scope| {
         let prepared: Vec<_> = chats.iter().map(|chat| {
             let row = db_value(&mut db, &format!("SELECT json_object('id',id,'directory',directory,'folder_id',folder_id,'harness',harness,'transport',transport,'agent_session_id',agent_session_id,'conversation_state','starting','started_by',json(started_by),'crew_link',json(crew_link),'tools',json('true'),'code_mode',json(CASE code_mode WHEN 1 THEN 'true' ELSE 'false' END),'replace_shell',json(CASE replace_shell WHEN 1 THEN 'true' ELSE 'false' END)) FROM sessions WHERE id='{chat}'"));
             let launch = json!({"transport":"acp","stage_in_worker":true,"program":replay.binary,"directory":row["directory"],"session":row});
@@ -221,12 +222,10 @@ fn replay_tools(case: Case) {
                 agent
             })
         }).collect();
-        let (gateway, address) = server.join().unwrap();
-        let agents = prepared
+        prepared
             .into_iter()
             .map(|child| child.join().unwrap())
-            .collect::<Vec<_>>();
-        (gateway, address, agents)
+            .collect::<Vec<_>>()
     });
     let step = match case {
         Case::Ask | Case::BuildApproval => Some(&test.http["routing/go"][0]),
