@@ -401,6 +401,12 @@ impl App {
     }
 
     #[cfg(all(target_os = "macos", feature = "counting"))]
+    pub(super) fn perf_show_omp_models(&mut self) {
+        self.perf_show_settings_pane(app_ui::settings::Pane::Omp);
+        self.app.shell_mut().system.settings.panes.open_omp_models_fixture();
+    }
+
+    #[cfg(all(target_os = "macos", feature = "counting"))]
     pub(super) fn perf_show_crew(&mut self, path: &str) {
         let shell = self.app.shell_mut();
         shell.crew = app_ui::crew::crew_fixture();

@@ -765,6 +765,13 @@ impl Runtime {
                     self.connection_login = None;
                     shell.system.settings.panes.stop_connection_wait();
                 }
+                Action::Pane(settings::PaneAction::Omp(key, change)) => {
+                    shell.system.settings.panes.begin_omp(key.clone(), change.clone());
+                    let request = SystemRequest::Settings(Action::Pane(settings::PaneAction::Omp(key.clone(), change)));
+                    if !self.net.command(Command::System(request)) {
+                        shell.system.settings.panes.finish_omp(&key, Err(ErrorKind::Unreachable.into()));
+                    }
+                }
                 Action::Public(action) => {
                     shell.system.settings.begin_public(action.clone());
                     if !self.net.command(Command::System(SystemRequest::Settings(Action::Public(action.clone())))) {
@@ -1084,7 +1091,16 @@ impl Runtime {
             }
             SystemData::SharedAgents(rows) => shell.system.settings.shared_agents = Some(rows),
             SystemData::Connections(rows) => shell.system.settings.panes.connections = Some(rows),
-            SystemData::Omp(rows) => shell.system.settings.panes.omp = Some(rows),
+            SystemData::Omp(Err(error)) | SystemData::OmpModels(Err(error)) | SystemData::OmpChanged(_, Err(error))
+                if error.kind == ErrorKind::SignedOut => self.sign_out(store, shell),
+            SystemData::Omp(rows) => shell.system.settings.panes.load_omp(rows),
+            SystemData::OmpModels(models) => shell.system.settings.panes.omp_models = Some(models),
+            SystemData::OmpChanged(key, result) => {
+                if result.is_ok() {
+                    self.reload_system();
+                }
+                shell.system.settings.panes.finish_omp(&key, result);
+            }
             SystemData::Memory(rows) => shell.system.settings.panes.memory = Some(rows),
             SystemData::Crew(agents, threads) => {
                 shell.system.memory_available = !agents.is_empty();

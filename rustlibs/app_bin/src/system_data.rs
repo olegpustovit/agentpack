@@ -67,7 +67,9 @@ pub(super) enum Data {
     GitHubAttached(Box<str>),
     SharedAgents(Result<Vec<(Box<str>, app_core::readers::agents::SharedSignIn)>, Error>),
     Connections(Vec<settings::Connection>),
-    Omp(Vec<settings::OmpSetting>),
+    Omp(Result<Vec<settings::OmpSetting>, Error>),
+    OmpChanged(Box<str>, Result<(), Error>),
+    OmpModels(Result<Vec<system_panes::OmpModel>, Error>),
     Memory(Vec<settings::Fact>),
     Crew(Vec<crew::Agent>, Vec<crew::Thread>),
     CrewUnavailable,
@@ -306,9 +308,11 @@ impl Request {
                                 (Some(kind.as_ref()), value.as_ref())
                             }
                         };
-                        client.edit_omp(&key, kind, value)?;
-                        vec![Data::Omp(omp(client)?)]
+                        let result = client.edit_omp(&key, kind, value);
+                        vec![Data::OmpChanged(key, result)]
                     }
+                    settings::PaneAction::ReadOmp => vec![Data::Omp(omp(client))],
+                    settings::PaneAction::ReadOmpModels => vec![Data::OmpModels(client.omp_models())],
                     settings::PaneAction::CreateGit { label, name, email } => {
                         client.create_git_identity(&label, &name, &email)?;
                         vec![git(client)?]
@@ -388,7 +392,7 @@ pub(super) fn collect(client: &mut Client, page: &Page) -> Result<Vec<Data>, Err
         Page::Pane(settings::Pane::Vault) => vec![git(client)?, connections(client)?, settings(client, false)?, shared_agents(client)],
         Page::Pane(settings::Pane::Git) => vec![git(client)?],
         Page::Pane(settings::Pane::Connections) => vec![connections(client)?],
-        Page::Pane(settings::Pane::Omp) => vec![Data::Omp(omp(client)?)],
+        Page::Pane(settings::Pane::Omp) => vec![Data::Omp(omp(client))],
         Page::Pane(settings::Pane::Memory) => vec![Data::Memory(memory(client)?)],
         Page::Problems(query) => vec![Data::Problems(query.clone(), client.problems(query))],
         Page::Crew => vec![crew(client)?],

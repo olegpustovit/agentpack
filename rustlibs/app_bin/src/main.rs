@@ -92,6 +92,7 @@ fn run() -> Result<(), String> {
                         "--performance-git-identities" => perf::Scenario::Pane(app_ui::settings::Pane::Git),
                         "--performance-connections" => perf::Scenario::Pane(app_ui::settings::Pane::Connections),
                         "--performance-omp" => perf::Scenario::Pane(app_ui::settings::Pane::Omp),
+                        "--performance-omp-models" => perf::Scenario::OmpModels,
                         "--performance-memory-ledger" => perf::Scenario::Pane(app_ui::settings::Pane::Memory),
                         "--performance-agents" => perf::Scenario::Crew("agents", "/agents"),
                         "--performance-crew" => perf::Scenario::Crew("crew", "/agents/crew"),

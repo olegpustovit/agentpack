@@ -148,6 +148,7 @@ app-perf: app-build
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-git-identities || result=1; \
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-connections || result=1; \
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-omp || result=1; \
+	    "$(APP_PRODUCTS)/agentpack-app" --performance-omp-models || result=1; \
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-memory-ledger || result=1; \
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-agents || result=1; \
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-crew || result=1; \

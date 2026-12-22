@@ -48,6 +48,7 @@ pub(super) enum Scenario {
     PublicAccess,
     Problems(bool),
     VaultSecret,
+    OmpModels,
     Pane(app_ui::settings::Pane),
     Crew(&'static str, &'static str),
     FixtureChatStream,
@@ -237,6 +238,9 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
     }
     if scenario == Scenario::VaultSecret {
         app.perf_show_vault_secret();
+    }
+    if scenario == Scenario::OmpModels {
+        app.perf_show_omp_models();
     }
     if let Scenario::Pane(pane) = scenario {
         app.perf_show_settings_pane(pane);
@@ -498,6 +502,7 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
         Scenario::Problems(false) => ("problems", MEASURED_FRAMES),
         Scenario::Problems(true) => ("problem-detail", MEASURED_FRAMES),
         Scenario::VaultSecret => ("vault-secret", MEASURED_FRAMES),
+        Scenario::OmpModels => ("omp-models", MEASURED_FRAMES),
         Scenario::Pane(pane) => (pane.anchor(), MEASURED_FRAMES),
         Scenario::Crew(name, _) => (name, MEASURED_FRAMES),
         Scenario::FixtureChatStream => ("fixture-chat-stream", MEASURED_FRAMES),

@@ -132,6 +132,33 @@ pub struct OmpSetting {
     pub kind: Box<str>,
 }
 
+#[derive(Deserialize)]
+pub struct OmpModel {
+    pub selector: Box<str>,
+    pub name: Box<str>,
+    #[serde(default = "chat_model")]
+    pub kind: Box<str>,
+    #[serde(default)]
+    pub thinking: Vec<Box<str>>,
+}
+
+fn chat_model() -> Box<str> { "chat".into() }
+
+fn omp_value(kind: &str, input: &str) -> Result<Value, ErrorKind> {
+    if matches!(kind, "string" | "enum") {
+        return Ok(json!(input));
+    }
+    let value: Value = serde_json::from_str(input).map_err(|_| ErrorKind::InvalidResponse)?;
+    let matches_kind = match kind {
+        "number" => value.is_number(),
+        "boolean" => value.is_boolean(),
+        "array" => value.is_array(),
+        "record" => value.is_object(),
+        _ => false,
+    };
+    matches_kind.then_some(value).ok_or(ErrorKind::InvalidResponse)
+}
+
 impl OmpSettings {
     pub fn inherited(&self, key: &str) -> Option<&Value> {
         lookup(self.values.as_ref()?, key)
@@ -421,12 +448,7 @@ impl Client {
         }
         let body = kind
             .map(|kind| {
-                let value = match kind {
-                    "number" | "boolean" | "array" | "record" => {
-                        serde_json::from_str(value).map_err(|_| ErrorKind::InvalidResponse)?
-                    }
-                    _ => json!(value),
-                };
+                let value = omp_value(kind, value)?;
                 Ok::<_, ErrorKind>(json!({"value":value}).to_string())
             })
             .transpose()?;
@@ -477,6 +499,14 @@ impl Client {
 
     pub fn omp_settings(&mut self) -> Result<OmpSettings, Error> {
         decode(self.read("/api/omp/settings", None, Timeout::Default)?)
+    }
+
+    pub fn omp_models(&mut self) -> Result<Vec<OmpModel>, Error> {
+        #[derive(Deserialize)]
+        struct Catalog { models: Vec<OmpModel> }
+        let mut catalog: Catalog = decode(self.read("/api/omp/models", None, Timeout::Default)?)?;
+        catalog.models.retain(|model| model.selector.split_once('/').is_some_and(|(provider, id)| !provider.is_empty() && !id.is_empty()));
+        Ok(catalog.models)
     }
 
     pub fn crew_receipt(&mut self, thread: &str, turn: &str) -> Result<Receipt, Error> {
@@ -599,4 +629,16 @@ fn settings_do_not_share_reserved_host_variables_with_agents() {
     }
     assert!(can_share_with_agents("PATH_SUFFIX"));
     assert!(can_share_with_agents("BUILD_TOKEN"));
+}
+
+#[cfg(test)]
+#[test]
+fn settings_omp_rejects_malformed_and_wrong_typed_values() {
+    for (kind, input) in [("number", "NaN"), ("number", "true"), ("boolean", "1"), ("array", "{}"), ("record", "[]")] {
+        assert_eq!(omp_value(kind, input), Err(ErrorKind::InvalidResponse));
+    }
+    assert_eq!(omp_value("number", "-0.8").unwrap(), json!(-0.8));
+    assert_eq!(omp_value("array", "[\"fixture\"]").unwrap(), json!(["fixture"]));
+    assert_eq!(omp_value("record", "{\"enabled\":false}").unwrap(), json!({"enabled":false}));
+    assert_eq!(omp_value("enum", "manual").unwrap(), json!("manual"));
 }

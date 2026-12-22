@@ -1,5 +1,6 @@
-use super::vault::{ConnectAttempt, ConnectState, SecretForm};
-use app_core::readers::system_panes::{AGENT_APPROVAL, SecretKind, can_share_with_agents};
+use super::{omp::ModelPicker, vault::{ConnectAttempt, ConnectState, SecretForm}};
+use app_core::client::{Error, ErrorKind};
+use app_core::readers::system_panes::{AGENT_APPROVAL, OmpModel, SecretKind, can_share_with_agents};
 use pxui::ui::{Node, Segment, Size};
 use pxui::{Button, Label, Segmented, TextField, Toggle, Ui};
 
@@ -44,6 +45,12 @@ pub struct Panes {
     history: bool,
     omp_filter: String,
     omp_changed: bool,
+    pub omp_models: Option<Result<Vec<OmpModel>, Error>>,
+    omp_picker: Option<ModelPicker>,
+    omp_pending: Option<(Box<str>, OmpChange)>,
+    omp_saved: bool,
+    omp_failure: Option<(Box<str>, OmpChange, Error)>,
+    omp_read_failure: Option<Error>,
     action: Option<PaneAction>,
     editing: Option<(Box<str>, String)>,
     form: Option<Form>,
@@ -53,6 +60,8 @@ pub struct Panes {
 pub enum PaneAction {
     Memory(Box<str>, MemoryChange),
     Omp(Box<str>, OmpChange),
+    ReadOmp,
+    ReadOmpModels,
     CreateGit {
         label: String,
         name: String,
@@ -104,6 +113,7 @@ pub enum MemoryChange {
     Restore,
 }
 
+#[derive(Clone)]
 pub enum OmpChange {
     Reset,
     Toggle(bool),
@@ -177,6 +187,49 @@ pub enum MemoryState {
 }
 
 impl Panes {
+    pub fn load_omp(&mut self, result: Result<Vec<OmpSetting>, Error>) {
+        match result {
+            Ok(rows) => {
+                self.omp = Some(rows);
+                self.omp_read_failure = None;
+                if self.omp_saved {
+                    self.omp_pending = None;
+                    self.omp_saved = false;
+                }
+            }
+            Err(error) => self.omp_read_failure = Some(error),
+        }
+    }
+
+    pub fn begin_omp(&mut self, key: Box<str>, change: OmpChange) {
+        self.omp_pending = Some((key, change));
+        self.omp_saved = false;
+        self.omp_failure = None;
+    }
+
+    pub fn finish_omp(&mut self, key: &str, result: Result<(), Error>) {
+        if self.omp_pending.as_ref().is_none_or(|(id, _)| id.as_ref() != key) {
+            return;
+        }
+        if let Err(error) = result {
+            let (key, change) = self.omp_pending.take().unwrap();
+            if matches!(error.kind, ErrorKind::InvalidResponse | ErrorKind::Status(400)) {
+                if let OmpChange::Edit { value, .. } = &change {
+                    self.editing = Some((key.clone(), value.clone()));
+                }
+            }
+            self.omp_failure = Some((key, change, error));
+        } else {
+            self.omp_saved = true;
+        }
+    }
+
+    #[cfg(feature = "fixtures")]
+    pub fn open_omp_models_fixture(&mut self) {
+        self.omp_models = Some(Ok(vec![super::omp::model_fixture()]));
+        self.omp_picker = Some(ModelPicker::new("modelRoles.default".into(), "Default model".into()));
+    }
+
     pub fn begin_connection(&mut self, address: Box<str>, label: Box<str>) {
         self.connect = Some(ConnectAttempt::new(address, label));
     }
@@ -533,6 +586,13 @@ impl Panes {
 
     fn draw_omp(&mut self, ui: &mut Ui) {
         ui.label("Oh My Pi", Label::TITLE);
+        if let Some(error) = &self.omp_read_failure {
+            ui.label("Couldn't refresh Oh My Pi settings", Label::CAPTION);
+            if let Some(trace) = &error.trace { ui.label(trace, Label::MONO); }
+            if ui.button("retry-omp-read", "Retry", &Button::DEFAULT).clicked {
+                self.action = Some(PaneAction::ReadOmp);
+            }
+        }
         let Some(rows) = &self.omp else {
             ui.label("Oh My Pi settings are unavailable", Label::BODY);
             return;
@@ -574,10 +634,19 @@ impl Panes {
             ui.row(Node::row().gap(12.0), |ui| {
                 ui.label(&row.label, Label::BODY);
                 ui.id(pxui::ui::key_of(0, &row.key), |ui| {
+                    let pending = self.omp_pending.as_ref().filter(|(key, _)| key == &row.key).map(|(_, change)| change);
+                    let current = match pending {
+                        Some(OmpChange::Reset) => row.inherited.as_deref().unwrap_or(&row.value),
+                        Some(OmpChange::Toggle(on)) => if *on { "On" } else { "Off" },
+                        Some(OmpChange::Edit { value, .. }) => value,
+                        None => &row.value,
+                    };
+                    let busy = self.omp_pending.is_some();
+                    let button = Button::DEFAULT.disabled(busy);
                     if row.kind.as_ref() == "boolean" {
-                        let on = row.value.as_ref() == "On";
+                        let on = current == "On";
                         if ui
-                            .toggle("value", &row.value, on, &pxui::Toggle::DEFAULT)
+                            .toggle("value", current, on, &pxui::Toggle::DEFAULT.disabled(busy))
                             .changed
                         {
                             self.action =
@@ -587,7 +656,7 @@ impl Panes {
                         self.editing.as_mut().filter(|(id, _)| id == &row.key)
                     {
                         edit_field(ui, "omp-value", &row.label, draft);
-                        if ui.button("save-omp", "Save", &Button::DEFAULT).clicked {
+                        if ui.button("save-omp", "Save", &button).clicked {
                             self.action = Some(PaneAction::Omp(
                                 row.key.clone(),
                                 OmpChange::Edit {
@@ -598,17 +667,37 @@ impl Panes {
                             self.editing = None;
                         }
                     } else {
-                        ui.label(&row.value, Label::BODY);
+                        ui.label(current, Label::BODY);
+                        if row.key.starts_with("modelRoles.") && ui.button("browse-omp-models", "Browse models", &button).clicked {
+                            self.omp_picker = Some(ModelPicker::new(row.key.clone(), row.label.clone()));
+                            if self.omp_models.is_none() {
+                                self.action = Some(PaneAction::ReadOmpModels);
+                            }
+                        }
                         if let Some(value) = &row.editable_value {
-                            if ui.button("edit-omp", "Edit", &Button::DEFAULT).clicked {
+                            if ui.button("edit-omp", "Edit", &button).clicked {
                                 self.editing = Some((row.key.clone(), value.to_string()));
                             }
                         }
                     }
                     if row.inherited.is_some()
-                        && ui.button("reset-omp", "Reset", &Button::DEFAULT).clicked
+                        && ui.button("reset-omp", "Reset", &button).clicked
                     {
                         self.action = Some(PaneAction::Omp(row.key.clone(), OmpChange::Reset));
+                    }
+                    if pending.is_some() {
+                        ui.label("Updating value…", Label::CAPTION);
+                    }
+                    if let Some((key, change, error)) = self.omp_failure.as_ref().filter(|(key, _, _)| key == &row.key) {
+                        if matches!(error.kind, ErrorKind::InvalidResponse | ErrorKind::Status(400)) {
+                            ui.label_fmt(format_args!("Enter a valid {} value", row.kind), Label::CAPTION);
+                        } else {
+                            ui.label("Couldn't save this setting", Label::CAPTION);
+                            if let Some(trace) = &error.trace { ui.label(trace, Label::MONO); }
+                            if ui.button("retry-omp-write", "Retry", &button).clicked {
+                                self.action = Some(PaneAction::Omp(key.clone(), change.clone()));
+                            }
+                        }
                     }
                 });
                 if let Some(inherited) = &row.inherited {
@@ -621,6 +710,9 @@ impl Panes {
         }
         if !shown {
             ui.label("No matching settings", Label::BODY);
+        }
+        if self.omp_picker.as_mut().is_some_and(|picker| picker.draw(ui, self.omp_models.as_ref(), &mut self.action)) {
+            self.omp_picker = None;
         }
     }
 
@@ -833,6 +925,23 @@ mod tests {
             secret_reach(&["agentpack:agents".into()]),
             "MCP servers · agents"
         );
+    }
+
+    #[test]
+    fn settings_omp_rejected_reset_restores_the_network_value() {
+        use pxui::{FrameIn, Role, testing};
+
+        let mut panes = super::super::panes_fixture();
+        let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
+        ui.set_a11y(true);
+        let frame = FrameIn::new(900.0, 900.0);
+        panes.begin_omp("git.enabled".into(), OmpChange::Reset);
+        ui.frame(&frame, &mut |ui| { panes.draw(ui, Pane::Omp); }).unwrap();
+        assert!(testing::find(&ui, Role::Label, "Updating value…").is_some());
+        panes.finish_omp("git.enabled", Err(ErrorKind::Unreachable.into()));
+        ui.frame(&frame, &mut |ui| { panes.draw(ui, Pane::Omp); }).unwrap();
+        assert_eq!(panes.omp.as_ref().unwrap()[0].value.as_ref(), "Off");
+        assert!(testing::find(&ui, Role::Button, "Retry").is_some());
     }
 
     #[test]

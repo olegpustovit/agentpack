@@ -5,6 +5,7 @@ use pxui::ui::{Node, Size};
 use pxui::{Button, Label, TextField, Toggle, Ui};
 
 mod defaults;
+mod omp;
 mod panes;
 mod public_access;
 mod vault;
