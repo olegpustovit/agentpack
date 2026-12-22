@@ -1,7 +1,7 @@
 //! The terminal under a chat and the terminal that is a session (web "terminal-panel.tsx", "terminal-pane.tsx").
 use super::{TerminalView, BASE_FONT, FONTS, PANEL_FONT};
 use crate::chat::popover::{menu, menu_height, Picked, Row};
-use crate::kit::{self, ink, BG, CTL, HEAD, META, PRESS, S, SURFACE, TEXT, TEXT2};
+use crate::kit::{self, ink, BG, BODY, CTL, HEAD, META, PRESS, S, SURFACE, TEXT, TEXT2};
 use app_core::readers::session_actions::basename;
 use app_core::store::SessionRow;
 use app_core::terminal::{GridSize, Key, ShellPlace, TermDamage, TerminalError, TerminalStatus};
@@ -19,6 +19,9 @@ pub enum PanelIntent {
     OpenAsSession,
     Retry,
 }
+
+/// What the head of a terminal session was asked for.
+pub(crate) enum Asked { Rename, Settings }
 
 /// The chat a panel belongs to.
 pub(crate) struct Host<'a> {
@@ -66,7 +69,7 @@ impl TerminalPane {
     pub fn apply(&mut self, ui: &mut Ui, damage: &TermDamage) -> Result<(), pxui::Error> {
         if self.view.is_none() {
             self.view = Some(TerminalView::new(ui)?);
-            self.focus = !kit::phone();
+            self.focus = true;
             self.open |= self.live_status.is_none();
         }
         if let Some(view) = &mut self.view {
@@ -219,18 +222,18 @@ impl TerminalPane {
     /// The panel covers the chat.
     pub(crate) fn maximized(&self) -> bool { self.open && self.maximized }
 
-    /// A session that is a terminal: its head and its screen. The second flag asks to rename it.
-    pub(crate) fn draw_session(&mut self, ui: &mut Ui, title: &str, place: &str, can_rename: bool) -> (bool, bool) {
+    /// A session that is a terminal: its head and its screen.
+    pub(crate) fn draw_session(&mut self, ui: &mut Ui, title: &str, place: &str, can_rename: bool) -> (bool, Option<Asked>) {
         let phone = kit::phone();
-        let (mut rename, mut dirty) = (false, false);
+        let (mut asked, mut dirty) = (None, false);
         self.full = true;
         ui.column(Node::column().w(Size::Grow).h(Size::Grow), |ui| {
             ui.row(Node::row().w(Size::Grow).align(Align::End).gap(S[3]).padding(Edges::new(*kit::MARGIN, S[4], *kit::MARGIN, S[2])), |ui| {
                 ui.column(Node::column().w(Size::Grow), |ui| {
-                    let head = HEAD.weight(600).line_height(20.0).ellipsis().role(Role::Heading);
+                    let head = HEAD.weight(600).line_height(if phone { 25.0 } else { 20.0 }).ellipsis().role(Role::Heading);
                     if can_rename {
                         let press = kit::press(ui, "rename", title, kit::FIT, &Pressable::DEFAULT, |ui, _| { ui.label(title, head); });
-                        rename = press.clicked || (ui.focused(&press.handle) && ui.key_pressed(KeyCode::F2, Mods::NONE));
+                        if press.clicked || (ui.focused(&press.handle) && ui.key_pressed(KeyCode::F2, Mods::NONE)) { asked = Some(Asked::Rename); }
                     } else {
                         ui.label(title, head);
                     }
@@ -248,16 +251,20 @@ impl TerminalPane {
                 ui.column(Node::column().w(Size::Grow).pad_x(S[2]).pad_y(S[1]).gap(S[1]), |ui| {
                     ui.row(Node::row().w(Size::Grow).gap(S[1]).align(Align::Center), |ui| {
                         dirty |= self.draw_zoom(ui, true);
-                        if zoom_button(ui, "keyboard", "Keyboard", false, |ui, label| { ui.label("Keyboard", label); }) {
+                        if zoom_button(ui, "keyboard", "Keyboard", false, |ui, _| { ui.label("Keyboard", BODY.color(TEXT2)); }) {
                             if let Some(root) = &self.root { ui.focus_box(root); }
                         }
                     });
-                    ui.label(&words, *META);
+                    ui.row(Node::row().w(Size::Grow).justify(Justify::SpaceBetween), |ui| {
+                        ui.label(&words, *META);
+                        let link = kit::press(ui, "accessibility", "Accessibility", kit::FIT, &Pressable::DEFAULT, |ui, _| { ui.label("Accessibility", META.color(TEXT)); });
+                        if link.clicked { asked = Some(Asked::Settings); }
+                    });
                 });
             }
             dirty |= self.draw_screen(ui);
         });
-        (dirty, rename)
+        (dirty, asked)
     }
 
     // Fit, smaller, the size in percent, larger and the plain size.
@@ -280,7 +287,7 @@ impl TerminalPane {
                 if clicked { self.zoom = Some((size + if plus { 1.0 } else { -1.0 }).clamp(*FONTS.start(), *FONTS.end())); }
             };
             step(ui, "smaller", "Smaller", "A−", false);
-            ui.row(kit::FIT.w_px(30.0).justify(Justify::Center), |ui| { ui.label_fmt(format_args!("{}%", (size / BASE_FONT * 100.0).round()), *META); });
+            ui.row(kit::FIT.w_px(if phone { 35.0 } else { 30.0 }).justify(Justify::Center), |ui| { ui.label_fmt(format_args!("{}%", (size / BASE_FONT * 100.0).round()), *META); });
             step(ui, "larger", "Larger", "A+", true);
             if !phone && zoom_button(ui, "actual", "1:1", false, |ui, label| { ui.label("1:1", label); }) { self.zoom = Some(BASE_FONT); }
         });
@@ -456,7 +463,8 @@ impl TerminalPane {
             dirty |= stage.is_none() || view.font != font;
             view.prepare(ui, font);
             let root = view.draw_lines(ui, !self.unread);
-            if std::mem::take(&mut self.focus) { ui.focus_box(&root); dirty = true; }
+            // A phone's keyboard waits for a tap.
+            if std::mem::take(&mut self.focus) && !(full && kit::phone()) { ui.focus_box(&root); dirty = true; }
             self.root = Some(root);
         });
         if full && !kit::phone() {
@@ -465,7 +473,9 @@ impl TerminalPane {
                 ui.row(Node::row().w(Size::Grow).justify(Justify::Center).pad_y(S[1]), |ui| { ui.label(words, META.color(TEXT)); });
             }
         }
-        let accessory = status == Some(TerminalStatus::Ready) && self.root.is_some() && kit::phone() && self.draw_accessory(ui);
+        // The keys a phone's keyboard lacks, while it types here.
+        let typing = kit::phone() && status == Some(TerminalStatus::Ready) && self.root.as_ref().is_some_and(|root| ui.focused(root));
+        let accessory = typing && self.draw_accessory(ui);
         if let Some((view, root)) = self.view.as_mut().zip(self.root.as_ref()) {
             if accessory { ui.focus_box(root); }
             dirty |= view.set_selection(view.pointer_selection(ui, root));
@@ -482,7 +492,7 @@ fn shell_name(row: &SessionRow) -> &str { if &*row.title == "Home" { "~" } else 
 fn zoom_button(ui: &mut Ui, key: &'static str, name: &str, on: bool, mut f: impl FnMut(&mut Ui, pxui::Label)) -> bool {
     let looks = if on { const { &States::of(Look::NONE.fill(ink(BG))) } } else { const { &States::of(Look::NONE) } };
     let h = if kit::phone() { 44.0 } else { 24.0 };
-    let press = kit::press(ui, key, name, kit::FIT.h_px(h).min_w(24.0).pad_x(S[2]).align(Align::Center).justify(Justify::Center), &Pressable::DEFAULT.look(looks).selected(on), |ui, _| {
+    let press = kit::press(ui, key, name, kit::FIT.h_px(h).min_w(h).pad_x(S[2]).align(Align::Center).justify(Justify::Center), &Pressable::DEFAULT.look(looks).selected(on).focus_on_click(false), |ui, _| {
         f(ui, if on { META.color(TEXT) } else { *META });
     });
     press.clicked
@@ -708,7 +718,11 @@ fn compact_terminal_key_bar_latches_control_and_emits_keys() {
     let frame = |pane: &mut TerminalPane, ui: &mut Ui, events: &[Event]| {
         ui.frame(&FrameIn::new(390.0, 500.0).events(events), &mut |ui| { crate::kit::fit(ui); pane.draw_session(ui, "Shell", "", false); }).unwrap();
     };
-    frame(&mut pane, &mut ui, &[]);
+    for _ in 0..2 { frame(&mut pane, &mut ui, &[]); }
+    assert!(testing::find(&ui, Role::Button, "Escape").is_none(), "the keys wait for the terminal to be tapped");
+    let root = pane.root.clone().unwrap();
+    ui.focus_box(&root);
+    for _ in 0..2 { frame(&mut pane, &mut ui, &[]); }
     for (name, key) in [("Control", None), ("Escape", Some(Key::Escape)), ("Tab", Some(Key::Tab)), ("Left arrow", Some(Key::Left)), ("Up arrow", Some(Key::Up)), ("Down arrow", Some(Key::Down)), ("Right arrow", Some(Key::Right))] {
         let target = testing::find(&ui, Role::Button, name).unwrap();
         for kind in [Event::POINTER_PRESSED, Event::POINTER_RELEASED] {

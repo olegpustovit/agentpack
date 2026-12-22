@@ -30,6 +30,8 @@ impl From<Session> for SessionRow {
             launch_step: session.state.launch_step,
             can_fork: session.agent_session_id.is_some_and(|id| !id.is_empty())
                 && session.row.agent_capabilities.as_ref().and_then(|caps| caps.session.as_ref()).is_some_and(|caps| caps.fork.is_some()),
+            // It moves with every sync, which no reachable chat shows.
+            last_sync: session.row.last_sync.filter(|_| !session.row.reachable),
             ..session.row
         }
     }

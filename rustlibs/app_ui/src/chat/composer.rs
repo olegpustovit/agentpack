@@ -387,8 +387,11 @@ impl Composer {
                     }
                     if row.images > 0 {
                         let word = if row.images == 1 { "image" } else { "images" };
-                        let images = ui.label_fmt(format_args!("{}{} {word}", if row.text.is_empty() { "" } else { " · " }, row.images), *META);
-                        super::fade(ui, &images, TEXT2, 0.6);
+                        // A narrow row cuts the count before the words.
+                        ui.row(kit::FIT.shrink(1000.0), |ui| {
+                            let images = ui.label_fmt(format_args!("{}{} {word}", if row.text.is_empty() { "" } else { " · " }, row.images), META.ellipsis());
+                            super::fade(ui, &images, TEXT2, 0.6);
+                        });
                     }
                 });
                 if !row.editable { return; }

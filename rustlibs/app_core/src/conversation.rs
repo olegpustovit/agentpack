@@ -325,6 +325,7 @@ pub struct Conversation {
     turn: u64,
     queue: Vec<QueuedPrompt>,
     plan: Vec<PlanStep>,
+    unsaved: bool,
     start_key: Option<Box<str>>,
     requests_open: bool,
     context_percent: Option<u8>,
@@ -688,6 +689,10 @@ impl Conversation {
             "permission_request" | "permission_result" | "elicitation" | "elicitation_result" => {
                 true
             }
+            "persistence" => {
+                self.unsaved = payload["failing"] == true;
+                true
+            }
             "plan" | "plan_update" | "plan_removed" if payload["_subagent"].is_null() => {
                 self.plan = payload["entries"].as_array().into_iter().flatten().filter_map(|entry| Some(PlanStep {
                     text: entry["content"].as_str()?.into(),
@@ -728,6 +733,7 @@ impl Conversation {
                             .collect(),
                         queue: self.queue.clone(),
                         plan: self.plan.clone(),
+                        unsaved: self.unsaved,
                     },
                     finalized.into_iter().collect(),
                 ),
@@ -1705,7 +1711,8 @@ mod tests {
         assert!(removed.queue.is_empty());
         assert_eq!(removed.requests.len(), 1);
         let resolved = controls(br#"{"seq":4,"kind":"permission_result","payload":{"requestId":"req","optionId":"allow"}}"#);
-        assert!(resolved.requests.is_empty());
+        assert!(resolved.requests.is_empty() && !resolved.unsaved);
+        assert!(controls(br#"{"seq":5,"kind":"persistence","payload":{"failing":true}}"#).unsaved);
         assert_eq!(settled, ["Allowed: notes.md"], "an answered request leaves one line");
     }
 
