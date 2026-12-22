@@ -67,7 +67,7 @@ fn wide(ui: &mut Ui, key: &'static str, text: &str, level: Level, disabled: bool
     pressed
 }
 
-fn trace(ui: &mut Ui, error: &AuthError) { if let Some(trace) = &error.trace { small(ui, trace); } }
+fn trace(ui: &mut Ui, error: &AuthError) { if let Some(trace) = &error.trace { ui.label(trace, kit::KEYS.color(TEXT).grow().wrap()); } }
 
 impl GatewayForm {
     pub fn draw(&mut self, ui: &mut Ui, cached: bool, next: Option<&Route>) -> Option<GatewayAction> {
@@ -93,7 +93,7 @@ impl GatewayForm {
     }
 
     fn draw_card(&mut self, ui: &mut Ui, cached: bool, next: Option<&str>) -> Option<GatewayAction> {
-        if self.unreachable && !self.other { return draw_unreachable(ui, cached, next.unwrap_or("Sign in")); }
+        if self.unreachable && !self.other { return draw_unreachable(ui, cached, next.unwrap_or("Sign in"), self.error.as_ref()); }
         let busy = self.since.is_some() && !self.unreachable;
         if self.other || (self.status.is_none() && !busy) { return self.draw_address(ui, cached); }
         if self.status.as_ref().is_some_and(|status| status.joining) { return self.draw_join(ui); }
@@ -240,11 +240,12 @@ impl GatewayForm {
     }
 }
 
-fn draw_unreachable(ui: &mut Ui, cached: bool, next: &str) -> Option<GatewayAction> {
+fn draw_unreachable(ui: &mut Ui, cached: bool, next: &str, error: Option<&AuthError>) -> Option<GatewayAction> {
     ui.column(Node::column().w(Size::Grow).gap(S[1]), |ui| {
         title(ui, "Couldn’t reach the gateway");
         note(ui, "Agentpack couldn’t finish opening this page. Check that the gateway is running and try again.");
     });
+    if let Some(error) = error { trace(ui, error); }
     ui.row(Node::row().w(Size::Grow).gap(S[1]), |ui| {
         ui.label("Destination", *BODY);
         ui.label(next, BODY.weight(700).grow().wrap());

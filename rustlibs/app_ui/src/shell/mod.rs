@@ -185,13 +185,13 @@ impl Shell {
                         && !ui.key_pressed(key, Mods::CTRL.with(Mods::ALT))))
         };
         ['1', '2', '3'].into_iter()
-            .find(|&number| (number != '1' || self.crew.available()) && pressed(number))
+            .find(|&number| (number != '1' || self.crew.has_agents()) && pressed(number))
             .is_some_and(|number| self.switch_view(number))
     }
 
     fn switch_view(&mut self, number: char) -> bool {
         let route = match number {
-            '1' if self.crew.available() => Route::Agents,
+            '1' if self.crew.has_agents() => Route::Agents,
             '2' => Route::Sessions { filters: SessionQuery::default() },
             '3' => Route::System { query: Default::default(), anchor: Some("usage".into()) },
             _ => return false,
@@ -266,7 +266,7 @@ impl Shell {
         if !self.palette.open {
             dirty |= self.shortcuts(ui);
             if ui.key_pressed(KeyCode::Char('j'), palette::COMMAND.with(Mods::SHIFT)) {
-                if let Some(row) = palette::next_needs_you(&self.route, &store.sessions) {
+                if let Some(row) = palette::next_needs_you(&self.route, store) {
                     self.navigate(palette::session_route(row));
                     dirty = true;
                 }
@@ -340,7 +340,7 @@ impl Shell {
                     Route::Session { .. } | Route::Thread { .. } | Route::Login { .. } => {}
                     _ => dirty |= self.back_word(ui),
                 }
-                dirty |= self.alerts.draw_connection(ui) | self.alerts.draw_activity(ui) | self.visibility.draw(ui);
+                dirty |= self.alerts.draw_connection(ui) | self.alerts.draw_activity(ui) | self.visibility.draw(ui, store);
                 ui.column(Node::column().w(Size::Grow).h(Size::Grow), |ui| dirty |= pane(self, ui));
             });
         } else {
@@ -493,7 +493,7 @@ impl Shell {
 
     /// The left column, a phone's whole first page: the view words, the list, then where else there is to go.
     fn list_column(&mut self, ui: &mut Ui, store: &Store) -> bool {
-        let agents = self.list == ListSwitch::Agents && self.crew.available();
+        let agents = self.list == ListSwitch::Agents && self.crew.has_agents();
         let system = matches!(self.route, Route::System { .. } | Route::Machine { .. });
         let mut dirty = self.alerts.draw_connection(ui) | self.column_head(ui, !system);
         ui.column(Node::column().w(Size::Grow).h(Size::Grow), |ui| {
@@ -510,7 +510,7 @@ impl Shell {
                 dirty = true;
             }
         });
-        dirty |= self.alerts.draw_activity(ui) | self.visibility.draw(ui);
+        dirty |= self.alerts.draw_activity(ui) | self.visibility.draw(ui, store);
         let y = if kit::phone() { S[1] } else { S[2] };
         // The rule over it takes a point of its own.
         let foot_pad = pxui::geom::Edges::xy(*LIST_PAD, y).t(y + 1.0);
@@ -535,7 +535,7 @@ impl Shell {
         let mut go = None;
         let mut dirty = false;
         let phone = kit::phone();
-        let crew = self.crew.available();
+        let crew = self.crew.has_agents();
         let system = matches!(self.route, Route::System { .. } | Route::Machine { .. });
         let agents = self.list == ListSwitch::Agents && crew;
         let find = if agents { self.crew.find.clone() } else { self.build.query.find.clone() };
@@ -581,7 +581,7 @@ impl Shell {
 
     /// A phone's way back from a page without its own head.
     fn back_word(&mut self, ui: &mut Ui) -> bool {
-        let text = if self.list == ListSwitch::Agents && self.crew.available() { "‹ Agents" } else { "‹ Build" };
+        let text = if self.list == ListSwitch::Agents && self.crew.has_agents() { "‹ Agents" } else { "‹ Build" };
         let mut back = false;
         ui.row(Node::row().w(Size::Grow).pad_x(*kit::MARGIN), |ui| back = kit::text_button(ui, "back", text, kit::BODY.weight(700), kit::TEXT, *CTL, true).clicked);
         back && self.compact_back()
@@ -597,9 +597,9 @@ impl Shell {
             // The chat that waits for the person, else the new chat; a phone stays on the list.
             Route::Sessions { .. } if kit::phone() => false,
             Route::Sessions { filters } => {
-                let waiting = (!filters.new).then(|| store.sessions.iter().find(|row| {
+                let waiting = (!filters.new).then(|| store.sessions.iter().filter(|row| {
                     filters.on.as_ref().is_none_or(|node| *node == row.node_id) && palette::needs_you(row)
-                })).flatten();
+                }).min_by_key(|row| build_list::machine_rank(store, row))).flatten();
                 let Some(row) = waiting else { return false };
                 self.navigate(Route::Session { machine: row.node_id.clone(), id: row.id.clone(), filters: filters.clone() });
                 true
