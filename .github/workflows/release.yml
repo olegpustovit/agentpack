@@ -369,7 +369,7 @@ jobs:
         run: |
           make APP_PROFILE=app app-build
           bash scripts/linux-app-verify.sh
-          if [[ $(uname -m) == aarch64 ]]; then bash scripts/check-app-deps.sh; fi
+          bash scripts/check-app-deps.sh
           strip rustlibs/target-linux/app/agentpack-app
           cp rustlibs/target-linux/app/agentpack-app "agentpack-app-linux-${{ matrix.goarch }}"
           cp -L rustlibs/target-linux/app/libpxui.so.2 "libpxui.so.2-linux-${{ matrix.goarch }}"
