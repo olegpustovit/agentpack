@@ -83,7 +83,7 @@ impl SystemNotices {
 }
 
 fn remaining(rows: &[Limit], now_ms: u64) -> impl Iterator<Item = (&str, f64)> {
-    use crate::system_data::utc_time_ms;
+    use app_core::time::utc_time_ms;
     let mut selected: Vec<(&str, u64, Option<f64>)> = Vec::new();
     for row in rows.iter().filter(|row| row.state.as_ref() == "available") {
         let mut active = row

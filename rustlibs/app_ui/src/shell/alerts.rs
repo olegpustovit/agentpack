@@ -1,6 +1,8 @@
-use pxui::ui::{Node, Presentation, Role};
-use pxui::{Overlay, Toast, ToastAnchor, Ui};
 use app_core::events::StreamState;
+use pxui::ui::{Align, Node, Role, Size};
+use pxui::{Pressable, Ui};
+
+use crate::kit::{self, CTL, DANGER, MARGIN, META, S, TEXT, TEXT2, WASH};
 
 pub fn copy_trace(ui: &mut Ui, trace: Option<&str>) {
     if let Some(trace) = trace {
@@ -28,6 +30,7 @@ pub struct Banner {
 pub struct Confirm {
     pub title: &'static str,
     pub body: &'static str,
+    action: &'static str,
     pub open: bool,
     result: Option<bool>,
 }
@@ -36,11 +39,14 @@ pub struct Confirm {
 pub enum Retry {
     Send(u64),
     System(i64),
+    /// The last action on a chat.
+    Session,
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct Alerts {
     pub hud: Option<Hud>,
+    hud_until: Option<f64>,
     pub banner: Option<Banner>,
     pub confirm: Confirm,
     stream: Option<StreamState>,
@@ -69,6 +75,8 @@ impl Alerts {
         self.clicked_retry.take()
     }
 
+    pub(super) fn take_session_retry(&mut self) -> bool { self.clicked_retry.take_if(|retry| *retry == Retry::Session).is_some() }
+
     pub(super) fn can_retry(&self) -> bool {
         self.retry.is_some()
     }
@@ -87,6 +95,7 @@ impl Alerts {
 
     pub fn hud_success(&mut self, message: &'static str, id: i64) {
         self.hud = Some(Hud { sticky: false, message, trace: None, id });
+        self.hud_until = None;
         self.retry = None;
     }
 
@@ -123,90 +132,78 @@ impl Alerts {
     }
 
     pub fn confirm_irreversible(&mut self, title: &'static str, body: &'static str) {
-        self.confirm = Confirm { title, body, open: true, result: None };
+        // The button repeats the question's verb: "Retire agent?" is answered by "Retire".
+        let action = title.split_whitespace().next().unwrap_or("Confirm");
+        self.confirm = Confirm { title, body, action, open: true, result: None };
     }
 
     pub fn take_confirmation(&mut self) -> Option<bool> {
         self.confirm.result.take()
     }
 
-    pub fn draw(&mut self, ui: &mut Ui) -> bool {
-        let mut dirty = false;
-        if let Some(label) = self.event_label(ui.now()) {
-            ui.row(Node::row().gap(8.0), |ui| {
-                ui.label(label, pxui::Label::BODY);
-                if ui.button("retry-live-events", "Retry", &pxui::Button::DEFAULT).clicked {
-                    self.retry_events = true;
-                    dirty = true;
-                }
-            });
-        } else if let Some(since) = self.disconnected_at {
-            ui.repaint_after((since + 10.0 - ui.now()).max(0.0));
-        }
-        if let Some(banner) = self.banner {
-            ui.label(banner.text, pxui::Label::BODY);
-        }
-        if let Some(hud) = &self.hud {
-            if hud.sticky {
-                let mut dismissed = false;
-                let bounds = ui.content_rect();
-                let margin = 12.0;
-                let width = (bounds.w - 2.0 * margin).clamp(1.0, 360.0);
-                let anchor = pxui::geom::Rect::new(bounds.x + bounds.w - margin, bounds.y + margin, 0.0, 0.0);
-                let placement = pxui::ui::Placement {
-                    align: pxui::ui::Along::End,
-                    flip: false,
-                    ..pxui::ui::Placement::BELOW
-                };
-                ui.anchored("failed-hud", anchor, &Overlay::DEFAULT.place(placement).w_px(width).padding(10.0), |ui| {
-                    let bar = ui.column(Node::column().gap(6.0).role(Role::StatusBar), |ui| {
-                        ui.label(hud.message, pxui::Label::CAPTION.wrap());
-                        ui.row(Node::row().gap(6.0).wrap(), |ui| {
-                            copy_trace(ui, hud.trace.as_deref());
-                            if let Some(retry) = self.retry {
-                                if ui.button("retry-hud", "Retry", &pxui::Button::DEFAULT).clicked {
-                                    self.clicked_retry = Some(retry);
-                                    dismissed = true;
-                                }
-                            }
-                            dismissed |= ui.button("dismiss-hud", "Dismiss", &pxui::Button::DEFAULT).clicked;
-                        });
-                    });
-                    ui.a11y_name(&bar, if self.retry.is_some() { "Failed. Retry" } else { "Failed" });
-                });
-                if dismissed {
-                    self.dismiss_activity();
-                    dirty = true;
-                }
-            } else {
-                let toast = ui.toasts_at(
-                    "shell-hud",
-                    &[Toast::new(hud.id, hud.message)],
-                    4.0,
-                    ToastAnchor::TopRight,
-                );
-                if toast.chosen_id == Some(hud.id) {
-                    self.hud = None;
-                    dirty = true;
-                }
-            }
-        }
-        if self.confirm.open {
-            let mut result = None;
-            let response = ui.modal("shell-confirm", &Overlay::DEFAULT.name(self.confirm.title).present(Presentation::Centered), |ui| {
-                ui.label(self.confirm.body, pxui::Label::BODY);
-                if ui.button("confirm-yes", "Confirm", &pxui::Button::DEFAULT).clicked { result = Some(true); }
-                if ui.button("confirm-no", "Cancel", &pxui::Button::DEFAULT).clicked { result = Some(false); }
-            });
-            if !response.open && result.is_none() { result = Some(false); }
-            if result.is_some() {
-                self.confirm.open = false;
-                self.confirm.result = result;
-                dirty = true;
-            }
-        }
-        dirty
+    /// The line over the list while the gateway's live updates are paused; healthy takes no space.
+    pub(super) fn draw_connection(&mut self, ui: &mut Ui) -> bool {
+        let Some(label) = self.event_label(ui.now()) else {
+            if let Some(since) = self.disconnected_at { ui.repaint_after((since + 10.0 - ui.now()).max(0.0)); }
+            return false;
+        };
+        ui.row(Node::row().w(Size::Grow).h_px(*CTL).pad_x(*MARGIN).gap(S[0]).align(Align::Center).role(Role::StatusBar), |ui| {
+            ui.label(label, META.weight(600).color(TEXT));
+            ui.label(" · ", META.weight(600).color(TEXT).role(Role::Unknown));
+            self.retry_events |= kit::text_button(ui, "retry-live-events", "retry", META.weight(700).color(TEXT), TEXT, *CTL, false).clicked;
+        });
+        self.retry_events
     }
+
+    /// The latest outcome, over the column's foot: a success for four seconds, a failure until it is handled.
+    pub(super) fn draw_activity(&mut self, ui: &mut Ui) -> bool {
+        let Some(hud) = &self.hud else { return false };
+        if !hud.sticky {
+            let until = *self.hud_until.get_or_insert(ui.now() + 4.0);
+            if ui.now() < until {
+                ui.repaint_after(until - ui.now());
+                activity(ui, hud.message, false, &[]);
+                return false;
+            }
+            self.dismiss_activity();
+            return true;
+        }
+        let words = [("Retry", self.retry.is_some()), ("Copy trace", hud.trace.is_some()), ("Dismiss", true)];
+        match activity(ui, hud.message, true, &words) {
+            Some("Retry") => self.retry_activity(),
+            Some("Copy trace") => { let _ = ui.request_clipboard_write(hud.trace.as_deref().unwrap_or_default()); }
+            Some(_) => self.dismiss_activity(),
+            None => return false,
+        }
+        true
+    }
+
+    /// The page's banner and the open confirmation.
+    pub fn draw(&mut self, ui: &mut Ui) -> bool {
+        if let Some(banner) = self.banner { kit::banner(ui, "banner", kit::Tone::Info, banner.text, ""); }
+        if !self.confirm.open { return false; }
+        let answer = kit::confirm(ui, "shell-confirm", self.confirm.title, self.confirm.body, self.confirm.action, true);
+        if answer == kit::Answer::Open { return false; }
+        self.confirm.open = false;
+        self.confirm.result = Some(answer == kit::Answer::Confirmed);
+        true
+    }
+}
+
+/// One line of words in the column: what happened, then what can be done about it. Returns the word pressed.
+pub(super) fn activity(ui: &mut Ui, message: &str, failed: bool, words: &[(&'static str, bool)]) -> Option<&'static str> {
+    let mut pressed = None;
+    let line = ui.row(Node::row().w(Size::Grow).pad_x(*MARGIN).gap(S[3]).wrap().align(Align::Center).role(Role::StatusBar), |ui| {
+        ui.row(kit::FIT.pad_y(S[0]), |ui| { ui.label(message, if failed { META.weight(600).color(DANGER).wrap() } else { META.color(TEXT).wrap() }); });
+        for &(word, _) in words.iter().filter(|(_, shown)| *shown) {
+            let node = kit::FIT.h_px(if kit::phone() { *CTL } else { 24.0 }).pad_x(S[3]).align(Align::Center);
+            let press = ui.pressable(word, node, &Pressable::DEFAULT.look(&WASH), |ui, _| { ui.label(word, META.weight(600).color(if word == "Dismiss" { TEXT2 } else { TEXT })); });
+            ui.a11y_name(&press.handle, word);
+            if press.clicked { pressed = Some(word); }
+        }
+    });
+    ui.a11y_name(&line, message);
+    pressed
 }
 
 #[cfg(test)]
