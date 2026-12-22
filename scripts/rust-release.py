@@ -177,7 +177,7 @@ powershell -ExecutionPolicy ByPass -c "irm {base}/agentpack-installer.ps1 | iex"
 
 The installers verify the archive checksum and install in `$HOME/.local/bin` by default.
 
-The Linux desktop app requires glibc 2.39 or newer, Vulkan with a compatible driver, Wayland and libxkbcommon.
+The Linux desktop app requires glibc 2.39 or newer, a Wayland session (`libwayland-client.so.0`), Vulkan (`libvulkan.so.1`) with a compatible driver, and libxkbcommon. D-Bus (`libdbus-1.so.3`) supports accessibility.
 
 ### Linux desktop app (amd64)
 
