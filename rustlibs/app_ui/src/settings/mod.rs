@@ -5,6 +5,9 @@ use pxui::{Button, Label, TextField, Toggle, Ui};
 
 mod defaults;
 mod panes;
+mod public_access;
+pub use public_access::PublicAction;
+use app_core::readers::{settings::PublicAccess, system_actions::PublicReport};
 pub use panes::{
     Connection, ConnectionKind, Fact, GitHub, GitIdentity, MemoryChange, MemoryState, OmpChange,
     OmpSetting, Pane, PaneAction, Panes,
@@ -27,7 +30,7 @@ pub struct Settings {
     chat_login: Option<(Box<str>, AgentTarget)>,
     pub panes: Panes,
     pasted: String,
-    public_address: String,
+    public_form: public_access::PublicForm,
     action: Option<Action>,
     confirmation: Option<Action>,
 }
@@ -92,16 +95,8 @@ pub enum NotificationKind {
 pub struct Network {
     pub can_manage: bool,
     pub sharing: bool,
-    pub public: Option<Public>,
-}
-
-pub struct Public {
-    pub enabled: bool,
-    pub pinned: bool,
-    pub origin: Option<Box<str>>,
-    pub candidate: Option<Box<str>>,
-    pub catch_all: bool,
-    pub verified: Option<(Box<str>, Box<str>)>,
+    pub allowed_peers: Vec<Box<str>>,
+    pub public: Option<PublicAccess>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -126,13 +121,23 @@ pub enum Action {
     LocalNotification(app_core::notify::Kind, bool),
     TestNotification,
     Sharing(bool),
-    CheckPublic(Box<str>),
-    EnablePublic(Box<str>),
-    DisablePublic,
+    Public(PublicAction),
     Pane(PaneAction),
 }
 
 impl Settings {
+    pub fn begin_public(&mut self, action: PublicAction) {
+        self.public_form.begin(action);
+    }
+
+    pub fn finish_public(&mut self, action: PublicAction, result: Result<PublicReport, Error>) {
+        if let Some(public) = self.public_form.finish(action, result) {
+            if let Some(network) = &mut self.network {
+                network.public = Some(public);
+            }
+        }
+    }
+
     pub fn take_action(&mut self) -> Option<Action> {
         self.action.take()
     }
@@ -315,13 +320,16 @@ impl Settings {
             {
                 self.action = Some(Action::Sharing(!network.sharing));
             }
+            if network.sharing {
+                if network.allowed_peers.is_empty() {
+                    ui.label("No additional machines or tags", Label::CAPTION);
+                }
+                for peer in &network.allowed_peers {
+                    ui.label(peer, Label::CAPTION);
+                }
+            }
             if let Some(public) = &network.public {
-                public.draw(
-                    ui,
-                    network.can_manage,
-                    &mut self.public_address,
-                    &mut self.action,
-                );
+                self.public_form.draw(ui, public, network.can_manage, &mut self.action);
             }
         }
         let can_manage = self.network.as_ref().is_some_and(|network| network.can_manage);
@@ -448,73 +456,6 @@ impl Login {
                     pasted.clear();
                 }
             }
-        }
-    }
-}
-
-impl Public {
-    fn draw(
-        &self,
-        ui: &mut Ui,
-        can_manage: bool,
-        address: &mut String,
-        action: &mut Option<Action>,
-    ) {
-        if self.enabled {
-            if ui
-                .toggle(
-                    "public",
-                    "Public access",
-                    true,
-                    &Toggle::DEFAULT.disabled(!can_manage || self.pinned),
-                )
-                .changed
-            {
-                *action = Some(Action::DisablePublic);
-            }
-            if let Some(origin) = &self.origin {
-                ui.label(origin, Label::CAPTION);
-            }
-            return;
-        }
-        ui.label("Public access", Label::BODY);
-        if self.pinned || !can_manage {
-            ui.label("Public access is off", Label::CAPTION);
-            return;
-        }
-        if self.catch_all && self.candidate.is_none() {
-            let field = TextField::SEARCH.name("Public address");
-            if let Some(value) = ui.text_field("public-address", address, &field).changed {
-                address.clear();
-                address.push_str(value);
-            }
-        }
-        let candidate = self.candidate.as_deref().unwrap_or(address.trim());
-        if let Some((_, origin)) = self
-            .verified
-            .as_ref()
-            .filter(|(requested, _)| requested.as_ref() == candidate)
-        {
-            ui.label("Address passed the public access checks", Label::CAPTION);
-            ui.label(origin, Label::CAPTION);
-            if ui
-                .button("enable-public", "Enable access", &Button::DEFAULT)
-                .clicked
-            {
-                *action = Some(Action::EnablePublic(origin.clone()));
-            }
-        } else if !candidate.is_empty() {
-            if ui
-                .button("check-public", "Check address", &Button::DEFAULT)
-                .clicked
-            {
-                *action = Some(Action::CheckPublic(candidate.into()));
-            }
-        } else {
-            ui.label(
-                "Only this machine and your tailnet can reach the gateway",
-                Label::CAPTION,
-            );
         }
     }
 }

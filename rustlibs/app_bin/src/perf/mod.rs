@@ -45,6 +45,7 @@ pub(super) enum Scenario {
     Machine,
     Settings,
     SettingsPush,
+    PublicAccess,
     Pane(app_ui::settings::Pane),
     Crew(&'static str, &'static str),
     FixtureChatStream,
@@ -225,6 +226,9 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
     }
     if matches!(scenario, Scenario::Settings | Scenario::SettingsPush) {
         app.perf_show_settings(scenario == Scenario::SettingsPush);
+    }
+    if scenario == Scenario::PublicAccess {
+        app.perf_show_public_access();
     }
     if let Scenario::Pane(pane) = scenario {
         app.perf_show_settings_pane(pane);
@@ -482,6 +486,7 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
         Scenario::Machine => ("machine", MEASURED_FRAMES),
         Scenario::Settings => ("settings", MEASURED_FRAMES),
         Scenario::SettingsPush => ("settings-push", MEASURED_FRAMES),
+        Scenario::PublicAccess => ("public-access", MEASURED_FRAMES),
         Scenario::Pane(pane) => (pane.anchor(), MEASURED_FRAMES),
         Scenario::Crew(name, _) => (name, MEASURED_FRAMES),
         Scenario::FixtureChatStream => ("fixture-chat-stream", MEASURED_FRAMES),

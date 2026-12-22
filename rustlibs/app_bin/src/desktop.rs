@@ -343,6 +343,24 @@ impl App {
     }
 
     #[cfg(all(target_os = "macos", feature = "counting"))]
+    pub(super) fn perf_show_public_access(&mut self) {
+        use app_core::readers::system_actions::{PublicCheck, PublicReport};
+        use app_ui::settings::PublicAction;
+
+        self.perf_show_settings(false);
+        let settings = &mut self.app.shell_mut().system.settings;
+        let origin = settings.network.as_ref().and_then(|network| network.public.as_ref())
+            .and_then(|public| public.candidate.clone()).expect("public access fixture");
+        let action = PublicAction::Check(origin);
+        settings.begin_public(action.clone());
+        settings.finish_public(action, Ok(PublicReport {
+            result: None,
+            checks: vec![PublicCheck { check: "reachable".into(), ok: false, detail: "Invalid certificate".into() }],
+            trace: None,
+        }));
+    }
+
+    #[cfg(all(target_os = "macos", feature = "counting"))]
     pub(super) fn perf_show_settings_pane(&mut self, pane: app_ui::settings::Pane) {
         let shell = self.app.shell_mut();
         shell.system.settings.panes = app_ui::settings::panes_fixture();

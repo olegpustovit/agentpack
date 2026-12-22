@@ -48,6 +48,19 @@ pub enum PublicResult {
     Changed(PublicAccess),
 }
 
+pub struct PublicReport {
+    pub result: Option<PublicResult>,
+    pub checks: Vec<PublicCheck>,
+    pub trace: Option<Box<str>>,
+}
+
+#[derive(Deserialize)]
+pub struct PublicCheck {
+    pub check: Box<str>,
+    pub ok: bool,
+    pub detail: Box<str>,
+}
+
 impl Client {
     pub fn agent_login(
         &mut self,
@@ -124,7 +137,7 @@ impl Client {
         Ok(())
     }
 
-    pub fn change_public(&mut self, change: PublicChange<'_>) -> Result<PublicResult, Error> {
+    pub fn change_public(&mut self, change: PublicChange<'_>) -> Result<PublicReport, Error> {
         let check = matches!(change, PublicChange::Check(_));
         let body = match change {
             PublicChange::Check(address) => {
@@ -149,10 +162,11 @@ impl Client {
                 ..Options::default()
             },
         )?;
-        public_result(response.bytes, check).ok_or(Error {
+        let report = public_report(response.bytes, check).ok_or_else(|| Error {
             kind: ErrorKind::InvalidResponse,
-            trace: response.trace,
-        })
+            trace: response.trace.clone(),
+        })?;
+        Ok(PublicReport { trace: response.trace, ..report })
     }
 
     pub fn sign_out_everywhere(&mut self) -> Result<(), Error> {
@@ -220,22 +234,27 @@ fn https_origin(value: &str) -> bool {
     })
 }
 
-fn public_result(bytes: &[u8], check: bool) -> Option<PublicResult> {
+fn public_report(bytes: &[u8], check: bool) -> Option<PublicReport> {
     #[derive(Deserialize)]
     struct Line {
+        check: Option<Box<str>>,
         ok: Option<bool>,
-        error: Option<String>,
+        detail: Option<Box<str>>,
+        error: Option<serde::de::IgnoredAny>,
         verified_origin: Option<Box<str>>,
         public: Option<PublicAccess>,
     }
     let mut result = None;
+    let mut checks = Vec::new();
+    let mut failed = false;
     for line in bytes
         .split(|byte| *byte == b'\n')
         .filter(|line| !line.iter().all(u8::is_ascii_whitespace))
     {
         let line: Line = serde_json::from_slice(line).ok()?;
-        if line.ok == Some(false) || line.error.is_some() {
-            return None;
+        failed |= line.ok == Some(false) || line.error.is_some();
+        if let (Some(check), Some(ok), Some(detail)) = (line.check, line.ok, line.detail) {
+            checks.push(PublicCheck { check, ok, detail });
         }
         if check {
             if let Some(origin) = line.verified_origin.filter(|origin| https_origin(origin)) {
@@ -245,12 +264,30 @@ fn public_result(bytes: &[u8], check: bool) -> Option<PublicResult> {
             result = Some(PublicResult::Changed(public));
         }
     }
-    result
+    if failed {
+        result = None;
+    }
+    Some(PublicReport { result, checks, trace: None })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn public_result(bytes: &[u8], check: bool) -> Option<PublicResult> {
+        public_report(bytes, check)?.result
+    }
+
+    #[test]
+    fn public_probe_preserves_failed_check_and_discards_later_status() {
+        let report = public_report(
+            b"{\"check\":\"mcp\",\"ok\":false,\"detail\":\"missing forwarded host\"}\n{\"public\":{\"enabled\":false}}",
+            false,
+        ).unwrap();
+        assert!(report.result.is_none());
+        assert_eq!(report.checks[0].check.as_ref(), "mcp");
+        assert_eq!(report.checks[0].detail.as_ref(), "missing forwarded host");
+    }
 
     #[test]
     fn public_requires_a_complete_successful_verification() {

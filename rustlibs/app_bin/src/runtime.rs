@@ -745,6 +745,12 @@ impl Runtime {
                     }
                 }
                 Action::CheckLogin => self.login_due = Some(Instant::now()),
+                Action::Public(action) => {
+                    shell.system.settings.begin_public(action.clone());
+                    if !self.net.command(Command::System(SystemRequest::Settings(Action::Public(action.clone())))) {
+                        shell.system.settings.finish_public(action, Err(ErrorKind::Unreachable.into()));
+                    }
+                }
                 Action::LocalNotification(kind, enabled) => {
                     let path = self.notification_preference.with_file_name(local_notice_file(kind));
                     if save_switch(&path, !enabled).is_ok() {
@@ -1046,17 +1052,7 @@ impl Runtime {
                     }
                 }
             }
-            SystemData::PublicVerified(requested, origin) => {
-                if let Some(public) = shell
-                    .system
-                    .settings
-                    .network
-                    .as_mut()
-                    .and_then(|network| network.public.as_mut())
-                {
-                    public.verified = Some((requested, origin));
-                }
-            }
+            SystemData::Public(action, result) => shell.system.settings.finish_public(action, result),
             SystemData::OpenBrowser(url) => {
                 if notify::open_url(platform, &url).is_err() {
                     self.show_error(

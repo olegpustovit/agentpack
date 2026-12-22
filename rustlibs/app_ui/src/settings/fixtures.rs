@@ -104,13 +104,13 @@ pub fn settings_fixture() -> Settings {
         network: Some(Network {
             can_manage: true,
             sharing: true,
-            public: Some(Public {
+            allowed_peers: vec!["tag:agents".into(), "fixture-peer".into()],
+            public: Some(PublicAccess {
                 enabled: false,
                 pinned: false,
                 origin: None,
                 candidate: Some("https://agentpack.example.test".into()),
                 catch_all: false,
-                verified: None,
             }),
         }),
         login: Some(Login {
@@ -219,16 +219,34 @@ fn settings_only_offers_public_enable_for_the_checked_address() {
     let mut settings = settings_fixture();
     let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
     ui.set_a11y(true);
-    let frame = FrameIn::new(900.0, 620.0);
+    let frame = FrameIn::new(900.0, 900.0);
     ui.frame(&frame, &mut |ui| settings.draw(ui)).unwrap();
     assert!(testing::find(&ui, Role::Button, "Check address").is_some());
     assert!(testing::find(&ui, Role::Button, "Enable access").is_none());
     assert!(testing::find(&ui, Role::Button, "Open sign-in page").is_some());
     assert!(testing::find(&ui, Role::Label, "owner@example.test").is_some());
 
-    let public = settings.network.as_mut().unwrap().public.as_mut().unwrap();
+    assert!(testing::find(&ui, Role::Label, "tag:agents").is_some());
+    use app_core::readers::system_actions::{PublicCheck, PublicResult};
+    let public = settings.network.as_ref().unwrap().public.as_ref().unwrap();
     let origin = public.candidate.clone().unwrap();
-    public.verified = Some((origin.clone(), origin));
+    let action = PublicAction::Check(origin.clone());
+    settings.begin_public(action.clone());
+    ui.frame(&frame, &mut |ui| settings.draw(ui)).unwrap();
+    assert!(testing::find(&ui, Role::Label, "Checking HTTPS").is_some());
+    assert!(testing::find(&ui, Role::Button, "Enable access").is_none());
+    settings.finish_public(action.clone(), Ok(PublicReport {
+        result: None,
+        checks: vec![PublicCheck { check: "reachable".into(), ok: false, detail: "Invalid certificate".into() }],
+        trace: None,
+    }));
+    ui.frame(&frame, &mut |ui| settings.draw(ui)).unwrap();
+    assert!(testing::find(&ui, Role::Label, "Invalid certificate").is_some());
+    assert!(testing::find(&ui, Role::Button, "Retry").is_some());
+    settings.begin_public(action.clone());
+    settings.finish_public(action, Ok(PublicReport {
+        result: Some(PublicResult::Verified(origin)), checks: Vec::new(), trace: None,
+    }));
     ui.frame(&frame, &mut |ui| settings.draw(ui)).unwrap();
     assert!(testing::find(&ui, Role::Button, "Enable access").is_some());
 

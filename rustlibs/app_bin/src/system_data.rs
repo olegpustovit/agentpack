@@ -69,7 +69,7 @@ pub(super) enum Data {
     Thread(Box<str>, Option<crew::Context>, Vec<Row>),
     Login(Option<settings::Login>),
     LoginChecked(settings::AgentTarget, Box<str>, Result<settings::Login, Error>),
-    PublicVerified(Box<str>, Box<str>),
+    Public(settings::PublicAction, Result<system_actions::PublicReport, Error>),
     OpenBrowser(Box<str>),
     CrewSaved(Option<Box<str>>, crew::Agent),
     CrewRetired(Box<str>),
@@ -98,7 +98,7 @@ pub(super) enum Request {
 
 impl Request {
     pub fn run(self, client: &mut Client) -> Result<Vec<Data>, Error> {
-        use system_actions::{AgentLogin, PublicChange, PublicResult};
+        use system_actions::AgentLogin;
         let rows = match self {
             Self::Read(page) => {
                 return page
@@ -245,21 +245,9 @@ impl Request {
                     client.change_sharing(enabled)?;
                     vec![settings(client, false)?]
                 }
-                settings::Action::CheckPublic(requested) => {
-                    let PublicResult::Verified(origin) =
-                        client.change_public(PublicChange::Check(&requested))?
-                    else {
-                        return Err(ErrorKind::InvalidResponse.into());
-                    };
-                    vec![Data::PublicVerified(requested, origin)]
-                }
-                settings::Action::EnablePublic(origin) => {
-                    client.change_public(PublicChange::Enable(&origin))?;
-                    vec![settings(client, false)?]
-                }
-                settings::Action::DisablePublic => {
-                    client.change_public(PublicChange::Disable)?;
-                    vec![settings(client, false)?]
+                settings::Action::Public(action) => {
+                    let report = client.change_public(action.change());
+                    vec![Data::Public(action, report)]
                 }
                 settings::Action::Pane(action) => match action {
                     settings::PaneAction::Memory(id, change) => {
@@ -599,23 +587,10 @@ fn settings(client: &mut Client, fresh: bool) -> Result<Data, Error> {
         settings::Network {
             can_manage: settings.can_manage,
             sharing: settings.sharing_enabled,
-            public: settings.public.map(|public| public_metadata(public, None)),
+            allowed_peers: settings.allowed_peers.unwrap_or_default(),
+            public: settings.public,
         },
     ))
-}
-
-fn public_metadata(
-    public: settings_read::PublicAccess,
-    verified: Option<(Box<str>, Box<str>)>,
-) -> settings::Public {
-    settings::Public {
-        enabled: public.enabled,
-        pinned: public.pinned,
-        origin: public.origin,
-        candidate: public.candidate,
-        catch_all: public.catch_all,
-        verified,
-    }
 }
 
 fn git(client: &mut Client) -> Result<Data, Error> {
