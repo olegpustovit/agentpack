@@ -1,9 +1,10 @@
 use app_core::readers::{
-    project::packages::{Catalog, PackageAction, ServerSpec},
+    project::packages::{Catalog, PackageAction, Server, ServerSpec},
     sessions::Project,
-    system_panes::Connection,
+    system_panes::{Connection, McpLogin, McpLoginState},
 };
 use pxui::{Button, Dialog, DialogButton, Label, SearchField, TextField, Ui, ui::Node};
+use std::time::{Duration, Instant};
 
 #[derive(Default)]
 pub(super) struct Packages {
@@ -13,6 +14,8 @@ pub(super) struct Packages {
     catalog: Option<Catalog>,
     intent: Option<Intent>,
     remove: Option<Removal>,
+    login: Option<(Server, McpLogin, Instant)>,
+    login_failed: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -34,6 +37,20 @@ enum Intent {
 }
 
 impl Packages {
+    pub fn begin_login(&mut self, server: Server, login: McpLogin) {
+        self.login_failed = false;
+        self.login = Some((server, login, Instant::now() + Duration::from_secs(1)));
+    }
+
+    pub fn finish_login(&mut self, status: McpLoginState) {
+        if status != McpLoginState::Pending { self.login = None; }
+        self.login_failed = status == McpLoginState::Failed;
+    }
+
+    pub fn failed(&mut self) {
+        if self.login.take().is_some() { self.login_failed = true; }
+    }
+
     pub fn seed(&mut self, text: &str) {
         self.find.clear();
         self.find.push_str(text);
@@ -147,6 +164,16 @@ impl Packages {
             });
         }
         ui.label("MCP servers", Label::TITLE);
+        if let Some((server, _, next)) = &self.login {
+            let delay = next.saturating_duration_since(Instant::now());
+            if !delay.is_zero() { ui.repaint_after(delay.as_secs_f64()); }
+            ui.label_fmt(format_args!("Finish signing in to {} in your browser", server.name), Label::BODY);
+            if ui.button("cancel-project-login", "Cancel sign-in", &Button::DEFAULT.disabled(!enabled)).clicked {
+                self.login = None;
+                redraw = true;
+            }
+        }
+        if self.login_failed { ui.label("Sign-in didn’t complete. Try again.", Label::BODY); }
         for (i, server) in row.mcp.as_deref().unwrap_or_default().iter().enumerate() {
             ui.id(i as u64, |ui| {
                 ui.row(Node::row().gap(8.0), |ui| {
@@ -182,7 +209,7 @@ impl Packages {
                     if let Some(login) = login {
                         ui.label(&login.label, Label::CAPTION);
                     }
-                    if write
+                    if write && self.login.is_none()
                         && ui
                             .button("connect-mcp", "Sign in", &Button::DEFAULT)
                             .clicked
@@ -248,7 +275,13 @@ impl Packages {
     }
 
     pub fn take(&mut self, row: &Project, vault: &[Connection]) -> Option<PackageAction> {
-        let intent = self.intent.take()?;
+        let Some(intent) = self.intent.take() else {
+            let (server, login, next) = self.login.as_mut().filter(|_| row.available)?;
+            let now = Instant::now();
+            if *next > now { return None; }
+            *next = now + Duration::from_secs(1);
+            return Some(PackageAction::CheckLogin(server.clone(), login.login.clone()));
+        };
         if matches!(intent, Intent::Search) {
             return Some(PackageAction::Search(self.find.trim().into()));
         }
@@ -307,6 +340,21 @@ fn field(ui: &mut Ui, id: &'static str, label: &'static str, text: &mut String) 
         text.clear();
         text.push_str(value);
     }
+}
+
+#[test]
+fn project_packages_tracks_browser_sign_in_for_the_selected_server() {
+    use pxui::{Role, doc, testing};
+    let server = Server { name: "Fixture MCP".into(), url: Some("https://fixture.invalid/mcp".into()), ..Default::default() };
+    let row = Project { available: true, mcp: Some(vec![server.clone()]), ..Default::default() };
+    let mut packages = Packages::default();
+    packages.begin_login(server, McpLogin { login: "login-1".into(), authorize_url: "https://fixture.invalid/authorize".into() });
+    let ui = doc::frames(2, &mut |ui| { packages.draw(ui, &row, &[], true); });
+    assert!(testing::find(&ui, Role::Button, "Cancel sign-in").is_some());
+    packages.login.as_mut().unwrap().2 = Instant::now();
+    assert!(matches!(packages.take(&row, &[]), Some(PackageAction::CheckLogin(server, id)) if server.name.as_ref() == "Fixture MCP" && id.as_ref() == "login-1"));
+    packages.finish_login(McpLoginState::Connected);
+    assert!(packages.take(&row, &[]).is_none());
 }
 
 #[test]

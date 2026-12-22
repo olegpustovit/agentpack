@@ -1037,14 +1037,16 @@ impl Runtime {
             SystemData::Project(target, result, failure) if matches!(&shell.route, Route::Project { machine, folder, .. } if target.matches(machine, folder)) => {
                 match result {
                     Ok(app_ui::shell::project::Reply::Package(
-                        app_core::readers::project::packages::PackageReply::OpenBrowser(url),
+                        app_core::readers::project::packages::PackageReply::Login(server, login),
                     )) => {
-                        shell.project.failed(&target);
-                        if platform.open_url(&url).is_err() {
+                        if platform.open_url(&login.authorize_url).is_err() {
+                            shell.project.failed(&target);
                             self.show_error(
                                 ErrorKind::Unreachable.into(),
                                 "Couldn't open the sign-in link",
                             );
+                        } else {
+                            shell.project.replace(&target, app_ui::shell::project::Reply::Package(app_core::readers::project::packages::PackageReply::Login(server, login)));
                         }
                     }
                     Ok(reply) => shell.project.replace(&target, reply),

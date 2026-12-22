@@ -198,7 +198,15 @@ impl ProjectPage {
                         details.row = row;
                     }
                 }
-                Reply::Package(PackageReply::OpenBrowser(_)) => {}
+                Reply::Package(PackageReply::Login(server, login)) => self.packages.begin_login(server, login),
+                Reply::Package(PackageReply::LoginChecked(state)) => self.packages.finish_login(state),
+                Reply::Package(PackageReply::LoginBound(row, vault)) => {
+                    self.packages.finish_login(app_core::readers::system_panes::McpLoginState::Connected);
+                    if let Some(details) = &mut self.details {
+                        details.row = row;
+                        details.vault = vault;
+                    }
+                }
                 Reply::App(reply) => {
                     if let Some(apps) = self.apps.reply(reply) {
                         if let Some(details) = &mut self.details {
@@ -215,6 +223,7 @@ impl ProjectPage {
         if self.target.as_ref() == Some(target) {
             self.busy = false;
             self.apps.failed();
+            self.packages.failed();
         }
     }
 

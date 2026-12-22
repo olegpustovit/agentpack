@@ -99,6 +99,12 @@ pub struct McpLogin {
 #[serde(rename_all = "snake_case")]
 pub enum McpLoginState { Pending, Connected, Failed }
 
+#[derive(Deserialize)]
+pub struct McpLoginResult {
+    pub status: McpLoginState,
+    pub credential_id: Option<Box<str>>,
+}
+
 pub fn connection_host(address: &str) -> Option<Box<str>> {
     let uri = address.parse::<Uri>().ok()?;
     uri.host().map(Into::into)
@@ -418,10 +424,12 @@ impl Client {
     }
 
     pub fn mcp_login_state(&mut self, login: &str) -> Result<McpLoginState, Error> {
+        self.mcp_login_result(login).map(|result| result.status)
+    }
+
+    pub fn mcp_login_result(&mut self, login: &str) -> Result<McpLoginResult, Error> {
         let login = id_component(login)?;
-        #[derive(Deserialize)]
-        struct Status { status: McpLoginState }
-        Ok(decode::<Status>(self.read(&format!("/api/mcp/logins/{login}"), None, Timeout::Default)?)?.status)
+        decode(self.read(&format!("/api/mcp/logins/{login}"), None, Timeout::Default)?)
     }
 
     pub fn edit_memory(

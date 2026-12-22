@@ -65,13 +65,16 @@ pub enum PackageAction {
     EnableServer(Box<str>, bool),
     RemoveServer(Box<str>),
     Connect(Server),
+    CheckLogin(Server, Box<str>),
     Bind(Server, Box<str>),
 }
 
 pub enum PackageReply {
     Catalog(Catalog),
     Project(Option<Project>),
-    OpenBrowser(Box<str>),
+    Login(Server, super::super::system_panes::McpLogin),
+    LoginChecked(super::super::system_panes::McpLoginState),
+    LoginBound(Option<Project>, Vec<super::super::system_panes::Connection>),
 }
 
 impl Client {
@@ -119,9 +122,23 @@ impl Client {
                 if !super::super::system_actions::browser_address(address) {
                     return Err(ErrorKind::InvalidResponse.into());
                 }
-                return self
-                    .start_connection(address, &server.name)
-                    .map(PackageReply::OpenBrowser);
+                let login = self.start_mcp_login(address, &server.name, "/settings/connections")?;
+                return Ok(PackageReply::Login(server, login));
+            }
+            PackageAction::CheckLogin(server, login) => {
+                use super::super::system_panes::McpLoginState;
+                let outcome = self.mcp_login_result(&login)?;
+                if outcome.status != McpLoginState::Connected {
+                    return Ok(PackageReply::LoginChecked(outcome.status));
+                }
+                let credential = outcome.credential_id.filter(|id| crate::conversation::valid_id(id)).ok_or(ErrorKind::InvalidResponse)?;
+                let current = self.project(place)?;
+                let current = current.as_ref().and_then(|row| row.mcp.as_ref()).and_then(|rows| rows.iter().find(|row| row.name == server.name && row.source == server.source && row.module == server.module && row.url == server.url));
+                let current = current.ok_or(ErrorKind::Status(409))?.clone();
+                let PackageReply::Project(project) = self.project_package_action(place, PackageAction::Bind(current, credential))? else {
+                    return Err(ErrorKind::InvalidResponse.into());
+                };
+                return Ok(PackageReply::LoginBound(project, self.project_connections()?));
             }
             PackageAction::Bind(server, credential) => {
                 let url = server.url.as_deref().ok_or(ErrorKind::InvalidResponse)?;
