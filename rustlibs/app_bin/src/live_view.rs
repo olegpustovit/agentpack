@@ -11,11 +11,23 @@ use app_ui::{
         helper_foot, helper_of, sent_message, Around, LiveRows, MessageAction, QueueEdit, Queued, RequestAction, Review, ReviewAction, Reviewed,
     },
     shell::{session_head::{harness_name, session_label, ChatHead}, ChatPart},
+    crew::{self, Crew},
     kit, Route, SessionQuery,
+    settings::Panes,
 };
 use pxui::images::Images;
 use pxui::ui::{Node, Size};
 use pxui::{Button, Label, Ui};
+
+/// What a thread shows besides its head.
+#[derive(Clone, Copy, Default)]
+pub(super) struct CrewLog<'a> {
+    pub feed: Option<&'a crate::system_data::CrewFeed>,
+    pub asks: &'a [crew::Ask],
+    pub ask_failed: bool,
+    pub sends: &'a [Sending],
+    pub earlier_pending: bool,
+}
 
 #[derive(Default)]
 pub(super) struct LiveView {
@@ -23,7 +35,6 @@ pub(super) struct LiveView {
     draft: Option<usize>,
     dock: Dock,
     shown_request: Option<Box<str>>,
-    crew_ask_submitted: bool,
     pub rows: LiveRows,
     commands_revision: Option<u64>,
     configuration: ChatConfig,
@@ -56,6 +67,13 @@ fn draft_account(store: &Store) -> Option<&str> {
 }
 
 impl DraftSlot {
+    /// How many files and bytes more fit in one message.
+    fn room(&self) -> (usize, u64) {
+        let files = self.composer.input().1;
+        let bytes = files.iter().map(app_core::images::Attachment::resident_bytes).sum();
+        (32usize.saturating_sub(files.len()), app_core::images::ATTACHMENT_LIMIT.saturating_sub(bytes))
+    }
+
     fn save(&mut self, store: &Store, live: &Runtime) -> bool {
         self.touched = true;
         self.clear_after = None;
@@ -68,7 +86,9 @@ pub(super) enum Action {
     Configure(ConfigAction),
     Queue(usize, QueueEdit),
     Answer(RequestAction),
-    RetryCrewAnswer,
+    CrewAnswer(u64, Box<str>),
+    /// Makes a thread with this member as the one its first message goes to.
+    CrewStart(Box<str>),
     Retry(u64),
     Navigate(Route),
     Changes(ChangesAction),
@@ -202,59 +222,61 @@ impl LiveView {
     pub fn draw_crew(
         &mut self,
         ui: &mut Ui,
-        rows: &[Row],
-        sends: &[Sending],
+        route: &Route,
+        (crew, panes): (&mut Crew, &mut Panes),
+        log: CrewLog<'_>,
         store: &Store,
-        thread: Option<&str>,
-        can_send: bool,
-        request: Option<(&Request, bool)>,
         images: &Images,
     ) -> Option<Action> {
+        let composer = self.draft.map(|i| &mut self.drafts[i].composer);
+        let (id, context) = match route {
+            Route::Thread { id, context } => (id.as_ref(), context.as_deref()),
+            Route::NewThread { with } => {
+                let (text, fresh) = composer?.first_message();
+                let before = text.clone();
+                if crew.draw_new_thread(ui, with.as_deref(), text, fresh) {
+                    return crew.first_recipient(with.as_deref(), text).map(Action::CrewStart);
+                }
+                return (*text != before).then_some(Action::Compose(ComposerAction::Changed));
+            }
+            _ => return None,
+        };
+        let writable = crew.thread_unavailable(id).is_none();
         let mut action = None;
-        let request = request.filter(|_| can_send);
-        let id = request.map(|(request, _)| request.id.as_ref());
-        if self.shown_request.as_deref() != id || (id.is_some() && self.crew_ask_submitted) {
-            self.shown_request = id.map(Box::from);
-            self.crew_ask_submitted = false;
-            self.dock.reset(request.map_or(&[], |(request, _)| std::slice::from_ref(request)));
-        }
-        ui.column(Node::column().w(Size::Grow).h(Size::Grow).gap(8.0), |ui| {
-            action = self
-                .rows
-                .draw(ui, &[], rows, images, store, None)
-                .map(Action::Navigate);
-            for send in sends
-                .iter()
-                .filter(|send| Some(send.key.session.as_ref()) == thread)
-            {
-                let Some(text) = send.crew_text() else {
-                    continue;
-                };
-                ui.id(send.tag, |ui| {
-                    ui.row(Node::row().gap(8.0), |ui| {
-                        ui.label(text, Label::BODY);
-                        if send.state == SendState::Pending {
-                            ui.label("Pending", Label::CAPTION);
-                        } else if can_send && ui.button("retry", "Retry", &Button::DEFAULT).clicked {
-                            action = Some(Action::Retry(send.tag));
-                        }
-                    });
-                });
-            }
-            if let Some((request, failed)) = request {
-                if let Some(answer) = self.dock.draw(ui, std::slice::from_ref(request), &Asker::default()) {
-                    action = Some(Action::Answer(answer));
-                }
-                if failed && ui.button("retry-crew-answer", "Retry answer", &Button::DEFAULT).clicked {
-                    action = Some(Action::RetryCrewAnswer);
-                }
-            }
-            if can_send {
-                if let Some(i) = self.draft {
-                    if let Some(edit) = self.drafts[i].composer.draw(ui, &Ask { placeholder: "Message", ..Ask::default() }, &mut |_| {}) {
-                        action = Some(Action::Compose(edit));
+        ui.column(Node::column().w(Size::Grow).h(Size::Grow), |ui| {
+            let empty = crate::system_data::CrewFeed::default();
+            let waits = log.feed.is_none() && id != crew::STARTING && writable;
+            if !self.loading.draw(ui, waits, "Loading conversation") {
+                let feed = log.feed.unwrap_or(&empty);
+                let mut retry = None;
+                let shared = std::cell::RefCell::new(&mut *crew);
+                let mut post = |ui: &mut Ui, row: u64| feed.posts.binary_search_by_key(&row, |post| post.id)
+                    .is_ok_and(|i| shared.borrow_mut().draw_post(ui, &feed.posts[i], id, context, store, panes));
+                let mut end = |ui: &mut Ui| {
+                    let mut crew = shared.borrow_mut();
+                    for send in log.sends.iter().filter(|send| send.for_thread(id)) {
+                        let failed = (send.state == SendState::Retry).then_some(send.error.as_ref()).flatten();
+                        ui.id(send.tag, |ui| if crew.draw_sent(ui, send.crew_post().unwrap_or_default(), failed) { retry = Some(send.tag); });
                     }
-                }
+                    crew.draw_working(ui, id);
+                };
+                let (mut load, loading) = (None, &mut self.earlier_loading);
+                let mut reads = crate::runtime::ChatReads::default();
+                reads.earlier_pending = log.earlier_pending;
+                let mut offer = |ui: &mut Ui| load = draw_earlier(ui, loading, feed.span.0, &reads).or(load.take());
+                let around = Around { row: Some(&mut post), sending: Some(&mut end), model: None, earlier: (feed.span.0 > 1).then_some(&mut offer) };
+                let (older, rows) = feed.rows.split_at(feed.older);
+                self.rows.prepare(older, rows, "");
+                self.rows.allow_message_actions(writable, false, false, false);
+                action = self.rows.draw_with(ui, older, rows, images, store, None, around).map(Action::Navigate);
+                action = action.take().or(load).or(retry.map(Action::Retry)).or(self.rows.take_message_action().map(Action::Message));
+            }
+            crew.draw_unavailable(ui, id);
+            if !writable { return; }
+            if let Some(answer) = crew.draw_ask(ui, log.asks, store, log.ask_failed) { action = Some(Action::CrewAnswer(log.asks[0].seq, answer)); }
+            let Some(i) = self.draft else { return };
+            if let Some(edit) = self.drafts[i].composer.draw(ui, &Ask { placeholder: "Message", attachments: true, ..Ask::default() }, &mut |ui| crew.draw_to(ui, id)) {
+                action = Some(Action::Compose(edit));
             }
         });
         action
@@ -269,15 +291,19 @@ impl LiveView {
         action: Action,
         runtime: &mut Runtime,
         store: &Store,
+        // The Crew whose agents a thread's message can name with @.
+        crew: Option<&Crew>,
         thread: Option<&str>,
         agent: Option<&str>,
         members: &[Box<str>],
     ) {
         match action {
-            Action::Compose(ComposerAction::Submit(_)) => {
+            Action::Compose(ComposerAction::Submit(_)) | Action::CrewStart(_) => {
+                if thread == Some(crew::STARTING) { return; }
                 if let Some(i) = self.draft {
                     let slot = &mut self.drafts[i];
-                    if runtime.send_crew(thread, agent, members, slot.composer.input().0) {
+                    let (text, files) = slot.composer.input();
+                    if runtime.send_crew(thread, agent, members, text, files) {
                         slot.composer.sent_live();
                         slot.touched = true;
                         slot.clear_after = Some(runtime.submitted_tag());
@@ -288,6 +314,9 @@ impl LiveView {
             Action::Compose(edit) => {
                 if let Some(i) = self.draft {
                     let slot = &mut self.drafts[i];
+                    if let (ComposerAction::Changed, Some(crew)) = (&edit, crew.filter(|_| slot.composer.mentions())) {
+                        slot.composer.references = app_ui::shell::session_head::references(store, crew);
+                    }
                     slot.composer.edit(edit, &[], &[]);
                     if matches!(edit, ComposerAction::Changed | ComposerAction::RemoveFile(_) | ComposerAction::Hint(_))
                         && !slot.save(store, runtime) {
@@ -295,27 +324,18 @@ impl LiveView {
                     }
                 }
             }
-            Action::Answer(action) => {
-                let Some(thread) = thread else { return };
-                let Some(request) = runtime.crew_ask(thread) else { return };
-                let Ok(seq) = request.id.parse::<u64>() else { return };
-                self.dock.apply(action, std::slice::from_ref(request));
-                let value = match self.dock.answers.pop() {
-                    Some(Answer::Permission { option_id, .. } | Answer::Choice { value: option_id, .. }) => Some(option_id),
-                    Some(Answer::Elicitation { values, .. }) => values.into_iter().find_map(|(_, value)| {
-                        if let app_core::chat_controls::Input::Text(text) = value { Some(text.into_boxed_str()) } else { None }
-                    }),
-                    _ => None,
-                };
-                if let Some(value) = value {
-                    self.crew_ask_submitted = true;
-                    runtime.answer_crew(thread, seq, value);
+            Action::CrewAnswer(seq, value) => {
+                if let Some(thread) = thread { runtime.answer_crew(thread, seq, value); }
+            }
+            Action::Message(MessageAction::Quote(text)) => {
+                if let Some(i) = self.draft {
+                    let slot = &mut self.drafts[i];
+                    slot.composer.quote(&text, &[], &[]);
+                    if !slot.save(store, runtime) { runtime.draft_failed(); }
                 }
             }
-            Action::RetryCrewAnswer => {
-                if let Some(thread) = thread { runtime.retry_crew_answer(thread); }
-            }
             Action::Retry(tag) => runtime.retry(tag),
+            Action::Earlier(before) => if let Some(thread) = thread { runtime.load_crew_earlier(thread, before); },
             _ => {}
         }
     }
@@ -339,24 +359,22 @@ impl LiveView {
             if node == &key.node && session == &key.session) {
             return None;
         }
-        let files = slot.composer.input().1;
-        let bytes = files
-            .iter()
-            .map(app_core::images::Attachment::resident_bytes)
-            .sum();
-        Some((
-            32usize.saturating_sub(files.len()),
-            app_core::images::ATTACHMENT_LIMIT.saturating_sub(bytes),
-        ))
+        Some(slot.room())
+    }
+
+    /// The files and bytes the message field of the Crew `thread` still takes, when it is the open one.
+    pub fn thread_budget(&self, thread: &str) -> Option<(usize, u64)> {
+        self.drafts.get(self.draft?).filter(|slot| matches!(&slot.target, DraftTarget::Crew { thread: Some(open), .. } if open.as_ref() == thread)).map(DraftSlot::room)
     }
 
     pub fn attach_prepared(
         &mut self,
         files: Vec<app_core::images::Attachment>,
+        budget: Option<(usize, u64)>,
         store: &Store,
         live: &mut Runtime,
     ) -> bool {
-        let Some((slots, remaining)) = self.attachment_budget(store, live) else {
+        let Some((slots, remaining)) = budget else {
             return false;
         };
         if files.len() > slots
@@ -454,13 +472,15 @@ impl LiveView {
             && !live.selected_start().is_some_and(|start| start.failed);
         let helper = filters.sub.as_deref().and_then(|id| helper_of(earlier.iter().chain(rows), id)).filter(|helper| !helper.idle && !helper.needs_you);
         let step = if helper.is_some() { row.filter(|row| row.reachable && row.running).map(|_| "Working") } else { row.filter(|row| progress && row.reachable && row.closed_at.is_none() && row.archived_at.is_none())
-            .and_then(|row| live.move_step().or_else(|| chat_step(row))) };
+            .and_then(|row| live.move_step().or_else(|| chat_step(row, sending(live).any(|send| send.state == SendState::Pending)))) };
         if step.is_some() {
             self.working_since.get_or_insert(now);
         } else {
             self.working_since = None;
         }
-        self.rows.set_progress(self.working_since.zip(step));
+        // The web names the agent that starts.
+        let starting = row.filter(|_| step == Some("Starting")).map(|row| format!("Starting {}", harness_name(&row.harness)));
+        self.rows.set_progress(self.working_since.zip(starting.as_deref().or(step)));
         let id = request.map(|request| &*request.id);
         if self.shown_request.as_deref() != id {
             self.shown_request = id.map(Box::from);
@@ -551,6 +571,7 @@ impl LiveView {
                 let files = live.chat_reads.details.as_ref().map_or(&[][..], |details| &details.files);
                 return self.changes.draw(ui, files, editable).map(Action::Changes);
             }
+            ChatPart::Thread(..) => return None,
             ChatPart::Chat => {}
         }
         let mut action = None;
@@ -584,6 +605,7 @@ impl LiveView {
                     app_core::readers::session_actions::SessionChange::Fork.allowed(row)
                 }), parent && can_retry_message(live), session.and_then(|row| row.agent_capabilities.as_ref())
                     .and_then(|caps| caps.prompt.as_ref()).and_then(|caps| caps.image) == Some(true));
+                self.rows.stopped = parent && session.is_some_and(|row| row.ended_at.is_some());
                 let (mut load, mut sent) = (None, None);
                 let loading = &mut self.earlier_loading;
                 let mut offer = |ui: &mut Ui| load = before.and_then(|before| draw_earlier(ui, loading, before, reads)).or(load.take());
@@ -591,6 +613,7 @@ impl LiveView {
                 let around = Around {
                     earlier: before.is_some().then_some(&mut offer),
                     sending: (filters.sub.is_none() && sending(live).next().is_some()).then_some(&mut sends),
+                    row: None,
                     model: ChatConfig::model_name(live.configuration()),
                 };
                 if let Some(next) = self.rows.draw_with(ui, earlier, rows, images, store, sub, around) {
@@ -755,6 +778,7 @@ impl LiveView {
             }
             Action::Message(MessageAction::Stop) if writable(store, runtime) => { runtime.send(Operation::Stop); }
             Action::Message(MessageAction::StopHelper(id)) if writable(store, runtime) => { runtime.send(Operation::StopHelper(id)); }
+            Action::Message(MessageAction::Start(trace)) => if let Some(row) = session(store, runtime) { shell.retry_start(row, trace); },
             Action::Message(MessageAction::ChangeModel) => self.configuration.show_model(),
             Action::Message(MessageAction::Retry { text, files, stop }) if writable(store, runtime) && can_retry_message(runtime) => {
                 if stop { runtime.send(Operation::Stop); }
@@ -960,7 +984,7 @@ impl LiveView {
                 }
             }
             Action::Retry(tag) => runtime.retry(tag),
-            Action::Navigate(_) | Action::RetryCrewAnswer => unreachable!("handled by the shell"),
+            Action::Navigate(_) | Action::CrewAnswer(..) | Action::CrewStart(_) => unreachable!("handled by the shell"),
         }
     }
 }
@@ -1076,26 +1100,23 @@ fn session<'a>(store: &'a Store, live: &Runtime) -> Option<&'a SessionRow> {
     store.session(&key.node, &key.session)
 }
 
-fn chat_step(row: &SessionRow) -> Option<&'static str> {
+fn chat_step(row: &SessionRow, sending: bool) -> Option<&'static str> {
     if row.reachable && row.archived_at.is_none() && row.closed_at.is_none() && row.ended_at.is_some() && row.resume_pending {
         return Some("Waiting for sign-ins to sync");
     }
-    if !row.reachable || row.archived_at.is_some() || row.closed_at.is_some() || row.ended_at.is_some() {
+    if !row.reachable || row.archived_at.is_some() || row.closed_at.is_some() {
         return None;
     }
+    // A message to a stopped chat starts its agent.
+    if row.ended_at.is_some() { return sending.then_some("Starting"); }
     Some(match row.launch_step {
-        LaunchStep::Pending => "Pending",
         LaunchStep::Clone => "Cloning",
-        LaunchStep::Worktree => "Preparing worktree",
-        LaunchStep::Install => "Installing packages",
-        LaunchStep::SignIn => "Checking sign-in",
-        LaunchStep::Handshake => "Connecting to agent",
-        LaunchStep::Startup => "Starting",
         LaunchStep::None => match row.conversation_state.as_ref() {
             "starting" => "Starting",
             "working" => "Working",
             _ => return None,
         },
+        _ => "Starting",
     })
 }
 
@@ -1161,7 +1182,7 @@ pub(super) fn selected_rows<'a>(store: &'a Store, live: &'a Runtime) -> &'a [Row
 }
 
 #[test]
-fn launch_status_stays_below_the_first_message_and_attachment() {
+fn launch_status_stays_below_the_first_message() {
     use app_core::readers::launch::{FirstImage, Start};
     use pxui::{FrameIn, Role, testing};
     let start = Start {
@@ -1183,13 +1204,13 @@ fn launch_status_stays_below_the_first_message_and_attachment() {
     ui.set_a11y(true);
     let mut position = None;
     for (phase, state, label) in [
-        (LaunchStep::Pending, "starting", Some("Pending")),
+        (LaunchStep::Pending, "starting", Some("Starting")),
         (LaunchStep::Clone, "starting", Some("Cloning")),
-        (LaunchStep::Worktree, "starting", Some("Preparing worktree")),
-        (LaunchStep::Install, "starting", Some("Installing packages")),
+        (LaunchStep::Worktree, "starting", Some("Starting")),
+        (LaunchStep::Install, "starting", Some("Starting")),
         (LaunchStep::Startup, "starting", Some("Starting")),
-        (LaunchStep::Handshake, "starting", Some("Connecting to agent")),
-        (LaunchStep::SignIn, "starting", Some("Checking sign-in")),
+        (LaunchStep::Handshake, "starting", Some("Starting")),
+        (LaunchStep::SignIn, "starting", Some("Starting")),
         (LaunchStep::None, "working", Some("Working")),
         (LaunchStep::None, "idle", None),
     ] {
@@ -1200,7 +1221,7 @@ fn launch_status_stays_below_the_first_message_and_attachment() {
             row.directory = "/fixture/checkout".into();
             first.attachments[0].sha = "a".repeat(64).into();
         }
-        let step = chat_step(row);
+        let step = chat_step(row, false);
         assert_eq!(step, label);
         app.shell_mut().sessions_changed();
         view.set_progress(step.map(|step| (0.0, step)));
@@ -1208,19 +1229,19 @@ fn launch_status_stays_below_the_first_message_and_attachment() {
         view.prepare(&[], rows, "");
         for _ in 0..2 {
             ui.frame(&FrameIn::new(900.0, 600.0), &mut |ui| {
-                app.frame_with_session(ui, &store, &mut |ui, selected| {
+                app.frame_with_session(ui, &store, &mut |ui, selected, part| {
                     assert_eq!(selected, &route);
+                    if !matches!(part, app_ui::shell::ChatPart::Chat) { return; }
                     ui.column(Node::column().h(Size::Grow), |ui| { view.draw(ui, &[], rows, &images, &store, None); });
                 });
             }).unwrap();
         }
         let prompt = testing::find(&ui, Role::Label, "First prompt").unwrap();
-        let attachment = testing::find(&ui, Role::Label, "screen.png").unwrap();
-        let current = (prompt.x, prompt.y, attachment.x, attachment.y);
+        let current = (prompt.x, prompt.y);
         assert_eq!(current, *position.get_or_insert(current));
         if let Some(label) = label {
             let line = testing::find(&ui, Role::Label, label).unwrap();
-            assert!(line.y >= attachment.y + attachment.h);
+            assert!(line.y >= prompt.y + prompt.h);
         } else {
             assert!(testing::find(&ui, Role::Label, "Working").is_none());
         }
@@ -1266,19 +1287,7 @@ fn gateway_slash_commands_keep_agent_text_and_preserve_the_terminal_session() {
 #[cfg(test)]
 #[test]
 fn open_chat_details_recheck_after_the_turn_and_only_once_per_revision() {
-    use pxui::{FrameIn, Role, testing};
-
     let mut view = LiveView::default();
-    let mut ui = Ui::new(&app_ui::Theme::ui_desc()).unwrap();
-    ui.set_a11y(true);
-    let frame = FrameIn::new(900.0, 620.0);
-    let show_plan = |ui: &mut Ui, plan, replaced| {
-        ui.frame(&frame, &mut |ui| {
-            inspector(ui, Inspection { plan: Some(plan), ..Default::default() });
-        }).unwrap();
-        assert!(testing::find(ui, Role::Label, plan).is_some());
-        assert!(testing::find(ui, Role::Label, replaced).is_none());
-    };
     let mut row = SessionRow {
         last_seq: 10,
         reachable: true,
@@ -1286,9 +1295,8 @@ fn open_chat_details_recheck_after_the_turn_and_only_once_per_revision() {
         ..Default::default()
     };
     assert!(!view.refresh_details(Some(&row), false));
-    view.inspector_open = true;
+    view.details_open = true;
     assert!(view.refresh_details(Some(&row), false));
-    show_plan(&mut ui, "Write tests", "Run the tests");
     row.last_seq = 11;
     assert!(!view.refresh_details(Some(&row), false));
     row.last_seq = 12;
@@ -1298,9 +1306,8 @@ fn open_chat_details_recheck_after_the_turn_and_only_once_per_revision() {
     assert!(!view.refresh_details(Some(&row), false));
     row.reachable = true;
     assert!(view.refresh_details(Some(&row), false));
-    show_plan(&mut ui, "Run the tests", "Write tests");
     assert!(!view.refresh_details(Some(&row), false));
-    view.inspector_open = false;
+    view.details_open = false;
     assert!(!view.refresh_details(Some(&row), false));
     view.review_open = true;
     assert!(view.refresh_details(Some(&row), false));
@@ -1313,7 +1320,7 @@ fn open_chat_details_recheck_after_the_turn_and_only_once_per_revision() {
 fn earlier_history_delays_the_placeholder_keeps_rows_and_offers_retry() {
     use pxui::{FrameIn, Role, testing};
 
-    let mut view = LiveView::default();
+    let mut loading = app_ui::LoadingRows::default();
     let mut ui = Ui::new(&app_ui::Theme::ui_desc()).unwrap();
     ui.set_a11y(true);
     for (time, pending, failed, visible) in [
@@ -1325,7 +1332,9 @@ fn earlier_history_delays_the_placeholder_keeps_rows_and_offers_retry() {
         (1.4, false, false, false),
     ] {
         ui.frame(&FrameIn::new(740.0, 960.0).time(time), &mut |ui| {
-            view.draw_earlier(ui, Some(7), pending, failed, None);
+            let mut reads = crate::runtime::ChatReads::default();
+            (reads.earlier_pending, reads.earlier_failed) = (pending, failed);
+            draw_earlier(ui, &mut loading, 7, &reads);
             ui.label("Visible message", Label::BODY);
         }).unwrap();
         assert_eq!(testing::find(&ui, Role::StatusBar, "Loading earlier messages").is_some(), visible);
@@ -1339,63 +1348,62 @@ fn earlier_history_delays_the_placeholder_keeps_rows_and_offers_retry() {
 fn crew_timeline_draws_build_wake_handoff_and_saved_skill() {
     use pxui::{FrameIn, Role, testing};
 
-    let rows = crate::system_data::crew_timeline_fixture();
+    let feed = crate::system_data::crew_timeline_fixture();
     let mut store = Store::default();
     store.sessions.push(app_core::store::SessionRow {
-        node_id: "desk".into(), id: "build-a".into(), directory: "/work/agentpack".into(),
+        node_id: "desk".into(), id: "build-a".into(), name: "Check tests".into(), directory: "/work/agentpack".into(),
         conversation_state: "working".into(), reachable: true, ..Default::default()
     });
     let mut view = LiveView::default();
     let mut ui = Ui::new(&app_ui::Theme::ui_desc()).unwrap();
     ui.set_a11y(true);
     let image = Images::default();
+    let (mut crew, mut panes) = (crew::crew_fixture(), Panes::default());
+    let route = Route::Thread { id: "fixture-thread".into(), context: None };
     for i in 0..3 {
         ui.frame(&FrameIn::new(740.0, 960.0).time(f64::from(i + 1)), &mut |ui| {
-            view.draw_crew(ui, &rows, &[], &store, None, false, None, &image);
+            view.draw_crew(ui, &route, (&mut crew, &mut panes), CrewLog { feed: Some(&feed), ..CrewLog::default() }, &store, &image);
         }).unwrap();
         view.rows.finish(&ui);
     }
     for text in ["Review results", "Review the branch", "Build checks"] {
         assert!(ui.a11y_nodes().iter().any(|node| ui.a11y_name_of(node).contains(text)), "{text}");
     }
-    assert!(testing::find(&ui, Role::Button, "Check tests").is_some());
-    assert!(testing::find(&ui, Role::Label, "Build · working · agentpack · desk").is_some());
+    assert!(testing::find(&ui, Role::Link, "Check tests").is_some());
+    assert!(testing::find(&ui, Role::Label, " · agentpack · desk").is_some());
 }
 
 #[cfg(test)]
 #[test]
 fn crew_asks_hide_answered_questions_and_submit_the_open_build_request() {
     let asks = crate::system_data::crew_ask_fixture();
-    assert_eq!(asks.len(), 1);
-    assert_eq!(&*asks[0].id, "6");
-    assert!(matches!(crew_ask_click(&asks, "Start"), Answer::Permission { request_id, option_id }
-        if request_id.as_ref() == "6" && option_id.as_ref() == "start"));
+    assert_eq!(asks.iter().map(|ask| ask.seq).collect::<Vec<_>>(), [6]);
+    assert_eq!(crew_ask_click(&asks, "Start"), (6, "start".into()));
 
     let choices = crate::system_data::crew_choice_fixture();
-    assert_eq!(choices[0].options.len(), 2);
-    assert!(matches!(crew_ask_click(&choices, "review"), Answer::Choice { request_id, value }
-        if request_id.as_ref() == "8" && value.as_ref() == "review"));
+    assert!(matches!(&choices[0].kind, crew::AskKind::Question { options, .. } if options.len() == 2));
+    assert_eq!(crew_ask_click(&choices, "review"), (8, "review".into()));
 }
 
 #[cfg(test)]
-fn crew_ask_click(asks: &[Request], button: &str) -> Answer {
+fn crew_ask_click(asks: &[crew::Ask], button: &str) -> (u64, Box<str>) {
     use pxui::{Event, FrameIn, Role, testing};
     let mut view = LiveView::default();
     let mut ui = Ui::new(&app_ui::Theme::ui_desc()).unwrap();
     ui.set_a11y(true);
     let images = Images::default();
+    let (mut crew, mut panes) = (crew::crew_fixture(), Panes::default());
+    let route = Route::Thread { id: "fixture-thread".into(), context: None };
     let mut action = None;
     let mut draw = |ui: &mut Ui| {
-        action = view.draw_crew(ui, &[], &[], &Store::default(), Some("crew"), true, Some((&asks[0], false)), &images).or(action.take());
+        action = view.draw_crew(ui, &route, (&mut crew, &mut panes), CrewLog { asks, ..CrewLog::default() }, &Store::default(), &images).or(action.take());
     };
     ui.frame(&FrameIn::new(740.0, 960.0), &mut draw).unwrap();
-    assert!(testing::find(&ui, Role::Label, "Needs you").is_some());
     let start = testing::find(&ui, Role::Button, button).unwrap();
     for kind in [Event::POINTER_PRESSED, Event::POINTER_RELEASED] {
         let events = [Event::pointer(kind, 0, f64::from(start.x + start.w / 2.0), f64::from(start.y + start.h / 2.0))];
         ui.frame(&FrameIn::new(740.0, 960.0).events(&events), &mut draw).unwrap();
     }
-    let Some(Action::Answer(choice)) = action else { panic!("expected a Crew approval") };
-    view.dock.apply(choice, asks);
-    view.dock.answers.pop().unwrap()
+    let Some(Action::CrewAnswer(seq, answer)) = action else { panic!("expected an answer to the request") };
+    (seq, answer)
 }

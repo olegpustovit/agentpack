@@ -180,6 +180,7 @@ modal.shadow2.spread = 2
 tooltip.border_w = 0
 tooltip.shadow.spread = 2
 field.border_w = 0
+scroll_view.border_w = 0
 field.focus.border_w = 2
 field.sides = all
 field.selection = #c6f432

@@ -1,7 +1,8 @@
 //! What the agents remember (web `ui/src/features/crew/ledger.tsx`, its System page).
 use super::{ErrorKind, Fact, MemoryChange, MemoryState, PaneAction, Panes};
-use crate::kit::{self, BODY, CTL, META, S, TEXT2};
+use crate::kit::{self, BODY, META, S, SMALL, TEXT2};
 use crate::system::ledger::{wide, SUBJECT};
+use crate::crew::{project_label, Agent, Thread};
 use pxui::geom::Edges;
 use pxui::ui::{key_of, Align, Justify, Node, Size};
 use pxui::{KeyCode, Mods, Role, Ui};
@@ -31,6 +32,78 @@ impl Panes {
                 ui.request_frame();
             }
         });
+        self.draw_facts(ui, &|_| true, &[]);
+    }
+
+    /// The facts `agent` works from: a group on its page (web `<Ledger agent>`).
+    pub(crate) fn draw_agent_memory(&mut self, ui: &mut Ui, agent: &Agent, threads: &[Thread]) {
+        let seen = |row: &Fact| match row.scope.as_ref() {
+            _ if row.state == MemoryState::Proposed => row.author == agent.id,
+            "owner" => true,
+            "agent" => row.scope_id == agent.id,
+            "project" => agent.projects.iter().any(|project| project.project_key == row.scope_id || project_label(&project.project_key) == row.scope_id.as_ref()),
+            _ => threads.iter().any(|thread| thread.id == row.scope_id && thread.members.contains(&agent.id)),
+        };
+        // Pinned facts past the cap stay out of a turn.
+        let (mut total, mut over) = (0, Vec::new());
+        for row in self.memory.iter().flatten().filter(|row| row.pinned && row.state == MemoryState::Active && seen(row)) {
+            let size = row.text.encode_utf16().count().div_ceil(4);
+            if total + size > 2000 { over.push(row.id.clone()); }
+            total += size;
+        }
+        let old = self.memory.iter().flatten().any(|row| row.historical() && seen(row));
+        self.history &= old;
+        self.draw_facts(ui, &seen, &over);
+        if !old { return; }
+        ui.row(Node::row().padding(Edges::ZERO.t(S[2])), |ui| {
+            if self.history {
+                if kit::word(ui, "memory-history", "Back").clicked { self.history = false; }
+            } else if kit::quiet(ui, "memory-history", "Forgotten and replaced").clicked {
+                self.history = true;
+            }
+        });
+    }
+
+    /// The live fact that `id` became, `id` itself included.
+    pub(crate) fn live_fact(&self, id: &str) -> Option<&Fact> {
+        let rows = self.memory.as_deref()?;
+        rows.iter().filter(|row| !row.historical()).find(|live| {
+            // A loop in the replaced facts ends at the number of facts.
+            std::iter::successors(Some(*live), |row| rows.iter().find(|older| older.id == row.supersedes)).take(rows.len()).any(|row| row.id.as_ref() == id)
+        })
+    }
+
+    /// One fact a turn was given: what it says today, else what was recorded.
+    pub(crate) fn draw_loaded_fact(&mut self, ui: &mut Ui, id: &str, text: &str, scope: &str, writable: bool) {
+        let pending = |id: &str| self.memory_pending.as_ref().filter(|(changing, _)| changing.as_ref() == id).map(|(_, change)| change);
+        if self.live_fact(id).is_some_and(|row| matches!(pending(&row.id), Some(MemoryChange::Forget | MemoryChange::Dismiss))) { return; }
+        let row = self.live_fact(id).map(|row| (row.id.clone(), row.text.clone(), row.line.clone(), row.state));
+        let Some((live, text, line, state)) = row else {
+            loaded(ui, text, &format!("{scope} · loaded"), &mut |_| {});
+            return;
+        };
+        ui.id(key_of(0, id), |ui| {
+            let shown = match self.memory_pending.as_ref().filter(|(changing, _)| *changing == live) { Some((_, MemoryChange::Edit(text))) => text.clone(), _ => text.to_string() };
+            if self.memory_edit.as_ref().is_some_and(|edit| edit.id == live) {
+                self.edit_fact(ui, &live, &text);
+                return;
+            }
+            loaded(ui, &shown, &line, &mut |ui| {
+                if !writable { return; }
+                if kit::quiet(ui, "edit-receipt-fact", "Edit").clicked {
+                    self.memory_edit = Some(Edit { id: live.clone(), text: text.to_string(), held: false });
+                    ui.request_frame();
+                }
+                if kit::quiet(ui, "forget-receipt-fact", "Forget").clicked {
+                    self.change_fact(&live, if state == MemoryState::Proposed { MemoryChange::Dismiss } else { MemoryChange::Forget });
+                }
+            });
+            self.draw_failure(ui, &live);
+        });
+    }
+
+    // What a filter lets through; `over` are pins that a turn leaves out.
+    fn draw_facts(&mut self, ui: &mut Ui, seen: &dyn Fn(&Fact) -> bool, over: &[Box<str>]) {
         let old_gateway = self.memory_read_failure.as_ref().is_some_and(|error| error.kind == ErrorKind::NeedsUpdate);
         if let Some(trace) = self.memory_read_failure.as_ref().filter(|_| !old_gateway).map(|error| error.trace.clone()) {
             if kit::banner(ui, "retry-memory-read", kit::Tone::Danger, "Couldn't load memory", "Retry") { self.action = Some(PaneAction::ReadMemory); }
@@ -42,20 +115,20 @@ impl Panes {
         };
         if self.history {
             ui.row(Node::row().padding(Edges::ZERO.t(S[2])), |ui| { ui.label("Forgotten and replaced", BODY.weight(650).role(Role::Heading)); });
-        } else if rows.iter().any(|row| row.state == MemoryState::Proposed) {
+        } else if rows.iter().any(|row| row.state == MemoryState::Proposed && seen(row)) {
             ui.column(Node::column().w(Size::Grow).padding(Edges::ZERO.b(S[3])).role(Role::List), |ui| {
-                for row in rows.iter().filter(|row| row.state == MemoryState::Proposed) { self.draw_fact(ui, row); }
+                for row in rows.iter().filter(|row| row.state == MemoryState::Proposed && seen(row)) { self.draw_fact(ui, row, false); }
             });
         }
         let history = self.history;
         let list = ui.column(Node::column().w(Size::Grow).role(Role::List), |ui| {
-            for row in rows.iter().filter(|row| row.state != MemoryState::Proposed && row.historical() == history) { self.draw_fact(ui, row); }
+            for row in rows.iter().filter(|row| row.state != MemoryState::Proposed && row.historical() == history && seen(row)) { self.draw_fact(ui, row, over.contains(&row.id)); }
         });
         ui.a11y_name(&list, "Memory");
         self.memory = Some(rows);
     }
 
-    fn draw_fact(&mut self, ui: &mut Ui, row: &Fact) {
+    fn draw_fact(&mut self, ui: &mut Ui, row: &Fact, over: bool) {
         let pending = self.memory_pending.as_ref().filter(|(id, _)| *id == row.id).map(|(_, change)| change.clone());
         if matches!(pending, Some(MemoryChange::Forget | MemoryChange::Dismiss)) { return; }
         let pinned = match pending { Some(MemoryChange::Pin(on)) => on, _ => row.pinned };
@@ -74,14 +147,21 @@ impl Panes {
                 ui.column(words, |ui| {
                     if let Some(lead) = &row.lead { ui.label(lead, META.weight(600).color(kit::TEXT).line_height(20.0).grow().wrap()); }
                     if self.memory_edit.as_ref().is_some_and(|edit| edit.id == row.id) {
-                        self.edit_fact(ui, row);
+                        self.edit_fact(ui, &row.id, &row.text);
                     } else {
                         let text: &str = match &pending { Some(MemoryChange::Edit(text)) => text, _ => &row.text };
                         ui.label(text, BODY.line_height(20.0).color(if row.historical() { TEXT2 } else { kit::TEXT }).grow().wrap());
                     }
                     let meta = META.line_height(20.0);
                     ui.row(Node::row().w(Size::Grow).wrap(), |ui| {
-                        ui.label(&row.meta[usize::from(pinned)], meta.wrap());
+                        let [before, after] = &row.meta;
+                        if over && pinned {
+                            ui.label(before, meta);
+                            ui.label("pinned, over the 2,000-token cap · ", meta.color(kit::TEXT));
+                            ui.label(after, meta.wrap());
+                        } else {
+                            ui.label_fmt(format_args!("{before}{}{after}", if pinned { "pinned · " } else { "" }), meta.wrap());
+                        }
                         if let Some((thread, title)) = &row.from {
                             let open = ui.pressable("source", kit::FIT.role(Role::Link), &pxui::Pressable::DEFAULT, |ui, state| {
                                 let text = ui.label(title, meta.wrap());
@@ -97,53 +177,59 @@ impl Panes {
                 ui.row(kit::FIT.gap(S[4]).padding(Edges::ZERO.l(if stacked { edge } else { 0.0 })), |ui| self.draw_fact_actions(ui, row, pinned));
             });
             if proposed { kit::left_bar(ui, &item, 6.0, kit::SIGNAL, 0.0); }
-            let failure = self.memory_failure.as_ref().filter(|(id, _, _)| *id == row.id).map(|(_, change, error)| (change.clone(), error.trace.clone()));
-            if let Some((change, trace)) = failure {
-                // A forget that may have gone through is checked, not sent again.
-                let change = match change {
-                    MemoryChange::Forget | MemoryChange::Dismiss | MemoryChange::CheckForgotten => MemoryChange::CheckForgotten,
-                    other => other,
-                };
-                ui.row(Node::row().gap(S[4]).align(Align::Center), |ui| {
-                    ui.label("Couldn't update this fact", META.color(kit::DANGER));
-                    crate::shell::copy_trace(ui, trace.as_deref());
-                    if kit::word(ui, "retry-memory-write", "Retry").clicked { self.change_fact(row, change.clone()); }
-                });
-            }
+            self.draw_failure(ui, &row.id);
         });
     }
 
-    fn change_fact(&mut self, row: &Fact, change: MemoryChange) {
-        if self.memory_pending.is_none() { self.action = Some(PaneAction::Memory(row.id.clone(), change)); }
+    fn draw_failure(&mut self, ui: &mut Ui, fact: &str) {
+        let failure = self.memory_failure.as_ref().filter(|(id, _, _)| id.as_ref() == fact).map(|(_, change, error)| (change.clone(), error.trace.clone()));
+        if let Some((change, trace)) = failure {
+            // A forget that may have gone through is checked, not sent again.
+            let change = match change {
+                MemoryChange::Forget | MemoryChange::Dismiss | MemoryChange::CheckForgotten => MemoryChange::CheckForgotten,
+                other => other,
+            };
+            ui.row(Node::row().gap(S[4]).align(Align::Center), |ui| {
+                ui.label("Couldn't update this fact", META.color(kit::DANGER));
+                crate::shell::copy_trace(ui, trace.as_deref());
+                if kit::word(ui, "retry-memory-write", "Retry").clicked { self.change_fact(fact, change.clone()); }
+            });
+        }
+    }
+
+    /// Sends a change to the fact `id`, one at a time.
+    pub(crate) fn change_fact(&mut self, id: &str, change: MemoryChange) {
+        if self.memory_pending.is_none() { self.action = Some(PaneAction::Memory(id.into(), change)); }
     }
 
     fn draw_fact_actions(&mut self, ui: &mut Ui, row: &Fact, pinned: bool) {
         match row.state {
             MemoryState::Proposed => {
-                if kit::word(ui, "approve", "Approve").clicked { self.change_fact(row, MemoryChange::Approve); }
-                if kit::quiet(ui, "dismiss", "Dismiss").clicked { self.change_fact(row, MemoryChange::Dismiss); }
+                if kit::word(ui, "approve", "Approve").clicked { self.change_fact(&row.id, MemoryChange::Approve); }
+                if kit::quiet(ui, "dismiss", "Dismiss").clicked { self.change_fact(&row.id, MemoryChange::Dismiss); }
             }
             MemoryState::Active => {
                 if kit::quiet(ui, "edit", "Edit").clicked {
                     self.memory_edit = Some(Edit { id: row.id.clone(), text: row.text.to_string(), held: false });
                     ui.request_frame();
                 }
-                if kit::quiet(ui, "pin", if pinned { "Unpin" } else { "Pin" }).clicked { self.change_fact(row, MemoryChange::Pin(!pinned)); }
-                if kit::quiet(ui, "forget", "Forget").clicked { self.change_fact(row, MemoryChange::Forget); }
+                if kit::quiet(ui, "pin", if pinned { "Unpin" } else { "Pin" }).clicked { self.change_fact(&row.id, MemoryChange::Pin(!pinned)); }
+                if kit::quiet(ui, "forget", "Forget").clicked { self.change_fact(&row.id, MemoryChange::Forget); }
             }
             MemoryState::Forgotten | MemoryState::Replaced => {
-                if kit::word(ui, "restore", "Restore").clicked { self.change_fact(row, MemoryChange::Restore); }
+                if kit::word(ui, "restore", "Restore").clicked { self.change_fact(&row.id, MemoryChange::Restore); }
             }
         }
     }
 
     // Enter saves; Escape, or leaving the field, keeps the old words.
-    fn edit_fact(&mut self, ui: &mut Ui, row: &Fact) {
+    fn edit_fact(&mut self, ui: &mut Ui, id: &str, before: &str) {
         let Some(edit) = &mut self.memory_edit else { return };
         let grab = !edit.held;
         let mut focused = false;
-        ui.stack(Node::stack().w(Size::Grow).h_px(*CTL).look(pxui::theme::Look::NONE.fill(kit::ink(kit::SURFACE))), |ui| {
-            let field = kit::field(ui, "edit-memory", &edit.text, &kit::Field { name: "Memory", underlined: true, grab, h: Some(if kit::phone() { 28.0 } else { 22.0 }), ..Default::default() });
+        let h = if kit::phone() { 28.0 } else { 22.0 };
+        ui.stack(Node::stack().w(Size::Grow).h_px(h).look(pxui::theme::Look::NONE.fill(kit::ink(kit::SURFACE))), |ui| {
+            let field = kit::field(ui, "edit-memory", &edit.text, &kit::Field { name: "Memory", underlined: true, grab, h: Some(h), ..Default::default() });
             if let Some(text) = field.changed { edit.text = text.chars().take(LONGEST).collect(); }
             focused = field.focused;
         });
@@ -153,11 +239,22 @@ impl Panes {
         let save = focused && ui.key_pressed(KeyCode::Enter, Mods::NONE);
         if save {
             let text = edit.text.trim().to_owned();
-            if !text.is_empty() && *text != *row.text { self.change_fact(row, MemoryChange::Edit(text)); }
+            if !text.is_empty() && text != before { self.change_fact(id, MemoryChange::Edit(text)); }
         }
         if save || left || ui.key_pressed(KeyCode::Escape, Mods::NONE) {
             self.memory_edit = None;
             ui.request_frame();
         }
     }
+}
+
+/// A fact in 13/20 with its line and what can be done to it.
+fn loaded(ui: &mut Ui, text: &str, line: &str, actions: &mut dyn FnMut(&mut Ui)) {
+    ui.column(Node::column().w(Size::Grow).pad_y(S[1]).role(Role::ListItem), |ui| {
+        ui.label(text, SMALL.line_height(20.0).grow().wrap());
+        ui.row(Node::row().w(Size::Grow).gap(S[4]).align(Align::Center), |ui| {
+            ui.label(line, META.grow().wrap());
+            actions(ui);
+        });
+    });
 }

@@ -96,7 +96,7 @@ impl PublicForm {
             else if let Some((_, origin)) = &checked { &format!("{} passed its checks", origin.trim_start_matches("https://")) }
             else if public.candidate.is_some() { &"A proxy forwards here: check the address" }
             else { &"Only this machine and your tailnet can reach it" };
-        ledger.lead(ui, "Public access", Some(note), false, First::Switch, |ui| {
+        ledger.lead(ui, "Public access", Some(note), false, if locked { First::Text } else { First::Switch }, |ui| {
             // Turning on needs a checked address first, so Off opens the setup instead of switching.
             if ledger::toggle(ui, ledger, "public", "Public access", on, !locked) && self.pending.is_none() {
                 if public.enabled { *action = Some(Action::Public(PublicAction::Disable)); } else { self.open = !self.open; }
@@ -114,7 +114,10 @@ impl PublicForm {
             if let Some(origin) = public.origin.as_ref().filter(|_| public.enabled) {
                 ledger.inset(ui, |ui| {
                     let address = format!("{origin}/mcp");
-                    ledger::form_row(ui, Some(ledger), "MCP address", Some(&address), |ui| {
+                    ledger::form_line(ui, ledger, |ui| {
+                        ui.label("MCP address", *BODY);
+                        ui.label(&address, kit::KEYS.color(TEXT).grow().wrap());
+                    }, |ui| {
                         let copied = open.just_copied(ui, "mcp-address");
                         if kit::word(ui, "copy-mcp", if copied { "Copied" } else { "Copy" }).clicked { open.copy(ui, "mcp-address", &address); }
                     });
@@ -148,7 +151,7 @@ impl PublicForm {
                 });
             }
             if setup && !checking && checks.is_empty() && checked.is_none() {
-                ui.row(Node::row().w(Size::Grow).max_w(430.0), |ui| ledger::note(ui, format_args!("{}",
+                ui.row(Node::row().w(Size::Grow).max_w(if phone() { 417.0 } else { 357.0 }), |ui| ledger::note(ui, format_args!("{}",
                     if public.candidate.is_some() { "Check the detected address before opening the sign-in page and MCP endpoint to the internet." }
                     else if public.catch_all { "Your proxy forwards any host name, so the address isn't suggested. Type your own; it is checked before anything opens." }
                     else { "Put an HTTPS proxy or Tailscale Funnel in front of this gateway and open its address once; it appears here." })));

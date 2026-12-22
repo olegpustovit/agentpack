@@ -84,6 +84,8 @@ impl fmt::Display for Connection {
 #[derive(Clone)]
 enum Item { SignInAgain, SignOut, Reconnect, Replace, Give, Revoke(Box<str>), Separator, Remove }
 
+fn space(ui: &mut Ui, h: f32) { if h > 0.0 { ui.row(Node::row().h_px(h), |_| {}); } }
+
 impl Settings {
     fn signable(&self) -> impl Iterator<Item = &'static str> + '_ {
         AGENTS.into_iter().filter(|harness| !self.shared().iter().any(|row| row.harness.as_ref() == *harness && matches!(row.state, SharedSignInState::Shared | SharedSignInState::Expired)))
@@ -99,17 +101,25 @@ impl Settings {
         let stored = rows(self.panes.connections.as_ref().map(|rows| rows.as_ref().map_or(true, |rows| !rows.is_empty())));
         let connections = stored || installed || self.panes.connecting() || query.callback.is_some() || query.oauth_login.is_some();
         let headed = [agents, git, connections].iter().filter(|on| **on).count() > 1;
-        let first = if headed { First::Heading } else { First::Word };
+        let first = if headed { First::Heading } else if agents || git || connections { First::Word } else { First::Text };
+        // Each part after the first brings 12 px over it, held or not; what comes before the first line moves a wide group's title too.
+        let lead = if agents { 0.0 } else if git { S[4] } else { 2.0 * S[4] };
+        if ledger.wide { space(ui, lead); }
         let mut add = None;
         let mut body = |ui: &mut Ui| {
-            let mut first = true;
-            let mut part = |ui: &mut Ui, title: &str, on: bool| if on && headed { ledger.part(ui, title, std::mem::take(&mut first)); };
+            let mut over = if ledger.wide { -lead - S[4] } else { -S[4] };
+            let mut part = |ui: &mut Ui, title: &str, on: bool| {
+                over += S[4];
+                if on { space(ui, std::mem::take(&mut over)); }
+                if on && headed { ledger.part(ui, title); }
+            };
             part(ui, "Agent sign-ins", agents);
             self.draw_agents(ui, ledger);
             part(ui, "Git identities", git);
             self.draw_git(ui, ledger);
             part(ui, "Connections and secrets", connections);
             self.draw_connections(ui, ledger, query, next);
+            if !connections { space(ui, over); }
             let ready = self.shared_agents.is_some() && self.panes.git.is_some() && self.panes.connections.is_some();
             if ready && !agents && !git && !connections { ledger.row(ui, "nothing", "Nothing stored", None, Slot::None, ""); }
         };
@@ -193,7 +203,7 @@ impl Settings {
                 let mut items = ["Connection…", "Secret…", "Git identity…", "Git identities from machines…"].map(MenuItem::new).to_vec();
                 if !sign_in.is_empty() { items.push(MenuItem::new("")); }
                 items.extend(sign_in.iter().map(|text| MenuItem::new(text)));
-                let result = ledger::menu(ui, "add-menu", at, false, "Add", &items, S[1]);
+                let result = kit::menu_grouped(ui, "add-menu", at, phone(), "Add", &items, S[1]);
                 match result.chosen {
                     Some(0) => self.open.sheet(Sheet::Connection(ConnectionForm::default())),
                     Some(1) => self.open.sheet(Sheet::Secret(SecretForm::new())),
@@ -205,7 +215,7 @@ impl Settings {
                 (result, None)
             }
             Menu::Logins => {
-                let result = ledger::menu(ui, "logins-menu", at, true, "MCP logins", &[MenuItem::new("Sign out of all OAuth logins…").danger()], S[1]);
+                let result = kit::menu_grouped(ui, "logins-menu", at, true, "MCP logins", &[MenuItem::new("Sign out of all OAuth logins…").danger()], S[1]);
                 if result.chosen.is_some() {
                     self.open.ask = Some(Ask {
                         title: "Sign out of all MCP logins?".into(),
@@ -313,7 +323,13 @@ impl Settings {
                                 enter |= ledger::form_field(ui, "client", &mut form.client_id, &Field { name: "Client ID", placeholder: "Optional. Otherwise registered automatically.", ..Field::default() });
                                 if !form.client_id.is_empty() {
                                     enter |= ledger::form_field(ui, "client-secret", &mut form.client_secret, &Field { name: "Client secret", placeholder: "Only for confidential clients", secure: true, ..Field::default() });
-                                    if !self.panes.callback.is_empty() { ledger::note(ui, format_args!("Register {} as the redirect URL with the OAuth app.", self.panes.callback)); }
+                                    if !self.panes.callback.is_empty() {
+                                        let text = format!("Register {} as the redirect URL with the OAuth app.", self.panes.callback);
+                                        let node = ui.label(&text, META.grow().wrap());
+                                        let mut address = pxui::TextSpan::new("Register ".len() as u32, ("Register ".len() + self.panes.callback.len()) as u32);
+                                        address.flags = pxui::TextSpan::MONOSPACE;
+                                        let _ = ui.text_line_box(&node, &text, META.grow().wrap(), &[address]);
+                                    }
                                 }
                             }
                         });
@@ -337,7 +353,7 @@ impl Settings {
             if let Some(error) = &self.open.error { ledger::refusal(ui, if form.method == 0 { "Couldn't open sign-in:" } else { "Couldn't save the connection:" }, error); }
             filled = match form.method { 0 => !address.is_empty(), 1 => !address.is_empty() && !form.header.trim().is_empty() && !form.value.is_empty(), _ => !label.is_empty() && valid_env_name(form.variable.trim()) && !form.value.is_empty() };
             if form.tried && !filled { ledger::problem(ui, "Fill in every field."); }
-            (cancel, save) = ledger::sheet_foot(ui, &self.open, "Cancel", if form.method == 0 { "Sign in…" } else { "Save" }, true);
+            (cancel, save) = ledger::sheet_foot(ui, &self.open, "Cancel", if form.method == 0 { "Sign in…" } else { "Save" }, true, true);
         });
         if (save || enter) && !self.open.busy {
             form.tried = true;
@@ -383,7 +399,7 @@ impl fmt::Display for Lasts<'_> {
 // A row's own menu, its last item the destructive one.
 fn choose(ui: &mut Ui, at: Rect, name: &str, items: Vec<(Item, String)>, gap: f32) -> (pxui::Chosen, Option<Item>) {
     let shown: Vec<_> = items.iter().map(|(item, text)| if matches!(item, Item::Remove | Item::SignOut) { MenuItem::new(text).danger() } else { MenuItem::new(text) }).collect();
-    let result = ledger::menu(ui, "row-menu", at, true, &format!("{name} actions"), &shown, gap);
+    let result = kit::menu_grouped(ui, "row-menu", at, true, &format!("{name} actions"), &shown, gap);
     let chosen = result.chosen.map(|index| items[index].0.clone());
     (result, chosen)
 }
@@ -483,7 +499,7 @@ impl SecretForm {
             if !changes.is_empty() { ledger::note(ui, format_args!("{} {} how the agent itself runs.", changes.join(", "), if changes.len() > 1 { "change" } else { "changes" })); }
             let filled = !self.label.trim().is_empty() && self.fields.iter().all(|(_, name, value)| valid_env_name(name.trim()) && !value.is_empty());
             if self.tried && !filled { ledger::problem(ui, "Fill in every name and value."); }
-            let (cancel, save) = ledger::sheet_foot(ui, open, "Cancel", "Save", true);
+            let (cancel, save) = ledger::sheet_foot(ui, open, "Cancel", "Save", true, true);
             result.0 = cancel;
             if (save || enter) && !open.busy {
                 self.tried = true;

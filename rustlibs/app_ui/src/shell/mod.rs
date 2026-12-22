@@ -33,14 +33,15 @@ pub enum ListSwitch {
 }
 
 /// What the host draws of the open chat: the shell places each.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ChatPart {
+pub enum ChatPart<'a> {
     /// The transcript and everything under it.
     Chat,
     /// The changes review, over the chat, its header and its terminal.
     Review,
     /// The changed files in the details panel.
     Changes,
+    /// A Crew thread's log and composer under its head, or the new thread's page.
+    Thread(&'a mut Crew, &'a mut crate::settings::Panes),
 }
 
 pub struct Shell {
@@ -152,6 +153,7 @@ impl Shell {
             self.chat_drawn = false;
             self.chat_action = None;
         }
+        if !matches!((&self.route, &route), (Route::Thread { id, .. }, Route::Thread { id: next, .. }) if id == next) { self.crew.left_thread(); }
         self.route = route;
         self.palette.invalidate();
         self.sync_route_bits();
@@ -243,7 +245,7 @@ impl Shell {
         &mut self,
         ui: &mut Ui,
         store: &Store,
-        mut session: Option<&mut dyn FnMut(&mut Ui, &Route, ChatPart)>,
+        mut session: Option<&mut dyn FnMut(&mut Ui, &Route, ChatPart<'_>)>,
     ) -> bool {
         crate::kit::fit(ui);
         #[cfg(any(test, feature = "fixtures"))]
@@ -336,8 +338,8 @@ impl Shell {
                     }
                     // System keeps the Agents / Build switch instead of a back word.
                     Route::System { .. } | Route::Machine { .. } => dirty |= self.column_head(ui, false),
-                    // A chat and a thread carry their own way back in their head.
-                    Route::Session { .. } | Route::Thread { .. } | Route::Login { .. } => {}
+                    // These carry their own way back.
+                    Route::Session { .. } | Route::Thread { .. } | Route::CrewAgent { .. } | Route::CrewEdit { .. } | Route::Login { .. } => {}
                     _ => dirty |= self.back_word(ui),
                 }
                 dirty |= self.alerts.draw_connection(ui) | self.alerts.draw_activity(ui) | self.visibility.draw(ui, store);
@@ -404,15 +406,7 @@ impl Shell {
             }
         }
         self.system.machines.schedule(ui);
-        let crew_confirm = self.crew.confirmation();
         self.system.settings.collect_pane_action();
-        if let Some((title, body)) = crew_confirm {
-            if !self.alerts.confirm.open {
-                dirty = true;
-                self.alerts.confirm_irreversible(title, body);
-            }
-            if let Some(confirmed) = self.alerts.take_confirmation() { self.crew.confirm(confirmed); }
-        }
         dirty |= self.new_sheet.draw(ui, store);
         if self.new_sheet.take_dismissed() {
             if let Route::Sessions { filters } | Route::Session { filters, .. } = &mut self.route {
@@ -505,7 +499,7 @@ impl Shell {
             } else if !agents {
                 self.build.set_menu(self.row_menu.row_opened());
                 dirty |= self.build.draw(ui, store, &self.crew);
-            } else if let Some(route) = self.crew.draw_threads(ui) {
+            } else if let Some(route) = self.crew.draw_threads(ui, store, &self.route) {
                 self.navigate(route);
                 dirty = true;
             }
@@ -591,7 +585,7 @@ impl Shell {
         &mut self,
         ui: &mut Ui,
         store: &Store,
-        chat: &mut Option<&mut dyn FnMut(&mut Ui, &Route, ChatPart)>,
+        chat: &mut Option<&mut dyn FnMut(&mut Ui, &Route, ChatPart<'_>)>,
     ) -> bool {
         match &self.route {
             // The chat that waits for the person, else the new chat; a phone stays on the list.
@@ -700,12 +694,7 @@ impl Shell {
                         return true;
                     }
                 }
-                let next = self.crew.draw(ui, store, &self.route);
-                if matches!(self.route, Route::Thread { .. } | Route::NewThread { .. }) {
-                    if let Some(draw) = chat.as_mut() {
-                        draw(ui, &self.route, ChatPart::Chat);
-                    }
-                }
+                let next = self.crew.draw(ui, store, &self.route, &mut self.system.settings.panes, chat.as_deref_mut());
                 if let Some(route) = next {
                     self.navigate(route);
                     true
@@ -783,6 +772,11 @@ impl Shell {
 
     pub fn fork_session(&mut self, row: &app_core::store::SessionRow) -> bool {
         self.row_menu.submit(row, app_core::readers::session_actions::SessionChange::Fork)
+    }
+
+    /// Starts a chat whose agent did not start again; `trace` names a failed preparation.
+    pub fn retry_start(&mut self, row: &app_core::store::SessionRow, trace: Option<Box<str>>) -> bool {
+        self.row_menu.submit(row, app_core::readers::session_actions::SessionChange::Resume(trace))
     }
 
     pub fn warm_build_list(&mut self, ui: &mut Ui, store: &Store) {

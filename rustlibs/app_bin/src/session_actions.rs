@@ -36,7 +36,7 @@ impl Pending {
                 row.ended_at.get_or_insert_with(|| "pending".into());
             }
             SessionChange::Restart => row.restarting = true,
-            SessionChange::Resume => {
+            SessionChange::Resume(_) => {
                 row.ended_at = None;
                 row.conversation_state = "starting".into();
             }
@@ -58,7 +58,7 @@ impl Pending {
                 row.ended_at = self.previous.ended_at;
             }
             SessionChange::Restart => row.restarting = self.previous.restarting,
-            SessionChange::Resume => {
+            SessionChange::Resume(_) => {
                 row.ended_at = self.previous.ended_at;
                 row.conversation_state = self.previous.conversation_state;
             }

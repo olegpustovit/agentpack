@@ -54,9 +54,9 @@ pub(super) struct App {
     clipboard_target: Option<AttachmentTarget>,
     crew_view: LiveView,
     #[cfg(all(target_os = "macos", feature = "counting"))]
-    crew_fixture_rows: Vec<app_core::conversation::Row>,
+    crew_fixture: crate::system_data::CrewFeed,
     #[cfg(all(target_os = "macos", feature = "counting"))]
-    pub(super) crew_fixture_asks: Vec<app_core::store::Request>,
+    pub(super) crew_fixture_asks: Vec<app_ui::crew::Ask>,
     #[cfg(all(target_os = "macos", feature = "counting"))]
     loading_fixture: bool,
     #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "counting"))]
@@ -139,7 +139,7 @@ impl App {
             clipboard_target: None,
             crew_view: LiveView::default(),
             #[cfg(all(target_os = "macos", feature = "counting"))]
-            crew_fixture_rows: Vec::new(),
+            crew_fixture: Default::default(),
             #[cfg(all(target_os = "macos", feature = "counting"))]
             crew_fixture_asks: Vec::new(),
             #[cfg(all(target_os = "macos", feature = "counting"))]
@@ -496,22 +496,19 @@ impl App {
                 id: "fixture-visitor".into(), name: "Visitor".into(), ..Default::default()
             });
             shell.crew.preview_addressing("fixture-thread", "@Dana review this with @Visitor");
-            self.crew_fixture_rows = crate::system_data::crew_timeline_fixture();
-            if let (Some(session), Some(card)) = (self.store.sessions.first(), self.crew_fixture_rows[0].markdown.as_mut()) {
-                if let Some(app_core::markdown::Block::SessionCard { node, id, .. }) = std::sync::Arc::make_mut(card).blocks.first_mut() {
-                    *node = session.node_id.clone();
-                    *id = session.id.clone();
-                }
+            self.crew_fixture = crate::system_data::crew_timeline_fixture();
+            if let (Some(chat), app_ui::crew::PostKind::Build { node, session, .. }) = (self.store.sessions.first(), &mut self.crew_fixture.posts[0].kind) {
+                (*node, *session) = (chat.node_id.clone(), chat.id.clone());
             }
             let mut reply = app_core::conversation::Row {
                 id: 6,
-                title: "Dana".into(),
                 text: "The focused checks passed.\n\n[Build](/sessions/fixture-desk/session-fixture-00)\n\n[Private chat](/sessions/fixture-desk/private-fixture)".into(),
                 kind: app_core::conversation::Kind::Agent,
                 ..Default::default()
             };
             reply.prepare_markdown(false);
-            self.crew_fixture_rows.push(reply);
+            self.crew_fixture.rows.push(reply);
+            self.crew_fixture.posts.push(app_ui::crew::Post { id: 6, by: "fixture-agent".into(), kind: app_ui::crew::PostKind::Reply { first: true } });
         }
     }
 
@@ -696,6 +693,7 @@ impl App {
         let sheet = &mut self.app.shell_mut().new_sheet;
         let (budget, launch) = match &target {
             AttachmentTarget::Launch(id) => (sheet.attachment_budget(*id), true),
+            AttachmentTarget::Chat(key) if key.node.is_empty() => (self.crew_view.thread_budget(&key.session), false),
             AttachmentTarget::Chat(key) if runtime.selected.as_ref() == Some(key) => (self.live_view.attachment_budget(&self.store, runtime), false),
             AttachmentTarget::Chat(_) => return,
         };
@@ -1014,8 +1012,13 @@ impl App {
             if let Some((target, result)) = runtime.take_attachments() {
                 let attached = match target {
                     AttachmentTarget::Launch(id) => self.app.shell_mut().new_sheet.attachment_finished(id, result),
+                    AttachmentTarget::Chat(key) if key.node.is_empty() => {
+                        let budget = self.crew_view.thread_budget(&key.session);
+                        budget.is_none() || result.is_ok_and(|files| self.crew_view.attach_prepared(files, budget, &self.store, runtime))
+                    }
                     AttachmentTarget::Chat(key) if runtime.selected.as_ref() == Some(&key) => {
-                        result.is_ok_and(|files| self.live_view.attach_prepared(files, &self.store, runtime))
+                        let budget = self.live_view.attachment_budget(&self.store, runtime);
+                        result.is_ok_and(|files| self.live_view.attach_prepared(files, budget, &self.store, runtime))
                     }
                     AttachmentTarget::Chat(_) => true,
                 };
@@ -1093,53 +1096,24 @@ impl App {
             chat.set_time(now);
         }
         let mut crew_action = None;
+        let mut attach_to = None;
         let mut cached_route = None;
         let shell = self.app.shell_mut();
         shell.system.settings.theme = self.theme_preference;
         let compact = self.runtime.as_ref().is_some_and(|runtime| live_view::can_compact(&self.store, runtime));
         shell.prepare_palette(&self.store, compact);
-        let (crew_route, thread, crew_send) = match &shell.route {
-            Route::Thread { id, .. } => (
-                true,
-                Some(id.as_ref()),
-                shell.crew.threads.iter().any(|row| row.id == *id)
-                    && shell.crew.thread_unavailable(id).is_none(),
-            ),
-            Route::NewThread { with } => (
-                true,
-                None,
-                !shell.crew.new_members(with.as_deref()).is_empty(),
-            ),
-            _ => (false, None, false),
-        };
-        if let Some(id) = thread.filter(|_| self.runtime.is_some()) {
-            shell.crew.preview_addressing(id, self.crew_view.crew_input());
+        let crew_route = matches!(&shell.route, Route::Thread { .. } | Route::NewThread { .. });
+        let thread = if let Route::Thread { id, .. } = &shell.route { id.as_ref() } else { "" };
+        if !thread.is_empty() && self.runtime.is_some() {
+            shell.crew.preview_addressing(thread, self.crew_view.crew_input());
         }
-        let crew_rows = if let Some(runtime) = &self.runtime {
-            runtime
-                .crew_items
-                .as_ref()
-                .filter(|(id, _)| Some(id.as_ref()) == thread)
-                .map_or(&[][..], |(_, feed)| feed.rows.as_slice())
-        } else {
-            &[][..]
+        let crew_log = match &self.runtime {
+            Some(runtime) => runtime.crew_log(thread),
+            #[cfg(all(target_os = "macos", feature = "counting"))]
+            None => live_view::CrewLog { feed: Some(&self.crew_fixture), asks: &self.crew_fixture_asks, ..Default::default() },
+            #[cfg(not(all(target_os = "macos", feature = "counting")))]
+            None => Default::default(),
         };
-        let thread = thread.unwrap_or_default();
-        let crew_ask = self.runtime.as_ref().and_then(|runtime| {
-            runtime
-                .crew_ask(thread)
-                .map(|ask| (ask, runtime.crew_ask_failed(thread)))
-        });
-        // The frame callback only borrows a thread ID when there are pending Crew messages.
-        let pending_crew_thread =
-            self.runtime
-                .as_ref()
-                .and_then(|runtime| {
-                    runtime.sends.iter().find(|send| {
-                        send.crew_text().is_some() && send.key.session.as_ref() == thread
-                    })
-                })
-                .map(|send| send.key.session.as_ref());
         self.ui
             .frame(&input, &mut |ui| {
                 #[cfg(all(target_os = "macos", feature = "counting"))]
@@ -1167,38 +1141,12 @@ impl App {
                     });
                     return;
                 }
-                if crew_route {
-                    if let Some(runtime) = &self.runtime {
-                        redraw = self.app.frame_with_session(ui, &self.store, &mut |ui, _, _| {
-                            crew_action = self.crew_view.draw_crew(
-                                ui,
-                                crew_rows,
-                                &runtime.sends,
-                                &self.store,
-                                pending_crew_thread,
-                                crew_send,
-                                crew_ask,
-                                self.graphics.images(),
-                            );
-                        });
-                        return;
-                    }
-                    #[cfg(all(target_os = "macos", feature = "counting"))]
-                    {
-                        redraw = self.app.frame_with_session(ui, &self.store, &mut |ui, _, _| {
-                            self.crew_view.draw_crew(
-                                ui,
-                                &self.crew_fixture_rows,
-                                &[],
-                                &self.store,
-                                None,
-                                crew_send,
-                                self.crew_fixture_asks.first().map(|ask| (ask, false)),
-                                self.graphics.images(),
-                            );
-                        });
-                        return;
-                    }
+                if crew_route && (self.runtime.is_some() || cfg!(all(target_os = "macos", feature = "counting"))) {
+                    redraw = self.app.frame_with_session(ui, &self.store, &mut |ui, route, part| {
+                        let app_ui::shell::ChatPart::Thread(crew, panes) = part else { return };
+                        crew_action = self.crew_view.draw_crew(ui, route, (crew, panes), crew_log, &self.store, self.graphics.images()).or(crew_action.take());
+                    });
+                    return;
                 }
                 redraw = if let Some(runtime) = &self.runtime {
                     self.app
@@ -1240,7 +1188,10 @@ impl App {
             redraw = true;
         }
         if let Some(address) = self.live_view.rows.take_external_link().or_else(|| self.crew_view.rows.take_external_link()) {
-            if crate::apple::notify::open_url(&self.platform, &address).is_err() {
+            if let Some(route) = address.strip_prefix("agentpack:/").and_then(|path| app_ui::parse(path).ok()) {
+                self.app.shell_mut().navigate(route);
+                redraw = true;
+            } else if crate::apple::notify::open_url(&self.platform, &address).is_err() {
                 self.app.shell_mut().alerts.hud_failure("Couldn't open the link", None, self.ui.frame_index() as i64);
                 redraw = true;
             }
@@ -1250,7 +1201,7 @@ impl App {
         }
         if self.ui.media_paste_requested() {
             self.clipboard_target = self.app.shell().new_sheet.attachment_target().map(AttachmentTarget::Launch).or_else(|| {
-                self.runtime.as_ref().and_then(|runtime| runtime.selected.clone()).map(AttachmentTarget::Chat)
+                open_thread(&self.app.shell().route).or_else(|| self.runtime.as_ref().and_then(|runtime| runtime.selected.clone())).map(AttachmentTarget::Chat)
             });
         }
         if let Some(target) = self.app.shell_mut().new_sheet.take_attach() {
@@ -1264,10 +1215,12 @@ impl App {
             {
                 if self.app.shell().new_sheet.open { continue; }
                 if let Some(runtime) = &mut self.runtime {
-                    if let (Some(key), Some((slots, remaining))) = (
-                        runtime.selected.clone(),
-                        self.live_view.attachment_budget(&self.store, runtime),
-                    ) {
+                    let thread = open_thread(&self.app.shell().route);
+                    let budget = match &thread {
+                        Some(key) => self.crew_view.thread_budget(&key.session),
+                        None => self.live_view.attachment_budget(&self.store, runtime),
+                    };
+                    if let (Some(key), Some((slots, remaining))) = (thread.or_else(|| runtime.selected.clone()), budget) {
                         let files = paths.iter().map(|path| path.as_str().into()).collect();
                         runtime.prepare_attachments(
                             AttachmentTarget::Chat(key), ClipboardMedia::Files(files), slots, remaining,
@@ -1339,21 +1292,24 @@ impl App {
             if let Some(live_view::Action::Navigate(route)) = crew_action {
                 self.app.shell_mut().navigate(route);
                 self.redraw = true;
+            } else if let Some(live_view::Action::Compose(app_ui::chat::ComposerAction::Attach)) = crew_action {
+                attach_to = open_thread(&self.app.shell().route);
             } else if let Some(action) = crew_action {
                 let shell = self.app.shell_mut();
                 match &shell.route {
                     Route::Thread { id, .. } => {
                         let recipient = shell.crew.thread_recipient(id, self.crew_view.crew_input());
-                        self.crew_view.apply_crew(action, runtime, &self.store, Some(id), recipient, &[])
+                        self.crew_view.apply_crew(action, runtime, &self.store, Some(&shell.crew), Some(id), recipient, &[])
                     }
-                    Route::NewThread { with } => self.crew_view.apply_crew(
-                        action,
-                        runtime,
-                        &self.store,
-                        None,
-                        shell.crew.new_members(with.as_deref()).first().map(Box::as_ref),
-                        shell.crew.new_members(with.as_deref()),
-                    ),
+                    Route::NewThread { with } => {
+                        let first = if let live_view::Action::CrewStart(agent) = &action { Some(agent.clone()) } else { None };
+                        let (members, text) = (shell.crew.new_members(with.as_deref()).to_vec(), self.crew_view.crew_input().to_owned());
+                        self.crew_view.apply_crew(action, runtime, &self.store, None, None, first.as_deref(), &members);
+                        if first.is_some() && self.crew_view.crew_input().is_empty() {
+                            shell.crew.start_thread(members, &text);
+                            shell.navigate(Route::Thread { id: app_ui::crew::STARTING.into(), context: None });
+                        }
+                    }
                     _ => {}
                 }
                 self.redraw = true;
@@ -1377,7 +1333,7 @@ impl App {
                 runtime.retry_hud(retry);
             }
             self.redraw |= runtime.show_failure(self.app.shell_mut());
-            runtime.request_images(&self.graphics, &self.ui);
+            runtime.request_images(&self.graphics, &self.ui, open_thread(&self.app.shell().route));
         } else if self.connection.is_some() && self.store.status.is_none() {
             self.redraw |= self.live_view.rows.finish(&self.ui);
         }
@@ -1388,6 +1344,7 @@ impl App {
         if let Some(stream) = &mut self.stream {
             self.redraw |= stream.finish(&self.ui);
         }
+        if let Some(thread) = attach_to { self.pick_attachments(window, AttachmentTarget::Chat(thread)); }
         if crew_route {
             self.redraw |= self.crew_view.rows.finish(&self.ui);
         }
@@ -1482,6 +1439,12 @@ impl App {
         self.redraw = true;
         Ok(())
     }
+}
+
+/// The Crew thread on screen. Its files are its own, kept apart from a chat's by having no machine.
+fn open_thread(route: &Route) -> Option<crate::network::ChatKey> {
+    let Route::Thread { id, .. } = route else { return None };
+    (id.as_ref() != app_ui::crew::STARTING).then(|| crate::network::ChatKey { node: "".into(), session: id.clone() })
 }
 
 fn build_route() -> Route {

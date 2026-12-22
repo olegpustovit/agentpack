@@ -1,6 +1,6 @@
-use crate::client::{Client, Error, ErrorKind};
+use crate::client::{Client, Error};
 use crate::conversation::GoalLimits;
-use crate::images::{Attachment, UploadError, ATTACHMENT_LIMIT};
+use crate::images::Attachment;
 use crate::intents::{GoalMethod, Kind};
 use crate::store::{Request, RequestField, RequestFieldKind, RequestKind, RequestOption};
 use serde_json::{json, Value};
@@ -303,29 +303,7 @@ impl Operation {
                 steer,
                 image_supported,
             } => {
-                if files.len() > 32 {
-                    return Err(ErrorKind::InvalidResponse.into());
-                }
-                let upload_error = |error| match error {
-                    UploadError::Gateway(error) => error,
-                    UploadError::File(_) | UploadError::TooLarge(_) => {
-                        ErrorKind::InvalidResponse.into()
-                    }
-                };
-                if !files.is_empty() {
-                    client.check_upload(&session).map_err(upload_error)?;
-                }
-                let mut uploaded = Vec::with_capacity(files.len());
-                let mut remaining = ATTACHMENT_LIMIT;
-                for file in files {
-                    let bytes = file.read(remaining).map_err(upload_error)?;
-                    remaining -= bytes.len() as u64;
-                    uploaded.push(
-                        client
-                            .upload_attachment(node, &session, &bytes)
-                            .map_err(upload_error)?,
-                    );
-                }
+                let uploaded = client.upload_attachments(node, &session, files)?;
                 let attachments: Vec<_> = files
                     .iter()
                     .zip(&uploaded)
