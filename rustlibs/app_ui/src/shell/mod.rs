@@ -8,7 +8,7 @@ mod row_menu;
 pub mod session_tools;
 pub mod visibility;
 
-pub use alerts::Alerts;
+pub use alerts::{copy_trace, Alerts};
 
 use app_core::store::Store;
 use pxui::ui::{Node, Segment, Size};

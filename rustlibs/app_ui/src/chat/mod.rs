@@ -12,8 +12,8 @@ mod panels;
 mod requests;
 mod review;
 mod rows;
-#[cfg(any(test, feature = "fixtures"))]
 mod state;
+pub use state::working;
 
 pub use composer::{Composer, Edit as ComposerAction};
 #[cfg(any(test, feature = "fixtures"))]

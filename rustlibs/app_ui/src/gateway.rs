@@ -18,6 +18,7 @@ pub struct GatewayForm {
 
 pub enum GatewayAction {
     Connect(String),
+    #[cfg(not(target_os = "ios"))]
     Local,
     Retry,
     Authenticate {
@@ -36,7 +37,9 @@ impl GatewayForm {
         let busy = self.since.is_some() && !self.unreachable;
         let checking = known && busy;
         let joining = self.status.as_ref().is_some_and(|status| status.joining);
-        ui.column(Node::column().w(Size::Grow).h(Size::Grow).pad_x(32.0).pad_y(24.0).gap(12.0), |ui| {
+        let [top, right, bottom, left] = ui.environment().safe_area;
+        let padding = pxui::geom::Edges::new(32.0 + left, 24.0 + top, 32.0 + right, 24.0 + bottom);
+        ui.scroll_view("gateway", Node::column().w(Size::Grow).h(Size::Grow).padding(padding).gap(12.0), |ui| {
             if self.unreachable {
                 ui.label("Couldn’t reach the gateway", Label::TITLE);
                 ui.label("Agentpack couldn’t finish opening this page. Check that the gateway is running and try again.", Label::BODY);
@@ -127,6 +130,7 @@ impl GatewayForm {
                     if ui.button("gateway-connect", "Connect", &Button::DEFAULT.disabled(self.address.trim().is_empty())).clicked {
                         action = Some(GatewayAction::Connect(self.address.clone()));
                     }
+                    #[cfg(not(target_os = "ios"))]
                     if ui.button("gateway-local", "Use local gateway", &Button::DEFAULT).clicked {
                         action = Some(GatewayAction::Local);
                     }
@@ -142,9 +146,7 @@ impl GatewayForm {
     fn draw_error(&self, ui: &mut Ui) {
         if let Some(error) = &self.error {
             ui.label(error.message, Label::BODY);
-            if let Some(trace) = &error.trace {
-                ui.label(trace, Label::MONO);
-            }
+            crate::shell::copy_trace(ui, error.trace.as_deref());
         }
     }
 }
@@ -152,31 +154,62 @@ impl GatewayForm {
 #[cfg(test)]
 #[test]
 fn gateway_claim_and_sign_in_use_secure_password_fields() {
-    use pxui::{testing, Role};
+    use pxui::{testing, Event, FrameIn, Role};
+    let frame = FrameIn::new(768.0, 600.0);
     let mut entry = GatewayForm {
         status: Some(Status::default()),
         password: "fixture-private".into(),
         ..GatewayForm::default()
     };
-    let mut ui = pxui::doc::frames(2, &mut |ui| {
-        entry.draw(ui, false);
-    });
+    let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
+    ui.set_a11y(true);
+    for _ in 0..2 {
+        ui.frame(&frame, &mut |ui| { entry.draw(ui, false); }).unwrap();
+    }
     assert!(testing::find(&ui, Role::Button, "Claim gateway").is_some());
     assert!(testing::find(&ui, Role::TextField, "Confirm password").is_some());
     assert!(ui
         .a11y_nodes()
         .iter()
         .all(|node| ui.a11y_value_of(node) != Some("fixture-private")));
+    let claim = testing::find(&ui, Role::Button, "Claim gateway").unwrap();
+    let x = f64::from(claim.x + claim.w / 2.0);
+    let y = f64::from(claim.y + claim.h / 2.0);
+    let mut submitted = None;
+    for kind in [Event::POINTER_PRESSED, Event::POINTER_RELEASED] {
+        ui.frame(&FrameIn::new(768.0, 600.0).events(&[Event::pointer(kind, 0, x, y)]), &mut |ui| {
+            if let Some(action) = entry.draw(ui, false) {
+                submitted = Some(action);
+            }
+        }).unwrap();
+    }
+    assert!(matches!(
+        submitted,
+        Some(GatewayAction::Authenticate { .. })
+    ));
     entry.status.as_mut().unwrap().claimed = true;
-    testing::frame(&mut ui, &[], &mut |ui| {
-        entry.draw(ui, false);
-    });
+    ui.frame(&frame, &mut |ui| { entry.draw(ui, false); }).unwrap();
     assert!(testing::find(&ui, Role::Button, "Sign in").is_some());
     assert!(testing::find(&ui, Role::TextField, "Confirm password").is_none());
     entry.unreachable = true;
-    testing::frame(&mut ui, &[], &mut |ui| {
-        entry.draw(ui, true);
-    });
+    ui.frame(&frame, &mut |ui| { entry.draw(ui, true); }).unwrap();
     assert!(testing::find(&ui, Role::Label, "Couldn’t reach the gateway").is_some());
     assert!(testing::find(&ui, Role::Button, "Retry").is_some());
+}
+
+#[cfg(test)]
+#[test]
+fn gateway_claim_fits_inside_the_phone_safe_area() {
+    use pxui::{testing, Environment, FrameIn, Role};
+    let mut entry = GatewayForm { status: Some(Status::default()), ..GatewayForm::default() };
+    let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
+    ui.set_a11y(true);
+    let frame = FrameIn::new(393.0, 852.0).environment(Environment::new([54.0, 0.0, 34.0, 0.0]));
+    for _ in 0..3 {
+        ui.frame(&frame, &mut |ui| { entry.draw(ui, false); }).unwrap();
+    }
+    let title = testing::find(&ui, Role::Label, "Claim your gateway").unwrap();
+    let action = testing::find(&ui, Role::Button, "Claim gateway").unwrap();
+    assert!(title.y >= 54.0);
+    assert!(action.y >= title.y + title.h && action.y + action.h < 852.0 - 34.0);
 }

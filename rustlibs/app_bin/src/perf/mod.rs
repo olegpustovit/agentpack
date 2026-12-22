@@ -34,6 +34,7 @@ pub(super) enum Scenario {
     SessionMove,
     Loading,
     Gateway(&'static str),
+    EventLoss,
     ColdStart,
     Memory,
     Terminal,
@@ -103,6 +104,7 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
             | Scenario::SessionMove
             | Scenario::Loading
             | Scenario::Gateway(_)
+            | Scenario::EventLoss
             | Scenario::Project(_)
             | Scenario::FixtureChatStream
     ) {
@@ -110,6 +112,11 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
     }
     if let Scenario::Gateway(name) = scenario {
         app.performance_gateway(name);
+    }
+    if scenario == Scenario::EventLoss {
+        app.app.shell_mut().alerts.live_events(
+            app_core::events::StreamState::Disconnected, window.time() - 10.0,
+        );
     }
     if scenario == Scenario::Terminal {
         app.show_fixture_terminal(false)?;
@@ -464,6 +471,7 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
         Scenario::SessionMove => ("session-move", MEASURED_FRAMES),
         Scenario::Loading => ("loading", MEASURED_FRAMES),
         Scenario::Gateway(name) => (name, MEASURED_FRAMES),
+        Scenario::EventLoss => ("live-events-paused", MEASURED_FRAMES),
         Scenario::Memory => ("memory", 0),
         Scenario::Terminal => ("terminal", MEASURED_FRAMES),
         Scenario::ColdStart | Scenario::ChatStream => unreachable!(),

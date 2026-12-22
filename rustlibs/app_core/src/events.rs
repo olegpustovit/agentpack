@@ -218,8 +218,18 @@ impl EventStop {
 #[derive(Clone)]
 pub struct Updates(Arc<Pending>);
 
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StreamState {
+    #[default]
+    Disconnected,
+    Connected,
+    NeedsUpdate,
+}
+
 struct Pending {
     flags: AtomicU8,
+    stream: AtomicU8,
     signal: Option<mpsc::SyncSender<()>>,
     worker: Option<thread::Thread>,
 }
@@ -230,6 +240,7 @@ impl Updates {
         (
             Self(Arc::new(Pending {
                 flags: AtomicU8::new(0),
+                stream: AtomicU8::new(StreamState::Disconnected as u8),
                 signal: Some(send),
                 worker: None,
             })),
@@ -240,6 +251,7 @@ impl Updates {
     pub fn for_worker() -> Self {
         Self(Arc::new(Pending {
             flags: AtomicU8::new(0),
+            stream: AtomicU8::new(StreamState::Disconnected as u8),
             signal: None,
             worker: Some(thread::current()),
         }))
@@ -251,6 +263,26 @@ impl Updates {
 
     fn send(&self, queries: Queries) {
         self.0.flags.fetch_or(queries.0, Ordering::Release);
+        self.notify();
+    }
+
+    pub fn stream_state(&self) -> StreamState {
+        match self.0.stream.load(Ordering::Acquire) {
+            value if value == StreamState::Connected as u8 => StreamState::Connected,
+            value if value == StreamState::NeedsUpdate as u8 => StreamState::NeedsUpdate,
+            _ => StreamState::Disconnected,
+        }
+    }
+
+    fn set_stream_state(&self, state: StreamState) {
+        if self.0.stream.swap(state as u8, Ordering::Release) != state as u8 {
+            if let Some(worker) = &self.0.worker {
+                worker.unpark();
+            }
+        }
+    }
+
+    fn notify(&self) {
         if let Some(signal) = &self.0.signal {
             let _ = signal.try_send(());
         }
@@ -263,6 +295,7 @@ impl Updates {
 impl EventsWorker {
     /// Call on foreground and drop on background to close the blocked reader.
     pub fn start(client: &Client, updates: Updates) -> io::Result<Self> {
+        updates.set_stream_state(StreamState::Disconnected);
         let mut client = client.for_stream();
         let agent = client.agent.clone();
         let (stop, requested) = mpsc::sync_channel(1);
@@ -273,11 +306,13 @@ impl EventsWorker {
                 loop {
                     match EventStream::open(&mut client) {
                         Ok(mut stream) => {
+                            updates.set_stream_state(StreamState::Connected);
                             updates.send(Queries::ALL);
                             backoff = Backoff::default();
                             while let Ok(Some(queries)) = stream.next_change() {
                                 updates.send(queries);
                             }
+                            updates.set_stream_state(StreamState::Disconnected);
                         }
                         Err(error)
                             if matches!(error.kind, ErrorKind::SignedOut | ErrorKind::Storage) =>
@@ -285,7 +320,10 @@ impl EventsWorker {
                             updates.send(Queries::SIGNED_OUT);
                             break;
                         }
-                        Err(_) => {}
+                        Err(error) if error.kind == ErrorKind::NeedsUpdate => {
+                            updates.set_stream_state(StreamState::NeedsUpdate);
+                        }
+                        Err(_) => updates.set_stream_state(StreamState::Disconnected),
                     }
                     let until = backoff.retry_at(Instant::now());
                     match requested.recv_timeout(until.saturating_duration_since(Instant::now())) {

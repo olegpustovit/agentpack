@@ -136,7 +136,7 @@ impl TerminalTarget {
                     tungstenite::HandshakeError::Failure(tungstenite::Error::Http(response)) => {
                         match response.status().as_u16() {
                             401 => TerminalError::SignedOut,
-                            404 => TerminalError::Unavailable,
+                            404 => TerminalError::NeedsUpdate,
                             _ => TerminalError::Connect,
                         }
                     }

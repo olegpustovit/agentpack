@@ -93,6 +93,7 @@ struct Progress {
     id: Box<str>,
     error: Option<Error>,
     retry: bool,
+    since: Option<f64>,
 }
 
 impl NewSheet {
@@ -101,6 +102,7 @@ impl NewSheet {
             id,
             error: None,
             retry: false,
+            since: None,
         });
         self.prompt.clear();
     }
@@ -120,6 +122,7 @@ impl NewSheet {
         if let Some(progress) = &mut self.progress {
             if std::mem::take(&mut progress.retry) {
                 progress.error = None;
+                progress.since = None;
                 return true;
             }
         }
@@ -134,13 +137,13 @@ impl NewSheet {
             return false;
         }
         if let Some(error) = &progress.error {
-            ui.label("Couldn't start session", Label::BODY);
-            if let Some(trace) = &error.trace {
-                ui.label(trace, Label::CAPTION);
-            }
+            let label = if error.kind == ErrorKind::NeedsUpdate { "Needs update" } else { "Couldn't start session" };
+            ui.label(label, Label::BODY);
+            super::copy_trace(ui, error.trace.as_deref());
             progress.retry = ui.button("retry-start", "Retry", &Button::DEFAULT).clicked;
         } else {
-            ui.label("Pending", Label::CAPTION);
+            let since = *progress.since.get_or_insert_with(|| ui.now());
+            ui.row(Node::row().gap(8.0), |ui| crate::chat::working(ui, since, "Starting"));
         }
         progress.retry
     }
@@ -1062,6 +1065,8 @@ fn new_session_sheet_submits_the_selected_chat_and_keeps_progress_on_failure() {
     assert_eq!(start.first_message.as_ref(), "Check the fixture");
     let route = crate::parse("/sessions/local/test-start").unwrap();
     sheet.record_start("test-start".into());
+    let working = doc::frames(2, &mut |ui| { sheet.draw_progress(ui, &route); });
+    assert!(testing::find(&working, Role::Label, "Starting").is_some());
     sheet.finish_start(Err(ErrorKind::Unreachable.into()));
     let ui = doc::frames(2, &mut |ui| {
         sheet.draw_progress(ui, &route);

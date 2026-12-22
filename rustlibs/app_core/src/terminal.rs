@@ -85,6 +85,7 @@ pub enum TerminalError {
     InvalidTarget,
     Connect,
     SignedOut,
+    NeedsUpdate,
     Unavailable,
     Protocol,
     InputFull,

@@ -221,3 +221,19 @@ extra output
         }
     }
 }
+
+#[cfg(all(test, unix))]
+#[test]
+fn gateway_local_discovery_uses_the_cli_and_loopback_address() {
+    use std::os::unix::fs::PermissionsExt;
+    let directory = std::env::temp_dir().join(format!("ap-desktop-url-{}", std::process::id()));
+    fs::create_dir_all(&directory).unwrap();
+    let binary = directory.join("ap");
+    fs::write(&binary, r#"#!/bin/sh
+test "$1" = gateway && test "$2" = desktop-url || exit 1
+printf '%s\n' 'http://127.0.0.1:7420'
+"#).unwrap();
+    fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(local(&binary).unwrap().origin(), "http://127.0.0.1:7420");
+    fs::remove_dir_all(directory).unwrap();
+}

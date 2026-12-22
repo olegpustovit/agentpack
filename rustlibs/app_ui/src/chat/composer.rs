@@ -74,16 +74,19 @@ impl Composer {
         (self.draft.trim(), &self.files)
     }
 
-    #[cfg(target_os = "ios")]
-    pub fn draft(&self) -> &str {
-        &self.draft
+    pub fn saved_draft(&self) -> app_core::intents::Draft {
+        app_core::intents::Draft {
+            text: self.draft.clone(),
+            attachments: self.files.iter().map(app_core::intents::Attachment::from_image).collect(),
+        }
     }
 
-    #[cfg(target_os = "ios")]
-    pub fn restore_draft(&mut self, text: &str) {
-        if self.draft.is_empty() {
-            self.draft.push_str(text);
-        }
+    pub fn restore_draft(&mut self, draft: app_core::intents::Draft) {
+        self.draft = draft.text;
+        self.files = draft.attachments.into_iter().filter_map(|file| {
+            file.path.into_os_string().into_string().ok().map(Attachment::from)
+        }).collect();
+        self.caret.set(self.draft.len());
     }
 
     pub fn sent_live(&mut self) {
@@ -403,6 +406,22 @@ fn send_mode(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restored_composer_shows_saved_attachment_and_keeps_untrimmed_draft() {
+        use pxui::{testing, Role};
+        let mut composer = Composer::default();
+        composer.restore_draft(app_core::intents::Draft {
+            text: " edit me ".into(),
+            attachments: vec![app_core::intents::Attachment {
+                path: "/fixture/a.png".into(), name: "a.png".into(),
+                contents: None,
+            }],
+        });
+        let ui = pxui::doc::frames(2, &mut |ui| { composer.draw(ui); });
+        assert!(testing::find(&ui, Role::Label, "a.png").is_some());
+        assert_eq!(composer.saved_draft().text, " edit me ");
+    }
 
     #[test]
     fn empty_enter_sends_oldest_queued_prompt_with_its_attachment() {

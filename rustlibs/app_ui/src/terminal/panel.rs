@@ -96,12 +96,16 @@ impl TerminalPane {
                     ui.label(
                         if error == TerminalError::SignedOut {
                             "Sign in to use the terminal"
+                        } else if error == TerminalError::NeedsUpdate {
+                            "Needs update"
+                        } else if matches!(error, TerminalError::Connect | TerminalError::Unavailable) {
+                            "Offline"
                         } else {
-                            "Terminal offline"
+                            "Failed"
                         },
                         pxui::Label::CAPTION,
                     );
-                    if error != TerminalError::SignedOut
+                    if !matches!(error, TerminalError::SignedOut | TerminalError::NeedsUpdate)
                         && ui
                             .button("terminal-retry", "Retry", &Button::DEFAULT)
                             .clicked
@@ -310,6 +314,11 @@ fn terminal_session_route_draws_a_full_view_and_clears_on_navigation() {
     })
     .unwrap();
     assert!(pxui::testing::find(&ui, Role::Button, "Retry").is_some());
+
+    shell.terminal.set_live_status(Some(TerminalStatus::Failed(TerminalError::NeedsUpdate)));
+    ui.frame(&frame, &mut |ui| { shell.frame(ui, &store); }).unwrap();
+    assert!(pxui::testing::find(&ui, Role::Label, "Needs update").is_some());
+    assert!(pxui::testing::find(&ui, Role::Button, "Retry").is_none());
 
     shell.navigate(route(0));
     shell

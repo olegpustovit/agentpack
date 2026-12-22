@@ -1,5 +1,20 @@
-use pxui::{ui::Node, Label, Spinner, Ui};
+use pxui::{Label, Spinner, Ui};
+#[cfg(any(test, feature = "fixtures"))]
+use pxui::ui::Node;
 
+pub fn working(ui: &mut Ui, since: f64, step: &str) {
+    working_at(ui, ui.now(), since, step);
+}
+
+fn working_at(ui: &mut Ui, now: f64, since: f64, step: &str) {
+    ui.spinner("working", "Working", &Spinner::DEFAULT);
+    ui.label(step, Label::CAPTION);
+    let elapsed = (now - since).max(0.0) as u64;
+    ui.label_digits(format_args!("{}:{:02}", elapsed / 60, elapsed % 60), Label::MONO);
+    ui.repaint_after(1.0);
+}
+
+#[cfg(any(test, feature = "fixtures"))]
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) enum State<'a> {
     #[default]
@@ -14,6 +29,7 @@ pub(super) enum State<'a> {
     Exited,
 }
 
+#[cfg(any(test, feature = "fixtures"))]
 impl State<'_> {
     pub(super) fn unavailable(self) -> bool {
         matches!(self, Self::ReadOnly | Self::NeedsUpdate | Self::Exited)
@@ -28,16 +44,7 @@ impl State<'_> {
             Self::Pending => {
                 ui.label("Pending", Label::CAPTION);
             }
-            Self::Working { since, step } => {
-                ui.spinner("working", "Working", &Spinner::DEFAULT);
-                ui.label(step, Label::CAPTION);
-                let elapsed = (now - since).max(0.0) as u64;
-                ui.label_digits(
-                    format_args!("{}:{:02}", elapsed / 60, elapsed % 60),
-                    Label::MONO,
-                );
-                ui.repaint_after(1.0);
-            }
+            Self::Working { since, step } => working_at(ui, now, since, step),
             Self::ReadOnly => {
                 ui.label("Read-only", Label::CAPTION);
             }

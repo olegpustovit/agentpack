@@ -167,6 +167,19 @@ fn auth_contract_claim_sign_in_and_revoke() {
     assert_eq!(prior.auth(), Auth::SignedOut);
     assert!(cache.load().unwrap().sessions.is_empty());
     assert!(!SAVED.lock().unwrap().contains_key(gateway.origin()));
+
+    client.sign_in(EMAIL, PASSWORD).unwrap();
+    prior.sign_in(EMAIL, PASSWORD).unwrap();
+    client.write_snapshot(std::time::Instant::now(), &row, &[]).unwrap();
+    assert!(prior.get("/api/sessions").is_ok());
+    client.sign_out_everywhere().unwrap();
+    assert!(cache.load().unwrap().sessions.is_empty());
+    match prior.status() {
+        Ok(status) => assert!(!status.authenticated),
+        Err(error) => assert_eq!(error.kind, ErrorKind::SignedOut),
+    }
+    assert_eq!(prior.auth(), Auth::SignedOut);
+    assert!(!SAVED.lock().unwrap().contains_key(gateway.origin()));
 }
 
 #[test]

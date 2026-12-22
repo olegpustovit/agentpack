@@ -48,7 +48,7 @@ pub struct Client {
     pub(crate) snapshot: Option<crate::snapshot::Cache>,
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ErrorKind {
     SignedOut,
     NeedsUpdate,
@@ -70,7 +70,7 @@ impl ErrorKind {
     }
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Error {
     pub kind: ErrorKind,
     pub trace: Option<Box<str>>,

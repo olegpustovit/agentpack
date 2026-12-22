@@ -1,3 +1,4 @@
+use app_core::drafts::Target as DraftTarget;
 use crate::network::ChatKey;
 use crate::runtime::{Runtime, SendState, Sending};
 use app_core::auth::Auth;
@@ -17,7 +18,7 @@ use pxui::{Button, Label, Ui};
 
 #[derive(Default)]
 pub(super) struct LiveView {
-    drafts: Vec<(ChatKey, Composer)>,
+    drafts: Vec<DraftSlot>,
     draft: Option<usize>,
     dock: Dock,
     shown_request: Option<Box<str>>,
@@ -30,6 +31,28 @@ pub(super) struct LiveView {
     review_open: bool,
     earlier_count: usize,
     earlier_cursor: Option<u64>,
+    working_since: Option<f64>,
+}
+
+struct DraftSlot {
+    target: DraftTarget,
+    composer: Composer,
+    touched: bool,
+    loaded: bool,
+    clear_after: Option<u64>,
+}
+
+fn draft_account(store: &Store) -> Option<&str> {
+    store.status.as_ref().filter(|status| status.authenticated && !status.email.is_empty())
+        .map(|status| status.email.as_ref())
+}
+
+impl DraftSlot {
+    fn save(&mut self, store: &Store, live: &Runtime) -> bool {
+        self.touched = true;
+        self.clear_after = None;
+        draft_account(store).is_some_and(|account| live.drafts.save(account, &self.target, self.composer.saved_draft()))
+    }
 }
 
 pub(super) enum Action {
@@ -46,13 +69,38 @@ pub(super) enum Action {
 }
 
 impl LiveView {
+    pub fn select_cached(&mut self, node: &str, session: &str) {
+        if self.draft.is_some_and(|i| {
+            matches!(&self.drafts[i].target, DraftTarget::Session { node: prior, session: id }
+                if prior.as_ref() == node && id.as_ref() == session)
+        }) {
+            return;
+        }
+        self.select_draft(Some(DraftTarget::Session { node: node.into(), session: session.into() }));
+    }
+
+    pub fn draw_cached(&mut self, ui: &mut Ui, store: &Store, images: &Images, route: &Route) {
+        let Route::Session { machine, id, .. } = route else { return };
+        ui.label("Offline", Label::CAPTION);
+        if let Some(chat) = store.cached_chats.iter().find(|chat| chat.node == *machine && chat.session == *id) {
+            self.rows.draw(ui, &[], &chat.rows, images, None);
+        }
+    }
+
     pub fn select(&mut self, key: Option<&ChatKey>) {
-        self.draft = key.map(|key| {
+        self.select_draft(key.map(|key| DraftTarget::Session { node: key.node.clone(), session: key.session.clone() }));
+    }
+
+    fn select_draft(&mut self, target: Option<DraftTarget>) {
+        self.draft = target.map(|target| {
             self.drafts
                 .iter()
-                .position(|(existing, _)| existing == key)
+                .position(|slot| slot.target == target)
                 .unwrap_or_else(|| {
-                    self.drafts.push((key.clone(), Composer::default()));
+                    self.drafts.push(DraftSlot {
+                        target, composer: Composer::default(), touched: false, loaded: false,
+                        clear_after: None,
+                    });
                     self.drafts.len() - 1
                 })
         });
@@ -66,39 +114,24 @@ impl LiveView {
         self.review_open = false;
         self.earlier_count = 0;
         self.earlier_cursor = None;
+        self.working_since = None;
     }
 
-    pub fn crew_target(&mut self, route: &Route) -> bool {
-        let target = match route {
-            Route::Thread { id, .. } => Some(("", id.as_ref())),
-            Route::NewThread { with } => Some((with.as_deref().unwrap_or_default(), "new")),
+    pub fn crew_target(&mut self, route: &Route) {
+        let current = self.draft.map(|i| &self.drafts[i].target);
+        let next = match route {
+            Route::Thread { id, .. } => {
+                if matches!(current, Some(DraftTarget::Crew { thread: Some(thread), .. }) if thread == id) { return; }
+                Some(DraftTarget::Crew { thread: Some(id.clone()), agent: None })
+            }
+            Route::NewThread { with } => {
+                if matches!(current, Some(DraftTarget::Crew { thread: None, agent }) if agent == with) { return; }
+                Some(DraftTarget::Crew { thread: None, agent: with.clone() })
+            }
+            _ if current.is_none() => return,
             _ => None,
         };
-        let current = self.draft.map(|i| {
-            let key = &self.drafts[i].0;
-            (key.node.as_ref(), key.session.as_ref())
-        });
-        if current == target {
-            return false;
-        }
-        let key = target.map(|(agent, id)| ChatKey {
-            node: agent.into(),
-            session: id.into(),
-        });
-        self.select(key.as_ref());
-        true
-    }
-
-    #[cfg(target_os = "ios")]
-    pub fn draft(&self) -> &str {
-        self.draft.map_or("", |index| self.drafts[index].1.draft())
-    }
-
-    #[cfg(target_os = "ios")]
-    pub fn restore_draft(&mut self, text: &str) {
-        if let Some(index) = self.draft {
-            self.drafts[index].1.restore_draft(text);
-        }
+        self.select_draft(next);
     }
 
     pub fn draw_crew(
@@ -136,7 +169,7 @@ impl LiveView {
             }
             if can_send {
                 if let Some(i) = self.draft {
-                    if let Some(edit) = self.drafts[i].1.draw(ui) {
+                    if let Some(edit) = self.drafts[i].composer.draw(ui) {
                         action = Some(Action::Compose(edit));
                     }
                 }
@@ -149,22 +182,30 @@ impl LiveView {
         &mut self,
         action: Action,
         runtime: &mut Runtime,
+        store: &Store,
         thread: Option<&str>,
         agent: Option<&str>,
     ) {
         match action {
             Action::Compose(ComposerAction::Submit(_)) => {
                 if let Some(i) = self.draft {
-                    let composer = &mut self.drafts[i].1;
-                    if runtime.send_crew(thread, agent, composer.input().0) {
-                        composer.sent_live();
+                    let slot = &mut self.drafts[i];
+                    if runtime.send_crew(thread, agent, slot.composer.input().0) {
+                        slot.composer.sent_live();
+                        slot.touched = true;
+                        slot.clear_after = Some(runtime.submitted_tag());
                         self.rows.jump_to_latest();
                     }
                 }
             }
             Action::Compose(edit) => {
                 if let Some(i) = self.draft {
-                    self.drafts[i].1.edit(edit);
+                    let slot = &mut self.drafts[i];
+                    slot.composer.edit(edit);
+                    if matches!(edit, ComposerAction::Changed | ComposerAction::RemoveFile(_) | ComposerAction::Hint(_))
+                        && !slot.save(store, runtime) {
+                        runtime.draft_failed();
+                    }
                 }
             }
             Action::Retry(tag) => runtime.retry(tag),
@@ -180,10 +221,12 @@ impl LiveView {
         *self = Self::default();
     }
 
-    pub fn attach(&mut self, paths: &[String], store: &Store, live: &Runtime) -> bool {
+    pub fn attach(&mut self, paths: &[String], store: &Store, live: &mut Runtime) -> bool {
         if writable(store, live) {
             if let Some(i) = self.draft {
-                self.drafts[i].1.attach(paths);
+                let slot = &mut self.drafts[i];
+                slot.composer.attach(paths);
+                if !slot.save(store, live) { live.draft_failed(); }
                 return true;
             }
         }
@@ -194,11 +237,12 @@ impl LiveView {
         if !writable(store, live) {
             return None;
         }
-        let (key, composer) = self.drafts.get(self.draft?)?;
-        if live.selected.as_ref() != Some(key) {
+        let slot = self.drafts.get(self.draft?)?;
+        if !matches!((&slot.target, &live.selected), (DraftTarget::Session { node, session }, Some(key))
+            if node == &key.node && session == &key.session) {
             return None;
         }
-        let files = composer.input().1;
+        let files = slot.composer.input().1;
         let bytes = files
             .iter()
             .map(app_core::images::Attachment::resident_bytes)
@@ -213,7 +257,7 @@ impl LiveView {
         &mut self,
         files: Vec<app_core::images::Attachment>,
         store: &Store,
-        live: &Runtime,
+        live: &mut Runtime,
     ) -> bool {
         let Some((slots, remaining)) = self.attachment_budget(store, live) else {
             return false;
@@ -230,14 +274,52 @@ impl LiveView {
         let Some(index) = self.draft else {
             return false;
         };
-        self.drafts[index].1.attach_prepared(files);
+        let slot = &mut self.drafts[index];
+        slot.composer.attach_prepared(files);
+        if !slot.save(store, live) { live.draft_failed(); }
         true
     }
 
-    pub fn prepare(&mut self, store: &Store, live: &mut Runtime, route: &Route) -> bool {
-        let Route::Session { filters, .. } = route else {
-            return false;
-        };
+    pub fn prepare_drafts(&mut self, crew: &mut Self, store: &Store, live: &mut Runtime) -> bool {
+        let mut changed = false;
+        if !live.draft_receipts.is_empty() {
+            let mut failed = false;
+            for slot in self.drafts.iter_mut().chain(&mut crew.drafts) {
+                if slot.clear_after.is_some_and(|tag| live.draft_receipts.contains(&tag)) {
+                    failed |= !slot.save(store, live);
+                }
+            }
+            live.draft_receipts.clear();
+            if failed { live.draft_failed(); }
+        }
+        while let Ok(result) = live.drafts.results.try_recv() {
+            match result {
+                crate::drafts::Result::Loaded(target, draft) => {
+                    let slots = match target {
+                        DraftTarget::Session { .. } => &mut self.drafts,
+                        DraftTarget::Crew { .. } => &mut crew.drafts,
+                    };
+                    if let Some(slot) = slots.iter_mut().find(|slot| slot.target == target && !slot.touched) {
+                        slot.composer.restore_draft(draft);
+                        changed = true;
+                    }
+                }
+                crate::drafts::Result::Failed => live.draft_failed(),
+            }
+        }
+        if let Some(account) = draft_account(store) {
+            for view in [self, crew] {
+                if let Some(slot) = view.draft.map(|i| &mut view.drafts[i]).filter(|slot| !slot.loaded) {
+                    live.drafts.load(account, &slot.target);
+                    slot.loaded = true;
+                }
+            }
+        }
+        changed
+    }
+
+    pub fn prepare(&mut self, store: &Store, live: &mut Runtime, route: &Route, now: f64) -> bool {
+        let Route::Session { filters, .. } = route else { return false; };
         if filters.review && !self.review_open && store.auth == Auth::SignedIn {
             live.load_chat_details(session(store, live).map_or("", |row| row.directory.as_ref()));
         }
@@ -254,6 +336,14 @@ impl LiveView {
         self.rows
             .prepare(earlier, rows, filters.sub.as_deref().unwrap_or_default());
         let request = active_request(live).filter(|_| writable(store, live));
+        let working = request.is_none() && session(store, live).is_some_and(|row| {
+            row.reachable && row.conversation_state.as_ref() == "working"
+        });
+        if working {
+            self.working_since.get_or_insert(now);
+        } else {
+            self.working_since = None;
+        }
         let id = request.map(|request| &*request.id);
         if self.shown_request.as_deref() != id {
             self.shown_request = id.map(Box::from);
@@ -341,6 +431,9 @@ impl LiveView {
                 }
             }
             if let Some(before) = before {
+                if let Some(label) = reads.earlier_unavailable {
+                    ui.label(label, Label::CAPTION);
+                }
                 let label = if reads.earlier_pending {
                     "Working"
                 } else if reads.earlier_failed {
@@ -352,7 +445,7 @@ impl LiveView {
                     .button(
                         "earlier",
                         label,
-                        &Button::DEFAULT.disabled(reads.earlier_pending),
+                        &Button::DEFAULT.disabled(reads.earlier_pending || reads.earlier_unavailable == Some("Needs update")),
                     )
                     .clicked
                 {
@@ -371,8 +464,14 @@ impl LiveView {
             if let Some(session) = session {
                 if session.archived_at.is_some() || session.closed_at.is_some() {
                     ui.label("Read-only", Label::CAPTION);
-                } else if request.is_none() && session.conversation_state.as_ref() == "working" {
-                    ui.label("Working", Label::CAPTION);
+                } else if let Some(label) = live.chat_unavailable() {
+                    ui.label(label, Label::CAPTION);
+                } else if !session.reachable {
+                    ui.label("Offline", Label::CAPTION);
+                } else if let Some(since) = self.working_since {
+                    let step = rows.last().filter(|row| row.kind == app_core::conversation::Kind::Tool)
+                        .map(|row| row.title.as_str()).filter(|title| !title.is_empty()).unwrap_or("Thinking");
+                    ui.row(Node::row().gap(8.0).pad_x(16.0), |ui| app_ui::chat::working(ui, since, step));
                 }
             }
             if let Some(request) = request {
@@ -425,9 +524,21 @@ impl LiveView {
                             if send.state == SendState::Pending {
                                 ui.label("Pending", Label::CAPTION);
                             }
+                        } else if let Some((text, files)) = send.restored_prompt() {
+                            ui.label(text, Label::BODY);
+                            for file in files { ui.label(file, Label::CAPTION); }
+                            if send.state == SendState::Pending {
+                                ui.label("Pending", Label::CAPTION);
+                            }
                         }
                         if send.source.is_some() && send.state == SendState::Pending {
                             ui.label("Sending to Crew", Label::CAPTION);
+                        }
+                        if let Some(error) = &send.error {
+                            ui.label(if error.kind == app_core::client::ErrorKind::NeedsUpdate {
+                                "Needs update"
+                            } else { "Couldn't send a message" }, Label::CAPTION);
+                            app_ui::shell::copy_trace(ui, error.trace.as_deref());
                         }
                         if editable
                             && send.state == SendState::Retry
@@ -439,7 +550,7 @@ impl LiveView {
                 });
             }
             if editable {
-                if let Some(composer) = self.draft.map(|i| &mut self.drafts[i].1) {
+                if let Some(composer) = self.draft.map(|i| &mut self.drafts[i].composer) {
                     if let Some(edit) = composer.draw_with_attachments(ui) {
                         action = Some(Action::Compose(edit));
                     }
@@ -459,7 +570,7 @@ impl LiveView {
                         .and_then(|row| row.agent_session_id.as_deref())
                         .filter(|id| !id.is_empty()),
                     pending: reads.details_pending,
-                    failed: reads.details_failed,
+                    failed: reads.details_unavailable.or_else(|| reads.details_failed.then_some("Couldn't load chat details")),
                 },
             ) {
                 action = Some(Action::Inspector(false));
@@ -481,14 +592,16 @@ impl LiveView {
                 .and_then(|path| files.iter().position(|file| file.path.as_ref() == path))
                 .unwrap_or_default();
             self.review.selected = Some(file);
-            let empty = if reads.details_failed {
+            let empty = if let Some(label) = reads.details_unavailable {
+                label
+            } else if reads.details_failed {
                 "Couldn't load changes"
             } else if reads.details_pending || reads.details.is_none() {
                 "Working"
             } else {
                 "No changes."
             };
-            if let Some(change) = self.review.draw(ui, files, empty, reads.details_failed) {
+            if let Some(change) = self.review.draw(ui, files, empty, reads.details_failed && reads.details_unavailable != Some("Needs update")) {
                 match change {
                     ReviewAction::Close => {
                         action = Some(Action::Navigate(review_route(
@@ -549,7 +662,7 @@ impl LiveView {
             Action::Goal(_) | Action::OpenGoal => {}
             Action::Compose(ComposerAction::Submit(interrupt)) => {
                 let Some(i) = self.draft else { return };
-                let composer = &mut self.drafts[i].1;
+                let composer = &mut self.drafts[i].composer;
                 let (text, files) = composer.input();
                 let session = session(store, runtime);
                 let waiting = session
@@ -600,12 +713,19 @@ impl LiveView {
                     })
                 }) {
                     composer.sent_live();
+                    self.drafts[i].touched = true;
+                    self.drafts[i].clear_after = Some(runtime.submitted_tag());
                     self.rows.jump_to_latest();
                 }
             }
             Action::Compose(edit) => {
                 if let Some(i) = self.draft {
-                    self.drafts[i].1.edit(edit);
+                    let slot = &mut self.drafts[i];
+                    slot.composer.edit(edit);
+                    if matches!(edit, ComposerAction::Changed | ComposerAction::RemoveFile(_) | ComposerAction::Hint(_))
+                        && !slot.save(store, runtime) {
+                        runtime.draft_failed();
+                    }
                 }
             }
             Action::Queue(index, send_now) => {
@@ -701,8 +821,10 @@ fn session<'a>(store: &'a Store, live: &Runtime) -> Option<&'a SessionRow> {
 
 fn writable(store: &Store, live: &Runtime) -> bool {
     store.auth == Auth::SignedIn
+        && live.chat_unavailable().is_none()
         && session(store, live).is_some_and(|row| {
             row.transport.as_ref() == "acp"
+                && row.reachable
                 && row.archived_at.is_none()
                 && row.closed_at.is_none()
                 && !live.session_write_pending(row)

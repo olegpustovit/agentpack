@@ -5,6 +5,7 @@ use std::fmt::Write as _;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use ureq::http::Method;
 
@@ -20,6 +21,9 @@ pub enum Kind {
         session: Box<str>,
     },
     PromptImages {
+        session: Box<str>,
+    },
+    PreparePrompt {
         session: Box<str>,
     },
     QueueSteer {
@@ -161,6 +165,50 @@ pub struct Intent {
     pub kind: Kind,
     pub body: Box<str>,
     pub attempts: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    display_files: Vec<Box<str>>,
+}
+
+#[derive(Deserialize)]
+struct PromptDraft {
+    text: Box<str>,
+    files: Vec<String>,
+    steer: bool,
+    image_supported: Option<bool>,
+}
+
+pub struct PendingPrompt {
+    pub id: Id,
+    pub node: Box<str>,
+    pub session: Box<str>,
+    pub text: Box<str>,
+    pub files: Vec<Box<str>>,
+}
+
+impl Intent {
+    fn prompt(&self) -> Option<PendingPrompt> {
+        let session = match &self.kind {
+            Kind::Prompt { session } | Kind::PromptImages { session } | Kind::PreparePrompt { session } => session,
+            _ => return None,
+        };
+        let body: serde_json::Value = serde_json::from_str(&self.body).ok()?;
+        let mut files = self.display_files.clone();
+        files.extend(body["files"].as_array().into_iter().flatten()
+            .filter_map(|file| file.as_str().and_then(|path| Path::new(path).file_name()?.to_str()))
+            .map(Box::from));
+        if files.is_empty() {
+            files.extend(body["images"].as_array().into_iter().flatten()
+                .chain([&body["resource_link"], &body["image"]])
+                .filter_map(|file| file["name"].as_str()).map(Box::from));
+        }
+        Some(PendingPrompt {
+            id: self.id,
+            node: self.node.clone()?,
+            session: session.clone(),
+            text: body["text"].as_str()?.into(),
+            files,
+        })
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -236,6 +284,33 @@ impl Queue {
         &self.pending
     }
 
+    pub fn pending_prompts(&self, client: &Client, account: &str) -> Vec<PendingPrompt> {
+        self.pending.iter().filter(|intent| {
+            intent.account.as_ref() == account && intent.gateway.as_ref() == client.gateway.origin()
+        }).filter_map(Intent::prompt).collect()
+    }
+
+    pub fn enqueue_operation(
+        &mut self, client: &mut Client, account: &str, node: &str, session: &str,
+        operation: &crate::chat_controls::Operation,
+    ) -> Result<Id, Error> {
+        let (kind, body) = match operation {
+            crate::chat_controls::Operation::Prompt { text, files, steer, image_supported } => (
+                Kind::PreparePrompt { session: session.into() },
+                serde_json::json!({
+                    "text": text,
+                    "files": files.iter().map(|file| {
+                        Attachment::from_image(file).keep(self.path.parent().unwrap())
+                    }).collect::<io::Result<Vec<_>>>().map_err(|_| ErrorKind::Storage)?,
+                    "steer": steer,
+                    "image_supported": image_supported,
+                }).to_string(),
+            ),
+            _ => operation.prepare(client, node, session)?,
+        };
+        self.enqueue_for_client(client, account, node, kind, &body).map_err(|_| ErrorKind::Storage.into())
+    }
+
     pub fn enqueue_prompt(
         &mut self,
         client: &Client,
@@ -285,6 +360,7 @@ impl Queue {
             kind,
             body: body.into(),
             attempts: 0,
+            display_files: Vec::new(),
         };
         self.append(&serde_json::json!({"pending": &intent}))?;
         self.pending.push(intent);
@@ -340,6 +416,17 @@ impl Queue {
             || intent.account.as_ref() != account
         {
             return Err(ErrorKind::SignedOut.into());
+        }
+        if let Kind::PreparePrompt { session } = &intent.kind {
+            let draft: PromptDraft = serde_json::from_str(&intent.body).map_err(|_| ErrorKind::InvalidResponse)?;
+            let operation = crate::chat_controls::Operation::Prompt {
+                text: draft.text, files: draft.files.into_iter().map(Into::into).collect(), steer: draft.steer, image_supported: draft.image_supported,
+            };
+            let node = intent.node.as_deref().ok_or(ErrorKind::InvalidResponse)?;
+            let (kind, body) = operation.prepare(client, node, session)?;
+            intent.display_files = intent.prompt().map_or_else(Vec::new, |prompt| prompt.files);
+            intent.kind = kind;
+            intent.body = body.into();
         }
         let (method, path, deadline) = intent.kind.request()?;
         intent.attempts = intent.attempts.saturating_add(1);
@@ -434,6 +521,48 @@ pub struct Draft {
 pub struct Attachment {
     pub path: PathBuf,
     pub name: Box<str>,
+    #[serde(skip)]
+    pub contents: Option<Arc<Vec<u8>>>,
+}
+
+impl Attachment {
+    pub fn from_image(image: &crate::images::Attachment) -> Self {
+        Self {
+            path: match image {
+                crate::images::Attachment::Path(path) => path.into(),
+                crate::images::Attachment::Bytes { .. } => PathBuf::new(),
+            },
+            name: image.name().into(),
+            contents: match image {
+                crate::images::Attachment::Bytes { contents, .. } => Some(contents.clone()),
+                _ => None,
+            },
+        }
+    }
+
+    fn keep(&self, data: &Path) -> io::Result<PathBuf> {
+        let Some(contents) = &self.contents else { return Ok(self.path.clone()) };
+        if contents.len() as u64 > crate::images::ATTACHMENT_LIMIT {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let name = Path::new(self.name.as_ref()).file_name().ok_or(io::ErrorKind::InvalidInput)?;
+        let path = data.join("draft-files").join(disk_key(contents)).join(name);
+        if !path.is_file() {
+            crate::disk::replace(&path, contents)?;
+        }
+        Ok(path)
+    }
+}
+
+fn disk_key(bytes: &[u8]) -> String {
+    let suite = rustls::crypto::ring::cipher_suite::TLS13_AES_128_GCM_SHA256
+        .tls13().expect("TLS 1.3 suite");
+    let digest = suite.common.hash_provider.hash(bytes);
+    let mut name = String::with_capacity(64);
+    for byte in digest.as_ref() {
+        write!(name, "{byte:02x}").unwrap();
+    }
+    name
 }
 
 pub struct DraftWrite {
@@ -442,6 +571,21 @@ pub struct DraftWrite {
 }
 
 impl DraftWrite {
+    pub fn scoped(data: &Path, gateway: &str, account: &str, target: &crate::drafts::Target) -> io::Result<Self> {
+        use crate::drafts::Target;
+        let valid = match target {
+            Target::Session { node, session } => valid_id(node) && valid_id(session),
+            Target::Crew { thread, agent } => thread.as_deref().is_none_or(valid_id) && agent.as_deref().is_none_or(valid_id),
+        };
+        if account.is_empty() || !valid {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let scope = serde_json::to_vec(&(gateway, account, target))?;
+        let mut name = disk_key(&scope);
+        name.push_str(".json");
+        Ok(Self { path: data.join("drafts").join(name), next: None })
+    }
+
     pub fn open(data: &Path, gateway_id: &str, session_id: &str) -> io::Result<Self> {
         if !valid_id(gateway_id)
             || !valid_id(session_id)
@@ -456,9 +600,13 @@ impl DraftWrite {
     }
 
     pub fn load(&self) -> io::Result<Draft> {
+        Ok(self.load_saved()?.unwrap_or_default())
+    }
+
+    pub fn load_saved(&self) -> io::Result<Option<Draft>> {
         match std::fs::read(&self.path) {
-            Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Draft::default()),
+            Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(error),
         }
     }
@@ -470,11 +618,23 @@ impl DraftWrite {
     }
 
     pub fn write_due(&mut self, now: Instant) -> io::Result<bool> {
-        let Some((deadline, draft)) = self.next.as_ref() else {
+        let Some((deadline, _)) = self.next.as_ref() else {
             return Ok(false);
         };
         if now < *deadline {
             return Ok(false);
+        }
+        self.flush()
+    }
+
+    pub fn flush(&mut self) -> io::Result<bool> {
+        let Some((_, draft)) = self.next.as_mut() else { return Ok(false) };
+        let data = self.path.parent().and_then(Path::parent).ok_or(io::ErrorKind::InvalidInput)?;
+        for file in &mut draft.attachments {
+            if file.contents.is_some() {
+                file.path = file.keep(data)?;
+                file.contents = None;
+            }
         }
         crate::disk::replace(&self.path, &serde_json::to_vec(draft)?)?;
         self.next = None;
@@ -649,6 +809,34 @@ mod tests {
     }
 
     #[test]
+    fn intents_persist_the_prompt_before_dispatch_and_replay_its_original_key() {
+        let directory = std::env::temp_dir().join(format!("ap-staged-prompt-{}", std::process::id()));
+        let (mut client, server) = receiver(0);
+        let mut queue = Queue::open(&directory).unwrap();
+        let operation = crate::chat_controls::Operation::Prompt {
+            text: "fixture".into(), files: Vec::new(), steer: false, image_supported: None,
+        };
+        let id = queue.enqueue_operation(&mut client, "owner", "node", "chat", &operation).unwrap();
+        assert!(matches!(queue.pending()[0].kind, Kind::PreparePrompt { .. }));
+        drop(queue);
+        let mut queue = Queue::open(&directory).unwrap();
+        assert_eq!(queue.pending_prompts(&client, "owner")[0].id, id);
+        assert!(queue.pending_prompts(&client, "guest").is_empty());
+        assert_eq!(queue.dispatch(&mut client, "owner", id).unwrap_err().kind, ErrorKind::Unreachable);
+        drop(queue);
+        let mut queue = Queue::open(&directory).unwrap();
+        assert!(matches!(queue.pending()[0].kind, Kind::Prompt { .. }));
+        queue.replay(&mut client, "owner", &mut |sent, outcome| {
+            assert_eq!(sent, id);
+            outcome.unwrap();
+        });
+        assert!(queue.pending().is_empty());
+        assert_eq!(server.join().unwrap(), [id_hex(id), id_hex(id)]);
+        drop(queue);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
     fn intents_retry_preserves_original_text_and_key() {
         queue_fixture(500, ErrorKind::Status(500));
     }
@@ -664,6 +852,7 @@ mod tests {
                 attachments: vec![Attachment {
                     path: "cached.png".into(),
                     name: "shot.png".into(),
+                    contents: None,
                 }],
             },
             now,

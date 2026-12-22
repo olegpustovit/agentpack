@@ -15,6 +15,10 @@ pub struct Status {
 
 impl Client {
     pub fn status(&mut self) -> Result<Status, Error> {
-        super::decode(self.read("/api/status", None, Timeout::Default)?)
+        let status: Status = super::decode(self.read("/api/status", None, Timeout::Default)?)?;
+        if !status.authenticated && self.auth() == crate::auth::Auth::SignedIn {
+            self.clear_token()?;
+        }
+        Ok(status)
     }
 }

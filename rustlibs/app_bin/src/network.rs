@@ -4,7 +4,7 @@ use app_core::auth::{Auth, TokenStorage};
 use app_core::chat_controls::Operation;
 use app_core::client::{Client, Error, ErrorKind};
 use app_core::conversation::{ConversationWorker, Wake};
-use app_core::events::{self, EventStop, EventsWorker, Queries, Update, Updates};
+use app_core::events::{self, EventStop, EventsWorker, Queries, StreamState, Update, Updates};
 use app_core::gateway::Gateway;
 use app_core::intents::{Id, Queue};
 use app_core::notify::{Kind, Notifications, notification_rows};
@@ -76,10 +76,13 @@ pub(super) enum Message {
     #[cfg(target_os = "ios")]
     Push(Result<(), Error>, bool),
     Refresh(Update),
+    EventState(StreamState),
     Chat(u64, ConversationWorker<Option<Layout>>),
     ChatFailed(u64, Error),
     Notice(ChatKey, Box<str>, Kind),
     IntentRecorded(u64, Id),
+    RecoveredPrompt(app_core::intents::PendingPrompt),
+    RecoveredResult(Id, Result<(), Error>),
     Intent {
         tag: u64,
         id: Option<Id>,
@@ -161,6 +164,7 @@ impl NetWorker {
                 let mut network = Network {
                     client,
                     events: None,
+                    event_state: None,
                     dirty: Updates::for_worker(),
                     visible: false,
                     account: Box::default(),
@@ -198,6 +202,7 @@ impl NetWorker {
                     }
                     while let Ok(command) = inbox.try_recv() {
                         network.command(command, &publish);
+                        network.check_revocation(&publish);
                     }
                     let selected = window.chat.lock().unwrap().take();
                     if let Some((generation, key)) = selected {
@@ -285,6 +290,7 @@ struct Moving {
 struct Network {
     client: Client,
     events: Option<EventsWorker>,
+    event_state: Option<StreamState>,
     dirty: Updates,
     visible: bool,
     account: Box<str>,
@@ -303,7 +309,9 @@ impl Network {
     fn bootstrap(&mut self, publish: &dyn Fn(Message)) {
         match self.client.status() {
             Ok(status) => {
-                self.account = status.email.clone();
+                if status.authenticated {
+                    self.account = status.email.clone();
+                }
                 publish(Message::Refresh(Update::Status(Ok(status))));
             }
             Err(error) => publish(Message::Error(error)),
@@ -313,18 +321,34 @@ impl Network {
         }
         if !self.account.is_empty() {
             if let Some(queue) = &mut self.queue {
-                queue.replay(&mut self.client, &self.account, &mut |_, result| {
-                    if let Err(error) = result {
+                let prompts = queue.pending_prompts(&self.client, &self.account);
+                let ids: Vec<_> = prompts.iter().map(|prompt| prompt.id).collect();
+                for prompt in prompts {
+                    publish(Message::RecoveredPrompt(prompt));
+                }
+                queue.replay(&mut self.client, &self.account, &mut |id, result| {
+                    if ids.contains(&id) {
+                        publish(Message::RecoveredResult(id, result));
+                    } else if let Err(error) = result {
                         publish(Message::Error(error));
                     }
                 });
             }
+        }
+        self.check_revocation(publish);
+    }
+
+    fn check_revocation(&mut self, publish: &dyn Fn(Message)) {
+        if self.client.auth() == Auth::SignedOut && !self.account.is_empty() {
+            self.signed_out();
+            publish(Message::Refresh(Update::SignedOut));
         }
     }
 
     fn set_visible(&mut self, visible: bool, publish: &dyn Fn(Message)) {
         self.visible = visible;
         self.events = None;
+        self.event_state = None;
         self.dirty.take();
         if visible && self.client.auth() == Auth::SignedIn {
             match EventsWorker::start(&self.client, self.dirty.clone()) {
@@ -478,19 +502,9 @@ impl Network {
                 operation,
             } => {
                 let request = match (&mut self.queue, self.account.is_empty()) {
-                    (Some(queue), false) => operation
-                        .prepare(&mut self.client, &key.node, &key.session)
-                        .and_then(|(kind, body)| {
-                            queue
-                                .enqueue_for_client(
-                                    &self.client,
-                                    &self.account,
-                                    &key.node,
-                                    kind,
-                                    &body,
-                                )
-                                .map_err(|_| ErrorKind::Storage.into())
-                        }),
+                    (Some(queue), false) => queue.enqueue_operation(
+                        &mut self.client, &self.account, &key.node, &key.session, &operation,
+                    ),
                     _ => Err(ErrorKind::Storage.into()),
                 };
                 match request {
@@ -632,6 +646,7 @@ impl Network {
 
     fn signed_out(&mut self) {
         self.events = None;
+        self.event_state = None;
         self.account = Box::default();
         self.sessions = None;
         self.chats.clear();
@@ -644,6 +659,13 @@ impl Network {
     }
 
     fn process(&mut self, publish: &dyn Fn(Message)) {
+        if self.visible && self.client.auth() == Auth::SignedIn {
+            let state = self.dirty.stream_state();
+            if self.event_state != Some(state) {
+                self.event_state = Some(state);
+                publish(Message::EventState(state));
+            }
+        }
         let topics = self.dirty.take();
         if self.visible && topics != Queries::default() {
             let mut signed_out = false;

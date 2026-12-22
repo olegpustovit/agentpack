@@ -28,7 +28,7 @@ pub struct Inspection<'a> {
     pub agent_session_id: Option<&'a str>,
     pub plan: Option<&'a str>,
     pub pending: bool,
-    pub failed: bool,
+    pub failed: Option<&'a str>,
 }
 
 pub fn inspector(ui: &mut Ui, details: Inspection<'_>) -> bool {
@@ -64,8 +64,8 @@ pub fn inspector(ui: &mut Ui, details: Inspection<'_>) -> bool {
                 if details.pending {
                     ui.label("Working", Label::CAPTION);
                 }
-                if details.failed {
-                    ui.label("Couldn't load chat details", Label::CAPTION);
+                if let Some(label) = details.failed {
+                    ui.label(label, Label::CAPTION);
                 }
             });
             close = ext::inspector_button(ui, "hide", "Hide details");

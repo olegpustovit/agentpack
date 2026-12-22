@@ -5,6 +5,8 @@ mod chat_text;
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "linux"))]
 mod desktop;
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "linux"))]
+mod drafts;
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "linux"))]
 mod image_worker;
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "linux"))]
 mod launch;
@@ -67,6 +69,7 @@ fn run() -> Result<(), String> {
                         "--performance-gateway-claim" => perf::Scenario::Gateway("gateway-claim"),
                         "--performance-gateway-sign-in" => perf::Scenario::Gateway("gateway-sign-in"),
                         "--performance-gateway-unreachable" => perf::Scenario::Gateway("gateway-unreachable"),
+                        "--performance-live-events-paused" => perf::Scenario::EventLoss,
                         "--performance-memory" => perf::Scenario::Memory,
                         "--performance-terminal" => perf::Scenario::Terminal,
                         "--performance-cold-start" => perf::Scenario::ColdStart,

@@ -269,6 +269,7 @@ pub(super) enum SendState {
 
 enum PendingSend {
     Chat(Operation),
+    Restored { text: Box<str>, files: Vec<Box<str>> },
     Crew {
         text: Box<str>,
         agent: Option<Box<str>>,
@@ -282,6 +283,7 @@ pub(super) struct Sending {
     id: Option<Id>,
     pub source: Option<ChatKey>,
     pub state: SendState,
+    pub error: Option<Error>,
 }
 
 impl Sending {
@@ -299,6 +301,13 @@ impl Sending {
         }
     }
 
+    pub fn restored_prompt(&self) -> Option<(&str, &[Box<str>])> {
+        match &self.operation {
+            PendingSend::Restored { text, files } => Some((text, files)),
+            _ => None,
+        }
+    }
+
     fn finish(&mut self, id: Option<Id>, result: Result<(), Error>) -> Option<Error> {
         self.id = id;
         let error = result.err()?;
@@ -312,14 +321,17 @@ pub(super) struct ChatReads {
     pub details: Option<app_core::conversation::Details>,
     pub details_pending: bool,
     pub details_failed: bool,
+    pub details_unavailable: Option<&'static str>,
     pub earlier: Vec<Row>,
     pub before: Option<Option<u64>>,
     pub earlier_pending: bool,
     pub earlier_failed: bool,
+    pub earlier_unavailable: Option<&'static str>,
 }
 
 pub(super) struct Runtime {
     net: NetWorker,
+    pub drafts: crate::drafts::Drafts,
     starting: Option<crate::launch::Starting>,
     visibility: Vec<crate::session_visibility::Pending>,
     session_action: Option<crate::session_actions::Pending>,
@@ -331,13 +343,15 @@ pub(super) struct Runtime {
     chat_read_generation: u64,
     generation: u64,
     chat: Option<ChatInbox>,
+    chat_unavailable: Option<&'static str>,
     opening_chat: bool,
     visible: bool,
     focused: bool,
     notices: Notices,
     pub sends: Vec<Sending>,
+    pub draft_receipts: Vec<u64>,
     next_send: u64,
-    failure: Option<(Error, &'static str)>,
+    failure: Option<(Error, &'static str, Option<u64>)>,
     next_hud: i64,
     system_route: Option<Route>,
     crew_requested: bool,
@@ -371,6 +385,7 @@ impl Runtime {
         let push_key = format!("push:{}", gateway.origin());
         #[cfg(target_os = "ios")]
         let push_endpoint = (storage.load)(&push_key)?.map(String::into_boxed_str);
+        let drafts = crate::drafts::Drafts::start(data.clone(), gateway.origin().into(), wake.clone())?;
         Ok(Self {
             net: NetWorker::start(
                 gateway.clone(),
@@ -379,6 +394,7 @@ impl Runtime {
                 wake.clone(),
                 chat_text.clone(),
             )?,
+            drafts,
             starting: None,
             visibility: Vec::new(),
             session_action: None,
@@ -390,11 +406,13 @@ impl Runtime {
             chat_read_generation: 0,
             generation: 0,
             chat: None,
+            chat_unavailable: None,
             opening_chat: false,
             visible: true,
             focused: false,
             notices: Notices::default(),
             sends: Vec::new(),
+            draft_receipts: Vec::new(),
             next_send: 0,
             failure: None,
             next_hud: 0,
@@ -943,6 +961,7 @@ impl Runtime {
     }
 
     fn reopen(&mut self) {
+        self.chat_unavailable = None;
         self.generation = self.generation.wrapping_add(1);
         self.chat = None;
         let key = self.selected.as_ref().filter(|_| self.visible);
@@ -1033,6 +1052,7 @@ impl Runtime {
             return;
         }
         self.chat_reads.details_failed = false;
+        self.chat_reads.details_unavailable = None;
         self.chat_reads.details_pending = self.net.command(Command::ChatDetails(
             self.chat_read_generation,
             key,
@@ -1062,6 +1082,7 @@ impl Runtime {
             return;
         }
         self.chat_reads.earlier_failed = false;
+        self.chat_reads.earlier_unavailable = None;
         self.chat_reads.earlier_pending =
             self.net
                 .command(Command::ChatEarlier(self.chat_read_generation, key, before));
@@ -1120,8 +1141,13 @@ impl Runtime {
             id: None,
             source: None,
             state: SendState::Pending,
+            error: None,
         });
         true
+    }
+
+    pub fn submitted_tag(&self) -> u64 {
+        self.next_send
     }
 
     pub fn send_crew(&mut self, thread: Option<&str>, agent: Option<&str>, text: &str) -> bool {
@@ -1186,6 +1212,7 @@ impl Runtime {
             id: None,
             source,
             state: SendState::Pending,
+            error: None,
         });
         true
     }
@@ -1207,6 +1234,8 @@ impl Runtime {
                 text: text.clone(),
             },
             (PendingSend::Chat(_), Some(id)) => Command::Retry { tag, id },
+            (PendingSend::Restored { .. }, Some(id)) => Command::Retry { tag, id },
+            (PendingSend::Restored { .. }, None) => return,
             (PendingSend::Chat(operation), None) => Command::Send {
                 tag,
                 key: send.key.clone(),
@@ -1215,6 +1244,7 @@ impl Runtime {
         };
         if self.net.command(command) {
             send.state = SendState::Pending;
+            send.error = None;
         } else {
             let text = send
                 .operation()
@@ -1224,15 +1254,37 @@ impl Runtime {
     }
 
     fn show_error(&mut self, error: Error, text: &'static str) {
-        self.failure = Some((error, text));
+        let text = if error.kind == ErrorKind::NeedsUpdate { "Needs update" } else { text };
+        self.failure = Some((error, text, None));
+    }
+
+    fn show_send_error(&mut self, error: Error, text: &'static str, tag: u64) {
+        let text = if error.kind == ErrorKind::NeedsUpdate { "Needs update" } else { text };
+        self.failure = Some((error, text, Some(tag)));
+    }
+
+    pub fn draft_failed(&mut self) {
+        self.show_error(ErrorKind::Storage.into(), "Not saving chat history");
+    }
+
+    pub fn retry_events(&self) {
+        self.net.foreground(self.visible);
+    }
+
+    pub fn chat_unavailable(&self) -> Option<&'static str> {
+        self.chat_unavailable
     }
 
     pub fn show_failure(&mut self, shell: &mut Shell) -> bool {
-        let Some((error, text)) = self.failure.take() else {
+        let Some((error, text, retry)) = self.failure.take() else {
             return false;
         };
         self.next_hud = self.next_hud.wrapping_add(1);
-        shell.alerts.hud_failure(text, error.trace, self.next_hud);
+        if let Some(tag) = retry {
+            shell.alerts.hud_send_failure(text, error.trace, self.next_hud, tag);
+        } else {
+            shell.alerts.hud_failure(text, error.trace, self.next_hud);
+        }
         true
     }
 
@@ -1243,10 +1295,12 @@ impl Runtime {
         graphics: &mut Graphics,
         platform: &Platform,
         shell: &mut Shell,
+        now: f64,
     ) -> bool {
         let mut redraw = false;
         while let Ok(message) = self.net.messages.try_recv() {
             match message {
+                Message::EventState(state) => shell.alerts.live_events(state, now),
                 Message::Refresh(Update::SignedOut) => self.sign_out(store, shell),
                 Message::Refresh(mut update) => {
                     let was_signed_in = store.auth == Auth::SignedIn;
@@ -1280,7 +1334,10 @@ impl Runtime {
                 }
                 Message::ChatFailed(generation, error) if self.visible && generation == self.generation => {
                     self.opening_chat = false;
-                    self.show_error(error, "Couldn't load the chat");
+                    self.chat_unavailable = error.kind.unavailable_label();
+                    if self.chat_unavailable.is_none() {
+                        self.show_error(error, "Couldn't load the chat");
+                    }
                 }
                 Message::Chat(..) | Message::ChatFailed(..) => {}
                 Message::ChatDetails(generation, outcome)
@@ -1291,7 +1348,10 @@ impl Runtime {
                         Ok(details) => self.chat_reads.details = Some(details),
                         Err(error) => {
                             self.chat_reads.details_failed = true;
-                            self.show_error(error, "Couldn't load chat details");
+                            self.chat_reads.details_unavailable = error.kind.unavailable_label();
+                            if self.chat_reads.details_unavailable.is_none() {
+                                self.show_error(error, "Couldn't load chat details");
+                            }
                         }
                     }
                 }
@@ -1307,7 +1367,10 @@ impl Runtime {
                         }
                         Err(error) => {
                             self.chat_reads.earlier_failed = true;
-                            self.show_error(error, "Couldn't load earlier messages");
+                            self.chat_reads.earlier_unavailable = error.kind.unavailable_label();
+                            if self.chat_reads.earlier_unavailable.is_none() {
+                                self.show_error(error, "Couldn't load earlier messages");
+                            }
                         }
                     }
                 }
@@ -1334,6 +1397,26 @@ impl Runtime {
                 Message::IntentRecorded(tag, id) => {
                     if let Some(send) = self.sends.iter_mut().find(|send| send.tag == tag) {
                         send.id = Some(id);
+                        if matches!(send.operation(), Some(Operation::Prompt { .. })) {
+                            self.draft_receipts.push(tag);
+                        }
+                    }
+                }
+                Message::RecoveredPrompt(prompt) => {
+                    self.next_send = self.next_send.wrapping_add(1);
+                    self.sends.push(Sending {
+                        tag: self.next_send,
+                        key: ChatKey { node: prompt.node, session: prompt.session },
+                        operation: PendingSend::Restored { text: prompt.text, files: prompt.files },
+                        id: Some(prompt.id),
+                        source: None,
+                        state: SendState::Pending,
+                        error: None,
+                    });
+                }
+                Message::RecoveredResult(id, result) => {
+                    if let Some(send) = self.sends.iter_mut().find(|send| send.id == Some(id)) {
+                        send.error = send.finish(Some(id), result);
                     }
                 }
                 Message::Intent { tag, id, result } => {
@@ -1343,8 +1426,11 @@ impl Runtime {
                             let text = send
                                 .operation()
                                 .map_or("Couldn't send a Crew message", failure_text);
-                            self.show_error(error, text);
-                        } else if !matches!(send.operation(), Some(Operation::Prompt { .. })) {
+                            send.error = Some(error.clone());
+                            if self.selected.as_ref() != Some(&send.key) || !self.visible {
+                                self.show_send_error(error, text, tag);
+                            }
+                        } else if !matches!(send.operation(), Some(Operation::Prompt { .. })) && send.restored_prompt().is_none() {
                             let send = self.sends.remove(i);
                             if self.selected.as_ref() == Some(&send.key) {
                                 if let Some(chat) = &mut self.chat {
@@ -1454,8 +1540,11 @@ impl Runtime {
                     let Some(index) = self.sends.iter().position(|send| send.tag == tag) else {
                         continue;
                     };
+                    if id.is_some() {
+                        self.draft_receipts.push(tag);
+                    }
                     if let Some(error) = self.sends[index].finish(id, result) {
-                        self.show_error(error, "Couldn't send a Crew message");
+                        self.show_send_error(error, "Couldn't send a Crew message", tag);
                     } else {
                         let send = self.sends.remove(index);
                         if send.source.is_some() && send.source.as_ref() == self.selected.as_ref() {
@@ -1499,7 +1588,10 @@ impl Runtime {
                 }
                 Err(error) => {
                     self.chat = None;
-                    self.show_error(error, "Couldn't load the chat");
+                    self.chat_unavailable = error.kind.unavailable_label();
+                    if self.chat_unavailable.is_none() {
+                        self.show_error(error, "Couldn't load the chat");
+                    }
                     redraw = true;
                 }
             }
@@ -1567,6 +1659,7 @@ impl Runtime {
         shell.new_sheet.reset();
         shell.session_tools.select(None);
         self.sends.clear();
+        self.draft_receipts.clear();
         shell.sessions_changed();
         shell.build.clear_history();
         self.generation = self.generation.wrapping_add(1);
@@ -1587,6 +1680,7 @@ impl Runtime {
         shell.crew.unavailable();
         shell.project.connect();
         shell.system = app_ui::system::System::default();
+        shell.alerts = Default::default();
         store.apply_refresh(Update::SignedOut);
         shell.terminal = Default::default();
         self.sync_terminal(store, shell);
@@ -1734,6 +1828,7 @@ fn runtime_real_failure_rolls_pending_send_back_to_retry() {
         source: None,
         id: None,
         state: SendState::Pending,
+        error: None,
     };
     let error = Error {
         kind: ErrorKind::Status(500),

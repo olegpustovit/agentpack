@@ -1,4 +1,4 @@
-use app_core::auth::{Auth, AuthError};
+use app_core::auth::AuthError;
 use app_core::client::{Client, ErrorKind};
 use app_core::conversation::Wake;
 use app_core::gateway::{self, Gateway};
@@ -27,9 +27,7 @@ pub(super) fn restore() -> (Store, Option<Setup>) {
     std::thread::spawn(|| {
         let data = gateway::config_dir().ok()?;
         let gateway = gateway::load(&data).ok()?.into_iter().next()?;
-        let saved = (TOKEN_STORAGE.load)(gateway.origin())
-            .ok()
-            .flatten();
+        let saved = (TOKEN_STORAGE.load)(gateway.origin()).ok().flatten();
         let store = if saved.is_some() {
             Cache::system(gateway.origin())
                 .and_then(|cache| cache.load())
@@ -52,8 +50,11 @@ pub(super) struct Connection {
     pub visible: bool,
     pub destination: Option<Route>,
     selected: Option<Setup>,
+    cached_gateway: Option<Box<str>>,
     worker: Option<Receiver<Outcome>>,
     boot_until: Option<f64>,
+    probe_at: Option<f64>,
+    wake: Option<Wake>,
 }
 
 enum Job {
@@ -72,6 +73,11 @@ struct Outcome {
 impl Connection {
     pub fn start(&mut self, setup: Option<Setup>, cached: bool, now: f64, wake: Wake) {
         self.visible = !cached;
+        self.cached_gateway = setup.as_ref().filter(|_| cached).map(|setup| setup.gateway.origin().into());
+        #[cfg(target_os = "ios")]
+        if setup.is_none() {
+            return;
+        }
         self.begin(Job::Probe(setup), now, wake);
     }
 
@@ -87,6 +93,7 @@ impl Connection {
             return;
         }
         let job = match action {
+            #[cfg(not(target_os = "ios"))]
             GatewayAction::Local => Job::Probe(None),
             GatewayAction::Connect(address) => Job::Address(address),
             GatewayAction::Retry => Job::Probe(self.selected.clone()),
@@ -114,18 +121,30 @@ impl Connection {
         }
     }
 
+    pub fn cached_gateway_changed(&mut self, gateway: &Gateway) -> bool {
+        self.cached_gateway.take().is_some_and(|origin| &*origin != gateway.origin())
+    }
+
     pub fn deadline(&self) -> Option<f64> {
-        self.boot_until
+        [self.boot_until, self.probe_at]
+            .into_iter()
+            .flatten()
+            .min_by(f64::total_cmp)
     }
 
     pub fn drain(&mut self, now: f64, redraw: &mut bool) -> Option<(Setup, Status)> {
         let timeout = self.boot_until.is_some_and(|until| now >= until);
         if timeout {
             self.boot_until = None;
+            self.probe_at = None;
             self.form.since = None;
             self.form.unreachable = true;
             self.visible = true;
             *redraw = true;
+        }
+        if self.probe_at.is_some_and(|at| now >= at) {
+            self.probe_at = None;
+            self.spawn(Job::Probe(self.selected.clone()));
         }
         let outcome = match self.worker.as_ref()?.try_recv() {
             Ok(outcome) => outcome,
@@ -142,6 +161,7 @@ impl Connection {
         *redraw = true;
         self.form.error = outcome.error;
         if outcome.unreachable && !timeout && self.boot_until.is_some() {
+            self.probe_at = Some(now + 1.0);
             return None;
         }
         self.boot_until = None;
@@ -155,17 +175,36 @@ impl Connection {
             }
         }
         self.form.status = outcome.status;
+        if self
+            .form
+            .status
+            .as_ref()
+            .is_some_and(|status| status.joining)
+        {
+            self.probe_at = Some(now + 1.0);
+        }
         self.visible = true;
         None
     }
 
     fn begin(&mut self, job: Job, now: f64, wake: Wake) {
         if !matches!(job, Job::Authenticate(..)) {
+            let address = std::mem::take(&mut self.form.address);
             self.form = GatewayForm::default();
+            self.form.address = address;
             self.boot_until = Some(now + BOOT_TIMEOUT);
         }
         self.form.since = Some(now);
         self.form.error = None;
+        self.probe_at = None;
+        self.wake = Some(wake);
+        self.spawn(job);
+    }
+
+    fn spawn(&mut self, job: Job) {
+        let Some(wake) = self.wake.clone() else {
+            return;
+        };
         let (send, receive) = mpsc::sync_channel(1);
         let spawn = std::thread::Builder::new()
             .name("gateway-connect".into())
@@ -222,11 +261,6 @@ fn connect(job: Job, storage: app_core::auth::TokenStorage) -> Outcome {
                 trace: error.trace,
             }
         })?;
-        if !status.authenticated && client.auth() == Auth::SignedIn {
-            client
-                .clear_token()
-                .map_err(|_| "Couldn't clear your gateway sign-in.")?;
-        }
         outcome.status = Some(status);
         let mut gateways =
             gateway::load(&setup.data).map_err(|_| "Couldn't read saved gateways.")?;
@@ -297,4 +331,89 @@ fn gateway_boot_waits_ten_seconds_before_showing_retry() {
     assert!(connection.drain(12.0, &mut redraw).is_none());
     assert!(redraw && connection.form.unreachable);
     assert_eq!(connection.deadline(), None);
+}
+
+#[cfg(test)]
+#[test]
+fn gateway_claim_connects_and_keeps_the_chosen_address() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+    let temp = std::env::temp_dir().join(format!("ap-p4-claim-{}", std::process::id()));
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", server.local_addr().unwrap());
+    let served = std::thread::spawn(move || {
+        for (request, response) in [
+            ("GET /api/status", r#"{"claimed":false}"#.to_owned()),
+            ("POST /api/claim", "{}".to_owned()),
+            (
+                "POST /api/login",
+                format!(r#"{{"token":"app-{}"}}"#, "a".repeat(64)),
+            ),
+            (
+                "GET /api/status",
+                r#"{"claimed":true,"authenticated":true,"email":"owner@example.test"}"#.to_owned(),
+            ),
+        ] {
+            let (mut wire, _) = server.accept().unwrap();
+            wire.set_read_timeout(Some(std::time::Duration::from_secs(2)))
+                .unwrap();
+            let mut reader = BufReader::new(&mut wire);
+            let mut first = String::new();
+            reader.read_line(&mut first).unwrap();
+            assert!(first.starts_with(&format!("{request} ")));
+            let mut length = 0;
+            for line in reader.by_ref().lines() {
+                let line = line.unwrap();
+                if line.is_empty() {
+                    break;
+                }
+                if let Some((header, value)) = line.split_once(':') {
+                    if header.eq_ignore_ascii_case("content-length") {
+                        length = value.trim().parse().unwrap();
+                    }
+                }
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            write!(wire, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}", response.len()).unwrap();
+        }
+    });
+    let gateway = Gateway::new(&address, "", "Fixture").unwrap();
+    let result = connect(
+        Job::Authenticate(
+            Setup {
+                gateway,
+                data: temp.clone(),
+            },
+            "owner@example.test".into(),
+            "fixture-owner-password".into(),
+            "fixture-owner-password".into(),
+        ),
+        app_core::auth::TokenStorage {
+            save: |_, _| Ok(()),
+            load: |_| Ok(None),
+        },
+    );
+    assert!(result.error.is_none());
+    assert!(result
+        .status
+        .is_some_and(|status| status.claimed && status.authenticated));
+    assert_eq!(gateway::load(&temp).unwrap()[0].origin(), address);
+    served.join().unwrap();
+    std::fs::remove_dir_all(temp).unwrap();
+}
+
+#[cfg(test)]
+#[test]
+fn cached_gateway_is_retained_only_for_the_initial_origin() {
+    let mut connection = Connection {
+        cached_gateway: Some("https://first.example".into()),
+        ..Connection::default()
+    };
+    let first = Gateway::new("https://first.example", "", "First").unwrap();
+    let second = Gateway::new("https://second.example", "", "Second").unwrap();
+    assert!(!connection.cached_gateway_changed(&first));
+    connection.cached_gateway = Some(first.origin().into());
+    assert!(connection.cached_gateway_changed(&second));
+    assert!(!connection.cached_gateway_changed(&second));
 }
