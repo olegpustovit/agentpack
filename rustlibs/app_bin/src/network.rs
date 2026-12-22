@@ -49,6 +49,8 @@ pub(super) enum Command {
     Checkpoint(CachedChat),
     System(SystemRequest),
     History(Option<Box<str>>),
+    ChatDetails(u64, ChatKey, Box<str>),
+    ChatEarlier(u64, ChatKey, u64),
     LaunchRead(u64, Box<str>, app_ui::shell::new_session::Read),
     StartSession(Box<str>, app_core::readers::launch::Start),
     Checkout(Checkout, bool),
@@ -82,6 +84,8 @@ pub(super) enum Message {
     Error(Error),
     System(Result<Vec<SystemData>, Error>),
     History(Result<app_core::readers::sessions::History, Error>),
+    ChatDetails(u64, Result<app_core::conversation::Details, Error>),
+    ChatEarlier(u64, Result<app_core::conversation::Earlier, Error>),
     LaunchRead(u64, app_ui::shell::new_session::Read, Result<app_ui::shell::new_session::Data, Error>),
     Started(Box<str>, Result<SessionRow, Error>),
     Checkout(Checkout, Result<GitStatus, Error>, Vec<AppLink>),
@@ -410,6 +414,16 @@ impl Network {
                 let result = self.client.start_session(&node, &input);
                 publish(Message::Started(input.id, result));
             }
+            Command::ChatDetails(generation, key, directory) => publish(Message::ChatDetails(
+                generation,
+                self.client
+                    .conversation_details(&key.node, &key.session, &directory),
+            )),
+            Command::ChatEarlier(generation, key, before) => publish(Message::ChatEarlier(
+                generation,
+                self.client
+                    .earlier_conversation(&key.node, &key.session, before),
+            )),
             Command::History(before) => publish(Message::History(self.client.session_history(before.as_deref()))),
             Command::System(SystemRequest::Read(page)) => {
                 self.system_page.clone_from(&page);

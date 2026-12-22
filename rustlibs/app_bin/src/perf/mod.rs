@@ -49,6 +49,7 @@ pub(super) enum Scenario {
     Fling,
     TextTyping,
     Requests,
+    ChatSignIn,
     Working,
     Inspector,
     QuickLook,
@@ -283,8 +284,7 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
             continue;
         }
         if let Some(stream) = &mut stream {
-            let target = (index + 1) * 6000 / (WARMUP_FRAMES + MEASURED_FRAMES);
-            stream.advance(index + 1, target)?;
+            stream.advance(index, WARMUP_FRAMES + MEASURED_FRAMES)?;
         }
         let terminal_damage = terminal
             .as_mut()
@@ -473,6 +473,7 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
         Scenario::Fling => ("fling", MEASURED_FRAMES),
         Scenario::TextTyping => ("text-typing", MEASURED_FRAMES),
         Scenario::Requests => ("requests", MEASURED_FRAMES),
+        Scenario::ChatSignIn => ("chat-sign-in", MEASURED_FRAMES),
         Scenario::Working => ("working", MEASURED_FRAMES),
         Scenario::Inspector => ("inspector", MEASURED_FRAMES),
         Scenario::QuickLook => ("quick-look", MEASURED_FRAMES),
@@ -631,6 +632,23 @@ impl Scenario {
         }
         let mut store = app_core::fixtures::store();
         if matches!(self, Self::Requests | Self::Inspector) {
+            return store;
+        }
+        if self == Self::ChatSignIn {
+            use app_core::store::{Request, RequestKind, RequestOption};
+            store.chats[0].requests = vec![Request {
+                id: "claude".into(),
+                kind: RequestKind::SignIn,
+                title: "Sign in to continue this chat.".into(),
+                detail: None,
+                fields: Vec::new(),
+                options: vec![RequestOption {
+                    id: "console".into(),
+                    label: "Claude Console".into(),
+                    primary: true,
+                    remembered: false,
+                }],
+            }];
             return store;
         }
         store.chats[0].requests.clear();

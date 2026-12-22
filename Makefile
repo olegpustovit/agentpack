@@ -142,7 +142,7 @@ app-perf: app-build
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-crew-thread || result=1; \
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-crew-new-thread || result=1; \
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-crew-editor || result=1; \
-	    for scenario in fixture-chat-stream long-chat fling text-typing requests working inspector quick-look goal review; do \
+	    for scenario in fixture-chat-stream long-chat fling text-typing requests chat-sign-in working inspector quick-look goal review; do \
 	        "$(APP_PRODUCTS)/agentpack-app" --performance-$$scenario || result=1; \
 	    done; \
 	    exit $$result

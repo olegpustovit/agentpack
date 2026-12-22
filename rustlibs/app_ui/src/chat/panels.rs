@@ -1,4 +1,5 @@
-use app_core::store::Chat;
+use app_core::chat_controls::GoalChange;
+use app_core::conversation::{Goal as SavedGoal, GoalLimits};
 use pxui::{
     ext,
     ui::{Node, Overlay},
@@ -19,46 +20,52 @@ const GOAL: [DialogButton; 2] = [
     DialogButton::new("Save").primary(),
 ];
 
-pub(super) fn inspector(ui: &mut Ui, chat: &Chat, revision: u64) -> bool {
+#[derive(Default, Hash)]
+pub struct Inspection<'a> {
+    pub context: Option<&'a str>,
+    pub context_detail: Option<&'a str>,
+    pub cost: Option<&'a str>,
+    pub agent_session_id: Option<&'a str>,
+    pub plan: Option<&'a str>,
+    pub pending: bool,
+    pub failed: bool,
+}
+
+pub fn inspector(ui: &mut Ui, details: Inspection<'_>) -> bool {
     let mut close = false;
     ui.panel(
         "inspector",
         &Overlay::DEFAULT.name("Inspector").w_px(290.0).padding(14.0),
         |ui| {
-            ui.view_of("readouts", &revision, |ui| {
+            ui.view_of("readouts", &details, |ui| {
                 ui.label("Inspector", Label::TITLE);
                 ext::inspector_readout(
                     ui,
                     None,
                     "context",
                     "Context",
-                    chat.context.as_deref().unwrap_or("—"),
+                    details.context.unwrap_or("—"),
                 );
-                if let Some(detail) = &chat.context_detail {
+                if let Some(detail) = details.context_detail {
                     ui.label(detail, Label::CAPTION.wrap().grow());
                 }
-                ext::inspector_readout(
-                    ui,
-                    None,
-                    "cost",
-                    "Cost",
-                    chat.cost.as_deref().unwrap_or("—"),
-                );
+                ext::inspector_readout(ui, None, "cost", "Cost", details.cost.unwrap_or("—"));
                 ext::inspector_readout(
                     ui,
                     None,
                     "session",
                     "Agent session ID",
-                    chat.agent_session_id.as_deref().unwrap_or("—"),
+                    details.agent_session_id.unwrap_or("—"),
                 );
-                if let Some(plan) = chat
-                    .items
-                    .iter()
-                    .rfind(|row| row.kind.as_ref() == "plan")
-                    .and_then(|row| row.text.as_deref())
-                {
+                if let Some(plan) = details.plan {
                     ext::inspector_message(ui, "plan", "Plan");
                     ui.label(plan, super::rows::BODY);
+                }
+                if details.pending {
+                    ui.label("Working", Label::CAPTION);
+                }
+                if details.failed {
+                    ui.label("Couldn't load chat details", Label::CAPTION);
                 }
             });
             close = ext::inspector_button(ui, "hide", "Hide details");
@@ -89,12 +96,14 @@ pub(super) fn quick_look(ui: &mut Ui, image: Option<&Image>) -> bool {
 }
 
 #[derive(Default)]
-pub(super) struct Goal {
+pub struct Goal {
     objective: String,
     checks: String,
     limits: [String; 4],
     saved: Option<Box<str>>,
+    #[cfg(any(test, feature = "fixtures"))]
     state: Option<GoalState>,
+    #[cfg(any(test, feature = "fixtures"))]
     history: Vec<GoalState>,
 }
 
@@ -102,7 +111,9 @@ pub(super) struct Goal {
 enum GoalState {
     Active,
     Paused,
+    #[cfg(any(test, feature = "fixtures"))]
     Met,
+    #[cfg(any(test, feature = "fixtures"))]
     Cleared,
 }
 
@@ -116,33 +127,63 @@ pub enum GoalAction {
 }
 
 impl Goal {
+    #[cfg(any(test, feature = "fixtures"))]
     pub(super) fn header(&self, ui: &mut Ui, enabled: bool) -> Option<GoalAction> {
-        let saved = self.saved.as_deref()?;
-        let mut action = None;
-        ui.row(Node::row().gap(8.0).pad_x(16.0), |ui| {
-            ui.label(saved, Label::BODY);
-            let (label, event) = match self.state {
-                Some(GoalState::Active) => ("Pause", GoalAction::Pause),
-                Some(GoalState::Paused) => ("Resume", GoalAction::Resume),
-                _ => return,
-            };
-            if ui
-                .button("goal-state", label, &Button::DEFAULT.disabled(!enabled))
-                .clicked
-            {
-                action = Some(event);
-            }
-            if ui
-                .button("goal-clear", "Clear", &Button::DEFAULT.disabled(!enabled))
-                .clicked
-            {
-                action = Some(GoalAction::Clear);
-            }
-        });
-        action
+        goal_header(ui, self.saved.as_deref()?, self.state, enabled)
     }
 
-    pub(super) fn draw(&mut self, ui: &mut Ui) -> Option<GoalAction> {
+    pub fn begin(&mut self, goal: Option<&SavedGoal>) {
+        *self = Self::default();
+        let Some(goal) = goal.filter(|goal| !matches!(goal.state.as_ref(), "cleared" | "met"))
+        else {
+            return;
+        };
+        self.saved = Some(goal.objective.clone());
+        self.objective = goal.objective.to_string();
+        self.checks = goal.checks.to_string();
+        let limits = &goal.limits;
+        self.limits = [
+            limits.minutes.map(|n| n.to_string()),
+            limits.turns.map(|n| n.to_string()),
+            limits.cost_usd.map(|n| n.to_string()),
+            limits.tokens.map(|n| n.to_string()),
+        ]
+        .map(Option::unwrap_or_default);
+    }
+
+    pub fn change(&self, action: GoalAction) -> Option<GoalChange> {
+        Some(match action {
+            GoalAction::Save if self.valid() => GoalChange::Save {
+                edit: self.saved.is_some(),
+                objective: self.objective.trim().into(),
+                checks: self.checks.trim().into(),
+                limits: GoalLimits {
+                    minutes: positive(&self.limits[0]),
+                    turns: integer_limit(&self.limits[1]),
+                    cost_usd: positive(&self.limits[2]),
+                    tokens: integer_limit(&self.limits[3]),
+                },
+            },
+            GoalAction::Pause => GoalChange::Pause,
+            GoalAction::Resume => GoalChange::Resume,
+            GoalAction::Clear => GoalChange::Clear,
+            _ => return None,
+        })
+    }
+
+    fn valid(&self) -> bool {
+        !self.objective.trim().is_empty()
+            && self.limits.iter().enumerate().all(|(i, value)| {
+                value.trim().is_empty()
+                    || if i % 2 == 0 {
+                        positive(value).is_some()
+                    } else {
+                        integer_limit(value).is_some()
+                    }
+            })
+    }
+
+    pub fn draw(&mut self, ui: &mut Ui) -> Option<GoalAction> {
         let title = if self.saved.is_some() {
             "Edit goal"
         } else {
@@ -150,12 +191,7 @@ impl Goal {
         };
         let if_new = [DONE[0], DialogButton::new("Start").primary()];
         let mut buttons = if self.saved.is_some() { GOAL } else { if_new };
-        let valid = !self.objective.trim().is_empty()
-            && self
-                .limits
-                .iter()
-                .all(|n| n.trim().is_empty() || positive(n).is_some());
-        buttons[1] = buttons[1].disabled(!valid);
+        buttons[1] = buttons[1].disabled(!self.valid());
         let response = ui.dialog("goal-sheet", title, &buttons, &Dialog::DEFAULT, &mut |ui| {
             ui.label("Objective", Label::BODY);
             area(ui, "objective", "Objective", &mut self.objective);
@@ -178,20 +214,13 @@ impl Goal {
         });
         match response.chosen {
             Some(0) => Some(GoalAction::Done),
-            Some(1)
-                if !self.objective.trim().is_empty()
-                    && self
-                        .limits
-                        .iter()
-                        .all(|n| n.trim().is_empty() || positive(n).is_some()) =>
-            {
-                Some(GoalAction::Save)
-            }
+            Some(1) if self.valid() => Some(GoalAction::Save),
             _ if response.dismissed => Some(GoalAction::Done),
             _ => None,
         }
     }
 
+    #[cfg(any(test, feature = "fixtures"))]
     pub(super) fn apply(&mut self, action: GoalAction) {
         let state = match action {
             GoalAction::Save => {
@@ -216,6 +245,51 @@ impl Goal {
     }
 }
 
+pub fn live_goal_header(ui: &mut Ui, goal: &SavedGoal, enabled: bool) -> Option<GoalAction> {
+    let state = match goal.state.as_ref() {
+        "active" => Some(GoalState::Active),
+        "paused" | "blocked" => Some(GoalState::Paused),
+        "cleared" => return None,
+        _ => None,
+    };
+    goal_header(ui, &goal.objective, state, enabled)
+}
+
+fn goal_header(
+    ui: &mut Ui,
+    saved: &str,
+    state: Option<GoalState>,
+    enabled: bool,
+) -> Option<GoalAction> {
+    let mut action = None;
+    ui.row(Node::row().gap(8.0).pad_x(16.0), |ui| {
+        ui.label(saved, Label::BODY);
+        let (label, event) = match state {
+            Some(GoalState::Active) => ("Pause", GoalAction::Pause),
+            Some(GoalState::Paused) => ("Resume", GoalAction::Resume),
+            _ => ("", GoalAction::Done),
+        };
+        if !label.is_empty()
+            && ui
+                .button("goal-state", label, &Button::DEFAULT.disabled(!enabled))
+                .clicked
+        {
+            action = Some(event);
+        }
+        if ui
+            .button("goal-clear", "Clear", &Button::DEFAULT.disabled(!enabled))
+            .clicked
+        {
+            action = Some(GoalAction::Clear);
+        }
+    });
+    action
+}
+
+fn integer_limit(text: &str) -> Option<i64> {
+    text.trim().parse::<i64>().ok().filter(|&n| n > 0)
+}
+
 fn area(ui: &mut Ui, key: &'static str, label: &'static str, value: &mut String) {
     let response = ui.text_area(
         key,
@@ -237,6 +311,7 @@ fn positive(text: &str) -> Option<f64> {
         .filter(|n| n.is_finite() && *n > 0.0)
 }
 
+#[cfg(any(test, feature = "fixtures"))]
 fn record(history: &mut Vec<GoalState>, state: GoalState) {
     if state == GoalState::Active && history.last() == Some(&GoalState::Met) {
         history.pop();
@@ -270,6 +345,37 @@ mod tests {
             history,
             [GoalState::Active, GoalState::Paused, GoalState::Active]
         );
+    }
+
+    #[test]
+    fn replicated_goal_edits_preserve_checks_and_integer_limits() {
+        let mut form = Goal::default();
+        let saved = SavedGoal {
+            objective: "Ship the fix".into(),
+            checks: "Tests pass".into(),
+            limits: GoalLimits {
+                turns: Some(3),
+                cost_usd: Some(1.5),
+                ..GoalLimits::default()
+            },
+            state: "paused".into(),
+        };
+        form.begin(Some(&saved));
+        let Some(GoalChange::Save {
+            edit,
+            objective,
+            checks,
+            limits,
+        }) = form.change(GoalAction::Save)
+        else {
+            panic!("expected edit")
+        };
+        assert!(edit);
+        assert_eq!(objective, saved.objective);
+        assert_eq!(checks, saved.checks);
+        assert_eq!(limits.turns, Some(3));
+        form.limits[1] = "1.5".into();
+        assert!(form.change(GoalAction::Save).is_none());
     }
 
     #[test]

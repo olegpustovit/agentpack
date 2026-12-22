@@ -95,6 +95,7 @@ fn run() -> Result<(), String> {
                         "--performance-fling" => perf::Scenario::Fling,
                         "--performance-text-typing" => perf::Scenario::TextTyping,
                         "--performance-requests" => perf::Scenario::Requests,
+                        "--performance-chat-sign-in" => perf::Scenario::ChatSignIn,
                         "--performance-working" => perf::Scenario::Working,
                         "--performance-inspector" => perf::Scenario::Inspector,
                         "--performance-quick-look" => perf::Scenario::QuickLook,

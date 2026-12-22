@@ -54,7 +54,7 @@ impl Stream {
 
     pub fn draw(&mut self, ui: &mut Ui, images: &Images) {
         ui.column(Node::column().h(Size::Grow), |ui| {
-            self.view.draw(ui, &self.rows, images, None);
+            self.view.draw(ui, &[], &self.rows, images, None);
         });
     }
 
@@ -97,7 +97,9 @@ impl Fixture {
         })
     }
 
-    pub fn advance(&mut self, seq: usize, length: usize) -> Result<(), String> {
+    pub fn advance(&mut self, index: usize, frames: usize) -> Result<(), String> {
+        let length = (index + 1) * TOTAL / frames;
+        let seq = index + 1;
         self.line.clear();
         let chunk = "a".repeat(length - self.length);
         write!(self.line, r#"{{"seq":{seq},"kind":"agent_message_chunk","payload":{{"text":{{"text":"{chunk}"}}}}}}"#)

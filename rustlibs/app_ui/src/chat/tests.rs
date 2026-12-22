@@ -1,4 +1,5 @@
 use super::*;
+use crate::chat::Answer;
 use app_core::store::ChatItem;
 use pxui::{testing, FrameIn, Role};
 
@@ -301,4 +302,55 @@ fn review_opens_a_recorded_file_and_escape_returns_to_chat() {
     testing::frame(&mut ui, &[], &mut build);
     assert!(testing::find(&ui, Role::Label, "Review changes").is_none());
     assert!(view.review_scroll_handle().is_none());
+}
+
+#[test]
+fn sign_in_card_offers_the_gateway_methods_and_selects_one() {
+    use app_core::store::{Request, RequestKind, RequestOption};
+    let request = Request {
+        id: "claude".into(),
+        kind: RequestKind::SignIn,
+        title: "Sign in to continue this chat.".into(),
+        detail: None,
+        fields: Vec::new(),
+        options: [
+            ("claudeai", "Claude account"),
+            ("console", "Claude Console"),
+        ]
+        .into_iter()
+        .map(|(id, label)| RequestOption {
+            id: id.into(),
+            label: label.into(),
+            primary: true,
+            remembered: false,
+        })
+        .collect(),
+    };
+    let requests = std::slice::from_ref(&request);
+    let mut dock = Dock::default();
+    dock.prepare(requests);
+    let mut build = |ui: &mut Ui| {
+        if let Some(action) = dock.draw(ui, requests) {
+            dock.apply(action, requests);
+        }
+    };
+    let mut ui = pxui::doc::frames(1, &mut build);
+    let choose = testing::find(&ui, Role::Button, "Sign in").unwrap();
+    testing::click(
+        &mut ui,
+        (choose.x + choose.w / 2.0) as f64,
+        (choose.y + choose.h / 2.0) as f64,
+        &mut build,
+    );
+    testing::frame(&mut ui, &[], &mut build);
+    let console = testing::find(&ui, Role::Button, "Claude Console").unwrap();
+    testing::click(
+        &mut ui,
+        (console.x + console.w / 2.0) as f64,
+        (console.y + console.h / 2.0) as f64,
+        &mut build,
+    );
+    assert!(
+        matches!(dock.answers.pop(), Some(Answer::SignIn { harness, method }) if harness.as_ref() == "claude" && method.as_ref() == "console")
+    );
 }

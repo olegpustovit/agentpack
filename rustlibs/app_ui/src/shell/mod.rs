@@ -14,6 +14,7 @@ use app_core::store::Store;
 use pxui::ui::{Node, Segment, Size};
 use pxui::{KeyCode, Mods, Ui};
 
+#[cfg(any(test, feature = "fixtures"))]
 use crate::chat::{Action, ChatView};
 use crate::crew::Crew;
 use crate::route::{Route, SessionQuery};
@@ -41,8 +42,11 @@ pub struct Shell {
     pub terminal: TerminalPane,
     pub system: System,
     pub crew: Crew,
+    #[cfg(any(test, feature = "fixtures"))]
     pub chat: Option<ChatView>,
+    #[cfg(any(test, feature = "fixtures"))]
     chat_drawn: bool,
+    #[cfg(any(test, feature = "fixtures"))]
     chat_action: Option<Action>,
     palette: palette::Palette,
     row_menu: row_menu::RowMenu,
@@ -72,8 +76,11 @@ impl Shell {
             terminal: TerminalPane::default(),
             system: System::default(),
             crew: Crew::default(),
+            #[cfg(any(test, feature = "fixtures"))]
             chat: None,
+            #[cfg(any(test, feature = "fixtures"))]
             chat_drawn: false,
+            #[cfg(any(test, feature = "fixtures"))]
             chat_action: None,
             palette: palette::Palette::default(),
             row_menu: row_menu::RowMenu::default(),
@@ -94,8 +101,11 @@ impl Shell {
             ) if machine == next_machine && id == next_id => {}
             _ => self.terminal = TerminalPane::default(),
         }
-        self.chat_drawn = false;
-        self.chat_action = None;
+        #[cfg(any(test, feature = "fixtures"))]
+        {
+            self.chat_drawn = false;
+            self.chat_action = None;
+        }
         self.route = route;
         self.palette.invalidate();
         self.sync_route_bits();
@@ -152,8 +162,11 @@ impl Shell {
         store: &Store,
         mut session: Option<&mut dyn FnMut(&mut Ui, &Route)>,
     ) -> bool {
-        self.chat_drawn = false;
-        self.chat_action = None;
+        #[cfg(any(test, feature = "fixtures"))]
+        {
+            self.chat_drawn = false;
+            self.chat_action = None;
+        }
         self.build.changing_visibility = self.visibility.pending();
         let (mut dirty, local) = self.row_menu.draw(ui, store);
         if let Some(local) = local {
@@ -280,6 +293,7 @@ impl Shell {
         dirty
     }
 
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn finish_frame(&mut self, ui: &mut Ui, store: &Store) -> bool {
         const SEND_FAILURE: i64 = 20;
         let Some(chat) = self.chat.as_mut().filter(|_| self.chat_drawn) else {
@@ -321,6 +335,7 @@ impl Shell {
         dirty
     }
 
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn attach_files(&mut self, paths: &[String]) -> bool {
         if let Some(chat) = self.chat.as_mut().filter(|_| self.chat_drawn) {
             chat.attach_files(paths);
@@ -410,7 +425,9 @@ impl Shell {
             Route::Session {
                 machine,
                 id,
+                #[cfg(any(test, feature = "fixtures"))]
                 filters,
+                ..
             } => {
                 if let Some((thread, origin)) = self.crew.build_origin(id) {
                     if ui
@@ -456,11 +473,13 @@ impl Shell {
                 dirty |= self.session_tools.draw(ui);
                 if let Some(draw) = chat.as_mut() {
                     draw(ui, &self.route);
+                    self.system.settings.draw_chat_login(ui, machine, id);
                     return self.terminal.draw(ui, false) | dirty;
                 }
-                let index = session
-                    .and_then(|_| store.chats.iter().position(|chat| chat.session_id == *id));
-                if let Some(index) = index {
+                #[cfg(any(test, feature = "fixtures"))]
+                if let Some(index) =
+                    session.and_then(|_| store.chats.iter().position(|chat| chat.session_id == *id))
+                {
                     if self.chat.is_none() {
                         self.chat = ChatView::new(store);
                     }
@@ -469,12 +488,12 @@ impl Shell {
                         ui.id(index as u64, |ui| self.chat_action = chat.frame(ui, store));
                         self.chat_drawn = true;
                     }
-                } else {
-                    ui.label(
-                        session.map_or(id.as_ref(), |row| row.name.as_ref()),
-                        pxui::Label::TITLE,
-                    );
+                    return self.terminal.draw(ui, false) | dirty;
                 }
+                ui.label(
+                    session.map_or(id.as_ref(), |row| row.name.as_ref()),
+                    pxui::Label::TITLE,
+                );
                 self.terminal.draw(ui, false) | dirty
             }
             Route::Project { .. } => self.project.draw(ui),
@@ -523,13 +542,19 @@ impl Shell {
         }
     }
 
-    pub fn take_session_action(&mut self) -> Option<app_core::readers::session_actions::SessionCommand> {
+    pub fn take_session_action(
+        &mut self,
+    ) -> Option<app_core::readers::session_actions::SessionCommand> {
         self.row_menu.command.take()
     }
 
     pub fn begin_session_action(&mut self) { self.row_menu.begin(); }
 
-    pub fn finish_session_action(&mut self, command: app_core::readers::session_actions::SessionCommand, result: Result<(), &app_core::client::Error>) {
+    pub fn finish_session_action(
+        &mut self,
+        command: app_core::readers::session_actions::SessionCommand,
+        result: Result<(), &app_core::client::Error>,
+    ) {
         self.row_menu.finish(command, result);
     }
 
@@ -636,7 +661,13 @@ mod frame_tests {
         shell.open_session_menu(row, pxui::Point::new(30.0, 100.0));
         let frame = |ui: &mut Ui, shell: &mut Shell, events: &[Event]| {
             let time = ui.now() + 0.1;
-            ui.frame(&pxui::FrameIn::new(960.0, 720.0).time(time).events(events), &mut |ui| { shell.frame(ui, &store); }).unwrap();
+            ui.frame(
+                &pxui::FrameIn::new(960.0, 720.0).time(time).events(events),
+                &mut |ui| {
+                    shell.frame(ui, &store);
+                },
+            )
+            .unwrap();
         };
         let click = |ui: &mut Ui, shell: &mut Shell, role, name| {
             let id = ui.a11y_nodes().iter().find(|row| row.is_role(role) && ui.a11y_name_of(row) == name)
@@ -675,17 +706,26 @@ mod frame_tests {
         let mut ui = doc::frames(1, &mut |_| {});
         let mut frame = |ui: &mut Ui, events: &[Event]| {
             let time = ui.now() + 0.1;
-            ui.frame(&pxui::FrameIn::new(1200.0, 800.0).time(time).events(events), &mut build).unwrap();
+            ui.frame(
+                &pxui::FrameIn::new(1200.0, 800.0).time(time).events(events),
+                &mut build,
+            )
+            .unwrap();
         };
         for _ in 0..3 { frame(&mut ui, &[]); }
         let target = testing::find(&ui, Role::Button, &row.name).expect("session row");
-        let (x, y) = (f64::from(target.x + target.w / 2.0), f64::from(target.y + target.h / 2.0));
+        let (x, y) = (
+            f64::from(target.x + target.w / 2.0),
+            f64::from(target.y + target.h / 2.0),
+        );
         frame(&mut ui, &[Event::pointer(Event::POINTER_PRESSED, 1, x, y)]);
         frame(&mut ui, &[Event::pointer(Event::POINTER_RELEASED, 1, x, y)]);
         frame(&mut ui, &[]);
-        let copy = ui.a11y_nodes().iter().find(|row| {
-            row.is_role(Role::MenuItem) && ui.a11y_name_of(row) == "Copy session ID"
-        }).expect("context menu");
+        let copy = ui
+            .a11y_nodes()
+            .iter()
+            .find(|row| row.is_role(Role::MenuItem) && ui.a11y_name_of(row) == "Copy session ID")
+            .expect("context menu");
         assert_eq!(copy.states & pxui::A11yStates::ENABLED.bits(), 0);
         assert!(testing::find(&ui, Role::MenuItem, "Rename…").is_some());
     }

@@ -1,6 +1,7 @@
 use crate::client::{Client, Error, ErrorKind};
+use crate::conversation::GoalLimits;
 use crate::images::UploadError;
-use crate::intents::Kind;
+use crate::intents::{GoalMethod, Kind};
 use crate::store::{Request, RequestField, RequestFieldKind, RequestKind, RequestOption};
 use serde_json::{json, Value};
 use std::path::Path;
@@ -17,6 +18,33 @@ pub struct QueuedPrompt {
     pub text: Box<str>,
     pub files: Vec<Box<str>>,
     pub steering: bool,
+}
+
+pub(crate) fn sign_in(payload: &Value) -> Option<Request> {
+    let harness = payload["harness"]
+        .as_str()
+        .filter(|harness| crate::conversation::valid_id(harness))?;
+    Some(Request {
+        id: harness.into(),
+        kind: RequestKind::SignIn,
+        title: "Sign in to continue this chat.".into(),
+        detail: payload["description"].as_str().map(Box::from),
+        fields: Vec::new(),
+        options: payload["methods"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|method| {
+                let id = method["id"].as_str()?;
+                Some(RequestOption {
+                    id: id.into(),
+                    label: method["label"].as_str().unwrap_or(id).into(),
+                    primary: true,
+                    remembered: false,
+                })
+            })
+            .collect(),
+    })
 }
 
 pub(crate) fn request(item: &Value) -> Option<Request> {
@@ -189,6 +217,7 @@ pub enum Input {
 
 #[derive(Clone)]
 pub enum Operation {
+    Goal(GoalChange),
     Prompt {
         text: Box<str>,
         files: Vec<String>,
@@ -211,6 +240,19 @@ pub enum Operation {
         request_id: Box<str>,
         values: Vec<(Box<str>, Input)>,
     },
+}
+
+#[derive(Clone)]
+pub enum GoalChange {
+    Save {
+        edit: bool,
+        objective: Box<str>,
+        checks: Box<str>,
+        limits: GoalLimits,
+    },
+    Pause,
+    Resume,
+    Clear,
 }
 
 impl Operation {
@@ -275,6 +317,27 @@ impl Operation {
                     Kind::Prompt { session }
                 };
                 (kind, body)
+            }
+            Self::Goal(change) => {
+                let (action, body) = match change {
+                    GoalChange::Save {
+                        edit,
+                        objective,
+                        checks,
+                        limits,
+                    } => (
+                        if *edit {
+                            GoalMethod::Edit
+                        } else {
+                            GoalMethod::Create
+                        },
+                        json!({"objective": objective, "checks": checks, "limits": limits}),
+                    ),
+                    GoalChange::Pause => (GoalMethod::Edit, json!({"action": "pause"})),
+                    GoalChange::Resume => (GoalMethod::Edit, json!({"action": "resume"})),
+                    GoalChange::Clear => (GoalMethod::Clear, json!({})),
+                };
+                (Kind::Goal { session, action }, body)
             }
             Self::Queue { id, send_now } => (
                 if *send_now {

@@ -140,6 +140,8 @@ pub struct SessionRow {
     pub archived_at: Option<Box<str>>,
     pub closed_at: Option<Box<str>>,
     pub last_seq: u64,
+    pub agent_session_id: Option<Box<str>>,
+    pub goal: Option<crate::conversation::Goal>,
     pub waiting: Vec<WaitItem>,
     pub agent_capabilities: Option<AgentCapabilities>,
 }
@@ -205,6 +207,8 @@ impl Default for SessionRow {
             archived_at: None,
             closed_at: None,
             last_seq: 0,
+            agent_session_id: None,
+            goal: None,
             waiting: Vec::new(),
             agent_capabilities: None,
         }

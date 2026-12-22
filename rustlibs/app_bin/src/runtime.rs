@@ -14,8 +14,8 @@ use app_core::events::Update;
 use app_core::gateway::Gateway;
 use app_core::intents::Id;
 use app_core::notify::Kind;
-use app_core::snapshot::CachedChat;
 use app_core::readers::session_actions::{ActionResult, SessionChange, SessionCommand};
+use app_core::snapshot::CachedChat;
 use app_core::store::Store;
 use app_ui::shell::Shell;
 use app_ui::{crew, settings, Route};
@@ -42,6 +42,7 @@ pub(super) struct ChatInbox {
     reset: bool,
     history_ready: bool,
     pub controls: Controls,
+    sign_in: Option<app_core::store::Request>,
 }
 
 impl ChatInbox {
@@ -51,6 +52,7 @@ impl ChatInbox {
             reset: true,
             history_ready: false,
             controls: Controls::default(),
+            sign_in: None,
         }
     }
 
@@ -61,6 +63,7 @@ impl ChatInbox {
             reset: false,
             history_ready: true,
             controls: Controls::default(),
+            sign_in: None,
         }
     }
 
@@ -110,7 +113,22 @@ impl ChatInbox {
                 rows.clear();
             }
             for mut change in delivery.changes.into_iter().flatten() {
+                if let Patch::SignIn(request) = change.patch {
+                    self.sign_in = Some(request);
+                    count += 1;
+                    continue;
+                }
                 match &mut change.patch {
+                    Patch::Insert(row) | Patch::Update(row)
+                        if row.subagent.is_empty()
+                            && matches!(
+                                row.kind,
+                                app_core::conversation::Kind::Agent
+                                    | app_core::conversation::Kind::Tool
+                            ) =>
+                    {
+                        self.sign_in = None;
+                    }
                     Patch::Insert(row) if row.kind == app_core::conversation::Kind::User => {
                         if let Some(id) = row.queue_id {
                             acknowledged(id);
@@ -289,6 +307,17 @@ impl Sending {
     }
 }
 
+#[derive(Default)]
+pub(super) struct ChatReads {
+    pub details: Option<app_core::conversation::Details>,
+    pub details_pending: bool,
+    pub details_failed: bool,
+    pub earlier: Vec<Row>,
+    pub before: Option<Option<u64>>,
+    pub earlier_pending: bool,
+    pub earlier_failed: bool,
+}
+
 pub(super) struct Runtime {
     net: NetWorker,
     starting: Option<crate::launch::Starting>,
@@ -298,6 +327,8 @@ pub(super) struct Runtime {
     pub terminal: LiveTerminal,
     chat_text: Option<ChatText>,
     pub selected: Option<ChatKey>,
+    pub chat_reads: ChatReads,
+    chat_read_generation: u64,
     generation: u64,
     chat: Option<ChatInbox>,
     opening_chat: bool,
@@ -342,6 +373,8 @@ impl Runtime {
             terminal: LiveTerminal::new(wake),
             chat_text,
             selected: None,
+            chat_reads: ChatReads::default(),
+            chat_read_generation: 0,
             generation: 0,
             chat: None,
             opening_chat: false,
@@ -817,6 +850,7 @@ impl Runtime {
         if current == chat {
             return false;
         }
+        self.reset_chat_reads();
         self.selected = chat.map(|(node, session)| ChatKey {
             node: node.into(),
             session: session.into(),
@@ -877,6 +911,81 @@ impl Runtime {
             }
         }
         redraw
+    }
+
+    fn reset_chat_reads(&mut self) {
+        self.chat_read_generation = self.chat_read_generation.wrapping_add(1);
+        self.chat_reads = ChatReads::default();
+    }
+
+    pub fn load_chat_details(&mut self, directory: &str) {
+        let Some(key) = self.selected.clone() else {
+            return;
+        };
+        if self.chat_reads.details_pending {
+            return;
+        }
+        self.chat_reads.details_failed = false;
+        self.chat_reads.details_pending = self.net.command(Command::ChatDetails(
+            self.chat_read_generation,
+            key,
+            directory.into(),
+        ));
+        if !self.chat_reads.details_pending {
+            self.chat_reads.details_failed = true;
+            self.show_error(ErrorKind::Unreachable.into(), "Couldn't load chat details");
+        }
+    }
+
+    pub fn chat_earlier_cursor(&self) -> Option<u64> {
+        self.chat_reads
+            .before
+            .unwrap_or_else(|| match &self.chat.as_ref()?.source {
+                RowSource::Live(worker) => worker.earlier_before(),
+                #[cfg(feature = "counting")]
+                RowSource::Perf(_) => None,
+            })
+    }
+
+    pub fn load_chat_earlier(&mut self, before: u64) {
+        let Some(key) = self.selected.clone() else {
+            return;
+        };
+        if self.chat_reads.earlier_pending {
+            return;
+        }
+        self.chat_reads.earlier_failed = false;
+        self.chat_reads.earlier_pending =
+            self.net
+                .command(Command::ChatEarlier(self.chat_read_generation, key, before));
+        if !self.chat_reads.earlier_pending {
+            self.chat_reads.earlier_failed = true;
+            self.show_error(
+                ErrorKind::Unreachable.into(),
+                "Couldn't load earlier messages",
+            );
+        }
+    }
+
+    pub fn sign_in_request(&self) -> Option<&app_core::store::Request> {
+        self.chat.as_ref()?.sign_in.as_ref()
+    }
+
+    pub fn start_chat_sign_in(
+        &mut self,
+        settings: &mut settings::Settings,
+        harness: Box<str>,
+        method: Box<str>,
+    ) {
+        let Some(key) = &self.selected else { return };
+        let target = settings::AgentTarget {
+            harness,
+            node: Some(key.node.clone()),
+        };
+        settings.set_chat_login(&key.session, &target);
+        self.send_system(SystemRequest::Settings(settings::Action::Start(
+            target, method,
+        )));
     }
 
     pub fn controls(&self) -> Option<&Controls> {
@@ -1067,6 +1176,36 @@ impl Runtime {
                     self.show_error(error, "Couldn't load the chat");
                 }
                 Message::Chat(..) | Message::ChatFailed(..) => {}
+                Message::ChatDetails(generation, outcome)
+                    if generation == self.chat_read_generation =>
+                {
+                    self.chat_reads.details_pending = false;
+                    match outcome {
+                        Ok(details) => self.chat_reads.details = Some(details),
+                        Err(error) => {
+                            self.chat_reads.details_failed = true;
+                            self.show_error(error, "Couldn't load chat details");
+                        }
+                    }
+                }
+                Message::ChatEarlier(generation, outcome)
+                    if generation == self.chat_read_generation =>
+                {
+                    self.chat_reads.earlier_pending = false;
+                    match outcome {
+                        Ok(mut page) => {
+                            self.chat_reads.before = Some(page.before);
+                            page.rows.append(&mut self.chat_reads.earlier);
+                            self.chat_reads.earlier = page.rows;
+                        }
+                        Err(error) => {
+                            self.chat_reads.earlier_failed = true;
+                            self.show_error(error, "Couldn't load earlier messages");
+                        }
+                    }
+                }
+                Message::ChatDetails(..) | Message::ChatEarlier(..) => {}
+
                 Message::Notice(key, title, kind) if self.notifications_enabled => {
                     self.notices.enqueue(
                         Notice { key, title, kind },
@@ -1107,7 +1246,9 @@ impl Runtime {
                     }
                 }
                 Message::Error(error) => self.show_error(error, "Couldn't connect to the gateway"),
-                Message::SessionChanged(command, result) => self.finish_session_action(command, result, store, shell),
+                Message::SessionChanged(command, result) => {
+                    self.finish_session_action(command, result, store, shell)
+                }
                 Message::Visibility(change, result) => {
                     if let Some(index) = self
                         .visibility
@@ -1299,6 +1440,7 @@ impl Runtime {
     }
 
     fn sign_out(&mut self, store: &mut Store, shell: &mut Shell) {
+        self.reset_chat_reads();
         self.net.invalidate();
         self.chat = None;
         self.opening_chat = false;
@@ -1344,6 +1486,7 @@ impl Runtime {
 fn failure_text(operation: &Operation) -> &'static str {
     match operation {
         Operation::Prompt { .. } => "Couldn't send a message",
+        Operation::Goal(_) => "Couldn't update the goal",
         Operation::Queue { send_now: true, .. } => "Couldn't send the queued message",
         Operation::Queue {
             send_now: false, ..

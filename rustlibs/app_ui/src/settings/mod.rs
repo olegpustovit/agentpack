@@ -19,6 +19,7 @@ pub struct Settings {
     pub notifications: Option<Notifications>,
     pub network: Option<Network>,
     pub login: Option<Login>,
+    chat_login: Option<(Box<str>, AgentTarget)>,
     pub panes: Panes,
     pasted: String,
     public_address: String,
@@ -84,7 +85,7 @@ pub struct Public {
     pub verified: Option<(Box<str>, Box<str>)>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct AgentTarget {
     pub harness: Box<str>,
     pub node: Option<Box<str>>,
@@ -128,6 +129,32 @@ impl Settings {
         let action = self.confirmation.take();
         if confirmed {
             self.action = action;
+        }
+    }
+
+    pub fn set_chat_login(&mut self, session: &str, target: &AgentTarget) {
+        self.set_login(None);
+        self.chat_login = Some((session.into(), target.clone()));
+    }
+
+    pub(crate) fn draw_chat_login(&mut self, ui: &mut Ui, node: &str, session: &str) {
+        if self.chat_login.as_ref().is_some_and(|(id, target)| {
+            id.as_ref() == session
+                && target.node.as_deref() == Some(node)
+                && self
+                    .login
+                    .as_ref()
+                    .is_some_and(|login| login.target == *target)
+        }) {
+            self.draw_login(ui);
+        }
+    }
+
+    fn draw_login(&mut self, ui: &mut Ui) {
+        if let Some(login) = &self.login {
+            ui.column(Node::column().w(Size::Grow).gap(8.0), |ui| {
+                login.draw(ui, &mut self.pasted, &mut self.action);
+            });
         }
     }
 
@@ -210,6 +237,7 @@ impl Settings {
                                 .button(pxui::ui::key_of(0, method), label, &Button::DEFAULT)
                                 .clicked
                             {
+                                self.chat_login = None;
                                 self.action = Some(Action::Start(agent.target(), method.clone()));
                             }
                         }
@@ -225,11 +253,7 @@ impl Settings {
                 });
             }
         }
-        if let Some(login) = &self.login {
-            ui.column(Node::column().w(Size::Grow).gap(8.0), |ui| {
-                login.draw(ui, &mut self.pasted, &mut self.action);
-            });
-        }
+        self.draw_login(ui);
         if let Some(notifications) = &self.notifications {
             ui.label("Notifications", Label::TITLE);
             let label = match notifications.kind {

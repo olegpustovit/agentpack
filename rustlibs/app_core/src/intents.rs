@@ -13,15 +13,46 @@ pub type Id = [u8; 16];
 #[derive(Clone, Serialize, Deserialize)]
 pub enum Kind {
     Start,
-    Message { session: Box<str> },
-    Prompt { session: Box<str> },
-    PromptImages { session: Box<str> },
-    QueueSteer { session: Box<str>, queue: Box<str> },
-    QueueRemove { session: Box<str>, queue: Box<str> },
-    Permission { session: Box<str> },
-    Elicitation { session: Box<str> },
-    Close { session: Box<str> },
-    CrewMessage { thread: Box<str> },
+    Message {
+        session: Box<str>,
+    },
+    Prompt {
+        session: Box<str>,
+    },
+    PromptImages {
+        session: Box<str>,
+    },
+    QueueSteer {
+        session: Box<str>,
+        queue: Box<str>,
+    },
+    QueueRemove {
+        session: Box<str>,
+        queue: Box<str>,
+    },
+    Permission {
+        session: Box<str>,
+    },
+    Elicitation {
+        session: Box<str>,
+    },
+    Goal {
+        session: Box<str>,
+        action: GoalMethod,
+    },
+    Close {
+        session: Box<str>,
+    },
+    CrewMessage {
+        thread: Box<str>,
+    },
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub enum GoalMethod {
+    Create,
+    Edit,
+    Clear,
 }
 
 impl Kind {
@@ -64,6 +95,15 @@ impl Kind {
                 format!("/api/sessions/{session}/conversation/elicitation"),
                 seconds(30),
             ),
+            Self::Goal { session, action } if valid_id(session) => (
+                match action {
+                    GoalMethod::Create => Method::POST,
+                    GoalMethod::Edit => Method::PATCH,
+                    GoalMethod::Clear => Method::DELETE,
+                },
+                format!("/api/sessions/{session}/conversation/goal"),
+                seconds(120),
+            ),
             Self::Close { session } if valid_id(session) => (
                 Method::PATCH,
                 format!("/api/sessions/{session}"),
@@ -76,6 +116,25 @@ impl Kind {
             ),
             _ => return Err(ErrorKind::InvalidResponse),
         })
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn goal_intents_route_create_edit_and_clear_to_the_selected_chat() {
+    for (action, expected) in [
+        (GoalMethod::Create, Method::POST),
+        (GoalMethod::Edit, Method::PATCH),
+        (GoalMethod::Clear, Method::DELETE),
+    ] {
+        let (method, path, _) = Kind::Goal {
+            session: "chat".into(),
+            action,
+        }
+        .request()
+        .unwrap();
+        assert_eq!(method, expected);
+        assert_eq!(path, "/api/sessions/chat/conversation/goal");
     }
 }
 

@@ -1,8 +1,8 @@
 #![forbid(unsafe_code)]
 
 pub mod chat;
-mod loading;
 pub mod crew;
+mod loading;
 mod route;
 pub mod settings;
 pub mod shell;
@@ -10,9 +10,9 @@ pub mod system;
 pub mod terminal;
 mod theme;
 
+pub use loading::LoadingRows;
 pub use route::{parse, ParseError, Route, SessionQuery, SystemQuery};
 pub use theme::Theme;
-pub use loading::LoadingRows;
 
 use app_core::store::Store;
 use pxui::Ui;
@@ -50,6 +50,7 @@ impl AppUi {
         self.shell.frame_with_session(ui, store, Some(session))
     }
 
+    #[cfg(any(test, feature = "fixtures"))]
     pub fn finish_frame(&mut self, ui: &mut Ui, store: &Store) -> bool {
         self.shell.finish_frame(ui, store)
     }

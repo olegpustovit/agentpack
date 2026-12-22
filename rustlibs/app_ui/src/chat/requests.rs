@@ -36,6 +36,7 @@ pub enum Answer {
     },
     SignIn {
         harness: Box<str>,
+        method: Box<str>,
     },
 }
 
@@ -74,6 +75,7 @@ impl Dock {
         }
     }
 
+    #[cfg(any(test, feature = "fixtures"))]
     pub(super) fn open(&self, requests: &[Request]) -> bool {
         self.cursor < requests.len()
     }
@@ -98,8 +100,18 @@ impl Dock {
             }
             match request.kind {
                 RequestKind::SignIn => {
-                    if ui.button("sign-in", "Sign in", &PRIMARY).clicked {
-                        action = Some(RequestAction::SignIn);
+                    if self.more && request.options.len() > 1 {
+                        for (i, option) in request.options.iter().enumerate() {
+                            if ui.button(i as u64, &option.label, &PRIMARY).clicked {
+                                action = Some(RequestAction::Choice(i));
+                            }
+                        }
+                    } else if ui.button("sign-in", "Sign in", &PRIMARY).clicked {
+                        action = Some(if request.options.len() > 1 {
+                            RequestAction::More
+                        } else {
+                            RequestAction::SignIn
+                        });
                     }
                 }
                 RequestKind::Permission | RequestKind::Elicitation if request.fields.is_empty() => {
@@ -231,6 +243,10 @@ impl Dock {
                     option_id: request.options[index].id.clone(),
                 }
             }
+            RequestAction::Choice(index) if request.kind == RequestKind::SignIn => Answer::SignIn {
+                harness: request.id.clone(),
+                method: request.options[index].id.clone(),
+            },
             RequestAction::Choice(index) => Answer::Choice {
                 request_id: request.id.clone(),
                 value: request.options[index].id.clone(),
@@ -258,6 +274,10 @@ impl Dock {
             },
             RequestAction::SignIn => Answer::SignIn {
                 harness: request.id.clone(),
+                method: request
+                    .options
+                    .first()
+                    .map_or_else(Box::default, |option| option.id.clone()),
             },
             RequestAction::More => {
                 self.more = !self.more;

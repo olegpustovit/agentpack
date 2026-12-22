@@ -6,9 +6,12 @@ use crate::live_view::{self, LiveView};
 use crate::runtime::Runtime;
 use app_core::auth::Auth;
 use app_core::store::Store;
+#[cfg(feature = "fixtures")]
 use app_core::terminal::{GridSize, TermDamage, Terminal};
+#[cfg(feature = "fixtures")]
+use app_ui::chat::ChatView;
 use app_ui::terminal::PanelIntent;
-use app_ui::{chat::ChatView, AppUi, Route, Theme};
+use app_ui::{AppUi, Route, Theme};
 use pxui::{FrameIn, Ui};
 use pxui_host::{Accessibility, Events, Graphics, MetalWarmup, Platform, Window};
 
@@ -108,7 +111,7 @@ impl App {
     }
 
     fn prepare_chat(&mut self) -> Result<(), String> {
-        let Route::Session { machine, id, .. } = &self.app.shell().route else {
+        let Route::Session { .. } = &self.app.shell().route else {
             return Ok(());
         };
         if self.text_worker.is_some() {
@@ -122,6 +125,16 @@ impl App {
             self.text_worker = Some(worker);
             return Ok(());
         }
+        #[cfg(feature = "fixtures")]
+        self.prepare_fixture_chat()?;
+        Ok(())
+    }
+
+    #[cfg(feature = "fixtures")]
+    fn prepare_fixture_chat(&mut self) -> Result<(), String> {
+        let Route::Session { machine, id, .. } = &self.app.shell().route else {
+            return Ok(());
+        };
         if !self.store.chats.iter().any(|chat| chat.session_id == *id)
             || !self.store.sessions.iter().any(|row| {
                 row.node_id == *machine && row.id == *id && row.transport.as_ref() == "acp"
@@ -395,6 +408,7 @@ impl App {
         self.redraw = false;
     }
 
+    #[cfg(feature = "fixtures")]
     pub(super) fn update_terminal(&mut self, damage: &TermDamage) -> Result<(), String> {
         self.app
             .shell_mut()
@@ -415,6 +429,7 @@ impl App {
         self.app.shell_mut().terminal.grid(&self.ui)
     }
 
+    #[cfg(feature = "fixtures")]
     pub(super) fn show_fixture_terminal(&mut self, full: bool) -> Result<(), String> {
         let session = if full {
             "session-fixture-05"
@@ -439,10 +454,12 @@ impl App {
         self.update_terminal(&damage)
     }
 
-    fn handle_terminal_intent(&mut self, fixtures: bool) -> Result<(), String> {
+    fn handle_terminal_intent(&mut self, _fixtures: bool) -> Result<(), String> {
         match self.app.shell_mut().terminal.take_intent() {
-            Some(PanelIntent::OpenChild) if fixtures => self.show_fixture_terminal(false),
-            Some(PanelIntent::OpenAsSession) if fixtures => self.show_fixture_terminal(true),
+            #[cfg(feature = "fixtures")]
+            Some(PanelIntent::OpenChild) if _fixtures => self.show_fixture_terminal(false),
+            #[cfg(feature = "fixtures")]
+            Some(PanelIntent::OpenAsSession) if _fixtures => self.show_fixture_terminal(true),
             Some(
                 intent @ (PanelIntent::OpenChild | PanelIntent::OpenAsSession | PanelIntent::Retry),
             ) => {
@@ -667,8 +684,9 @@ impl App {
                 .damage(&mut self.ui, &mut self.app.shell_mut().terminal)
                 .map_err(|error| error.to_string())?;
         }
-        if let Some(runtime) = &self.runtime {
-            self.live_view
+        if let Some(runtime) = &mut self.runtime {
+            self.redraw |= self
+                .live_view
                 .prepare(&self.store, runtime, &self.app.shell().route);
         }
         #[cfg(feature = "counting")]
@@ -700,6 +718,7 @@ impl App {
         let mut action = None;
         #[cfg(feature = "counting")]
         let mut build_passes = 0;
+        #[cfg(feature = "fixtures")]
         if let Some(chat) = &mut self.app.shell_mut().chat {
             chat.set_time(now);
         }
@@ -820,18 +839,25 @@ impl App {
                 paths: Ok(paths), ..
             } = event
             {
-                redraw |= if let Some(runtime) = &self.runtime {
-                    self.live_view.attach(paths, &self.store, runtime)
+                if let Some(runtime) = &self.runtime {
+                    redraw |= self.live_view.attach(paths, &self.store, runtime);
                 } else {
-                    self.app.shell_mut().attach_files(paths)
-                };
+                    #[cfg(feature = "fixtures")]
+                    {
+                        redraw |= self.app.shell_mut().attach_files(paths);
+                    }
+                }
             }
         }
         #[cfg(feature = "counting")]
         let finish_started = thread_cpu_time_ns()?;
-        self.redraw = redraw | self.app.finish_frame(&mut self.ui, &self.store);
+        #[cfg(feature = "fixtures")]
+        {
+            redraw |= self.app.finish_frame(&mut self.ui, &self.store);
+        }
         #[cfg(feature = "counting")]
         let finish_ns = thread_cpu_time_ns()? - finish_started;
+        self.redraw = redraw;
         if let Some(runtime) = &mut self.runtime {
             self.redraw |= self.live_view.rows.finish(&self.ui);
             if let Some(width) = self.live_view.rows.text_width(&self.ui) {
@@ -842,7 +868,7 @@ impl App {
                     live_view::Action::Navigate(route) => self.app.shell_mut().navigate(route),
                     action => {
                         self.live_view
-                            .apply(action, runtime, &self.store, &self.app.shell().crew)
+                            .apply(action, runtime, &self.store, self.app.shell_mut())
                     }
                 }
                 self.redraw = true;
@@ -988,6 +1014,7 @@ pub(super) fn run(
     let mut window = Window::open("Agentpack", 1200, 800)?;
     let mut app = App::open(&mut window, store)?;
     drop(warmup);
+    #[cfg(feature = "fixtures")]
     if fixtures {
         app.show_fixture_terminal(false)?;
     }

@@ -85,10 +85,12 @@ impl Composer {
         self.apply(edit, false, false, false, true, &[], &[]);
     }
 
+    #[cfg(any(test, feature = "fixtures"))]
     pub(super) fn draft_bytes(&self) -> usize {
         self.draft.len()
     }
 
+    #[cfg(any(test, feature = "fixtures"))]
     pub(super) fn send_failed(&self) -> bool {
         self.failed.is_some()
     }

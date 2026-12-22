@@ -11,16 +11,23 @@ pub enum ReviewAction {
     Open(usize),
     Select(usize),
     Close,
+    Retry,
 }
 
 #[derive(Default)]
-pub(super) struct Review {
+pub struct Review {
     pub selected: Option<usize>,
     pub list: Option<Handle>,
 }
 
 impl Review {
-    pub(super) fn draw(&mut self, ui: &mut Ui, files: &[DiffFile]) -> Option<ReviewAction> {
+    pub fn draw(
+        &mut self,
+        ui: &mut Ui,
+        files: &[DiffFile],
+        empty: &str,
+        retry: bool,
+    ) -> Option<ReviewAction> {
         let selected = self.selected?.min(files.len().saturating_sub(1));
         let size = ui.view_size();
         let mut action = None;
@@ -42,7 +49,11 @@ impl Review {
                             }
                         });
                         if files.is_empty() {
-                            ui.label("No changes.", Label::BODY);
+                            ui.label(empty, Label::BODY);
+                            if retry && ui.button("retry-review", "Retry", &Button::DEFAULT).clicked
+                            {
+                                action = Some(ReviewAction::Retry);
+                            }
                             return;
                         }
                         ui.row(Node::row().h(Size::Grow).gap(12.0), |ui| {
@@ -116,12 +127,13 @@ impl Review {
         action
     }
 
-    pub(super) fn apply(&mut self, action: ReviewAction, files: &[DiffFile]) {
+    pub fn apply(&mut self, action: ReviewAction, files: &[DiffFile]) {
         self.selected = match action {
             ReviewAction::Open(i) | ReviewAction::Select(i) => {
                 Some(i.min(files.len().saturating_sub(1)))
             }
             ReviewAction::Close => None,
+            ReviewAction::Retry => return,
         };
         self.list = None;
     }

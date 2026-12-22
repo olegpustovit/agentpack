@@ -1,3 +1,6 @@
+mod panels;
+pub use panels::{Details, Earlier, Goal, GoalLimits};
+
 use crate::chat_controls::{self, Controls, QueuedPrompt};
 use crate::client::{Client, Error, ErrorKind, Timeout};
 use crate::events::Sse;
@@ -76,6 +79,7 @@ pub enum Patch {
     },
     Update(Row),
     Controls(Controls, Option<Row>),
+    SignIn(crate::store::Request),
 }
 
 pub struct RowsChanged {
@@ -103,6 +107,7 @@ impl RowsChanged {
                     ..Row::default()
                 })
             }
+            Patch::SignIn(_) => None,
             Patch::Controls(_, row) => row.map(|row| std::mem::replace(&mut rows[self.first], row)),
             Patch::Update(row) => Some(std::mem::replace(&mut rows[self.first], row)),
         }
@@ -134,14 +139,28 @@ impl Conversation {
 
     pub fn ingest(&mut self, line: &[u8]) -> Result<Option<RowsChanged>, ErrorKind> {
         let event: Value = serde_json::from_slice(line).map_err(|_| ErrorKind::InvalidResponse)?;
+        self.ingest_event(&event)
+    }
+
+    fn ingest_event(&mut self, event: &Value) -> Result<Option<RowsChanged>, ErrorKind> {
         let seq = event["seq"].as_u64().ok_or(ErrorKind::InvalidResponse)?;
         if seq <= self.through {
             return Ok(None);
         }
         self.through = seq;
-        self.reducer.apply(&event);
-        let kind = field(&event, "kind");
+        self.reducer.apply(event);
+        let kind = field(event, "kind");
         let payload = &event["payload"];
+        if kind == "notice" && payload["code"] == "auth_required" && payload["_subagent"].is_null()
+        {
+            if let Some(request) = chat_controls::sign_in(payload) {
+                return Ok(Some(RowsChanged {
+                    first: self.rows.len(),
+                    count: 0,
+                    patch: Patch::SignIn(request),
+                }));
+            }
+        }
         let controls = match kind {
             "queued_prompt" => {
                 let id = field(payload, "queueId");
@@ -252,7 +271,7 @@ impl Conversation {
             _ => return Ok(None),
         };
         let chunk = matches!(
-            field(&event, "kind"),
+            field(event, "kind"),
             "agent_message_chunk" | "agent_thought_chunk" | "user_message_chunk"
         );
         if chunk {
@@ -360,7 +379,7 @@ impl Conversation {
             chat,
             &mut |change, _| publish(change),
             &mut |_| {},
-            &mut |_| {},
+            &mut |_, _| {},
         )
     }
 
@@ -371,16 +390,18 @@ impl Conversation {
         chat: &str,
         publish: &mut dyn FnMut(RowsChanged, Option<&Row>),
         checkpoint: &mut dyn FnMut(&Self),
-        initial: &mut dyn FnMut(bool),
+        initial: &mut dyn FnMut(bool, Option<u64>),
     ) -> Result<(), Error> {
         if !valid_id(chat) || (!node.is_empty() && !valid_id(node)) {
             return Err(ErrorKind::InvalidResponse.into());
         }
         let history = format!("/api/sessions/{chat}/conversation");
-        if self.through == 0 {
-            self.fetch(client, &history, node, publish)?;
-        }
-        initial(self.rows.is_empty());
+        let before = if self.through == 0 {
+            self.fetch(client, &history, node, publish)?
+        } else {
+            None
+        };
+        initial(self.rows.is_empty(), before);
         checkpoint(self);
         let mut next = Instant::now() + Duration::from_secs(5);
         let path = format!(
@@ -424,14 +445,22 @@ impl Conversation {
         path: &str,
         node: &str,
         publish: &mut dyn FnMut(RowsChanged, Option<&Row>),
-    ) -> Result<(), Error> {
+    ) -> Result<Option<u64>, Error> {
         let body = client.read(path, Some(node), Timeout::Long)?;
+        let mut first = None;
         for line in body
             .bytes
             .split(|byte| *byte == b'\n')
             .filter(|line| !line.is_empty())
         {
-            if let Some(change) = self.ingest(line).map_err(|kind| Error {
+            let event: Value = serde_json::from_slice(line).map_err(|_| Error {
+                kind: ErrorKind::InvalidResponse,
+                trace: body.trace.clone(),
+            })?;
+            if first.is_none() {
+                first = event["seq"].as_u64();
+            }
+            if let Some(change) = self.ingest_event(&event).map_err(|kind| Error {
                 kind,
                 trace: body.trace.clone(),
             })? {
@@ -439,12 +468,13 @@ impl Conversation {
                 publish(change, row);
             }
         }
-        Ok(())
+        Ok(first.filter(|&seq| body.truncated && seq > 1))
     }
 }
 
 pub struct ConversationWorker<T> {
     empty_history: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    earlier_before: Arc<std::sync::atomic::AtomicU64>,
     pub chat: Box<str>,
     agent: ureq::Agent,
     pub rows: RowReceiver<T>,
@@ -549,7 +579,15 @@ impl<T> RowReceiver<T> {
 
 impl<T: Send + 'static> ConversationWorker<T> {
     pub fn empty_history_loaded(&self) -> bool {
-        self.empty_history.load(std::sync::atomic::Ordering::Acquire)
+        self.empty_history
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub fn earlier_before(&self) -> Option<u64> {
+        let before = self
+            .earlier_before
+            .load(std::sync::atomic::Ordering::Acquire);
+        (before > 1).then_some(before)
     }
 
     pub fn start(
@@ -565,6 +603,8 @@ impl<T: Send + 'static> ConversationWorker<T> {
         let (mut conversation, send, rows) = row_channel(wake.clone(), prepare)?;
         let empty_history = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let loaded_empty = empty_history.clone();
+        let earlier_before = Arc::new(std::sync::atomic::AtomicU64::default());
+        let cursor = earlier_before.clone();
         let owner = node.to_owned();
         let session = chat.to_owned();
         std::thread::Builder::new()
@@ -579,9 +619,14 @@ impl<T: Send + 'static> ConversationWorker<T> {
                         send.publish(change, row);
                     },
                     &mut checkpoint,
-                    &mut |empty| {
+                    &mut |empty, before| {
                         if empty {
                             loaded_empty.store(true, std::sync::atomic::Ordering::Release);
+                        }
+                        if let Some(before) = before {
+                            cursor.store(before, std::sync::atomic::Ordering::Release);
+                        }
+                        if empty || before.is_some() {
                             wake();
                         }
                     },
@@ -593,6 +638,7 @@ impl<T: Send + 'static> ConversationWorker<T> {
             })?;
         Ok(Self {
             empty_history,
+            earlier_before,
             chat: chat.into(),
             agent,
             rows,
@@ -696,6 +742,19 @@ fn update_row(row: &mut Row, payload: &Value, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn auth_notice_carries_the_gateway_harness_and_offered_methods() {
+        let mut conversation = Conversation::default();
+        let patch = conversation.ingest(br#"{"seq":1,"kind":"notice","payload":{"code":"auth_required","harness":"claude","methods":[{"id":"console","label":"Claude Console"}]}}"#).unwrap().unwrap().patch;
+        let Patch::SignIn(request) = patch else {
+            panic!("expected sign-in card")
+        };
+        assert_eq!(request.id.as_ref(), "claude");
+        assert_eq!(request.options[0].id.as_ref(), "console");
+        assert_eq!(request.options[0].label.as_ref(), "Claude Console");
+        assert!(conversation.rows().is_empty());
+    }
 
     #[test]
     fn conversation_delivery_prepares_the_rows_it_publishes_and_flushes_a_lone_delta() {

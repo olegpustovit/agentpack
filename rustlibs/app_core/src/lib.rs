@@ -2,7 +2,6 @@ pub mod auth;
 pub mod chat_config;
 pub mod chat_controls;
 pub mod client;
-#[cfg(any(feature = "fixtures", test))]
 mod context;
 pub mod conversation;
 mod disk;

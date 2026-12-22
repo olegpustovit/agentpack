@@ -5,7 +5,10 @@ use app_core::chat_controls::{Operation, QueuedPrompt};
 use app_core::conversation::Row;
 use app_core::store::{Request, SessionRow, Store};
 use app_ui::{
-    chat::{file_name, Answer, Composer, ComposerAction, Dock, LiveRows, RequestAction},
+    chat::{
+        file_name, inspector, live_goal_header, Answer, Composer, ComposerAction, Dock, Goal,
+        GoalAction, Inspection, LiveRows, RequestAction, Review, ReviewAction,
+    },
     Route, SessionQuery,
 };
 use pxui::images::Images;
@@ -20,6 +23,13 @@ pub(super) struct LiveView {
     shown_request: Option<Box<str>>,
     pub rows: LiveRows,
     loading: app_ui::LoadingRows,
+    pub inspector_open: bool,
+    goal_open: bool,
+    goal: Goal,
+    review: Review,
+    review_open: bool,
+    earlier_count: usize,
+    earlier_cursor: Option<u64>,
 }
 
 pub(super) enum Action {
@@ -28,6 +38,11 @@ pub(super) enum Action {
     Answer(RequestAction),
     Retry(u64),
     Navigate(Route),
+    Inspector(bool),
+    OpenGoal,
+    Goal(GoalAction),
+    Earlier(u64),
+    ReloadDetails,
 }
 
 impl LiveView {
@@ -44,6 +59,13 @@ impl LiveView {
         self.rows = LiveRows::default();
         self.shown_request = None;
         self.loading = Default::default();
+        self.inspector_open = false;
+        self.goal_open = false;
+        self.goal = Goal::default();
+        self.review = Review::default();
+        self.review_open = false;
+        self.earlier_count = 0;
+        self.earlier_cursor = None;
     }
 
     pub fn crew_target(&mut self, target: Option<&str>) {
@@ -69,7 +91,10 @@ impl LiveView {
     ) -> Option<Action> {
         let mut action = None;
         ui.column(Node::column().w(Size::Grow).h(Size::Grow).gap(8.0), |ui| {
-            action = self.rows.draw(ui, rows, images, None).map(Action::Navigate);
+            action = self
+                .rows
+                .draw(ui, &[], rows, images, None)
+                .map(Action::Navigate);
             for send in sends
                 .iter()
                 .filter(|send| Some(send.key.session.as_ref()) == thread)
@@ -144,20 +169,32 @@ impl LiveView {
         false
     }
 
-    pub fn prepare(&mut self, store: &Store, live: &Runtime, route: &Route) {
+    pub fn prepare(&mut self, store: &Store, live: &mut Runtime, route: &Route) -> bool {
         let Route::Session { filters, .. } = route else {
-            return;
+            return false;
         };
-        self.rows.prepare(
-            selected_rows(store, live),
-            filters.sub.as_deref().unwrap_or_default(),
-        );
+        if filters.review && !self.review_open && store.auth == Auth::SignedIn {
+            live.load_chat_details(session(store, live).map_or("", |row| row.directory.as_ref()));
+        }
+        self.review_open = filters.review && store.auth == Auth::SignedIn;
+        let earlier_cursor = live.chat_earlier_cursor();
+        let redraw = self.earlier_cursor != earlier_cursor;
+        self.earlier_cursor = earlier_cursor;
+        let rows = selected_rows(store, live);
+        let earlier = earlier_rows(live, rows);
+        if earlier.len() != self.earlier_count {
+            self.earlier_count = earlier.len();
+            self.rows.show_earlier();
+        }
+        self.rows
+            .prepare(earlier, rows, filters.sub.as_deref().unwrap_or_default());
         let request = active_request(live).filter(|_| writable(store, live));
         let id = request.map(|request| &*request.id);
         if self.shown_request.as_deref() != id {
             self.shown_request = id.map(Box::from);
             self.dock.reset(request.map_or(&[], std::slice::from_ref));
         }
+        redraw
     }
 
     pub fn draw(
@@ -168,7 +205,12 @@ impl LiveView {
         images: &Images,
         route: &Route,
     ) -> Option<Action> {
-        let Route::Session { machine, id, .. } = route else {
+        let Route::Session {
+            machine,
+            id,
+            filters,
+        } = route
+        else {
             return None;
         };
         if !live
@@ -191,6 +233,10 @@ impl LiveView {
             _ => None,
         };
         let request = active_request(live).filter(|_| editable);
+        let reads = &live.chat_reads;
+        let goal = session.and_then(|row| row.goal.as_ref());
+        let before = self.earlier_cursor;
+        let earlier = earlier_rows(live, rows);
         ui.column(Node::column().h(Size::Grow).gap(8.0), |ui| {
             if let Some(session) = session {
                 let name = if session.name.is_empty() {
@@ -198,7 +244,20 @@ impl LiveView {
                 } else {
                     &session.name
                 };
-                ui.label(name, Label::TITLE);
+                ui.row(Node::row().gap(8.0).pad_x(16.0), |ui| {
+                    ui.label(name, Label::TITLE.grow());
+                    if ui.button("details", "Details", &Button::DEFAULT).clicked {
+                        action = Some(Action::Inspector(true));
+                    }
+                    if ui.button("review", "Review", &Button::DEFAULT).clicked {
+                        action = Some(Action::Navigate(review_route(
+                            machine, id, filters, true, None,
+                        )));
+                    }
+                    if editable && ui.button("goal", "Goal", &Button::DEFAULT).clicked {
+                        action = Some(Action::OpenGoal);
+                    }
+                });
             }
             if let Some((machine, id, filters)) = sub {
                 if filters.sub.is_some()
@@ -216,22 +275,49 @@ impl LiveView {
                     }));
                 }
             }
-            let pending = rows.is_empty() && store.auth == Auth::SignedIn && live.loading_chat();
+            if let Some(before) = before {
+                let label = if reads.earlier_pending {
+                    "Working"
+                } else if reads.earlier_failed {
+                    "Retry"
+                } else {
+                    "Load earlier messages"
+                };
+                if ui
+                    .button(
+                        "earlier",
+                        label,
+                        &Button::DEFAULT.disabled(reads.earlier_pending),
+                    )
+                    .clicked
+                {
+                    action = Some(Action::Earlier(before));
+                }
+            }
+            let pending = rows.is_empty()
+                && earlier.is_empty()
+                && store.auth == Auth::SignedIn
+                && live.loading_chat();
             if !self.draw_loading(ui, pending) {
-                if let Some(next) = self.rows.draw(ui, rows, images, sub) {
+                if let Some(next) = self.rows.draw(ui, earlier, rows, images, sub) {
                     action = Some(Action::Navigate(next));
                 }
             }
             if let Some(session) = session {
                 if session.archived_at.is_some() || session.closed_at.is_some() {
                     ui.label("Read-only", Label::CAPTION);
-                } else if session.conversation_state.as_ref() == "working" {
+                } else if request.is_none() && session.conversation_state.as_ref() == "working" {
                     ui.label("Working", Label::CAPTION);
                 }
             }
             if let Some(request) = request {
                 if let Some(answer) = self.dock.draw(ui, std::slice::from_ref(request)) {
                     action = Some(Action::Answer(answer));
+                }
+            }
+            if let Some(goal) = goal {
+                if let Some(change) = live_goal_header(ui, goal, editable) {
+                    action = Some(Action::Goal(change));
                 }
             }
             if let Some(controls) = live.controls() {
@@ -295,6 +381,70 @@ impl LiveView {
                 }
             }
         });
+        if self.inspector_open {
+            let details = reads.details.as_ref();
+            if inspector(
+                ui,
+                Inspection {
+                    context: details.and_then(|value| value.context.as_deref()),
+                    context_detail: details.and_then(|value| value.context_detail.as_deref()),
+                    cost: details.and_then(|value| value.cost.as_deref()),
+                    plan: details.and_then(|value| value.plan.as_deref()),
+                    agent_session_id: session
+                        .and_then(|row| row.agent_session_id.as_deref())
+                        .filter(|id| !id.is_empty()),
+                    pending: reads.details_pending,
+                    failed: reads.details_failed,
+                },
+            ) {
+                action = Some(Action::Inspector(false));
+            }
+        }
+        if self.goal_open && editable {
+            if let Some(change) = self.goal.draw(ui) {
+                action = Some(Action::Goal(change));
+            }
+        }
+        if filters.review && store.auth == Auth::SignedIn {
+            let files = reads
+                .details
+                .as_ref()
+                .map_or(&[][..], |details| details.files.as_slice());
+            let file = filters
+                .file
+                .as_deref()
+                .and_then(|path| files.iter().position(|file| file.path.as_ref() == path))
+                .unwrap_or_default();
+            self.review.selected = Some(file);
+            let empty = if reads.details_failed {
+                "Couldn't load changes"
+            } else if reads.details_pending || reads.details.is_none() {
+                "Working"
+            } else {
+                "No changes."
+            };
+            if let Some(change) = self.review.draw(ui, files, empty, reads.details_failed) {
+                match change {
+                    ReviewAction::Close => {
+                        action = Some(Action::Navigate(review_route(
+                            machine, id, filters, false, None,
+                        )))
+                    }
+                    ReviewAction::Select(index) | ReviewAction::Open(index) => {
+                        if let Some(file) = files.get(index) {
+                            action = Some(Action::Navigate(review_route(
+                                machine,
+                                id,
+                                filters,
+                                true,
+                                Some(&file.path),
+                            )));
+                        }
+                    }
+                    ReviewAction::Retry => action = Some(Action::ReloadDetails),
+                }
+            }
+        }
         action
     }
 
@@ -303,9 +453,35 @@ impl LiveView {
         action: Action,
         runtime: &mut Runtime,
         store: &Store,
-        crew: &app_ui::crew::Crew,
+        shell: &mut app_ui::shell::Shell,
     ) {
         match action {
+            Action::Earlier(before) => runtime.load_chat_earlier(before),
+            Action::ReloadDetails => runtime.load_chat_details(
+                session(store, runtime).map_or("", |row| row.directory.as_ref()),
+            ),
+            Action::Inspector(open) => {
+                self.inspector_open = open;
+                if open {
+                    runtime.load_chat_details(
+                        session(store, runtime).map_or("", |row| row.directory.as_ref()),
+                    );
+                }
+            }
+            Action::OpenGoal if writable(store, runtime) => {
+                self.goal
+                    .begin(session(store, runtime).and_then(|row| row.goal.as_ref()));
+                self.goal_open = true;
+            }
+            Action::Goal(GoalAction::Done) => self.goal_open = false,
+            Action::Goal(change) if writable(store, runtime) => {
+                if let Some(change) = self.goal.change(change) {
+                    if runtime.send(Operation::Goal(change)) {
+                        self.goal_open = false;
+                    }
+                }
+            }
+            Action::Goal(_) | Action::OpenGoal => {}
             Action::Compose(ComposerAction::Submit(interrupt)) => {
                 let Some(i) = self.draft else { return };
                 let composer = &mut self.drafts[i].1;
@@ -346,7 +522,7 @@ impl LiveView {
                         .and_then(|caps| caps.image)
                 };
                 let dispatch = if files.is_empty() {
-                    runtime.dispatch_mention(crew, store, text)
+                    runtime.dispatch_mention(&shell.crew, store, text)
                 } else {
                     None
                 };
@@ -398,7 +574,11 @@ impl LiveView {
                         Answer::Elicitation { request_id, values } => {
                             Operation::Form { request_id, values }
                         }
-                        Answer::SignIn { .. } => return,
+                        Answer::SignIn { harness, method } => {
+                            runtime.start_chat_sign_in(&mut shell.system.settings, harness, method);
+                            self.shown_request = None;
+                            return;
+                        }
                     };
                     if !runtime.send(operation) {
                         self.shown_request = None;
@@ -411,12 +591,32 @@ impl LiveView {
     }
 }
 
+fn review_route(
+    machine: &str,
+    id: &str,
+    filters: &SessionQuery,
+    review: bool,
+    file: Option<&str>,
+) -> Route {
+    Route::Session {
+        machine: machine.into(),
+        id: id.into(),
+        filters: SessionQuery {
+            review,
+            file: file.map(Box::from),
+            ..filters.clone()
+        },
+    }
+}
+
 fn active_request(live: &Runtime) -> Option<&Request> {
-    live.controls()?.requests.iter().find(|request| {
-        !live.sends.iter().any(|send| {
-            Some(&send.key) == live.selected.as_ref()
-                && send.state == SendState::Pending
-                && send.operation().and_then(Operation::request_id) == Some(&request.id)
+    live.sign_in_request().or_else(|| {
+        live.controls()?.requests.iter().find(|request| {
+            !live.sends.iter().any(|send| {
+                Some(&send.key) == live.selected.as_ref()
+                    && send.state == SendState::Pending
+                    && send.operation().and_then(Operation::request_id) == Some(&request.id)
+            })
         })
     })
 }
@@ -442,6 +642,14 @@ fn writable(store: &Store, live: &Runtime) -> bool {
                 && row.closed_at.is_none()
                 && !live.session_write_pending(row)
         })
+}
+
+fn earlier_rows<'a>(live: &'a Runtime, rows: &[Row]) -> &'a [Row] {
+    let earlier = &live.chat_reads.earlier;
+    let count = rows.first().map_or(earlier.len(), |first| {
+        earlier.partition_point(|row| row.id < first.id)
+    });
+    &earlier[..count]
 }
 
 pub(super) fn selected_rows<'a>(store: &'a Store, live: &Runtime) -> &'a [Row] {
