@@ -304,6 +304,9 @@ impl Crew {
         self.available == Some(true)
     }
 
+    /// Whether there is an agent to talk to; without one, Build stands alone.
+    pub(crate) fn has_agents(&self) -> bool { self.available() && !self.agents.is_empty() }
+
     pub(crate) fn denied(&self) -> bool {
         self.available == Some(false)
     }

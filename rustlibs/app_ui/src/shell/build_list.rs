@@ -269,6 +269,8 @@ pub struct BuildList {
     selected: Option<(Box<str>, Box<str>)>,
     dirty: bool,
     rows_revision: u64,
+    /// The peers the rows were built with: they order, name and gray them.
+    machines: Vec<(Box<str>, Box<str>, bool)>,
     history: Paging,
     query_changed: bool,
     pub(super) pending_open: Option<usize>,
@@ -296,6 +298,7 @@ impl BuildList {
             selected: None,
             dirty: true,
             rows_revision: 0,
+            machines: Vec::new(),
             history: Paging::default(),
             query_changed: false,
             pending_open: None,
@@ -369,6 +372,10 @@ impl BuildList {
     }
 
     fn rebuild(&mut self, store: &Store, now: u64) {
+        if !store.gateways.iter().map(|peer| (&peer.id, &peer.name, peer.online)).eq(self.machines.iter().map(|(id, name, online)| (id, name, *online))) {
+            self.machines = store.gateways.iter().map(|peer| (peer.id.clone(), peer.name.clone(), peer.online)).collect();
+            self.dirty = true;
+        }
         if !std::mem::take(&mut self.dirty) { return; }
         self.rows_revision = self.rows_revision.wrapping_add(1);
         self.rows.clear();
@@ -470,11 +477,9 @@ impl BuildList {
         let mut history = std::mem::take(&mut self.history);
         let mut action = None;
         let mut asked = false;
-        // A phone's titles wrap, and a wrapped row's height is known a frame late: a kept list would stay where the first guess put it.
-        if self.finding().is_empty() && self.rename.is_none() && !kit::phone() {
-            let machines: Vec<_> = store.gateways.iter().map(|peer| (&peer.id, &peer.name, peer.online)).collect();
+        if self.finding().is_empty() && self.rename.is_none() {
             let owners: Vec<_> = crew.build_owners().collect();
-            ui.view_of("build-rows", &(self.rows_revision, shown, machines, owners), |ui| self.draw_rows(ui, store, crew, shown, None, &mut |picked| action = Some(picked)));
+            ui.view_of("build-rows", &(self.rows_revision, shown, kit::phone(), owners), |ui| self.draw_rows(ui, store, crew, shown, None, &mut |picked| action = Some(picked)));
         } else {
             let mut paging = |ui: &mut Ui| asked |= history.draw(ui);
             self.draw_rows(ui, store, crew, shown, Some(&mut paging), &mut |picked| action = Some(picked));
@@ -971,6 +976,21 @@ mod tests {
         list.invalidate();
         for _ in 0..4 { testing::frame(&mut ui, &[], &mut |ui| { list.draw(ui, &store, &Crew::default()); }); }
         assert!(testing::find(&ui, Role::Label, "Needs you").is_none());
+    }
+
+    #[test]
+    fn a_late_peer_list_puts_this_machines_waiting_chats_first() {
+        let mut store = Store::default();
+        for (id, node) in [("Theirs", "peer"), ("Ours", "gateway")] {
+            store.sessions.push(SessionRow { id: id.into(), node_id: node.into(), name: id.into(), directory: "/work/app".into(), transport: "acp".into(), conversation_state: "needs_you".into(), running: true, reachable: true, ..Default::default() });
+        }
+        let mut list = BuildList::new(SessionQuery::default());
+        let waiting = |list: &BuildList| list.rows.iter().filter_map(|row| match row { Listed::Chat(row) if row.waiting => Some(row.index), _ => None }).collect::<Vec<_>>();
+        list.rebuild(&store, 0);
+        assert_eq!(waiting(&list), [0, 1]);
+        store.gateways.push(app_core::store::Gateway { id: "peer".into(), name: "mac-mini".into(), online: true, ..Default::default() });
+        list.rebuild(&store, 0);
+        assert_eq!(waiting(&list), [1, 0]);
     }
 
     #[test]
