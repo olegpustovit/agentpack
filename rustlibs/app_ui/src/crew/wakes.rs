@@ -102,8 +102,8 @@ impl Crew {
 }
 
 fn row(ui: &mut Ui, label: &str, mut f: impl FnMut(&mut Ui)) {
-    ui.id(key_of(0, label), |ui| ui.row(Node::row().w(Size::Grow).min_h(*CTL).gap(S[2]).align(Align::Center), |ui| {
+    ui.id(key_of(0, label), |ui| { ui.row(Node::row().w(Size::Grow).min_h(*CTL).gap(S[2]).align(Align::Center), |ui| {
         ui.label(label, META.w_px(100.0));
         ui.column(Node::column().w(Size::Grow), |ui| f(ui));
-    }));
+    }); });
 }

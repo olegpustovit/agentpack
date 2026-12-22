@@ -204,11 +204,35 @@ pub struct PromptCapabilities {
 #[derive(Clone, Default, serde::Deserialize, serde::Serialize, PartialEq)]
 #[serde(default)]
 pub struct WaitItem {
+    /// "wake", "reply" or the background work's own kind.
     pub kind: Box<str>,
+    /// The chat a reply comes from.
+    pub peer: Box<str>,
     pub until: Option<i64>,
 }
 
+// How long after a wake-up was due the gateway still lists it.
+const WAKE_GRACE_MS: i64 = 2 * 60_000;
+
 impl SessionRow {
+    /// What an idle chat waits for: "2 background tasks · a reply from Ada". "now" is Unix time in milliseconds.
+    pub fn waiting_for(&self, now: i64, name: &dyn Fn(&str) -> Option<String>) -> String {
+        let open = || self.waiting.iter().filter(|item| item.until.is_none_or(|until| until == 0 || until > now));
+        let mut parts = Vec::new();
+        match open().filter(|item| !matches!(&*item.kind, "reply" | "wake")).count() {
+            0 => {}
+            1 => parts.push("1 background task".to_owned()),
+            running => parts.push(format!("{running} background tasks")),
+        }
+        parts.extend(open().filter(|item| &*item.kind == "reply").map(|item| format!("a reply from {}", name(&item.peer).as_deref().unwrap_or("another chat"))));
+        if let Some(until) = open().find(|item| &*item.kind == "wake").and_then(|item| item.until).filter(|until| *until > 0) {
+            // The gateway counts a wake-up as open a while after it was due.
+            let minutes = ((until - WAKE_GRACE_MS - now) as f64 / 60_000.0).round().max(0.0);
+            parts.push(if minutes == 0.0 { "a wake-up soon".into() } else { format!("a wake-up in {minutes} m") });
+        }
+        parts.join(" · ")
+    }
+
     fn same_session(&self, other: &Self) -> bool {
         self.id == other.id && self.node_id == other.node_id
     }
@@ -260,7 +284,7 @@ pub struct Chat {
     pub working: bool,
     pub needs_you: bool,
     pub steering: bool,
-    pub commands: Vec<Box<str>>,
+    pub commands: Vec<crate::conversation::Command>,
     pub file_hints: Vec<Box<str>>,
     pub config: Vec<ConfigSetting>,
     pub context: Option<Box<str>>,
@@ -273,8 +297,13 @@ pub struct Chat {
     pub move_step: Option<Box<str>>,
 }
 
+#[derive(Default)]
 pub struct Request {
     pub id: Box<str>,
+    /// Takes several of its options.
+    pub multiple: bool,
+    /// A page to open before answering.
+    pub link: Option<Box<str>>,
     pub kind: RequestKind,
     pub title: Box<str>,
     pub detail: Option<Box<str>>,
@@ -282,28 +311,38 @@ pub struct Request {
     pub fields: Vec<RequestField>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum RequestKind {
+    #[default]
     Permission,
     Elicitation,
     SignIn,
 }
 
+#[derive(Default)]
 pub struct RequestOption {
     pub id: Box<str>,
     pub label: Box<str>,
+    /// What choosing it means.
+    pub text: Box<str>,
     pub primary: bool,
     pub remembered: bool,
 }
 
+#[derive(Default)]
 pub struct RequestField {
     pub id: Box<str>,
     pub label: Box<str>,
+    pub text: Box<str>,
+    /// Takes several of its choices.
+    pub multiple: bool,
     pub kind: RequestFieldKind,
     pub required: bool,
 }
 
+#[derive(Default)]
 pub enum RequestFieldKind {
+    #[default]
     Text,
     Number,
     Boolean,

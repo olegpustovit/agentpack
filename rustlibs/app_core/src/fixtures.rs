@@ -119,9 +119,7 @@ pub fn store() -> Store {
                             id: session.harness.clone(),
                             kind: RequestKind::SignIn,
                             title: "Sign in again to continue this chat.".into(),
-                            detail: None,
-                            fields: Vec::new(),
-                            options: Vec::new(),
+                            ..Default::default()
                         })
                     }
                     "agent_message_chunk" | "tool_call" => auth_required = None,
@@ -155,7 +153,7 @@ pub fn store() -> Store {
                                 .into_iter()
                                 .flatten()
                                 .filter_map(|row| row["name"].as_str())
-                                .map(|name| format!("/{name}").into_boxed_str())
+                                .map(|name| format!("/{name}").as_str().into())
                                 .collect()
                         }
                         "usage_update"

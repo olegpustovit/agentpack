@@ -7,9 +7,10 @@ use app_core::conversation::Row;
 use app_core::store::{LaunchStep, Request, SessionRow, Store};
 use app_ui::{
     chat::{
-        inspector, live_goal_header, Answer, ChatConfig, Composer, ComposerAction, ConfigAction, Dock, Goal, GoalAction,
-        Inspection, LiveRows, MessageAction, RequestAction, Review, ReviewAction,
+        Answer, Ask, Asker, Changes, ChangesAction, ChatConfig, Composer, ComposerAction, ConfigAction, ConfigView, Context, Dock, Goal, GoalAction,
+        LiveRows, MessageAction, QueueEdit, Queued, RequestAction, Review, ReviewAction, Reviewed,
     },
+    shell::{session_head::{harness_name, session_label, ChatHead}, ChatPart},
     Route, SessionQuery,
 };
 use pxui::images::Images;
@@ -28,7 +29,9 @@ pub(super) struct LiveView {
     configuration: ChatConfig,
     loading: app_ui::LoadingRows,
     earlier_loading: app_ui::LoadingRows,
-    pub inspector_open: bool,
+    /// The details panel is open.
+    details_open: bool,
+    changes: Changes,
     goal_open: bool,
     goal: Goal,
     review: Review,
@@ -63,13 +66,12 @@ impl DraftSlot {
 pub(super) enum Action {
     Compose(ComposerAction),
     Configure(ConfigAction),
-    Queue(usize, bool),
+    Queue(usize, QueueEdit),
     Answer(RequestAction),
     RetryCrewAnswer,
     Retry(u64),
     Navigate(Route),
-    Inspector(bool),
-    OpenGoal,
+    Changes(ChangesAction),
     Goal(GoalAction),
     Earlier(u64),
     ReloadDetails,
@@ -116,13 +118,15 @@ impl LiveView {
                     self.drafts.len() - 1
                 })
         });
+        // A phone would raise its keyboard over the chat.
+        if let Some(i) = self.draft.filter(|_| !cfg!(target_os = "ios")) { self.drafts[i].composer.focus(); }
         self.rows = LiveRows::default();
         self.commands_revision = None;
         self.configuration = ChatConfig::default();
         self.shown_request = None;
         self.loading = Default::default();
         self.earlier_loading = Default::default();
-        self.inspector_open = false;
+        self.changes = Changes::default();
         self.goal_open = false;
         self.goal = Goal::default();
         self.review = Review::default();
@@ -193,7 +197,7 @@ impl LiveView {
                 });
             }
             if let Some((request, failed)) = request {
-                if let Some(answer) = self.dock.draw(ui, std::slice::from_ref(request)) {
+                if let Some(answer) = self.dock.draw(ui, std::slice::from_ref(request), &Asker::default()) {
                     action = Some(Action::Answer(answer));
                 }
                 if failed && ui.button("retry-crew-answer", "Retry answer", &Button::DEFAULT).clicked {
@@ -202,7 +206,7 @@ impl LiveView {
             }
             if can_send {
                 if let Some(i) = self.draft {
-                    if let Some(edit) = self.drafts[i].composer.draw(ui) {
+                    if let Some(edit) = self.drafts[i].composer.draw(ui, &Ask { placeholder: "Message", ..Ask::default() }, &mut |_| {}) {
                         action = Some(Action::Compose(edit));
                     }
                 }
@@ -435,7 +439,7 @@ impl LiveView {
     }
 
     fn refresh_details(&mut self, row: Option<&SessionRow>, pending: bool) -> bool {
-        if !self.inspector_open && !self.review_open {
+        if !self.details_open && !self.review_open && !self.configuration.shows_context() {
             self.details_seq = None;
             return false;
         }
@@ -454,6 +458,28 @@ impl LiveView {
         true
     }
 
+    /// Fills in what the chat's header shows, and does what was asked there.
+    pub fn sync_head(&mut self, store: &Store, live: &mut Runtime, head: &mut ChatHead) -> bool {
+        let was = (head.working, self.details_open);
+        self.details_open = head.details;
+        if std::mem::take(&mut head.stop) && writable(store, live) { live.send(Operation::Stop); }
+        let stopping = live.sends.iter().any(|send| Some(&send.key) == live.selected.as_ref()
+            && send.state == SendState::Pending && matches!(send.operation(), Some(Operation::Stop)));
+        head.working = !stopping && writable(store, live) && session(store, live).is_some_and(|row| &*row.conversation_state == "working");
+        let rows = selected_rows(store, live);
+        let mut paths: Vec<&str> = earlier_rows(live, rows).iter().chain(rows).filter(|row| row.subagent.is_empty())
+            .flat_map(|row| &row.diffs).map(Box::as_ref).collect();
+        paths.sort_unstable();
+        paths.dedup();
+        let count = paths.len();
+        if head.changed.split(' ').next().and_then(|count| count.parse().ok()).unwrap_or(0) != count {
+            head.changed = if count == 0 { "".into() } else { format!("{count} {} changed", if count == 1 { "file" } else { "files" }).into() };
+            return true;
+        }
+        was != (head.working, self.details_open)
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &mut self,
         ui: &mut Ui,
@@ -461,77 +487,30 @@ impl LiveView {
         live: &Runtime,
         images: &Images,
         route: &Route,
+        part: ChatPart,
     ) -> Option<Action> {
-        let Route::Session {
-            machine,
-            id,
-            filters,
-        } = route
-        else {
+        let Route::Session { machine, id, filters } = route else { return None };
+        if !live.selected.as_ref().is_some_and(|key| key.node == *machine && key.session == *id) {
             return None;
-        };
-        if !live
-            .selected
-            .as_ref()
-            .is_some_and(|key| key.node == *machine && key.session == *id)
-        {
-            return None;
+        }
+        let editable = writable(store, live);
+        let agent = session(store, live).map_or("the agent", |row| harness_name(&row.harness));
+        match part {
+            ChatPart::Review => return self.draw_review(ui, store, live, route, agent),
+            ChatPart::Changes => {
+                let files = live.chat_reads.details.as_ref().map_or(&[][..], |details| &details.files);
+                return self.changes.draw(ui, files, editable).map(Action::Changes);
+            }
+            ChatPart::Chat => {}
         }
         let mut action = None;
         let session = session(store, live);
-        let editable = writable(store, live);
         let rows = selected_rows(store, live);
-        let sub = match route {
-            Route::Session {
-                machine,
-                id,
-                filters,
-            } => Some((machine.as_ref(), id.as_ref(), filters)),
-            _ => None,
-        };
-        let request = active_request(live).filter(|_| editable);
+        let sub = Some((machine.as_ref(), id.as_ref(), filters));
         let reads = &live.chat_reads;
-        let goal = session.and_then(|row| row.goal.as_ref());
         let before = self.earlier_cursor;
         let earlier = earlier_rows(live, rows);
-        ui.column(Node::column().h(Size::Grow).gap(8.0), |ui| {
-            if let Some(session) = session {
-                let name = if session.name.is_empty() {
-                    &session.id
-                } else {
-                    &session.name
-                };
-                ui.row(Node::row().gap(8.0).pad_x(16.0), |ui| {
-                    ui.label(name, Label::TITLE.grow());
-                    if ui.button("details", "Details", &Button::DEFAULT).clicked {
-                        action = Some(Action::Inspector(true));
-                    }
-                    if ui.button("review", "Review", &Button::DEFAULT).clicked {
-                        action = Some(Action::Navigate(review_route(
-                            machine, id, filters, true, None,
-                        )));
-                    }
-                    if editable && ui.button("goal", "Goal", &Button::DEFAULT).clicked {
-                        action = Some(Action::OpenGoal);
-                    }
-                });
-            }
-            if let Some((machine, id, filters)) = sub {
-                if filters.sub.is_some()
-                    && ui
-                        .button("parent", "Back to chat", &Button::DEFAULT)
-                        .clicked
-                {
-                    action = Some(Action::Navigate(Route::Session {
-                        machine: machine.into(),
-                        id: id.into(),
-                        filters: SessionQuery {
-                            sub: None,
-                            ..filters.clone()
-                        },
-                    }));
-                }
-            }
+        ui.column(Node::column().w(Size::Grow).h(Size::Grow), |ui| {
             if let Some(load) = self.draw_earlier(ui, before, reads.earlier_pending, reads.earlier_failed, reads.earlier_unavailable) {
                 action = Some(load);
             }
@@ -556,52 +535,11 @@ impl LiveView {
                     action = Some(Action::OpenFile(path));
                 }
             }
-            if let Some(session) = session {
-                if session.archived_at.is_some() || session.closed_at.is_some() {
-                    ui.label("Read-only", Label::CAPTION);
-                } else if let Some(label) = live.chat_unavailable() {
-                    ui.label(label, Label::CAPTION);
-                } else if !session.reachable {
-                    ui.label("Offline", Label::CAPTION);
-                } else if session.ended_at.is_some() && session.resume_pending {
-                    draw_chat_recovery(ui);
-                }
-            }
-            if let Some(request) = request {
-                if let Some(answer) = self.dock.draw(ui, std::slice::from_ref(request)) {
-                    action = Some(Action::Answer(answer));
-                }
-            }
-            if let Some(goal) = goal {
-                if let Some(change) = live_goal_header(ui, goal, editable) {
-                    action = Some(Action::Goal(change));
-                }
-            }
-            if let Some(controls) = live.controls() {
-                for (i, queued) in controls
-                    .queue
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, row)| !queue_changing(live, row))
-                {
-                    ui.id(i as u64, |ui| {
-                        ui.row(Node::row().gap(8.0), |ui| {
-                            ui.label("Pending", Label::CAPTION);
-                            ui.label(&queued.text, Label::BODY);
-                            for file in &queued.files {
-                                ui.label(file, Label::CAPTION);
-                            }
-                            if editable && !queued.steering {
-                                if ui.button("send-now", "Send now", &Button::DEFAULT).clicked {
-                                    action = Some(Action::Queue(i, true));
-                                }
-                                if ui.button("remove", "Remove", &Button::DEFAULT).clicked {
-                                    action = Some(Action::Queue(i, false));
-                                }
-                            }
-                        });
-                    });
-                }
+            if let Some(label) = live.chat_unavailable() {
+                ui.label(label, Label::CAPTION);
+            } else if session.is_some_and(|session| session.archived_at.is_none() && session.closed_at.is_none()
+                && session.reachable && session.ended_at.is_some() && session.resume_pending) {
+                draw_chat_recovery(ui);
             }
             for send in live.sends.iter().filter(|send| {
                 Some(&send.key) == live.selected.as_ref()
@@ -644,92 +582,121 @@ impl LiveView {
                     });
                 });
             }
-            if editable {
-                let context = live.context().map(|(percent, label)| (label, Some(f32::from(percent) / 100.0)));
-                if let Some(edit) = self.configuration.draw(ui, live.configuration(), context, &|option| live.pending_configuration(option)) {
-                    action = Some(Action::Configure(edit));
-                }
-            }
-            if composable(store, live) {
-                if let Some(composer) = self.draft.map(|i| &mut self.drafts[i].composer) {
-                    if let Some(edit) = composer.draw_with_attachments(ui) {
-                        action = Some(Action::Compose(edit));
-                    }
-                }
+            if filters.sub.is_none() {
+                if let Some(next) = self.draw_dock(ui, store, live, agent) { action = Some(next); }
             }
         });
         if let Some((path, file)) = &reads.file {
             action = draw_chat_file(ui, path, file.as_ref()).or(action);
-        }
-        if self.inspector_open {
-            let details = reads.details.as_ref();
-            if inspector(
-                ui,
-                Inspection {
-                    context: live.context().map(|(_, label)| label)
-                        .or_else(|| details.and_then(|value| value.context.as_deref())),
-                    context_detail: details.and_then(|value| value.context_detail.as_deref()),
-                    cost: details.and_then(|value| value.cost.as_deref()),
-                    plan: details.and_then(|value| value.plan.as_deref()),
-                    agent_session_id: session
-                        .and_then(|row| row.agent_session_id.as_deref())
-                        .filter(|id| !id.is_empty()),
-                    pending: reads.details_pending,
-                    failed: reads.details_unavailable.or_else(|| reads.details_failed.then_some("Couldn't load chat details")),
-                },
-            ) {
-                action = Some(Action::Inspector(false));
-            }
         }
         if self.goal_open && editable {
             if let Some(change) = self.goal.draw(ui) {
                 action = Some(Action::Goal(change));
             }
         }
-        if filters.review && store.auth == Auth::SignedIn {
-            let files = reads
-                .details
-                .as_ref()
-                .map_or(&[][..], |details| details.files.as_slice());
-            let file = filters
-                .file
-                .as_deref()
-                .and_then(|path| files.iter().position(|file| file.path.as_ref() == path))
-                .unwrap_or_default();
-            self.review.selected = Some(file);
-            let empty = if let Some(label) = reads.details_unavailable {
-                label
-            } else if reads.details_failed {
-                "Couldn't load changes"
-            } else if reads.details_pending || reads.details.is_none() {
-                "Working"
-            } else {
-                "No changes."
-            };
-            if let Some(change) = self.review.draw(ui, files, empty, reads.details_failed && reads.details_unavailable != Some("Needs update"), editable) {
-                match change {
-                    ReviewAction::Close => {
-                        action = Some(Action::Navigate(review_route(
-                            machine, id, filters, false, None,
-                        )))
-                    }
-                    ReviewAction::Select(index) | ReviewAction::Open(index) => {
-                        if let Some(file) = files.get(index) {
-                            action = Some(Action::Navigate(review_route(
-                                machine,
-                                id,
-                                filters,
-                                true,
-                                Some(&file.path),
-                            )));
-                        }
-                    }
-                    ReviewAction::Retry => action = Some(Action::ReloadDetails),
-                    comment => action = Some(Action::Review(comment)),
+        action
+    }
+
+    // Everything under the transcript: waiting messages, the goal, requests, the message field.
+    fn draw_dock(&mut self, ui: &mut Ui, store: &Store, live: &Runtime, agent: &str) -> Option<Action> {
+        let mut action = None;
+        let session = session(store, live);
+        let editable = writable(store, live);
+        if !composable(store, live) { return None; }
+        let composer = &mut self.drafts[self.draft?].composer;
+        let requests = live.controls().map_or(0, |controls| controls.requests.len());
+        let request = active_request(live).filter(|_| editable);
+        let mut next = false;
+        if let Some(controls) = live.controls() {
+            app_ui::chat::column(ui, pxui::ui::Edges::ZERO, |ui| { ui.column(pxui::ui::Node::column().w(pxui::Size::Grow).gap(4.0), |ui| {
+                for (i, queued) in controls.queue.iter().enumerate().filter(|(_, row)| !queue_changing(live, row)) {
+                    next |= !queued.steering;
+                    let row = Queued { key: i as u64, text: &queued.text, images: queued.files.len(), steering: queued.steering, editable };
+                    if let Some(edit) = composer.queue_row(ui, &row) { action = Some(Action::Queue(i, edit)); }
                 }
+            }); });
+        }
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |time| time.as_millis() as i64);
+        let goal = session.and_then(|row| row.goal.as_ref());
+        let plan = live.controls().map_or(&[][..], |controls| &controls.plan);
+        if let Some(change) = self.goal.line(ui, goal, plan, editable, now) { action = Some(Action::Goal(change)); }
+        if let Some(row) = session.filter(|row| &*row.conversation_state == "idle" && !row.waiting.is_empty()) {
+            let detail = row.waiting_for(now, &|id| store.sessions.iter().find(|row| *row.id == *id).map(|row| session_label(row)));
+            if !detail.is_empty() {
+                app_ui::chat::column(ui, pxui::ui::Edges::xy(0.0, 8.0), |ui| {
+                    ui.label_fmt(format_args!("Waiting for {detail} · {agent} wakes by itself"), app_ui::kit::META.ellipsis());
+                });
             }
         }
-        action
+        if let Some(request) = request {
+            let scope = session.map(|row| {
+                let folder = app_core::readers::session_actions::basename(row.worktree_of.as_deref().unwrap_or(&row.directory));
+                let machine = store.gateways.iter().find(|peer| peer.id == row.node_id).map(|peer| peer.name.as_ref())
+                    .or(store.status.as_ref().and_then(|status| status.node_name.as_deref())).unwrap_or_default();
+                format!("in {folder} on {machine}")
+            }).unwrap_or_default();
+            let asker = Asker { agent, scope: &scope, count: requests };
+            if let Some(answer) = self.dock.draw(ui, std::slice::from_ref(request), &asker) { action = Some(Action::Answer(answer)); }
+        }
+        let state = session.map_or("", |row| row.conversation_state.as_ref());
+        let held = state == "needs_you" || request.is_some();
+        let steering = session.and_then(|row| row.agent_capabilities.as_ref()).is_some_and(|caps| caps.steering);
+        let placeholder = if held || next || (state == "working" && !steering) { "Message · sends after this turn" } else { "Message" };
+        let ask = Ask { placeholder, agent, attachments: true, queued: next && !held && session.is_some_and(|row| row.reachable) };
+        let configuration = &mut self.configuration;
+        let commands = live.commands().1;
+        let parts = live.chat_reads.details.as_ref().and_then(|details| details.parts);
+        let harness = session.map_or("", |row| &row.harness);
+        let mut configured = None;
+        let edit = composer.draw(ui, &ask, &mut |ui| {
+            if !editable { return; }
+            let report = harness == "claude" && commands.iter().any(|command| &*command.name == "/context");
+            let view = ConfigView {
+                harness, options: live.configuration(), pending: &|option| live.pending_configuration(option),
+                context: live.context().map(|context| Context {
+                    percent: context.percent, label: &context.label, used: context.used, limit: context.limit,
+                    parts: parts.filter(|_| !report), report, compact: can_compact(store, live),
+                }),
+                switch: true,
+            };
+            configured = configuration.draw(ui, &view).map(Action::Configure);
+        });
+        edit.map(Action::Compose).or(configured).or(action)
+    }
+
+    fn draw_review(&mut self, ui: &mut Ui, store: &Store, live: &Runtime, route: &Route, agent: &str) -> Option<Action> {
+        let Route::Session { machine, id, filters } = route else { return None };
+        if store.auth != Auth::SignedIn { return None; }
+        let reads = &live.chat_reads;
+        let files = reads.details.as_ref().map_or(&[][..], |details| details.files.as_slice());
+        let file = filters.file.as_deref().and_then(|path| files.iter().position(|file| file.path.as_ref() == path));
+        if self.review.selected.is_none() || file.is_some_and(|file| self.review.selected != Some(file)) {
+            self.review.apply(ReviewAction::Open(file.unwrap_or_default()), files);
+        }
+        let empty = if let Some(label) = reads.details_unavailable {
+            label
+        } else if reads.details_failed {
+            "Couldn't load changes"
+        } else if reads.details_pending || reads.details.is_none() {
+            "Working"
+        } else {
+            "No changes."
+        };
+        let view = Reviewed {
+            empty, retry: reads.details_failed && reads.details_unavailable != Some("Needs update"), writable: writable(store, live), agent,
+        };
+        Some(match self.review.draw(ui, files, &view)? {
+            ReviewAction::Close => {
+                self.review.apply(ReviewAction::Close, files);
+                Action::Navigate(review_route(machine, id, filters, false, None))
+            }
+            ReviewAction::Select(index) | ReviewAction::Open(index) => {
+                self.review.apply(ReviewAction::Select(index), files);
+                Action::Navigate(review_route(machine, id, filters, true, files.get(index).map(|file| &*file.path)))
+            }
+            ReviewAction::Retry => Action::ReloadDetails,
+            comment => Action::Review(comment),
+        })
     }
 
     pub fn apply(
@@ -773,23 +740,21 @@ impl LiveView {
                 session(store, runtime).map_or("", |row| row.directory.as_ref()),
                 self.review_open,
             ),
-            Action::Review(ReviewAction::AddToComposer) => {
-                let Some(i) = self.draft else { return };
-                let prompt = self.review.take_prompt();
-                if prompt.is_empty() { return; }
-                let slot = &mut self.drafts[i];
-                slot.composer.append_review(&prompt, runtime.commands().1, runtime.file_hints());
-                if !slot.save(store, runtime) { runtime.draft_failed(); }
-                if let Route::Session { machine, id, filters } = &shell.route {
-                    shell.navigate(review_route(machine, id, filters, false, None));
-                }
+            Action::Review(ReviewAction::Send) => {
+                let text = self.review.take_prompt();
+                if !text.is_empty() { runtime.send(Operation::Prompt { text: text.into(), files: Vec::new(), steer: false, image_supported: None }); }
             }
             Action::Review(comment) => {
                 let files = runtime.chat_reads.details.as_ref().map_or(&[][..], |details| details.files.as_slice());
                 self.review.apply(comment, files);
             }
-            Action::Inspector(open) => self.inspector_open = open,
-            Action::OpenGoal if writable(store, runtime) => {
+            Action::Changes(ChangesAction::Open(index)) => {
+                let Some(file) = runtime.chat_reads.details.as_ref().and_then(|details| details.files.get(index)) else { return };
+                if let Route::Session { machine, id, filters } = &shell.route { shell.navigate(review_route(machine, id, filters, true, Some(&file.path))); }
+            }
+            Action::Changes(ChangesAction::Revert(turn)) if writable(store, runtime) => { runtime.send(Operation::Revert(turn)); }
+            Action::Changes(_) => {}
+            Action::Goal(GoalAction::Edit) if writable(store, runtime) => {
                 self.goal
                     .begin(session(store, runtime).and_then(|row| row.goal.as_ref()));
                 self.goal_open = true;
@@ -802,7 +767,7 @@ impl LiveView {
                     }
                 }
             }
-            Action::Goal(_) | Action::OpenGoal => {}
+            Action::Goal(_) => {}
             Action::Configure(edit) if writable(store, runtime) => {
                 let options = runtime.configuration();
                 let operation = match edit {
@@ -811,9 +776,14 @@ impl LiveView {
                             key: option.id.clone(), value,
                         })
                     }),
-                    ConfigAction::Menu(_) => None,
+                    ConfigAction::ContinueWith(harness) => Some(Operation::ContinueWith(harness.into())),
+                    ConfigAction::Compact | ConfigAction::Report => Some(Operation::Prompt {
+                        text: if matches!(edit, ConfigAction::Compact) { "/compact" } else { "/context" }.into(),
+                        files: Vec::new(), steer: false, image_supported: None,
+                    }),
+                    ConfigAction::Menu => None,
                 };
-                self.configuration.apply(options, edit);
+                self.configuration.apply(edit);
                 if let Some(operation) = operation {
                     runtime.send(operation);
                 }
@@ -906,20 +876,21 @@ impl LiveView {
                 if let Some(i) = self.draft {
                     let slot = &mut self.drafts[i];
                     slot.composer.edit(edit, runtime.commands().1, runtime.file_hints());
+                    // These take no argument, so picking one runs it.
+                    if matches!(edit, ComposerAction::Hint(_)) && matches!(slot.composer.input().0, "/fork" | "/terminal") {
+                        return self.apply(Action::Compose(ComposerAction::Submit(false)), runtime, store, shell);
+                    }
                     if matches!(edit, ComposerAction::Changed | ComposerAction::RemoveFile(_) | ComposerAction::Hint(_))
                         && !slot.save(store, runtime) {
                         runtime.draft_failed();
                     }
                 }
             }
-            Action::Queue(index, send_now) => {
-                if let Some(row) = runtime
-                    .controls()
-                    .and_then(|controls| controls.queue.get(index))
-                {
-                    runtime.send(Operation::Queue {
-                        id: row.id.clone(),
-                        send_now,
+            Action::Queue(index, edit) => {
+                if let Some(id) = runtime.controls().and_then(|controls| controls.queue.get(index)).map(|row| row.id.clone()) {
+                    runtime.send(match edit {
+                        QueueEdit::Save(text) => Operation::EditQueue { id, text: text.into() },
+                        edit => Operation::Queue { id, send_now: matches!(edit, QueueEdit::SendNow) },
                     });
                 }
             }
@@ -1120,7 +1091,7 @@ fn can_retry_message(live: &Runtime) -> bool {
 pub(super) fn can_compact(store: &Store, live: &Runtime) -> bool {
     writable(store, live)
         && session(store, live).is_some_and(|row| row.running && row.ended_at.is_none())
-        && live.commands().1.iter().any(|command| command.as_ref() == "/compact")
+        && live.commands().1.iter().any(|command| &*command.name == "/compact")
 }
 
 fn earlier_rows<'a>(live: &'a Runtime, rows: &[Row]) -> &'a [Row] {

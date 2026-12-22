@@ -82,7 +82,7 @@ fn state_word(row: &SessionRow, state: Glyph, age: bool, now: u64) -> Option<Str
 }
 
 /// The agent CLI's name as people know it.
-pub(crate) fn harness_name(id: &str) -> &str {
+pub fn harness_name(id: &str) -> &str {
     match id {
         "shell" => "Shell",
         "agent" | "cursor" => "Cursor CLI",
@@ -97,7 +97,7 @@ pub(crate) fn harness_name(id: &str) -> &str {
 }
 
 /// A chat's name, else its title, else its agent; an unnamed terminal says that it is one.
-pub(crate) fn session_label(row: &SessionRow) -> String {
+pub fn session_label(row: &SessionRow) -> String {
     match (row.name.as_ref(), row.title.as_ref()) {
         ("", "") if row.transport.as_ref() == "acp" => harness_name(&row.harness).into(),
         ("", "") => format!("Terminal · {}", harness_name(&row.harness)),

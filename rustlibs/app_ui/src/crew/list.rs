@@ -145,14 +145,16 @@ impl Crew {
     /// The Crew page: every agent, and New agent.
     pub(super) fn draw_sheet(&mut self, ui: &mut Ui, saved: Option<&str>) -> Option<Route> {
         let (mut next, mut menu) = (None, None);
-        crate::system::ledger::page(ui, "crew-pane", |ui| {
+        kit::page(ui, "crew-pane", |ui| {
             ui.row(Node::row().w(Size::Grow).justify(Justify::SpaceBetween).align(Align::Center).gap(S[3]).padding(Edges::ZERO.b(S[4])), |ui| {
                 ui.label("Crew", HERO.role(Role::Heading));
                 if primary(ui, "create-agent", "New agent", false).clicked { next = Some(Route::CrewEdit { id: "new".into() }); }
             });
             if self.agents.is_empty() { ui.label("No agents yet.", *META); }
             for agent in &self.agents {
-                let link = ui.id(key_of(0, &agent.id), |ui| agent_row(ui, agent, saved == Some(agent.id.as_ref())));
+                let mut link = None;
+                ui.id(key_of(0, &agent.id), |ui| link = Some(agent_row(ui, agent, saved == Some(agent.id.as_ref()))));
+                let Some(link) = link else { continue };
                 if link.secondary { menu = Some((MenuOf::Agent(agent.id.clone()), press_point(ui, &link.handle))); }
                 if link.clicked { next = Some(Route::CrewAgent { id: agent.id.clone(), oauth_login: None }); }
             }

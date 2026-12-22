@@ -1,5 +1,5 @@
 //! Crew's text fields (web crew/builder.tsx): surface fill over a 2 px ink rule.
-use crate::kit::{self, BODY, CTL, S, TEXT};
+use crate::kit::{self, CTL, S, TEXT};
 use pxui::theme::Look;
 use pxui::ui::{Align, Node, Size};
 use pxui::{Fill, Handle, KeyCode, Label, Mods, ProseArea, Rect, Ui};
@@ -27,6 +27,7 @@ pub(super) struct Area<'a> {
     pub name: &'a str,
     pub placeholder: &'a str,
     pub body: Label,
+    pub line: f32,
     pub min: f32,
     pub max: f32,
     pub pad: f32,
@@ -36,7 +37,7 @@ pub(super) struct Area<'a> {
 }
 
 impl Area<'_> {
-    pub const DEFAULT: Self = Self { name: "", placeholder: "", body: Label::BODY, min: 0.0, max: f32::MAX, pad: S[1], grab: false, enter: false };
+    pub const DEFAULT: Self = Self { name: "", placeholder: "", body: Label::BODY, line: 20.3, min: 0.0, max: f32::MAX, pad: S[1], grab: false, enter: false };
 }
 
 /// Draws an `Area`. Returns whether Enter was pressed in it, when it leaves Enter to the caller.
@@ -46,8 +47,8 @@ pub(super) fn area(ui: &mut Ui, key: &'static str, value: &mut String, options: 
     let w = ui.rect(&field).w;
     let text = if value.is_empty() { "x" } else { value.as_str() };
     // The last line break has no line of its own in a measure.
-    let tail = if text.ends_with('\n') { options.body.line_height } else { 0.0 };
-    let lines = ui.text_service().measure(text, options.body.wrap(), (w > 0.0).then_some(w - 2.0 * S[3])).map_or(options.body.line_height, |size| size.height) + tail;
+    let tail = if text.ends_with('\n') { options.line } else { 0.0 };
+    let lines = ui.text_service().measure(text, options.body.wrap(), (w > 0.0).then_some(w - 2.0 * S[3])).map_or(options.line, |size| size.height) + tail;
     let h = (lines + 2.0 * options.pad + 2.0).clamp(options.min, options.max.max(options.min));
     ui.within(&field, &mut |ui| {
         let prose = ProseArea {

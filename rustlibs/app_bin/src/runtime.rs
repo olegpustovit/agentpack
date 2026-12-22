@@ -44,8 +44,8 @@ pub(super) struct ChatInbox {
     row_order_changed: bool,
     history_ready: bool,
     pub controls: Controls,
-    context: Option<(u8, Box<str>)>,
-    commands: Vec<Box<str>>,
+    context: Option<app_core::conversation::ContextUse>,
+    commands: Vec<app_core::conversation::Command>,
     commands_revision: u64,
     file_hints: Vec<Box<str>>,
     configuration: Vec<ConfigSetting>,
@@ -153,8 +153,8 @@ impl ChatInbox {
                     count += 1;
                     continue;
                 }
-                if let Patch::Context(percent, label) = change.patch {
-                    self.context = Some((percent, label));
+                if let Patch::Context(context) = change.patch {
+                    self.context = Some(context);
                     count += 1;
                     continue;
                 }
@@ -1927,7 +1927,7 @@ impl Runtime {
         self.chat.as_mut().is_some_and(ChatInbox::take_row_order_change)
     }
 
-    pub fn commands(&self) -> (u64, &[Box<str>]) {
+    pub fn commands(&self) -> (u64, &[app_core::conversation::Command]) {
         self.chat.as_ref().map_or((0, &[]), |chat| (chat.commands_revision, chat.commands.as_slice()))
     }
 
@@ -1935,9 +1935,7 @@ impl Runtime {
         self.chat.as_ref().map_or(&[], |chat| &chat.file_hints)
     }
 
-    pub fn context(&self) -> Option<(u8, &str)> {
-        self.chat.as_ref()?.context.as_ref().map(|(percent, label)| (*percent, label.as_ref()))
-    }
+    pub fn context(&self) -> Option<&app_core::conversation::ContextUse> { self.chat.as_ref()?.context.as_ref() }
 
     pub fn configuration(&self) -> &[ConfigSetting] {
         self.chat.as_ref().map_or(&[], |chat| &chat.configuration)
@@ -2409,6 +2407,8 @@ impl Runtime {
                                 if let Some(chat) = &mut self.chat {
                                     if let Some(Operation::Queue { id, .. }) = send.operation() {
                                         chat.controls.queue.retain(|entry| entry.id != *id);
+                                    } else if let Some(Operation::EditQueue { id, text }) = send.operation() {
+                                        if let Some(row) = chat.controls.queue.iter_mut().find(|row| row.id == *id) { row.text.clone_from(text); }
                                     } else if let Some(Operation::Configure { key, value }) = send.operation() {
                                         if let Some(option) = chat.configuration.iter_mut().find(|option| option.id == *key) {
                                             value.apply(option);
@@ -2816,6 +2816,9 @@ pub(super) fn failure_text(operation: &Operation) -> &'static str {
         Operation::Queue {
             send_now: false, ..
         } => "Couldn't remove the queued message",
+        Operation::EditQueue { .. } => "Couldn't edit the queued message",
+        Operation::Stop => "Couldn't stop the agent",
+        Operation::ContinueWith(_) => "Couldn't switch the agent",
         _ => "Couldn't send the answer",
     }
 }

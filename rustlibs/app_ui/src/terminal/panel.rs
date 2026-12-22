@@ -192,6 +192,13 @@ impl TerminalPane {
         }
     }
 
+    /// A session that is a terminal: its toolbar and its screen.
+    pub(crate) fn draw_session(&mut self, ui: &mut Ui, title: &str, place: &str) -> bool {
+        ui.label(title, *crate::kit::TITLE);
+        ui.label(place, *crate::kit::META);
+        self.draw(ui, true)
+    }
+
     pub(crate) fn draw_chat(&mut self, ui: &mut Ui, chat: &mut dyn FnMut(&mut Ui)) -> bool {
         if self.maximized {
             return self.draw(ui, false);

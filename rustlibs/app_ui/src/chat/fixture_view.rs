@@ -1,10 +1,10 @@
 use super::config::Config;
 use super::state::State;
 use super::{
-    inspector, panels, rows, Composer, ComposerAction, ConfigAction, Dock, Goal, GoalAction,
-    Inspection, Panel, RequestAction, Review, ReviewAction, END_LINE, END_TOLERANCE, REPLY_TEXT,
-    ROW_ESTIMATE,
+    panels, rows, Ask, Asker, Composer, ComposerAction, ConfigAction, ConfigView, Dock, Goal, GoalAction, Panel, Queued, QueueEdit,
+    RequestAction, Review, ReviewAction, Reviewed, END_LINE, END_TOLERANCE, REPLY_TEXT, ROW_ESTIMATE,
 };
+use crate::shell::session_head::harness_name;
 use crate::{Route, SessionQuery};
 use app_core::store::{Chat, SessionRow, Store};
 use pxui::{
@@ -151,29 +151,6 @@ impl ChatView {
         self.unavailable = state.unavailable();
         let mut action = None;
         ui.column(Node::column().h(Size::Grow).gap(8.0), |ui| {
-            ui.row(Node::row().gap(8.0).pad_x(16.0), |ui| {
-                ui.label(
-                    session.map_or(chat.session_id.as_ref(), |row| row.name.as_ref()),
-                    Label::TITLE.grow(),
-                );
-                if self.sub.is_some()
-                    && ui
-                        .button("parent", "Back to chat", &Button::DEFAULT)
-                        .clicked
-                {
-                    action = Some(Action::Parent);
-                }
-                if ui.button("details", "Details", &Button::DEFAULT).clicked {
-                    action = Some(Action::OpenPanel(Panel::Inspector));
-                }
-                if !chat.diffs.is_empty() && ui.button("review", "Review", &Button::DEFAULT).clicked
-                {
-                    action = Some(Action::Review(ReviewAction::Open(0)));
-                }
-                if !state.unavailable() && ui.button("goal", "Goal", &Button::DEFAULT).clicked {
-                    action = Some(Action::OpenPanel(Panel::Goal));
-                }
-            });
             if self.rows.is_empty() && self.composers[self.chat].sent.is_empty() {
                 ui.label("No messages yet.", Label::CAPTION);
                 self.list = None;
@@ -184,9 +161,6 @@ impl ChatView {
                 self.thread(ui, chat, State::Idle, &mut action);
                 state.draw(ui, self.now);
             }
-            if let Some(goal) = self.goals[self.chat].header(ui, !state.unavailable()) {
-                action = Some(Action::Goal(goal));
-            }
             if !self.follow
                 && ui
                     .button("latest", "Jump to latest", &Button::DEFAULT)
@@ -195,37 +169,30 @@ impl ChatView {
                 action = Some(Action::Latest);
             }
             if !state.unavailable() {
-                if let Some(answer) = self.requests[self.chat].draw(ui, &chat.requests) {
+                let harness = session.map_or("claude", |row| &row.harness);
+                let composer = &mut self.composers[self.chat];
+                for i in 0..composer.queue.len() {
+                    let (key, text, images) = (composer.queue[i].id, composer.queue[i].text.clone(), composer.queue[i].files.len());
+                    if let Some(QueueEdit::Remove) = composer.queue_row(ui, &Queued { key, text: &text, images, steering: false, editable: true }) {
+                        action = Some(Action::Compose(ComposerAction::RemoveMessage(key)));
+                    }
+                }
+                let asker = Asker { agent: harness_name(harness), scope: "", count: chat.requests.len() };
+                if let Some(answer) = self.requests[self.chat].draw(ui, &chat.requests, &asker) {
                     action = Some(Action::Answer(answer));
                 }
-                if let Some(edit) = self.composers[self.chat].draw(ui) {
+                let ask = Ask { placeholder: "Message", agent: harness_name(harness), attachments: true, queued: !composer.queue.is_empty() };
+                let configuration = &mut self.configurations[self.chat];
+                let mut configured = None;
+                if let Some(edit) = composer.draw(ui, &ask, &mut |ui| {
+                    configured = configuration.draw(ui, &ConfigView { harness, options: &chat.config, pending: &|_| None, context: None, switch: true });
+                }) {
                     action = Some(Action::Compose(edit));
                 }
-                if let Some(edit) = self.configurations[self.chat].draw(
-                    ui, &chat.config, chat.context.as_deref().map(|text| (text, chat.context_fraction)), &|_| None,
-                ) {
-                    action = Some(Action::Config(edit));
-                }
+                if let Some(edit) = configured { action = Some(Action::Config(edit)); }
             }
         });
         match self.panel {
-            Some(Panel::Inspector) => {
-                let details = Inspection {
-                    context: chat.context.as_deref(),
-                    context_detail: chat.context_detail.as_deref(),
-                    cost: chat.cost.as_deref(),
-                    agent_session_id: chat.agent_session_id.as_deref(),
-                    plan: chat
-                        .items
-                        .iter()
-                        .rfind(|row| row.kind.as_ref() == "plan")
-                        .and_then(|row| row.text.as_deref()),
-                    ..Inspection::default()
-                };
-                if inspector(ui, details) {
-                    action = Some(Action::ClosePanel);
-                }
-            }
             Some(Panel::QuickLook) if panels::quick_look(ui, self.preview.as_ref()) => {
                 action = Some(Action::ClosePanel)
             }
@@ -236,8 +203,11 @@ impl ChatView {
             }
             _ => {}
         }
-        if let Some(review) = self.review.draw(ui, &chat.diffs, "No changes.", false, !state.unavailable()) {
-            action = Some(Action::Review(review));
+        let view = Reviewed { empty: "No changes.", retry: false, writable: !state.unavailable(), agent: "Claude" };
+        if self.review.selected.is_some() {
+            ui.panel("review", &pxui::ui::Overlay::DEFAULT.name("Review changes").w_px(ui.view_size().width).padding(0.0), |ui| {
+                if let Some(review) = self.review.draw(ui, &chat.diffs, &view) { action = Some(Action::Review(review)); }
+            });
         }
         action
     }
@@ -372,7 +342,7 @@ impl ChatView {
                 return;
             }
             Action::Config(edit) => {
-                self.configurations[self.chat].apply(&store.chats[self.chat].config, edit);
+                self.configurations[self.chat].apply(edit);
                 return;
             }
             Action::Answer(answer) => {
@@ -389,19 +359,12 @@ impl ChatView {
                 return;
             }
             Action::Goal(goal) => {
-                self.goals[self.chat].apply(goal);
-                self.panel = None;
+                if !matches!(goal, GoalAction::Redraw) { self.panel = None; }
                 return;
             }
             Action::Review(action) => {
                 self.panel = None;
-                if matches!(action, ReviewAction::AddToComposer) {
-                    let prompt = self.review.take_prompt();
-                    self.composers[self.chat].append_review(&prompt, &store.chats[self.chat].commands, &[]);
-                    self.review.apply(ReviewAction::Close, &store.chats[self.chat].diffs);
-                } else {
-                    self.review.apply(action, &store.chats[self.chat].diffs);
-                }
+                self.review.apply(action, &store.chats[self.chat].diffs);
                 return;
             }
             Action::Select(index) => {

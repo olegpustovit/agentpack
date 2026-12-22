@@ -4,7 +4,7 @@ use super::list::{press_point, MenuOf};
 use super::{harness_name, machine_name, project_label, Action, Agent, Builds, Crew};
 use crate::kit::{self, BODY, CTL, HERO, META, S, SMALL, TEXT, TEXT2};
 use crate::settings::Panes;
-use crate::system::ledger::{self, group, group_with, wide, SUBJECT};
+use crate::system::ledger::{self, group, group_with, wide, Line, SUBJECT};
 use crate::Route;
 use app_core::client::ErrorKind;
 use app_core::readers::crew::{Wake, WakeRun};
@@ -29,7 +29,7 @@ fn server_name(address: &str) -> String {
 impl Crew {
     pub(super) fn draw_agent(&mut self, ui: &mut Ui, store: &Store, id: &str, memory: &mut Panes) -> Option<Route> {
         let mut next = None;
-        ledger::page(ui, "crew-pane", |ui| {
+        kit::page(ui, "crew-pane", |ui| {
             if kit::word(ui, "back", "‹ Crew").clicked { next = Some(Route::Crew { saved: None }); }
             ui.node("gap", Node::DEFAULT.h_px(S[1]));
             let Some(agent) = self.agent(id) else {
@@ -53,11 +53,11 @@ impl Crew {
                     if editable && kit::word(ui, "edit-agent", "Edit").clicked { next = Some(Route::CrewEdit { id: agent.id.clone() }); }
                 });
             });
-            group(ui, "Charter", |ui| charter(ui, store, agent));
+            group(ui, "Charter", Line::Plain, |ui| charter(ui, store, agent));
             if editable { next = self.draw_connections(ui, id).or(next.take()); }
             next = self.draw_wakes(ui, id).or(next.take());
             let Some(agent) = self.agent(id) else { return };
-            group(ui, "Memory", |ui| memory.draw_agent_memory(ui, agent, &self.threads));
+            group(ui, "Memory", Line::Acts, |ui| memory.draw_agent_memory(ui, agent, &self.threads));
         });
         self.draw_wake_editor(ui);
         next
@@ -69,7 +69,7 @@ impl Crew {
         let current = self.connector_change.as_ref().filter(|(owner, _)| owner == &agent.id).map_or(agent.connectors.as_slice(), |(_, ids)| ids.as_slice());
         let vault = || Route::System { query: Default::default(), anchor: Some("connections".into()) };
         let mut connect = false;
-        group_with(ui, "MCP access", |ui| {
+        group_with(ui, "MCP access", Line::Plain, |ui| {
             // It shares the margin with the head, so its words stand on two lines.
             let press = ui.pressable("connect-server", Node::row().min_h(*CTL).w(if wide() { Size::Grow } else { Size::Fit }), &Pressable::DEFAULT.look(&kit::WASH), |ui, _| {
                 let text = SMALL.weight(700);
@@ -95,12 +95,12 @@ impl Crew {
                         });
                     }
                     for missing in current.iter().filter(|id| !rows.iter().any(|row| &row.id == *id)) {
-                        ui.id(key_of(0, missing), |ui| ledger::row(ui, "Connection unavailable", "", |ui| {
+                        ui.id(key_of(0, missing), |ui| ledger::row(ui, "Connection unavailable", "", Line::Acts, |ui| {
                             if kit::word(ui, "remove-grant", "Remove grant").clicked && self.connector_change.is_none() { change = Some((missing.clone(), false)); }
                         }));
                     }
                 }
-                Some(Err(error)) => ledger::row(ui, error.kind.unavailable_label().unwrap_or("Couldn't load MCP connections"), "", |ui| {
+                Some(Err(error)) => ledger::row(ui, error.kind.unavailable_label().unwrap_or("Couldn't load MCP connections"), "", Line::Acts, |ui| {
                     if error.kind != ErrorKind::NeedsUpdate { read |= kit::word(ui, "retry-connections", "Retry").clicked; }
                 }),
                 None => {}
@@ -124,7 +124,7 @@ impl Crew {
         if wakes.iter().any(|wake| wake.agent_id.as_ref() == agent) {
             let now = now_ms();
             ui.repaint_after(60.0);
-            group(ui, "Triggers", |ui| {
+            group(ui, "Triggers", Line::Acts, |ui| {
                 for wake in wakes.iter().filter(|row| row.agent_id.as_ref() == agent) {
                     ui.id(key_of(0, &wake.id), |ui| next = self.draw_wake(ui, wake, now).or(next.take()));
                 }
@@ -143,7 +143,7 @@ impl Crew {
         let node = Node::row().w(Size::Grow).gap(S[4]);
         let item = ui.node("wake", if wide { node.align(Align::Baseline).pad_y(S[2]) } else { node.align(Align::Center).pad_y(S[1]).min_h(*kit::ROW_LIST) });
         ui.within(&item, &mut |ui| {
-            let mut state = |ui: &mut Ui| {
+            let state = |ui: &mut Ui, toggle: &mut bool| {
                 ui.row(if wide { Node::row().w_px(STATE) } else { Node::row() }, |ui| {
                     if paused { return; }
                     let word = if wake.enabled { "On" } else { "Off" };
@@ -153,10 +153,10 @@ impl Crew {
                         kit::underline(ui, &text, style);
                     });
                     ui.a11y_name(&press.handle, &wake.name);
-                    toggle |= press.clicked;
+                    *toggle |= press.clicked;
                 });
             };
-            if wide { state(ui); }
+            if wide { state(ui, &mut toggle); }
             ui.column(if wide { Node::column().w_px(SUBJECT) } else { Node::column().w(Size::Grow) }, |ui| {
                 let words = format!("{} · {}", wake.name, when(wake));
                 let line = BODY.line_height(20.0).grow().wrap();
@@ -181,7 +181,7 @@ impl Crew {
                 });
                 if let Some((_, since)) = self.running_wake.as_ref().filter(|(id, _)| id == &wake.id) { crate::chat::working(ui, *since, "Running trigger"); }
             });
-            if !wide { state(ui); }
+            if !wide { state(ui, &mut toggle); }
             let run = kit::quiet(ui, "run-wake", "Run now");
             ui.a11y_name(&run.handle, &format!("Run {} now", wake.name));
             if run.clicked && self.running_wake.is_none() {
@@ -219,10 +219,10 @@ fn charter(ui: &mut Ui, store: &Store, agent: &Agent) {
     let body = BODY.line_height(20.0).grow().wrap();
     ui.column(Node::column().w(Size::Grow).gap(S[2]), |ui| {
         let line = |ui: &mut Ui, name: &str, f: &mut dyn FnMut(&mut Ui)| {
-            ui.id(key_of(0, name), |ui| ui.row(Node::row().w(Size::Grow).gap(S[2]), |ui| {
+            ui.id(key_of(0, name), |ui| { ui.row(Node::row().w(Size::Grow).gap(S[2]), |ui| {
                 ui.label(name, META.line_height(20.0).w_px(120.0));
                 ui.column(Node::column().w(Size::Grow), |ui| f(ui));
-            }));
+            }); });
         };
         if !agent.handles.is_empty() { line(ui, "Handles", &mut |ui| for text in &agent.handles { ui.label(text, body); }); }
         for (name, text) in [("Hands off", &agent.hands_off), ("Done when", &agent.done_when)] {

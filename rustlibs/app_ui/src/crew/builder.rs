@@ -6,7 +6,6 @@ use super::list::primary;
 use super::pick::{picker, Choice};
 use super::{machine_name, project_label, Action, Agent, Builds, Crew, Draft};
 use crate::kit::{self, BODY, CTL, HERO, META, S};
-use crate::system::ledger;
 use crate::Route;
 use app_core::readers::crew::Traits;
 use app_core::store::Store;
@@ -74,10 +73,10 @@ fn overlap<'a>(draft: &Draft, agents: &'a [Agent]) -> Option<(&'a str, &'a str)>
 }
 
 fn row(ui: &mut Ui, label: &str, mut f: impl FnMut(&mut Ui)) {
-    ui.id(key_of(0, label), |ui| ui.row(Node::row().w(Size::Grow).min_h(*CTL).gap(S[2]).align(Align::Center), |ui| {
+    ui.id(key_of(0, label), |ui| { ui.row(Node::row().w(Size::Grow).min_h(*CTL).gap(S[2]).align(Align::Center), |ui| {
         ui.label(label, META.w_px(120.0));
         ui.column(Node::column().w(Size::Grow), |ui| f(ui));
-    }));
+    }); });
 }
 
 /// The way back, then the page's name.
@@ -100,7 +99,7 @@ impl Crew {
         }
         let draft = self.draft.as_mut()?;
         let (mut next, mut submit) = (None, false);
-        ledger::page(ui, "crew-pane", |ui| {
+        kit::page(ui, "crew-pane", |ui| {
             ui.column(Node::column().w(Size::Grow).gap(S[4]), |ui| {
                 if head(ui, "‹ Crew", "New agent") { next = Some(Route::Crew { saved: None }); }
                 ui.row(Node::row().w(Size::Grow).gap(S[4]).align(Align::Center), |ui| {
@@ -167,13 +166,13 @@ impl Crew {
         }
         let saved = self.agents.iter().chain(&self.retired).find(|agent| agent.id.as_ref() == id);
         let (Some(draft), Some(saved)) = (self.draft.as_mut(), saved) else {
-            ledger::page(ui, "crew-pane", |ui| { ui.label("No such agent", *BODY); });
+            kit::page(ui, "crew-pane", |ui| { ui.label("No such agent", *BODY); });
             return None;
         };
         let (agents, pick) = (&self.agents, &mut self.pick);
         let (mut next, mut submit, mut delete) = (None, false, false);
         let page = || Route::CrewAgent { id: id.into(), oauth_login: None };
-        ledger::page(ui, "crew-pane", |ui| {
+        kit::page(ui, "crew-pane", |ui| {
             ui.column(Node::column().w(Size::Grow).gap(S[4]), |ui| {
                 if head(ui, &format!("‹ {}", saved.name), &saved.name) { next = Some(page()); }
                 ui.column(Node::column().w(Size::Grow).gap(S[1]), |ui| {
@@ -273,13 +272,13 @@ fn more_rows(ui: &mut Ui, store: &Store, pick: &mut super::pick::Open, draft: &m
                     Limit::NotProject(index) => (100 + index, format!("Remove exclusion {}", project_label(&draft.exclude_projects[index]))),
                     Limit::NotMachine(index) => (200 + index, format!("Remove exclusion {}", machine_name(store, &draft.exclude_machines[index]))),
                 };
-                ui.id(at as i64, |ui| ui.row(Node::row().min_h(*CTL).gap(S[2]).align(Align::Center), |ui| {
+                ui.id(at as i64, |ui| { ui.row(Node::row().min_h(*CTL).gap(S[2]).align(Align::Center), |ui| {
                     words(ui);
                     if at == 0 { return; }
                     let cross = ui.pressable("remove", Node::row().h_px(*CTL).pad_x(S[2]).align(Align::Center), &Pressable::DEFAULT.look(&kit::WASH), |ui, _| { ui.label("×", *BODY); });
                     ui.a11y_name(&cross.handle, &name);
                     if cross.clicked { remove = Some(limit); }
-                }));
+                }); });
             });
             match remove {
                 Some(Limit::Only(index)) => { draft.projects.remove(index); }

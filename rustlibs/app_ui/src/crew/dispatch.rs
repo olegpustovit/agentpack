@@ -305,7 +305,7 @@ fn crew_thread_targets_the_first_mention_of_a_member() {
     ui.set_a11y(true);
     let route = crate::Route::Thread { id: "fixture-thread".into(), context: None };
     ui.frame(&pxui::FrameIn::new(740.0, 960.0), &mut |ui| {
-        crew.draw(ui, &Default::default(), &route, &mut Default::default(), Some(&mut |ui, _, side| side.crew.draw_to(ui, "fixture-thread")));
+        crew.draw(ui, &Default::default(), &route, &mut Default::default(), Some(&mut |ui, _, part| if let crate::shell::ChatPart::Thread(crew, _) = part { crew.draw_to(ui, "fixture-thread") }));
     }).unwrap();
     for value in ["To Dana Lee", "Outside isn't in this thread", "Auto · Codex"] {
         assert!(pxui::testing::find(&ui, pxui::Role::Label, value).is_some(), "missing {value}");

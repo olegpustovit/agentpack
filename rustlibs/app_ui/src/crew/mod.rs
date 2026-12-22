@@ -20,7 +20,7 @@ use app_core::store::Store;
 use face::Look;
 use pxui::{Label, Ui};
 
-pub use thread::{Ask, AskKind, Body, Post, PostKind, Saved, Side};
+pub use thread::{Ask, AskKind, Body, Post, PostKind, Saved};
 
 #[cfg(any(test, feature = "fixtures"))]
 mod fixtures;
@@ -399,13 +399,11 @@ impl Crew {
     }
 
     fn filter_threads(&mut self) {
-        self.thread_matches.clear();
+        let mut matches = std::mem::take(&mut self.thread_matches);
+        matches.clear();
         let query = self.find.as_deref().unwrap_or_default().trim().to_lowercase();
-        if query.is_empty() {
-            return;
-        }
         let mut text = String::new();
-        self.thread_matches.extend(self.threads.iter().enumerate().filter_map(|(index, row)| {
+        matches.extend(self.threads.iter().enumerate().filter_map(|(index, row)| {
             text.clear();
             text.push_str(row.title());
             for id in &row.members {
@@ -414,8 +412,9 @@ impl Crew {
             }
             text.push(' ');
             text.push_str(&row.last_message);
-            text.to_lowercase().contains(&query).then_some(index)
+            (!query.is_empty() && text.to_lowercase().contains(&query)).then_some(index)
         }));
+        self.thread_matches = matches;
     }
 
     #[cfg(feature = "fixtures")]
@@ -446,7 +445,7 @@ impl Crew {
         let next = match route {
             Route::Thread { .. } => self.draw_thread(ui, store, route, panes, body),
             Route::NewThread { .. } => {
-                if let Some(body) = body { body(ui, route, Side { crew: self, panes }); }
+                if let Some(body) = body { body(ui, route, crate::shell::ChatPart::Thread(self, panes)); }
                 self.next.take()
             }
             Route::Crew { saved } => self.draw_sheet(ui, saved.as_deref()),

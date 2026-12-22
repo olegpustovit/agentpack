@@ -14,14 +14,8 @@ use pxui::{Fill, Label, MenuItem, Pressable, Rect, Role, Ui};
 
 const HARNESSES: [&str; 7] = ["", "claude", "codex", "opencode", "cursor", "omp", "grok"];
 
-/// What the host needs of the shell while it draws a chat or a thread's log.
-pub struct Side<'a> {
-    pub crew: &'a mut Crew,
-    pub panes: &'a mut Panes,
-}
-
-/// Draws a chat's or a thread's body.
-pub type Body<'a> = dyn FnMut(&mut Ui, &Route, Side<'_>) + 'a;
+/// The host's part of a page.
+pub type Body<'a> = dyn FnMut(&mut Ui, &Route, crate::shell::ChatPart<'_>) + 'a;
 
 /// One line of a thread's log. A message's words are the host's row with the same id.
 pub struct Post {
@@ -62,7 +56,7 @@ pub enum AskKind {
 }
 
 impl Crew {
-    pub(super) fn draw_thread(&mut self, ui: &mut Ui, store: &Store, route: &Route, panes: &mut Panes, body: Option<&mut Body<'_>>) -> Option<Route> {
+    pub(super) fn draw_thread(&mut self, ui: &mut Ui, store: &Store, route: &Route, panes: &mut Panes, mut body: Option<&mut Body<'_>>) -> Option<Route> {
         let Route::Thread { id, context } = route else { return None };
         let Some(index) = self.threads.iter().position(|row| row.id == *id) else {
             let mut back = false;
@@ -86,7 +80,7 @@ impl Crew {
             ui.row(Node::row().w(Size::Grow).h(Size::Grow), |ui| {
                 ui.column(Node::column().w(Size::Grow).h(Size::Grow), |ui| {
                     next = self.draw_head(ui, index, context.as_deref(), writable);
-                    if let Some(body) = body { body(ui, route, Side { crew: self, panes }); }
+                    if let Some(body) = &mut body { body(ui, route, crate::shell::ChatPart::Thread(self, panes)); }
                 });
                 if open && !over { next = self.draw_inspector(ui, store, index, panes, writable).or(next.take()); }
             });
@@ -99,7 +93,8 @@ impl Crew {
         let phone = kit::phone();
         let thread = &self.threads[index];
         let id = thread.id.clone();
-        let mut next = None;
+        let harness = harness_label(thread, self.harness_pending.as_ref() == Some(&id));
+        let (mut next, mut opened, mut stop) = (None, None, false);
         let back = kit::sticky_head(ui, "thread-head", "Back to Agents", |ui| {
             ui.row(Node::row().w(Size::Grow).gap(S[3]).align(Align::Center), |ui| {
                 if !phone {
@@ -112,14 +107,16 @@ impl Crew {
                 if press.clicked { next = Some(context_route(thread, context)); }
             }
             if !phone && writable {
-                let word = kit::quiet(ui, "thread-harness", &harness_label(thread, self.harness_pending.as_ref() == Some(&id)));
+                let word = kit::quiet(ui, "thread-harness", &harness);
                 ui.a11y_name(&word.handle, "Coding agent");
-                if word.clicked { self.head_menu = Some((HeadMenu::Harness, ui.rect(&word.handle))); }
+                if word.clicked { opened = Some((HeadMenu::Harness, ui.rect(&word.handle))); }
             }
-            if thread.working && !phone && writable && kit::word(ui, "stop-thread", "Stop").clicked { self.action = Some(Action::StopThread(id.clone())); }
+            if thread.working && !phone && writable && kit::word(ui, "stop-thread", "Stop").clicked { stop = true; }
             let more = kit::quiet(ui, "more", "More");
-            if more.clicked { self.head_menu = Some((HeadMenu::More, ui.rect(&more.handle))); }
+            if more.clicked { opened = Some((HeadMenu::More, ui.rect(&more.handle))); }
         });
+        if opened.is_some() { self.head_menu = opened; }
+        if stop { self.action = Some(Action::StopThread(id)); }
         if back { return Some(Route::Agents); }
         next.or_else(|| self.draw_head_menu(ui, index, context))
     }
@@ -188,7 +185,7 @@ impl Crew {
                 ui.a11y_name(&press.handle, &text);
                 if press.clicked { self.toggle(post.id); }
                 if open {
-                    let list = ui.column(Node::column().w(Size::Grow).padding(Edges::ZERO.l(1.0 + S[4])).role(Role::List), |ui| for id in used { panes.draw_loaded_fact(ui, id, id, "memory", writable); });
+                    let list = ui.column(Node::column().w(Size::Grow).padding(Edges::ZERO.l(1.0 + S[4])).role(Role::List), |ui| for id in &used { panes.draw_loaded_fact(ui, id, id, "memory", writable); });
                     kit::left_bar(ui, &list, 1.0, TEXT2, 0.0);
                 }
             }
@@ -251,7 +248,7 @@ impl Crew {
             if !now.is_empty() { (state, bold) = (now.into(), true); } else if state == "working" || state == "started" { (state, bold) = ("done".into(), false); }
         }
         let title = if !title.is_empty() { title } else { live.map_or("Build", |row| if row.name.is_empty() { &row.title } else { &row.name }) };
-        let place: Vec<_> = live.into_iter().flat_map(|row| [row.project_name.as_ref(), super::machine_name(store, &row.node_id)]).filter(|text| !text.is_empty()).collect();
+        let place: Vec<_> = live.into_iter().flat_map(|row| [crate::shell::build_list::project_label(row), super::machine_name(store, &row.node_id)]).filter(|text| !text.is_empty()).collect();
         let node = live.map_or(node, |row| &row.node_id);
         let card = ui.pressable("build-card", Node::column().w(Size::Grow).padding(Edges::new(2.0 + S[4], S[0], 0.0, S[0])).role(Role::Link), &Pressable::DEFAULT.look(&kit::WASH), |ui, _| {
             let style = SMALL.weight(650).line_height(20.0);
@@ -484,7 +481,7 @@ impl Crew {
         let mut pick = std::mem::take(&mut self.pick);
         let mut submit = false;
         let (ready, named) = (!text.trim().is_empty() && count > 0, self.named(text, &members));
-        crate::system::ledger::page(ui, "crew-pane", |ui| ui.column(Node::column().w(Size::Grow).gap(S[5]), |ui| {
+        kit::page(ui, "crew-pane", |ui| { ui.column(Node::column().w(Size::Grow).gap(S[5]), |ui| {
             ui.label("New thread", HERO.role(Role::Heading));
             ui.row(Node::row().w(Size::Grow).gap(S[3]).align(Align::Baseline).wrap(), |ui| {
                 let big = BODY.size(20.0).line_height(34.0).tracking(-0.015);
@@ -492,12 +489,12 @@ impl Crew {
                 let mut gone = None;
                 for (index, id) in members.iter().enumerate() {
                     let name = self.name(id);
-                    ui.id(key_of(0, id), |ui| ui.row(Node::row().gap(S[2]).align(Align::Baseline), |ui| {
+                    ui.id(key_of(0, id), |ui| { ui.row(Node::row().gap(S[2]).align(Align::Baseline), |ui| {
                         ui.label(name, big.weight(650));
                         let cross = ui.pressable("remove", Node::row().pad_x(S[1]), &Pressable::DEFAULT.look(&kit::WASH), |ui, _| { ui.label("×", big.weight(650)); });
                         ui.a11y_name(&cross.handle, &format!("Remove {name}"));
                         if cross.clicked { gone = Some(index); }
-                    }));
+                    }); });
                 }
                 if let Some(index) = gone { members.remove(index); }
                 let rest: Vec<_> = self.agents.iter().filter(|agent| !members.contains(&agent.id)).collect();
@@ -529,7 +526,7 @@ impl Crew {
                     ui.row(Node::row().w(Size::Grow).justify(Justify::End).padding(Edges::ZERO.t(S[1])), |ui| { ui.label(missing, *META); });
                 }
             });
-        }));
+        }); });
         self.pick = pick;
         if members != self.new_members(with) {
             self.new_members = Some(members);
@@ -592,7 +589,7 @@ fn slab_button<K: Into<pxui::Key>>(ui: &mut Ui, key: K, text: &str, filled: bool
 fn slab_line(ui: &mut Ui, name: &str, placeholder: &str, value: &mut String) -> bool {
     let ink = kit::ink(kit::ON_SIGNAL);
     let prose = pxui::ProseArea { body: BODY.color(kit::ON_SIGNAL), name, placeholder, placeholder_ink: ink, caret_ink: ink, menu_input: true, ..pxui::ProseArea::DEFAULT };
-    let pad = (*CTL - 2.0 - BODY.line_height) / 2.0;
+    let pad = (*CTL - 2.0 - 20.3) / 2.0;
     let field = ui.text_area_prose("answer", value, Node::column().w(Size::Grow).h_px(*CTL).padding(Edges::new(S[2], pad, S[2], pad + 2.0)), &prose).expect("the field is laid out");
     let (changed, focused, handle) = (field.changed.map(|text| text.replace(['\r', '\n'], " ")), field.response.focused, field.response.handle);
     if let Some(text) = changed { *value = text; }
