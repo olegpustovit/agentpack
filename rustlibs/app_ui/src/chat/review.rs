@@ -4,7 +4,7 @@ use super::markdown::{CopyMenu, selectable_label};
 use crate::kit::{self, ink, BODY, CTL, META, S, TEXT, TEXT2};
 use app_core::review::{DiffFile, DiffLine};
 use pxui::ui::{Align, Edges, Justify, Look, Menu, MenuContext, MenuItem, Node, SectionList, SectionPart, Size, States};
-use pxui::{Handle, KeyCode, Mods, Point, Pressable, TextSpan, Ui};
+use pxui::{Handle, KeyCode, Mods, Point, Pressable, Ui};
 use std::fmt::Write;
 
 pub(super) const LINE_HEIGHT: f32 = 20.0;
@@ -230,8 +230,7 @@ impl Review {
                 let style = mono.color(text).wrap().grow();
                 let words = selectable_label(ui, content, style, Some(2), &mut self.selection);
                 if !line.marks.is_empty() {
-                    let strong = ui.color(strong);
-                    let spans: Vec<_> = line.marks.iter().take(256).map(|&(start, end)| TextSpan::new(start, end).background(strong)).collect();
+                    let spans: Vec<_> = line.marks.iter().take(super::markdown::SPANS).map(|mark| super::markdown::diff_span(mark, content.len(), strong)).collect();
                     let _ = ui.text_line_box(&words, content, style, &spans);
                 }
             });
@@ -259,7 +258,12 @@ impl Review {
         let Some(editor) = &mut self.editing else { return };
         ui.column(Node::column().w(Size::Grow).margin(Edges::all(S[1])).pad(S[2]).gap(S[1]), |ui| {
             let name = format!("Comment on {}:{}", editor.path, editor.number);
-            if let Some(text) = super::area(ui, "comment", &name, "", &editor.text, 44.0, std::mem::take(&mut self.grab)) { editor.text = text; }
+            let options = pxui::ProseArea { body: *META, name: &name, focus: std::mem::take(&mut self.grab).then_some(true), ..pxui::ProseArea::DEFAULT };
+            let node = Node::column().w(Size::Grow).margin(Edges::xy(1.0, 1.0)).h_px(43.0).pad_x(S[2]).pad_y(S[1]);
+            let area = ui.text_area_prose("comment", &editor.text, node, &options).expect("the field is laid out");
+            let (focused, handle) = (area.response.focused, area.response.handle);
+            if let Some(text) = area.changed { editor.text = text.to_owned(); }
+            if focused { ui.canvas_over(&handle, |paint, rect| paint.stroke(pxui::Rect::new(rect.x - 2.5, rect.y - 2.5, rect.w + 5.0, rect.h + 5.0), pxui::Stroke::new(ink(kit::RING).with_alpha(128)).width(3.0))); }
             let ready = !editor.text.trim().is_empty();
             ui.row(Node::row().w(Size::Grow).justify(Justify::End).gap(S[1]), |ui| {
                 if small_edge(ui, "cancel-comment", "Cancel").clicked { *action = Some(ReviewAction::CancelComment); }

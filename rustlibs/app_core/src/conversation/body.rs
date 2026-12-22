@@ -254,12 +254,65 @@ fn changed(old: &str, new: &str) -> [Vec<Range<u32>>; 2] {
     if old.len() + new.len() > 8192 { return out; }
     let sides = [words(old), words(new)];
     let start = |side: usize, word: usize| sides[side][..word].iter().map(|word| word.len() as u32).sum::<u32>();
-    for op in capture_diff_slices(Algorithm::Myers, &sides[0], &sides[1]) {
-        if matches!(op, DiffOp::Equal { .. }) { continue; }
-        for (side, range) in [op.old_range(), op.new_range()].into_iter().enumerate() {
-            if !range.is_empty() { out[side].push(start(side, range.start)..start(side, range.end)); }
+    let mut from = [0; 2];
+    let ends = (sides[0].len(), sides[1].len(), 0);
+    for (old, new, len) in kept(&sides[0], &sides[1]).into_iter().chain([ends]) {
+        for (side, to) in [old, new].into_iter().enumerate() {
+            if from[side] < to { out[side].push(start(side, from[side])..start(side, to)); }
+            from[side] = to + len;
         }
     }
+    out
+}
+
+// The runs both sides have, as (old, new, length). Many shortest edits are equally short: this takes the one the web's "diff"
+// package takes, which another implementation of the same search need not.
+fn kept(old: &[&str], new: &[&str]) -> Vec<(usize, usize, usize)> {
+    // How far a path got in "old", and its last run, which names the run before it.
+    type Path = (isize, Option<usize>);
+    let (olds, news) = (old.len() as isize, new.len() as isize);
+    let mut runs: Vec<(usize, usize, usize, Option<usize>)> = Vec::new();
+    let mut follow = |(at, last): Path, diagonal: isize| -> (Path, isize) {
+        let from = at + 1;
+        let len = old[from as usize..].iter().zip(&new[(from - diagonal) as usize..]).take_while(|(a, b)| a == b).count();
+        if len == 0 { return ((at, last), at - diagonal); }
+        runs.push((from as usize, (from - diagonal) as usize, len, last));
+        ((at + len as isize, Some(runs.len() - 1)), at - diagonal + len as isize)
+    };
+    let (first, at) = follow((-1, None), 0);
+    let mut end = (first.0 + 1 >= olds && at + 1 >= news).then_some(first);
+    let offset = olds + news + 1;
+    let mut best: Vec<Option<Path>> = vec![None; 2 * offset as usize + 1];
+    best[offset as usize] = Some(first);
+    let (mut low, mut high) = (isize::MIN, isize::MAX);
+    let mut edits = 1;
+    'search: while end.is_none() && edits < offset {
+        let mut diagonal = low.max(-edits);
+        while diagonal <= high.min(edits) {
+            let at = (diagonal + offset) as usize;
+            let (remove, add) = (best[at - 1].take(), best[at + 1]);
+            let add = add.filter(|path| (0..news).contains(&(path.0 - diagonal)));
+            let remove = remove.filter(|path| path.0 + 1 < olds);
+            best[at] = match (remove, add) {
+                (None, None) => None,
+                (Some(remove), add) if add.is_none_or(|add| remove.0 >= add.0) => Some((remove.0 + 1, remove.1)),
+                (_, add) => add,
+            };
+            if let Some(path) = best[at] {
+                let (path, new_at) = follow(path, diagonal);
+                if path.0 + 1 >= olds && new_at + 1 >= news { end = Some(path); break 'search; }
+                best[at] = Some(path);
+                if path.0 + 1 >= olds { high = high.min(diagonal - 1); }
+                if new_at + 1 >= news { low = low.max(diagonal + 1); }
+            }
+            diagonal += 2;
+        }
+        edits += 1;
+    }
+    let mut out = Vec::new();
+    let mut at = end.and_then(|path| path.1);
+    while let Some(run) = at { let (old, new, len, before) = runs[run]; out.push((old, new, len)); at = before; }
+    out.reverse();
     out
 }
 
@@ -293,22 +346,25 @@ fn line_marks(lines: &[&str], language: Option<&str>) -> Vec<Vec<Mark>> {
 }
 
 impl Diff {
-    pub fn new(edit: &Edit) -> Self {
+    pub fn new(edit: &Edit) -> Self { Self::of(&edit.path, &edit.old, &edit.new, MAX_DIFF_LINES) }
+
+    /// At most "limit" changed lines.
+    pub fn of(path: &str, old: &str, new: &str, limit: usize) -> Self {
         let split = |text: &'_ str| -> Vec<String> { text.split_inclusive('\n').map(Into::into).collect() };
-        let sides = [split(&edit.old), split(&edit.new)];
-        let language = edit.path.rsplit_once('.').and_then(|(_, extension)| match extension.to_ascii_lowercase().as_str() {
+        let sides = [split(old), split(new)];
+        let language = path.rsplit_once('.').and_then(|(_, extension)| match extension.to_ascii_lowercase().as_str() {
             "go" => Some("go"),
             "ts" | "tsx" | "js" | "jsx" => Some("typescript"),
             "sh" | "bash" => Some("bash"),
             "json" => Some("json"),
             _ => None,
         });
-        let mut diff = Self { path: edit.path.clone(), ..Self::default() };
+        let mut diff = Self { path: path.into(), ..Self::default() };
         let mut numbers = [1, 1];
         for op in capture_diff_slices(Algorithm::Myers, &sides[0], &sides[1]) {
             if matches!(op, DiffOp::Equal { .. }) { continue; }
             let part = |side: usize, range: Range<usize>| -> Vec<&str> {
-                sides[side][range].iter().take(MAX_DIFF_LINES).map(|line| line.trim_end_matches('\n')).collect()
+                sides[side][range].iter().take(limit).map(|line| line.trim_end_matches('\n')).collect()
             };
             let lines = [part(0, op.old_range()), part(1, op.new_range())];
             let code = [line_marks(&lines[0], language), line_marks(&lines[1], language)];
@@ -316,13 +372,13 @@ impl Diff {
                 let words = match (lines[0].get(i), lines[1].get(i)) { (Some(old), Some(new)) => changed(old, new), _ => Default::default() };
                 for side in 0..2 {
                     let Some(text) = lines[side].get(i) else { continue };
-                    if diff.lines.len() >= MAX_DIFF_LINES { diff.cut = true; return diff; }
+                    if diff.lines.len() >= limit { diff.cut = true; return diff; }
                     diff.lines.push(Line { added: side == 1, number: numbers[side], text: (*text).into(), marks: overlay(&code[side][i], &words[side]) });
                     numbers[side] += 1;
                 }
             }
         }
-        diff.cut = diff.lines.len() >= MAX_DIFF_LINES;
+        diff.cut = diff.lines.len() >= limit;
         diff
     }
 }
@@ -363,5 +419,16 @@ mod tests {
         assert_eq!(lines, [(false, 1, "let a = 1;"), (true, 1, "let b = 1;"), (false, 2, "gone")]);
         assert_eq!(diff.lines[0].marks.as_ref(), [Mark { range: 4..5, style: CHANGED }]);
         assert!(!diff.cut);
+    }
+
+    #[test]
+    fn of_equally_short_edits_the_webs_is_marked() {
+        let (old, new) = ("let conn = dial(ctx, record, 0)?;", "let since = record.last_offset.load();");
+        let shown = |line: &str, ranges: &[Range<u32>]| ranges.iter().map(|range| line[range.start as usize..range.end as usize].to_owned()).collect::<Vec<_>>();
+        let [del, add] = changed(old, new);
+        assert_eq!(shown(old, &del), ["conn", "dial(ctx, ", ", 0", "?"]);
+        assert_eq!(shown(new, &add), ["since", ".last_offset.load("]);
+        assert_eq!(changed("a", "b"), [vec![0..1], vec![0..1]]);
+        assert_eq!(changed("same", "same"), [vec![], vec![]]);
     }
 }

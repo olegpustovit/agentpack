@@ -1,5 +1,5 @@
 //! A turn's work: one line that opens into its thoughts and steps, as ActivityGroup, ToolRow and ThoughtBlock on the web.
-use app_core::conversation::body::{self, Diff, Output, Table, CHANGED};
+use app_core::conversation::body::{self, Diff, Output, Table};
 use app_core::conversation::tools::{self, Tool};
 use app_core::conversation::{Kind, Row};
 use app_core::markdown::Markdown;
@@ -8,7 +8,7 @@ use std::cell::Cell;
 use pxui::theme::{Look, State};
 use pxui::ui::{Align, Node, Size};
 use pxui::geom::Edges;
-use pxui::{Flags, Label, Point, Pressable, Response, Rgba, TextSpan, Ui};
+use pxui::{Flags, Label, Point, Pressable, Response, TextSpan, Ui};
 
 use super::markdown::{self, CopyMenu, Links};
 use super::code_text;
@@ -492,8 +492,7 @@ fn draw_diff(ui: &mut Ui, diff: &Diff, place: &Place<'_>, copy: &mut Option<Copy
                         let mut spans = [TextSpan::new(0, 0); markdown::SPANS];
                         let marks = &line.marks[..line.marks.len().min(markdown::SPANS)];
                         for (span, mark) in spans.iter_mut().zip(marks) {
-                            *span = markdown::mark_span(mark, 0, line.text.len());
-                            if mark.style & CHANGED != 0 { *span = span.background(Rgba::token(strong)); }
+                            *span = markdown::diff_span(mark, line.text.len(), strong);
                         }
                         markdown::spanned(ui, &line.text, style.color(color).wrap().grow(), &spans[..marks.len()], Some(place(&line.text)), copy);
                     });

@@ -873,6 +873,7 @@ impl LiveView {
             Action::Compose(edit) => {
                 if let Some(i) = self.draft {
                     let slot = &mut self.drafts[i];
+                    slot.composer.fork = session(store, runtime).is_some_and(|row| app_core::readers::session_actions::SessionChange::Fork.allowed(row));
                     if matches!(edit, ComposerAction::Changed) && slot.composer.mentions() {
                         slot.composer.references = app_ui::shell::session_head::references(store, &shell.crew);
                     }

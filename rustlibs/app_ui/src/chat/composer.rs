@@ -114,6 +114,8 @@ pub struct Composer {
     query: usize,
     hint: usize,
     pub references: Vec<Reference>,
+    /// The chat can be forked, so /fork is offered.
+    pub fork: bool,
 }
 
 impl Default for Composer {
@@ -137,6 +139,7 @@ impl Default for Composer {
             query: 0,
             hint: 0,
             references: Vec::new(),
+            fork: false,
         }
     }
 }
@@ -317,13 +320,12 @@ impl Composer {
     // The commands or files that finish the word before the caret, 4 px over the field.
     fn draw_hints(&self, ui: &mut Ui, field: pxui::Rect, agent: &str) -> Option<Edit> {
         let mut pick = None;
-        let line = ui.color(TEXT);
         let above = pxui::ui::Placement { side: pxui::ui::Side::Above, align: pxui::ui::Along::Start, gap: S[1], margin: S[3], flip: false };
         let title = if self.hints[0].value.starts_with('/') { "Commands" } else { "Files in this thread" };
         let overlay = Overlay::DEFAULT.name(title).w_px(field.w.min(448.0)).max_h_px(320.0f32.min(field.y - 2.0 * S[3])).padding(0.0).place(above);
         ui.anchored("composer-hints", field, &overlay, |ui| {
             let ring = Look::NONE.fill(ink(kit::BG)).shadow(pxui::theme::Shadow { color: ink(TEXT), spread: 2.0, ..pxui::theme::Shadow::NONE });
-            ui.column(Node::column().w(Size::Grow).max_h(overlay.max_h.unwrap_or(320.0)).pad(S[0]).look(ring).flags(pxui::ui::Flags::SCROLL.or(pxui::ui::Flags::CLIP)), |ui| {
+            ui.column(Node::column().w(Size::Grow).max_h(overlay.max_h.unwrap_or(320.0)).pad(S[0]).look(ring).flags(pxui::ui::Flags::SCROLL.or(pxui::ui::Flags::CLIP).or(pxui::ui::Flags::OVER_THUMB)), |ui| {
                 for (i, hint) in self.hints.iter().enumerate() {
                     if i == 0 || self.hints[i - 1].source != hint.source {
                         let heading = match hint.source { Source::Gateway => "Gateway", Source::Agent => agent, Source::Crew => "Agents", Source::Sessions => "Sessions", Source::Files => title };
@@ -335,7 +337,7 @@ impl Composer {
                             let mono = META.font(kit::MONO).color(TEXT);
                             let value = ui.label(hint.label.as_ref().unwrap_or(&hint.value), mono);
                             if let Some(at) = self.matched(&hint.value) {
-                                let _ = ui.text_line_box(&value, &hint.value, mono, &[TextSpan::new(at as u32, (at + self.query) as u32).underline(line)]);
+                                let _ = ui.text_line_box(&value, &hint.value, mono, &[TextSpan::new(at as u32, (at + self.query) as u32).underline(ink(TEXT))]);
                             }
                             if !hint.argument.is_empty() { ui.label_fmt(format_args!("<{}>", hint.argument), mono.color(TEXT2).grow().ellipsis()); }
                         });
@@ -504,7 +506,7 @@ impl Composer {
             self.query = query.len();
             let query = query.to_ascii_lowercase();
             if start == 0 || before[..start].ends_with('\n') {
-                self.hints.extend(GATEWAY.iter().filter(|(value, ..)| value[1..].contains(&query)).map(|&(value, argument, text)| {
+                self.hints.extend(GATEWAY.iter().filter(|(value, ..)| value[1..].contains(&query) && (self.fork || *value != "/fork")).map(|&(value, argument, text)| {
                     Hint { value: value.into(), label: None, argument: argument.into(), text: text.into(), source: Source::Gateway }
                 }));
             }
