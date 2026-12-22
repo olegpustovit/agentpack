@@ -531,6 +531,11 @@ pub fn scroll<K: Into<Key>>(ui: &mut Ui, key: K, mut node: Node, f: impl FnMut(&
     ui.scroll_view(key, node, f)
 }
 
+/// The margin title of a wide group, `y` under the group's top. It stays 12 px under the page's top while the group scrolls by.
+pub fn pinned(w: f32, y: f32) -> Node {
+    Node::column().w_px(w).flags(Flags::STICKY).margin(Edges::ZERO.t(y - S[4])).padding(Edges::ZERO.t(S[4]))
+}
+
 /// A page: one scrolling pane with the centred 760 px column every work screen shares, 24 px from the top.
 pub fn page<K: Into<Key>>(ui: &mut Ui, key: K, mut f: impl FnMut(&mut Ui)) -> Handle {
     scroll(ui, key, Node::column().w(Size::Grow).h(Size::Grow).align(Align::Center).flags(Flags::OVER_THUMB), |ui| {

@@ -244,11 +244,14 @@ impl Panes {
 impl Settings {
     pub(super) fn value_sheet(&mut self, ui: &mut Ui, form: &mut ValueForm) -> bool {
         ledger::sheet_head(ui, &form.label, &form.sentence);
-        ledger::area(ui, "omp-value", &mut form.text, &form.label, if form.kind.as_ref() == "lines" { "One item per line" } else { "" }, 8.0, self.open.fresh);
-        if let Some(error) = &self.open.error {
-            if matches!(error.kind, ErrorKind::InvalidResponse) { ledger::problem(ui, "Enter valid JSON."); } else { ledger::refusal(ui, "Couldn't save this setting.", error); }
-        }
-        let (cancel, save) = ledger::sheet_foot(ui, &self.open, "Cancel", "Save", true, false);
+        let (mut cancel, mut save) = (false, false);
+        ui.column(Node::column().w(Size::Grow).gap(S[2]), |ui| {
+            ledger::area(ui, "omp-value", &mut form.text, &form.label, if form.kind.as_ref() == "lines" { "One item per line" } else { "" }, 8.0, self.open.fresh);
+            if let Some(error) = &self.open.error {
+                if matches!(error.kind, ErrorKind::InvalidResponse) { ledger::problem(ui, "Enter valid JSON."); } else { ledger::refusal(ui, "Couldn't save this setting.", error); }
+            }
+            (cancel, save) = ledger::sheet_foot(ui, &self.open, "Cancel", "Save", true, false);
+        });
         if save { self.send(PaneAction::Omp(form.key.clone(), OmpChange::Edit { kind: form.kind.clone(), value: form.text.clone() })); }
         cancel
     }

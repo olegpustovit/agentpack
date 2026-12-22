@@ -258,7 +258,7 @@ impl Settings {
         }
     }
 
-    /// The page's groups. Returns where they lead and the linked group's head.
+    /// The page's groups. Returns where they lead and the linked part.
     pub(crate) fn draw(&mut self, ui: &mut Ui, query: &SystemQuery, anchor: Option<&str>, problems: &mut Problems) -> (Option<Route>, Option<Handle>) {
         self.reset_views(anchor);
         let mut next = None;
@@ -269,7 +269,8 @@ impl Settings {
         let column = ui.node("ledger", Node::column().w(pxui::ui::Size::Grow));
         ui.within(&column, &mut |ui| {
             self.draw_browser(ui, ledger);
-            let chats = self.draw_defaults(ui, ledger);
+            let mut omp = None;
+            let chats = self.draw_defaults(ui, ledger, &mut omp);
             let notifications = self.draw_notifications(ui, ledger);
             let vault = self.draw_vault(ui, ledger, query, &mut next);
             let network = self.draw_network(ui, ledger);
@@ -277,7 +278,8 @@ impl Settings {
             if let Some(query) = picked { next = Some(Route::System { query, anchor: Some("problems".into()) }); }
             self.draw_account(ui, ledger);
             target = match anchor {
-                Some("agents" | "omp") => Some(chats),
+                Some("agents") => Some(chats),
+                Some("omp") => omp,
                 Some("notifications") => Some(notifications),
                 Some("vault" | "git-identities" | "connections") => Some(vault),
                 Some("sharing") => Some(network),
@@ -308,7 +310,7 @@ impl Settings {
         let Some((_, _, done @ false)) = &mut self.revealed else { return };
         *done = true;
         let (view, at) = (ui.rect(page), ui.rect(&target));
-        let offset = ui.scroll(page).settled + at.y - view.y - S[4];
+        let offset = ui.scroll(page).settled + at.y - view.y - if &**anchor == "omp" { 0.0 } else { S[1] };
         ui.set_scroll_offset(page, offset.max(0.0));
     }
 
@@ -328,17 +330,17 @@ impl Settings {
         });
     }
 
-    fn draw_defaults(&mut self, ui: &mut Ui, ledger: Ledger) -> Handle {
+    fn draw_defaults(&mut self, ui: &mut Ui, ledger: Ledger, omp: &mut Option<Handle>) -> Handle {
         let mine = self.network.as_ref().is_none_or(|network| network.can_manage);
         ledger.group(ui, "New chats", if mine { First::Word } else { First::Text }, |_| {}, |ui| {
             if let Some(at) = self.defaults.draw(ui, ledger, mine, &mut self.action) { self.open.menu = Some((Menu::Permissions, at)); }
             if self.show_omp || self.machine.as_ref().is_some_and(|machine| machine.omp) {
-                ledger.plain(ui, "Oh My Pi", |ui| {
+                *omp = Some(ledger.plain(ui, "Oh My Pi", |ui| {
                     if kit::word(ui, "omp", if self.show_omp { "Hide" } else { "Models" }).clicked {
                         self.show_omp = !self.show_omp;
                         if self.show_omp { self.panes.read_omp(); }
                     }
-                });
+                }));
                 if self.show_omp { ledger.inset(ui, |ui| self.panes.draw_omp(ui, ledger, &mut self.open)); }
             }
         })
