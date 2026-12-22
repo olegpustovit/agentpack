@@ -9,12 +9,16 @@ pub struct Agents {
     pub agents: Option<Vec<Agent>>,
 }
 
+/// A character's own drawing parameters, laid over its seed's; kept as sent, unknown ones included.
+pub type Traits = serde_json::Map<String, serde_json::Value>;
+
 #[derive(Default, Deserialize)]
 #[serde(default)]
 pub struct Agent {
     pub id: Box<str>,
     pub name: Box<str>,
     pub seed: i64,
+    pub traits: Option<Traits>,
     pub harness: Box<str>,
     pub model: Box<str>,
     pub job: Box<str>,

@@ -2,6 +2,7 @@ pub mod dispatch;
 mod wakes;
 mod connections;
 mod context;
+pub mod face;
 
 use crate::Route;
 use app_core::client::Error;
