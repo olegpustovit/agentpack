@@ -50,7 +50,7 @@ pub struct Panes {
     memory_source: Option<Box<str>>,
     memory_failure: Option<(Box<str>, MemoryChange, Error)>,
     memory_read_failure: Option<Error>,
-    history: bool,
+    pub(crate) history: bool,
     memory_edit: Option<memory::Edit>,
     pub(super) action: Option<PaneAction>,
     attempt: Option<(Connect, ConnectState)>,

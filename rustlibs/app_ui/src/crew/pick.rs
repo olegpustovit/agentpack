@@ -1,6 +1,6 @@
 //! A word that opens its choices (web `sessions/picker.tsx`): at most seven, then type to filter.
 use super::face::{face, Look as Character, Mood};
-use super::field::RING;
+use crate::chat::popover::popover;
 use crate::kit::{self, BODY, CTL, META, S};
 use pxui::theme::{Look, States};
 use pxui::ui::{Align, Edges, Node, Size};
@@ -63,8 +63,9 @@ pub(crate) fn picker_foot<'a, K: Into<Key>>(ui: &mut Ui, key: K, open: &mut Open
     let total = items.clone().count();
     let h = (total.min(SHOWN) + foot.len()) as f32 * *CTL + 2.0 * S[1];
     let y = if h > window.h - below - S[3] && open.anchor.y > window.h - below { (open.anchor.y - S[1] - h).max(S[3]) } else { below };
-    let overlay = Overlay::DEFAULT.name(name).w_px(384.0f32.min(window.w - S[6])).max_h_px((window.h - y - S[3]).min(480.0))
-        .padding(0.0).at(Point::new(open.anchor.x, y));
+    let w = 384.0f32.min(window.w - S[5]);
+    let overlay = Overlay::DEFAULT.name(name).w_px(w).max_h_px((window.h - y - S[3]).min(480.0))
+        .padding(0.0).at(Point::new(open.anchor.x.min(window.w - w - 5.0), y));
     let many = total > SHOWN;
     let needle = open.filter.trim().to_lowercase();
     let matched = || items.clone().enumerate().filter(|(_, item)| needle.is_empty() || item.label.to_lowercase().contains(&needle)).take(SHOWN);
@@ -73,8 +74,8 @@ pub(crate) fn picker_foot<'a, K: Into<Key>>(ui: &mut Ui, key: K, open: &mut Open
         if ui.key_pressed(code, Mods::NONE) { open.at = Some(open.at.map_or(first, |at| (at + step) % count.max(1))); }
     }
     if ui.key_pressed(KeyCode::Enter, Mods::NONE) && !open.fresh { pick = matched().nth(open.at.unwrap_or(0)).map(|(index, _)| index); }
-    let still = ui.popup("choices", &overlay, |ui| {
-        ui.column(Node::column().w(Size::Grow).pad_y(S[1]).look(RING), |ui| {
+    let still = popover(ui, "choices", &overlay, 1.0, |ui| {
+        ui.column(Node::column().w(Size::Grow).pad_y(S[1] - 1.0).margin(Edges::new(-1.0, 0.0, -1.0, 0.0)), |ui| {
             if many {
                 ui.column(Node::column().w(Size::Grow).pad_x(S[3]).padding(Edges::new(S[3], 0.0, S[3], S[1])), |ui| {
                     let field = kit::field(ui, "filter", &open.filter, &kit::Field { name: "Filter", placeholder: "Type to filter", underlined: true, grab: open.fresh, ..Default::default() });
@@ -83,7 +84,7 @@ pub(crate) fn picker_foot<'a, K: Into<Key>>(ui: &mut Ui, key: K, open: &mut Open
             }
             for (at, (index, item)) in matched().enumerate() {
                 const LIT: States = States::of(Look::NONE.fill(kit::ink(kit::PRESS)));
-                let row = ui.pressable(index as i64, Node::row().role(pxui::Role::ListItem).w(Size::Grow).min_h(*CTL).pad_x(S[3]).pad_y(S[1]).gap(S[2]).align(Align::Center),
+                let row = ui.pressable(index as i64, Node::row().role(pxui::Role::ListItem).w(Size::Grow).min_h(*CTL).pad_x(S[3]).pad_y(S[1]).gap(S[2]).align(if item.look.is_some() { Align::Center } else { Align::Start }),
                     &Pressable::DEFAULT.look(if Some(at) == open.at { &LIT } else { &kit::WASH }).selected(current == Some(index)), |ui, _| {
                     if let Some(look) = item.look { face(ui, "face", look, "", 20.0, Mood::Idle); }
                     ui.label(item.label, BODY.weight(if current == Some(index) { 650 } else { 400 }).grow().ellipsis());

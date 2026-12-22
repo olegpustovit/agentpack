@@ -284,7 +284,8 @@ impl Composer {
                     self.asked = false;
                     action = Some(Edit::Changed);
                 }
-                if focused && hint_key.is_some() { action = hint_key; }
+                // Tab has already moved the keyboard on; taking the hint brings it back.
+                if focused || matches!(hint_key, Some(Edit::Hint(_))) { action = hint_key.or(action); }
                 if std::mem::take(&mut self.focus) { ui.focus_box(&handle); }
                 if ask.attachments && focused && ui.key_pressed(KeyCode::Char('v'), command) { let _ = ui.request_media_paste(); }
                 let width = ui.rect(&handle).w;

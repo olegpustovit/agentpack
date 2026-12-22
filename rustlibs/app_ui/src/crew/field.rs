@@ -126,7 +126,7 @@ pub(super) fn tagged_area(ui: &mut Ui, key: &'static str, value: &mut String, op
 }
 
 /// An open list: the page's paper in a 2 px ink ring.
-pub(super) const RING: Look = Look::NONE.fill(kit::ink(kit::BG)).shadow(Shadow { color: kit::ink(TEXT), spread: 2.0, ..Shadow::NONE });
+const RING: Look = Look::NONE.fill(kit::ink(kit::BG)).shadow(Shadow { color: kit::ink(TEXT), spread: 2.0, ..Shadow::NONE });
 
 // The names under the field; the one a key would take is filled.
 fn draw_names(ui: &mut Ui, field: &Handle, names: &[&str], at: usize) -> Option<usize> {
@@ -160,4 +160,23 @@ fn crew_names_finish_the_at_word_before_the_caret() {
     assert_eq!(offered("ask @", 5, &names), Some((4, vec!["Pip", "Honey"])));
     assert_eq!(offered("ask @honey", 10, &names), None);
     assert_eq!(offered("ask@ho", 6, &names), None);
+}
+
+#[cfg(test)]
+#[test]
+fn crew_tab_takes_the_offered_name_and_stays_in_the_field() {
+    use pxui::{Event, FrameIn};
+    let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
+    let (mut value, mut tag) = (String::from("hi @"), Tag { caret: 4, place: true, ..Tag::default() });
+    let mut frame = |events: &[Event], grab: bool| {
+        ui.frame(&FrameIn::new(600.0, 400.0).events(events), &mut |ui| {
+            tagged_area(ui, "message", &mut value, &Area { names: &["Pip"], grab, ..Area::DEFAULT }, &mut tag);
+            kit::word(ui, "next", "Next");
+        }).unwrap();
+        (value.clone(), ui.text_input_focused())
+    };
+    for _ in 0..3 { frame(&[], true); }
+    for kind in [Event::KEY_PRESSED, Event::KEY_RELEASED] { frame(&[Event::key(kind, input::Key::Tab.code())], false); }
+    for _ in 0..3 { frame(&[], false); }
+    assert_eq!(frame(&[], false), ("hi @Pip ".into(), true));
 }

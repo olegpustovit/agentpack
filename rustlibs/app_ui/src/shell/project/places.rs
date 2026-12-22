@@ -194,5 +194,5 @@ fn two_lines(ui: &mut Ui, key: i64, name: &str, about: &str, strong: bool, bar: 
         if !about.is_empty() { ui.label(about, META.grow().ellipsis()); }
     });
     if let Some((w, color)) = bar { kit::left_bar(ui, &row.handle, w, color, 0.0); }
-    Row { clicked: row.clicked, secondary: build_list::context(ui, &row).then(|| build_list::press_point(ui, &row)) }
+    Row { clicked: row.clicked, secondary: build_list::context(ui, &row).then(|| build_list::press_point(ui, &row.handle)) }
 }

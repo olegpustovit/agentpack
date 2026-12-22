@@ -1,6 +1,7 @@
 //! An agent's page (web crew/agent-page.tsx): its charter, MCP access, triggers and memory.
 use super::face::{face, Mood};
-use super::list::{press_point, MenuOf};
+use super::list::MenuOf;
+use crate::shell::build_list::press_point;
 use super::{harness_name, machine_name, project_label, Action, Agent, Builds, Crew};
 use crate::kit::{self, BODY, CTL, HERO, META, S, SMALL, TEXT, TEXT2};
 use crate::settings::Panes;
@@ -11,7 +12,7 @@ use app_core::readers::crew::{Wake, WakeRun};
 use app_core::store::Store;
 use app_core::time::{now_ms, short_age, utc_time_ms};
 use pxui::ui::{key_of, Align, Edges, Node, Size};
-use pxui::{Fill, Handle, Label, Pressable, Rect, Role, Ui};
+use pxui::{Fill, Handle, Pressable, Rect, Role, Ui};
 
 /// The column of a state before its name.
 const STATE: f32 = 96.0;
@@ -57,7 +58,7 @@ impl Crew {
             if editable { next = self.draw_connections(ui, id).or(next.take()); }
             next = self.draw_wakes(ui, id).or(next.take());
             let Some(agent) = self.agent(id) else { return };
-            group(ui, "Memory", Line::Acts, |ui| memory.draw_agent_memory(ui, agent, &self.threads));
+            group(ui, "Memory", if memory.history { Line::Fact } else { Line::Acts }, |ui| memory.draw_agent_memory(ui, agent, &self.threads));
         });
         self.draw_wake_editor(ui);
         next
@@ -172,13 +173,21 @@ impl Crew {
                 let due = at(wake.next_due.as_deref()).or_else(|| (wake.kind.as_ref() == "build_finished").then(|| "when one ends".into())).filter(|_| wake.enabled);
                 let last = [at(wake.last_slot.as_deref()), wake.last_status.as_deref().filter(|text| !text.is_empty()).map(str::to_owned)].into_iter().flatten().collect::<Vec<_>>().join(", ");
                 let rest = [due.map(|due| format!("next {due}")), (!last.is_empty()).then(|| format!("last {last}"))].into_iter().flatten().collect::<Vec<_>>().join(" · ");
-                ui.row(Node::row().w(Size::Grow).wrap(), |ui| {
-                    if let Some(thread) = self.threads.iter().find(|row| row.id == wake.thread_id) {
-                        if link(ui, "wake-thread", thread.title(), meta) { next = Some(Route::Thread { id: thread.id.clone(), context: None }); }
-                        ui.label(" · ", meta);
+                let style = meta.grow().wrap();
+                match self.threads.iter().find(|row| row.id == wake.thread_id) {
+                    // One text, so the title wraps with the rest.
+                    Some(thread) => {
+                        let line = format!("{} · {rest}", thread.title());
+                        let open = ui.pressable("wake-thread", Node::row().w(Size::Grow).role(Role::Link), &Pressable::DEFAULT, |ui, state| {
+                            let text = ui.label(&line, style);
+                            let title = pxui::TextSpan::new(0, thread.title().len() as u32);
+                            if state.hovered { let _ = ui.text_line_box(&text, &line, style, &[title.underline(kit::ink(TEXT2))]); }
+                        });
+                        ui.a11y_name(&open.handle, thread.title());
+                        if open.clicked { next = Some(Route::Thread { id: thread.id.clone(), context: None }); }
                     }
-                    ui.label(&rest, meta.wrap());
-                });
+                    None => { ui.label(&rest, style); }
+                }
                 if let Some((_, since)) = self.running_wake.as_ref().filter(|(id, _)| id == &wake.id) { crate::chat::working(ui, *since, "Running trigger"); }
             });
             let run = kit::quiet(ui, "run-wake", "Run now");
@@ -201,18 +210,6 @@ impl Crew {
 /// The lime bar in the margin of a row that waits for the person.
 fn waits(ui: &mut Ui, row: &Handle) {
     ui.canvas_over(row, |paint, rect| paint.fill(Rect::new(rect.x - S[5], rect.y, 6.0, rect.h), Fill::new(kit::ink(kit::SIGNAL))));
-}
-
-/// Text that opens something, underlined under the pointer.
-pub(super) fn link(ui: &mut Ui, key: &'static str, text: &str, style: Label) -> bool {
-    let press = ui.pressable(key, kit::FIT.role(Role::Link), &Pressable::DEFAULT, |ui, state| {
-        let label = ui.label(text, style);
-        if state.hovered {
-            ui.canvas_over(&label, |paint, rect| paint.fill(Rect::new(rect.x, rect.y + 15.0, rect.w, 1.0), Fill::new(kit::ink(TEXT2))));
-        }
-    });
-    ui.a11y_name(&press.handle, text);
-    press.clicked
 }
 
 /// A name and its value: side by side, on a phone the value under the name.
