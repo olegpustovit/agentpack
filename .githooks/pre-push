@@ -45,6 +45,7 @@ else
     git worktree prune
     git worktree add --detach -q "$tree" "$pushed" || exit 1
 fi
+git -C "$tree" submodule --quiet update --init || exit 1
 echo "pre-push: make ci-full at $(git rev-parse --short "$pushed")"
 if ! CARGO_TARGET_DIR="$root/rustlibs/target" make -C "$tree" ci-full; then
     echo "pre-push: Rust CI gate failed for the pushed commit — fix the errors above." >&2
