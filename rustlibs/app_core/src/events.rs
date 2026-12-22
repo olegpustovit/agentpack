@@ -98,6 +98,7 @@ pub(crate) struct Sse {
     line: String,
     event: String,
     data: String,
+    pub(crate) finite: bool,
 }
 
 impl Sse {
@@ -116,8 +117,10 @@ impl Sse {
                 ..Options::default()
             },
         )?;
+        let finite = response.headers().contains_key(ureq::http::header::CONTENT_LENGTH);
         Ok(Self {
             reader: BufReader::new(response.into_body().into_reader()),
+            finite,
             line: String::new(),
             event: String::new(),
             data: String::new(),
@@ -389,7 +392,7 @@ pub fn refetch(client: &mut Client, queries: Queries, publish: &mut dyn FnMut(Up
         publish(Update::Status(client.status()));
     }
     if queries.contains(Queries::LIMITS) {
-        publish(Update::Limits(client.limits(None)));
+        publish(Update::Limits(client.cached_limits()));
     }
     if client.auth() == crate::auth::Auth::SignedOut {
         publish(Update::SignedOut);

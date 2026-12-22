@@ -193,6 +193,7 @@ fn delta_text<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<&'de str, 
 pub struct Conversation {
     reducer: Thread,
     through: u64,
+    history_loaded: bool,
     rows: Vec<Row>,
     tools: HashMap<String, usize>,
     cells: cells::Cells,
@@ -539,6 +540,7 @@ impl Conversation {
             &mut |_| {},
             &mut |_, _| {},
         )
+        .map(|_| ())
     }
 
     fn follow_with_checkpoint(
@@ -549,7 +551,7 @@ impl Conversation {
         publish: &mut dyn FnMut(RowsChanged),
         checkpoint: &mut dyn FnMut(&Self),
         initial: &mut dyn FnMut(bool, Option<u64>),
-    ) -> Result<(), Error> {
+    ) -> Result<bool, Error> {
         if !valid_id(chat) || (!node.is_empty() && !valid_id(node)) {
             return Err(ErrorKind::InvalidResponse.into());
         }
@@ -559,17 +561,20 @@ impl Conversation {
                 .map(Box::from);
         }
         let history = format!("/api/sessions/{chat}/conversation");
-        let before = if self.through == 0 {
-            let page = client.turn_page(&history, node, None)?;
-            for event in page.events {
-                self.publish_event(&event, &page.trace, publish)?;
+        if !self.history_loaded {
+            let mut before = None;
+            if self.through == 0 {
+                let page = client.turn_page(&history, node, None)?;
+                for event in page.events {
+                    self.publish_event(&event, &page.trace, publish)?;
+                }
+                before = page.before;
             }
-            page.before
-        } else {
-            None
-        };
-        initial(self.rows.is_empty(), before);
-        checkpoint(self);
+            initial(self.rows.is_empty(), before);
+            checkpoint(self);
+            self.history_loaded = true;
+        }
+        let mut saved = self.through;
         let mut next = Instant::now() + Duration::from_secs(5);
         let path = format!(
             "/api/events?session={chat}&owner={node}&since={}",
@@ -597,12 +602,14 @@ impl Conversation {
                 _ => {}
             }
             let now = Instant::now();
-            if now >= next {
+            if self.through != saved && now >= next {
                 checkpoint(self);
+                saved = self.through;
                 next = now + Duration::from_secs(5);
             }
         }
-        Ok(())
+        // The fallback endpoint sends a finite SSE page for ended or archived chats.
+        Ok(legacy && stream.finite)
     }
 
     fn fetch(
@@ -652,7 +659,7 @@ fn claimed_first_prompt_keeps_its_row_when_the_worker_takes_it() {
 }
 
 pub struct ConversationWorker<T> {
-    empty_history: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    empty_history: Arc<std::sync::atomic::AtomicBool>,
     earlier_before: Arc<std::sync::atomic::AtomicU64>,
     pub chat: Box<str>,
     agent: ureq::Agent,
@@ -849,11 +856,13 @@ impl<T: Send + 'static> ConversationWorker<T> {
                         checkpoint(&conversation);
                         backoff = Backoff::default();
                     }
-                    if let Err(error) = result {
-                        if !matches!(error.kind, ErrorKind::Unreachable | ErrorKind::Status(502..=504)) {
+                    match result {
+                        Ok(true) => break,
+                        Err(error) if !matches!(error.kind, ErrorKind::Unreachable | ErrorKind::Status(502..=504)) => {
                             let _ = send.send.send(Err(error));
                             break;
                         }
+                        _ => {}
                     }
                     let until = backoff.retry_at(Instant::now());
                     if !matches!(stopped.recv_timeout(until.saturating_duration_since(Instant::now())),

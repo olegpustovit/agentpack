@@ -2160,6 +2160,13 @@ impl Runtime {
                 Message::Refresh(mut update) => {
                     let was_signed_in = store.auth == Auth::SignedIn;
                     if let Update::Sessions(Ok(rows)) = &mut update {
+                        if let Some(key) = &self.selected {
+                            let resumed = store.session(&key.node, &key.session).is_some_and(|row| row.ended_at.is_some())
+                                && rows.iter().any(|row| row.id == key.session && row.node_id == key.node && row.ended_at.is_none());
+                            if resumed {
+                                self.reopen();
+                            }
+                        }
                         self.visibility.retain_mut(|pending| pending.overlay(rows));
                         if let Some(pending) = &mut self.session_action {
                             pending.overlay(rows);

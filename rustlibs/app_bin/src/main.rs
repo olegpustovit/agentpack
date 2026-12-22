@@ -8,6 +8,9 @@ mod desktop;
 mod drafts;
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "linux"))]
 mod image_worker;
+#[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "counting"))]
+#[path = "perf/idle.rs"]
+mod idle;
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "linux"))]
 mod launch;
 #[cfg(target_os = "linux")]
@@ -62,13 +65,14 @@ fn run() -> Result<(), String> {
             }
             #[cfg(all(target_os = "ios", feature = "counting"))]
             Some("--performance-long-chat") => return perf_chat::run_ios(),
+            #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "counting"))]
+            Some("--performance-idle-600") => return idle::run(),
             Some(flag) if flag.starts_with("--performance-") => {
                 #[cfg(all(target_os = "macos", feature = "counting"))]
                 {
                     performance = Some(match flag {
                         "--performance-check" => perf::Scenario::Check,
                         "--performance-idle-fixture" => perf::Scenario::IdleFixture,
-                        "--performance-idle-600" => perf::Scenario::Idle600,
                         "--performance-session-list" => perf::Scenario::SessionList,
                         "--performance-build-history" => perf::Scenario::History,
                         "--performance-history-prepend" => perf::Scenario::HistoryPrepend,

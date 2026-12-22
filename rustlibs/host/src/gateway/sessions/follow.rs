@@ -233,6 +233,9 @@ impl Follow {
         {
             return (false, Err(Failed::Unsupported));
         }
+        if row.as_ref().is_some_and(|r| r.ended_at.is_some()) {
+            return (false, self.stored(db, since));
+        }
         if self.peer.is_none() {
             let local = row
                 .as_ref()

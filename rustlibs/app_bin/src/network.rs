@@ -35,6 +35,8 @@ impl ChatKey {
     }
 }
 
+use app_core::readers::{limits::Limit, sessions::Project, status::Status};
+use app_core::store::Gateway as GatewayRow;
 use app_core::readers::session_actions::{ActionResult, SessionCommand};
 use app_core::readers::session_git::{AppLink, GitAction, GitResult, GitStatus};
 use app_ui::shell::session_tools::Target as Checkout;
@@ -219,6 +221,7 @@ impl NetWorker {
                         );
                     }
                     network.process(&publish);
+                    network.client.close_idle_connections();
                     let due = [network.snapshot_at, network.notice_at, network.moving.as_ref().map(|moving| moving.next)]
                         .into_iter()
                         .flatten()
@@ -290,6 +293,35 @@ struct Moving {
     until: Instant,
 }
 
+#[derive(Default)]
+struct RefreshCache {
+    sessions: Option<Vec<SessionRow>>,
+    projects: Option<Vec<Project>>,
+    nodes: Option<Vec<GatewayRow>>,
+    status: Option<Status>,
+    limits: Option<Vec<Limit>>,
+}
+
+impl RefreshCache {
+    fn changed(&mut self, update: &Update) -> bool {
+        fn remember<T: Clone + PartialEq>(prior: &mut Option<T>, value: &T) -> bool {
+            if prior.as_ref() == Some(value) {
+                return false;
+            }
+            *prior = Some(value.clone());
+            true
+        }
+        match update {
+            Update::Sessions(Ok(value)) => remember(&mut self.sessions, value),
+            Update::Projects(Ok(value)) => remember(&mut self.projects, value),
+            Update::Nodes(Ok(value)) => remember(&mut self.nodes, value),
+            Update::Status(Ok(value)) => remember(&mut self.status, value),
+            Update::Limits(Ok(value)) => remember(&mut self.limits, value),
+            _ => true,
+        }
+    }
+}
+
 struct Network {
     client: Client,
     events: Option<EventsWorker>,
@@ -299,7 +331,7 @@ struct Network {
     account: Box<str>,
     queue: Option<Queue>,
     deferred_prompts: Vec<Id>,
-    sessions: Option<Vec<SessionRow>>,
+    refresh: RefreshCache,
     chats: Vec<CachedChat>,
     snapshot_at: Option<Instant>,
     notice_rows: Vec<SessionRow>,
@@ -321,7 +353,7 @@ impl Network {
             account: Box::default(),
             queue: Queue::open(data).ok(),
             deferred_prompts: Vec::new(),
-            sessions: None,
+            refresh: RefreshCache::default(),
             chats,
             snapshot_at: None,
             notice_rows: Vec::new(),
@@ -341,7 +373,10 @@ impl Network {
                     if status.authenticated {
                         self.account = status.email.clone();
                     }
-                    publish(Message::Refresh(Update::Status(Ok(status))));
+                    let update = Update::Status(Ok(status));
+                    if self.refresh.changed(&update) {
+                        publish(Message::Refresh(update));
+                    }
                 }
                 Err(error) => publish(Message::Error(error)),
             }
@@ -460,7 +495,7 @@ impl Network {
                 let changed = result.is_ok();
                 publish(Message::Visibility(change, result));
                 if changed {
-                    publish(Message::Refresh(Update::Sessions(self.client.sessions())));
+                    self.refresh_sessions(publish);
                 }
             }
             Command::Checkout(target, inspect) => {
@@ -579,7 +614,7 @@ impl Network {
                     Ok(id) => {
                         publish(Message::IntentRecorded(tag, id));
                         let prompt = matches!(operation, Operation::Prompt { .. });
-                        if prompt && self.sessions.as_ref().is_some_and(|rows| rows.iter().any(|row| {
+                        if prompt && self.refresh.sessions.as_ref().is_some_and(|rows| rows.iter().any(|row| {
                             row.node_id == key.node && row.id == key.session && !row.reachable
                         })) {
                             self.deferred_prompts.push(id);
@@ -646,7 +681,7 @@ impl Network {
     }
 
     fn retry_deferred_prompts(&mut self, publish: &dyn Fn(Message)) {
-        let (Some(queue), Some(rows)) = (&mut self.queue, &self.sessions) else { return };
+        let (Some(queue), Some(rows)) = (&mut self.queue, &self.refresh.sessions) else { return };
         if self.deferred_prompts.is_empty() { return; }
         for prompt in queue.pending_prompts(&self.client, &self.account) {
             if !self.deferred_prompts.contains(&prompt.id) || !rows.iter().any(|row| {
@@ -713,7 +748,15 @@ impl Network {
     fn finish_session_action(&mut self, command: SessionCommand, result: Result<ActionResult, Error>, publish: &dyn Fn(Message)) {
         let changed = result.is_ok();
         publish(Message::SessionChanged(command, result));
-        if changed { publish(Message::Refresh(Update::Sessions(self.client.sessions()))); }
+        if changed { self.refresh_sessions(publish); }
+    }
+
+    fn refresh_sessions(&mut self, publish: &dyn Fn(Message)) {
+        let update = Update::Sessions(self.client.sessions());
+        if self.refresh.changed(&update) {
+            self.snapshot_at.get_or_insert_with(Instant::now);
+            publish(Message::Refresh(update));
+        }
     }
 
     fn check_move(&mut self, now: Instant, publish: &dyn Fn(Message)) {
@@ -742,7 +785,7 @@ impl Network {
         self.events = None;
         self.event_state = None;
         self.account = Box::default();
-        self.sessions = None;
+        self.refresh = RefreshCache::default();
         self.deferred_prompts.clear();
         self.chats.clear();
         self.snapshot_at = None;
@@ -766,11 +809,13 @@ impl Network {
             let mut signed_out = false;
             let mut refreshed_sessions = false;
             events::refetch(&mut self.client, topics, &mut |update| {
+                let changed = self.refresh.changed(&update);
                 match &update {
-                    Update::Sessions(Ok(sessions)) => {
+                    Update::Sessions(Ok(_)) => {
                         refreshed_sessions = true;
-                        self.sessions = Some(sessions.clone());
-                        self.snapshot_at.get_or_insert_with(Instant::now);
+                        if changed {
+                            self.snapshot_at.get_or_insert_with(Instant::now);
+                        }
                     }
                     Update::Status(Ok(status)) if status.authenticated => {
                         self.account.clone_from(&status.email)
@@ -778,12 +823,14 @@ impl Network {
                     Update::SignedOut => signed_out = true,
                     _ => {}
                 }
-                publish(Message::Refresh(update));
+                if changed {
+                    publish(Message::Refresh(update));
+                }
             });
             if signed_out {
                 self.signed_out();
             } else if topics.contains(Queries::SESSIONS) {
-                if let Some(sessions) = &self.sessions {
+                if let Some(sessions) = &self.refresh.sessions {
                     match notification_rows(&mut self.client, sessions.clone()) {
                         Ok(rows) => {
                             self.notice_rows = rows;
@@ -814,7 +861,7 @@ impl Network {
         self.check_move(now, publish);
         if self.snapshot_at.is_some_and(|due| due <= now) {
             self.snapshot_at = None;
-            if let Some(sessions) = &self.sessions {
+            if let Some(sessions) = &self.refresh.sessions {
                 match self.client.write_snapshot(now, sessions, &self.chats) {
                     Ok(next) => self.snapshot_at = next,
                     Err(_) => publish(Message::Error(ErrorKind::Storage.into())),
@@ -1400,11 +1447,69 @@ mod tests {
                 "/api/status",
                 r#"{"authenticated":true,"email":"native-fixture@example.com"}"#,
             ),
-            ("/api/limits", r#"{"limits":[]}"#),
+            ("/api/limits?cached=1", r#"{"limits":[]}"#),
             ("/api/crew/threads", r#"{"threads":[]}"#),
         ] {
             answer(incoming(server, path).0, "200 OK", body);
         }
+    }
+
+    #[test]
+    fn equal_refetch_stays_off_the_window_queue() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let gateway = Gateway::new(&format!("http://{}", server.local_addr().unwrap()), "", "test").unwrap();
+        let worker = thread::spawn(move || {
+            for name in ["Original", "Original", "Renamed"] {
+                let (wire, _, _) = incoming(&server, "/api/sessions");
+                answer(wire, "200 OK", &format!(r#"[{{"id":"chat","name":"{name}"}}]"#));
+            }
+        });
+        let client = Client::new(gateway, TokenStorage {
+            save: |_, _| Ok(()), load: |_| Ok(Some(format!("app-{}", "a".repeat(64)))),
+        }).unwrap();
+        let directory = PathBuf::from(std::env::var_os("AGENTPACK_TEST_HOME").expect("run with cargo t"));
+        let mut network = Network::new(client, &directory.join("refresh-cache"));
+        let names = std::cell::RefCell::new(Vec::new());
+        let publish = |message| {
+            let Message::Refresh(Update::Sessions(Ok(mut rows))) = message else {
+                panic!("expected a session refresh");
+            };
+            names.borrow_mut().push(rows.pop().unwrap().name);
+        };
+        for _ in 0..3 {
+            network.refresh_sessions(&publish);
+        }
+        assert_eq!(names.into_inner(), [Box::<str>::from("Original"), "Renamed".into()]);
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn ended_chat_does_not_reconnect_to_a_finite_fallback() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let gateway = Gateway::new(&format!("http://{}", server.local_addr().unwrap()), "", "test").unwrap();
+        let worker = thread::spawn(move || {
+            answer(incoming(&server, "/api/sessions/chat/conversation?node=desk").0, "200 OK", "");
+            answer(incoming(&server, "/api/events?session=chat&owner=desk&since=0").0,
+                "200 OK", "event: conversation_fallback\ndata: {}\n\n");
+            answer(incoming(&server, "/api/sessions/chat/conversation?stream=1&since=0&node=desk").0,
+                "200 OK", "");
+            server
+        });
+        let client = Client::new(gateway, TokenStorage {
+            save: |_, _| Ok(()), load: |_| Ok(Some(format!("app-{}", "a".repeat(64)))),
+        }).unwrap();
+        let (wake, inbox) = mpsc::channel();
+        let chat = ConversationWorker::start(&client, "desk", "chat", Arc::new(move || { let _ = wake.send(()); }), |_| {}, |_| ()).unwrap();
+        inbox.recv_timeout(Duration::from_secs(2)).unwrap();
+        let server = worker.join().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while !matches!(chat.rows.try_recv(), Err(mpsc::TryRecvError::Disconnected)) {
+            assert!(Instant::now() < deadline, "the worker kept retrying the ended chat");
+            thread::sleep(Duration::from_millis(5));
+        }
+        server.set_nonblocking(true).unwrap();
+        assert_eq!(server.accept().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert!(inbox.try_recv().is_err());
     }
 
     #[test]
@@ -1636,7 +1741,7 @@ mod tests {
         let account = "native-fixture@example.com";
         let mut net = Network::new(client(), &data);
         net.account = account.into();
-        net.sessions = Some(vec![row.clone()]);
+        net.refresh.sessions = Some(vec![row.clone()]);
         let messages = std::cell::RefCell::new(Vec::new());
         let publish = |message| messages.borrow_mut().push(message);
         net.command(Command::Send {
@@ -1671,7 +1776,7 @@ mod tests {
         net.bootstrap(Some(account.into()), &publish);
         assert!(matches!(messages.take().as_slice(), [Message::RecoveredPrompt(prompt)]
             if prompt.id == id && prompt.files == [Box::<str>::from("note.txt")]));
-        net.sessions = Some(vec![SessionRow { reachable: true, ..row }]);
+        net.refresh.sessions = Some(vec![SessionRow { reachable: true, ..row }]);
         net.retry_deferred_prompts(&publish);
         net.retry_deferred_prompts(&publish);
         assert!(matches!(messages.take().as_slice(), [Message::RecoveredResult(result, Ok(()))] if *result == id));

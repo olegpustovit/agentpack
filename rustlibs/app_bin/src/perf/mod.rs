@@ -2,7 +2,6 @@
 pub(super) mod chat_stream;
 mod cold_start;
 mod image_cache;
-mod idle;
 mod terminal;
 
 use crate::desktop::App;
@@ -42,7 +41,6 @@ fn rss_budgets_reject_one_byte_over_the_limit() {
 pub(super) enum Scenario {
     Check,
     IdleFixture,
-    Idle600,
     SessionList,
     History,
     HistoryPrepend,
@@ -140,9 +138,6 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
     }
     if scenario == Scenario::ChatStream {
         return chat_stream::run();
-    }
-    if scenario == Scenario::Idle600 {
-        return idle::run();
     }
     if scenario == Scenario::HistoryPrepend {
         return history_prepend();
@@ -636,7 +631,6 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
     let (name, expected) = match scenario {
         Scenario::Check => ("check", MEASURED_FRAMES),
         Scenario::IdleFixture => ("idle-fixture", 0),
-        Scenario::Idle600 => unreachable!("live idle has its own probe"),
         Scenario::SessionList => ("session-list", MEASURED_FRAMES),
         Scenario::History => ("build-history", MEASURED_FRAMES),
         Scenario::NewSession => ("new-session", MEASURED_FRAMES),
