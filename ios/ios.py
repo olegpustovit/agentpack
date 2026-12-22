@@ -176,17 +176,20 @@ def rust_executable(sdk, profile, aps_environment="development", counting=False,
     if counting:
         features += ",counting"
     command = ["cargo", "build", "--locked", "--manifest-path", str(ROOT / "rustlibs/Cargo.toml"), "-p", "app_bin", "--bin", "agentpack-app", "--features", features, "--target", target]
+    ships = sdk == "iphoneos" and profile == "release"
+    # The shipped app uses the desktop app's size-tuned profile.
+    cargo_profile = "app" if ships else profile
     if profile == "release":
-        command.append("--release")
+        command.extend(["--profile", cargo_profile])
     if sdk == "iphonesimulator":
         command[1] = "rustc"
         command.extend(simulator_entitlements(build_root, bundle_id))
     subprocess.check_call(command,
-                          env=dict(os.environ, SDL3_DIR=str(sdl), IPHONEOS_DEPLOYMENT_TARGET="18.0", CARGO_TARGET_DIR=str(build_root),
+                          env=dict(os.environ, SDL3_DIR=str(sdl), IPHONEOS_DEPLOYMENT_TARGET="18.0", CARGO_PROFILE_APP_OPT_LEVEL="z", CARGO_TARGET_DIR=str(build_root),
                                    AGENTPACK_APS_ENVIRONMENT=aps_environment if sdk == "iphoneos" else "",
                                    RUSTUP_TOOLCHAIN="1.99.1"))
-    binary = build_root / target / profile / "agentpack-app"
-    if sdk == "iphoneos" and profile == "release":
+    binary = build_root / target / cargo_profile / "agentpack-app"
+    if ships:
         verify_executable_size(binary)
     return binary
 

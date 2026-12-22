@@ -109,8 +109,9 @@ class IOSCommandTests(unittest.TestCase):
                 with patch.object(ios, "ROOT", root), patch.object(ios, "target_root", return_value=shared.resolve()), patch.object(ios.subprocess, "check_call") as call, patch.object(ios.subprocess, "check_output", return_value="\n".join(ios.TARGETS.values())), patch.object(ios, "verify_bundle"), patch.object(ios, "verify_executable_size") as size, patch.object(ios, "verify_push_environment") as push, contextlib.redirect_stdout(io.StringIO()):
                     device = "sim-1" if sdk == "iphonesimulator" else "phone-1" if team else None
                     bundle = ios.build(sdk, profile, ios.BUNDLE_ID, device, team, counting=counting)
-                if sdk == "iphoneos" and profile == "release":
-                    size.assert_called_once_with(shared.resolve() / ios.TARGETS[sdk] / profile / "agentpack-app")
+                built = "app" if sdk == "iphoneos" and profile == "release" else profile
+                if built == "app":
+                    size.assert_called_once_with(shared.resolve() / ios.TARGETS[sdk] / built / "agentpack-app")
                 else:
                     size.assert_not_called()
                 self.assertEqual(push.call_count, int(team is not None))
@@ -132,10 +133,10 @@ class IOSCommandTests(unittest.TestCase):
                 features = "pxui/static,fixtures" if profile == "debug" else "pxui/static"
                 self.assertEqual(cargo[cargo.index("--features") + 1], features + (",counting" if counting else ""))
                 self.assertEqual(cargo[cargo.index("--target") + 1], ios.TARGETS[sdk])
-                self.assertEqual("--release" in cargo, profile == "release")
+                self.assertEqual(cargo[cargo.index("--profile") + 1] if "--profile" in cargo else "debug", built)
                 self.assertEqual(call.call_args_list[-2].kwargs["env"]["CARGO_TARGET_DIR"], str(shared.resolve()))
                 self.assertEqual(xcode[xcode.index("-derivedDataPath") + 1], str(shared.resolve() / "ios"))
-                self.assertIn(f"AGENTPACK_RUST_EXECUTABLE={shared.resolve() / ios.TARGETS[sdk] / profile / 'agentpack-app'}", xcode)
+                self.assertIn(f"AGENTPACK_RUST_EXECUTABLE={shared.resolve() / ios.TARGETS[sdk] / built / 'agentpack-app'}", xcode)
                 if team:
                     self.assertIn("DEVELOPMENT_TEAM=ABCDEFGHIJ", xcode)
                     self.assertIn("-allowProvisioningUpdates", xcode)
