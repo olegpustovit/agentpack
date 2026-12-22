@@ -916,7 +916,7 @@ fn retry_last_message_uses_the_parent_prompt_and_preserves_attachment_safety() {
         Row { id: 3, kind: Kind::User, subagent: "helper".into(), text: "Helper prompt".into(), ..Default::default() }];
     assert_eq!(retry_prompt(std::slice::from_ref(&prompt), &rows, &rows[0], true).map(|row| row.text.as_str()), Some("Parent prompt"));
     assert!(retry_prompt(std::slice::from_ref(&prompt), &rows, &rows[1], true).is_none());
-    prompt.image = Some(Attachment { sha: "a".repeat(64).into(), name: "Fixture".into(), size: Some(12) });
+    prompt.image = Some(Attachment { sha: "a".repeat(64).into(), name: "Fixture".into(), size: Some(12), file: false });
     assert!(retry_prompt(&[prompt], &rows, &rows[0], true).is_none());
 }
 
