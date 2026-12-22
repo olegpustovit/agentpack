@@ -1204,7 +1204,7 @@ fn memory(client: &mut Client) -> Result<Vec<settings::Fact>, Error> {
         let from = threads.iter().find(|thread| thread.id == row.source_thread && valid_id(&thread.id) && thread.title != scope)
             .map(|thread| (thread.id.clone(), thread.title.clone()));
         let source = if row.stated { "you said" } else { "guessed" };
-        let source = utc_time_ms(&row.recorded_at).map_or_else(|| source.into(), |at| format!("{source} · {}", short_age((at / 1000) as i64, now)));
+        let source = app_core::time::utc_time_ms(&row.recorded_at).map_or_else(|| source.into(), |at| format!("{source} · {}", short_age((at / 1000) as i64, now)));
         let (lead, before) = match state {
             settings::MemoryState::Proposed => {
                 let scope = if row.scope.as_ref() == "owner" { "all agents" } else { &scope };
@@ -1672,7 +1672,7 @@ fn problem(client: &mut Client, issue: problems::Issue) -> system::problems::Pro
 
 fn problem_named(issue: problems::Issue, machines: &[app_core::store::Gateway]) -> system::problems::Problem {
     let name = |id: &str| machines.iter().find(|node| node.id.as_ref() == id).map(|node| node.name.as_ref());
-    let time = |text: &str| utc_time_ms(text).map(|at| (at / 1000) as i64);
+    let time = |text: &str| app_core::time::utc_time_ms(text).map(|at| (at / 1000) as i64);
     let shown = |text: &str| time(text).map_or_else(|| text.into(), |at| usage::full_time(at).into());
     let last = time(&issue.last_seen).map_or(String::new(), |at| format!(" · {}", relative_time(at, now())));
     system::problems::Problem {

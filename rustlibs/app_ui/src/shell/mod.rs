@@ -474,9 +474,15 @@ impl Shell {
     /// The left column, a phone's whole first page: the view words, the list, then where else there is to go.
     fn list_column(&mut self, ui: &mut Ui, store: &Store) -> bool {
         let agents = self.list == ListSwitch::Agents && self.crew.available();
-        let mut dirty = self.alerts.draw_connection(ui) | self.column_head(ui, true);
+        let system = matches!(self.route, Route::System { .. } | Route::Machine { .. });
+        let mut dirty = self.alerts.draw_connection(ui) | self.column_head(ui, !system);
         ui.column(Node::column().w(Size::Grow).h(Size::Grow), |ui| {
-            if !agents {
+            if system {
+                if let Some(route) = self.system.draw_nav(ui, &self.route) {
+                    self.navigate(route);
+                    dirty = true;
+                }
+            } else if !agents {
                 dirty |= self.build.draw(ui, store, &self.crew);
             } else if let Some(route) = self.crew.draw_threads(ui, store, &self.route) {
                 self.navigate(route);
@@ -486,7 +492,6 @@ impl Shell {
         dirty |= self.alerts.draw_activity(ui) | self.visibility.draw(ui);
         let foot = ui.row(Node::row().w(Size::Grow).pad_x(*LIST_PAD).pad_y(if kit::phone() { S[1] } else { S[2] }).gap(S[5]).align(Align::Center), |ui| {
             let crew = matches!(self.route, Route::Crew { .. } | Route::CrewAgent { .. } | Route::CrewEdit { .. });
-            let system = matches!(self.route, Route::System { .. } | Route::Machine { .. });
             if self.crew.available() && foot_word(ui, "nav-crew", "Crew", crew) {
                 self.navigate(Route::Crew { saved: None });
                 dirty = true;
