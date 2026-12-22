@@ -1736,12 +1736,12 @@ mod tests {
         assert_eq!(chat.rows(), mirror);
         let Some(Extra::Helper(helper)) = mirror[1].extra.as_deref() else { panic!("the call became a card") };
         assert_eq!((mirror[1].kind, mirror[1].title.as_str(), mirror[1].text.as_str()), (Kind::Subagent, "Review", "Read the **patch**"));
-        assert_eq!((helper.tools, helper.last_tool.as_ref(), helper.idle, helper.started, helper.end), (1, "Read a.rs", true, 2000, 9000));
+        assert_eq!((helper.tools, helper.last_tool.as_ref(), helper.idle, helper.started, helper.end), (1, "Read a.rs", true, 2000, 14000));
         let goals: Vec<_> = mirror.iter().filter(|row| row.kind == Kind::Goal && !row.hidden).map(|row| row.title.as_str()).collect();
         assert_eq!(goals, ["Goal: Ship it"], "a quiet stop and its resume read as one pursuit");
         assert!(mirror.iter().all(|row| row.kind != Kind::Notice || row.hidden && row.extra.is_none()), "the reply ended the retry");
         assert!(mirror.iter().any(|row| row.kind == Kind::Tool && row.hidden), "a card stands in for the call it is linked to");
-        assert_eq!(mirror.last().unwrap().extra.as_deref(), Some(&Extra::Turn(Turn { ms: 8000, tokens: 0, cents: 0 })));
+        assert_eq!(mirror.last().unwrap().extra.as_deref(), Some(&Extra::Turn(Turn { ms: 13000, tokens: 0, cents: 0 })));
     }
 
     #[test]

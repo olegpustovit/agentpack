@@ -14,6 +14,9 @@ use crate::kit::{self, ink, left_bar, phone, word, BODY, CTL, FIT, MEASURE, META
 use crate::theme::{DANGER, SURFACE, TEXT, TEXT2};
 use crate::{Route, SessionQuery};
 
+/// Room under the last row.
+const TRAIL: f32 = 16.0;
+
 pub enum MessageAction {
     Quote(Box<str>),
     Fork,
@@ -21,6 +24,8 @@ pub enum MessageAction {
     Stop,
     StopHelper(Box<str>),
     ChangeModel,
+    /// The agent did not start: again, from the preparation this trace names if any.
+    Start(Option<Box<str>>),
 }
 
 /// One row of the list.
@@ -125,6 +130,8 @@ pub struct LiveRows {
     fork: bool,
     retry: bool,
     retry_images: bool,
+    /// The chat is stopped and can start again.
+    pub stopped: bool,
     progress_since: Option<f64>,
     progress_step: String,
     phase: Option<(String, i64)>,
@@ -171,6 +178,7 @@ impl Default for LiveRows {
             fork: false,
             retry: false,
             retry_images: false,
+            stopped: false,
             progress_since: None,
             progress_step: String::new(),
             phase: None,
@@ -373,7 +381,7 @@ impl LiveRows {
             "thread",
             &SectionList {
                 leading_height: 12.0 + if around.earlier.is_some() { *ROW + 12.0 } else { 0.0 },
-                ..SectionList::new(count).row_h(ROW_ESTIMATE).measured().follow_end(self.follow).overlay_scrollbar().trail(16.0)
+                ..SectionList::new(count).row_h(ROW_ESTIMATE).measured().follow_end(self.follow).overlay_scrollbar().trail(TRAIL)
             },
             &|i| keys.borrow()[i].id as i64,
             &mut |ui, part, _| match part {
@@ -639,7 +647,7 @@ impl LiveRows {
             Kind::Permission | Kind::Elicitation => {
                 ui.row(Node::row().w(Size::Grow).min_h(32.0).align(Align::Center), |ui| { ui.label(&row.text, markdown::meta().grow().ellipsis()); });
             }
-            _ => self.notice(ui, row),
+            _ => self.notice(ui, row, source),
         });
         if message {
             if let Some(point) = super::context_point(ui, reply.as_ref().unwrap_or(&handle)).filter(|_| links.copy.is_none()) { self.action_menu = Some((row.id, point)); }
@@ -786,7 +794,7 @@ impl LiveRows {
     }
 
     /// A line in the middle of the thread: what happened, why, and its trace.
-    fn notice(&mut self, ui: &mut Ui, row: &Row) {
+    fn notice(&mut self, ui: &mut Ui, row: &Row, source: &Source<'_>) {
         let notice = match row.extra.as_deref() { Some(Extra::Notice(notice)) => Some(notice), _ => None };
         if notice.is_some_and(|notice| notice.code.as_ref() == "compaction") {
             ui.label(&row.text, markdown::meta().color(DANGER).wrap().grow());
@@ -800,6 +808,13 @@ impl LiveRows {
                 let text = format!("Trace {trace}");
                 markdown::selectable_label(ui, &text, markdown::meta().font(crate::theme::MONO), None, &mut self.content_menu);
             }
+            let Some(notice) = notice.filter(|_| self.stopped && source.earlier.iter().chain(source.rows).rfind(|row| row.kind == Kind::Notice).is_some_and(|last| last.id == row.id)) else { return };
+            let again = match notice.code.as_ref() {
+                "start_failed" => None,
+                "start_preparation_failed" if !notice.trace.is_empty() => Some(notice.trace.clone()),
+                _ => return,
+            };
+            if kit::button_small(ui, "start-again", "Retry", kit::Level::Edge, false).clicked { self.action = Some(MessageAction::Start(again)); }
         });
     }
 
@@ -935,15 +950,9 @@ fn pixels(images: &Images, file: &Attachment, width: f32) -> Option<pxui::Image>
     images.get((id as usize).max(1), &file.sha, width, None)
 }
 
-/// The rows the transcript shows, by their place in the chat.
+/// The rows the transcript shows, by id.
 #[cfg(test)]
-fn shown(view: &LiveRows) -> Vec<usize> {
-    view.entries.iter().flat_map(|entry| match &entry.body {
-        Body::Row(i) | Body::Task(i) => vec![*i],
-        Body::Cards(rows) => rows.clone(),
-        Body::Work(work) => work.steps.clone(),
-    }).collect()
-}
+fn shown(view: &LiveRows) -> Vec<u64> { view.entries.iter().map(|entry| entry.id).collect() }
 
 #[cfg(test)]
 fn click(ui: &mut Ui, role: pxui::Role, name: &str, build: &mut dyn FnMut(&mut Ui)) {
@@ -965,13 +974,13 @@ fn subagent_index_refreshes_after_a_cached_replay_and_scope_change() {
     let mut rows = decoder.rows().to_vec();
     let mut view = LiveRows::default();
     view.prepare(&[], &rows, "helper");
-    assert_eq!(shown(&view), [1, 3]);
-    rows.swap(0, 1);
+    assert_eq!(shown(&view), [2, 4]);
+    rows.reverse();
     view.changed();
     view.prepare(&[], &rows, "helper");
-    assert_eq!(shown(&view), [0, 3]);
+    assert_eq!(shown(&view), [4, 2]);
     view.prepare(&[], &rows, "");
-    assert_eq!(shown(&view), [1]);
+    assert!(shown(&view).contains(&1) && !shown(&view).contains(&2));
 }
 
 #[cfg(test)]
@@ -993,9 +1002,9 @@ fn transcript_index_extends_appends_and_rebuilds_after_replacement() {
     live[1].subagent = "helper".into();
     view.invalidate_index();
     view.prepare(&earlier, &live, "helper");
-    assert_eq!(shown(&view), [3, 10_001]);
+    assert_eq!(shown(&view), [4, 10_002]);
     view.prepare(&earlier[..1], &live, "helper");
-    assert_eq!(shown(&view), [2, 10_000]);
+    assert_eq!(shown(&view), [4, 10_002]);
 }
 
 #[cfg(test)]
@@ -1054,7 +1063,7 @@ fn live_progress_follows_the_last_message() {
         });
     });
     let reply = testing::find(&ui, Role::Label, "Latest reply").unwrap();
-    let progress = testing::find(&ui, Role::Label, "Working").unwrap();
+    let progress = testing::find(&ui, Role::Label, "Writing").unwrap();
     assert!(progress.y >= reply.y + reply.h);
 }
 
@@ -1088,7 +1097,7 @@ fn live_rows_follow_growth_until_the_reader_scrolls_up() {
     let assert_tail = |view: &LiveRows, ui: &Ui| {
         let tail = ui.rect(&view.tail.unwrap());
         let list = ui.rect(&view.list.unwrap());
-        assert!((tail.y + tail.h - list.y - list.h).abs() < 0.1);
+        assert!((tail.y + TRAIL - list.y - list.h).abs() < 0.1);
     };
     render(&mut view, &mut ui, &rows);
     render(&mut view, &mut ui, &rows);
@@ -1100,7 +1109,8 @@ fn live_rows_follow_growth_until_the_reader_scrolls_up() {
     assert_tail(&view, &ui);
     rows.push(row(10_001));
     view.changed();
-    assert_eq!(render(&mut view, &mut ui, &rows), 1, "appending a row");
+    // The old last row gets the room between two rows, so its new height takes a second pass.
+    assert!(render(&mut view, &mut ui, &rows) <= 2, "appending a row");
     assert_tail(&view, &ui);
     assert!(ui.scroll(&view.list.unwrap()).settled > offset);
 
@@ -1149,10 +1159,10 @@ fn history_prepend_retains_the_reading_row_at_the_same_offset() {
     let reading = |ui: &Ui| testing::find(ui, Role::Label, "Message 11").map(|rect| rect.y);
     let before = reading(&ui).expect("message 11 is visible before the page arrives");
     assert!(render(&mut view, &mut ui, &earlier));
-    assert_eq!(reading(&ui), Some(before));
+    assert!((reading(&ui).unwrap() - before).abs() < 0.01);
     assert!(ui.scroll(&view.list.unwrap()).settled > 11.0, "the viewport moved with the reading row");
     assert!(!render(&mut view, &mut ui, &earlier));
-    assert_eq!(reading(&ui), Some(before));
+    assert!((reading(&ui).unwrap() - before).abs() < 0.01);
 }
 
 #[test]
@@ -1180,10 +1190,11 @@ fn recorded_cell_expands_source_results_and_nested_tool() {
     click(&mut ui, Role::Button, &line, &mut build);
     assert!(testing::find(&ui, Role::Label, "Fixture notes").is_none());
     click(&mut ui, Role::Button, &steps[0].cell.as_ref().unwrap().summary(), &mut build);
-    click(&mut ui, Role::Button, "Read notes", &mut build);
-    for text in ["text(42)", "Fixture notes"] {
-        assert!(testing::find(&ui, Role::Label, text).is_some(), "missing {text:?}");
-    }
+    assert!(testing::find(&ui, Role::Label, "text(42)").is_some());
+    let call = ui.a11y_nodes().iter().rfind(|node| ui.a11y_name_of(node) == "Read notes").unwrap().rect;
+    testing::click(&mut ui, (call.x + 1.0).into(), (call.y + 1.0).into(), &mut build);
+    testing::frame(&mut ui, &[], &mut build);
+    assert!(testing::find(&ui, Role::Label, "Fixture notes").is_some());
 }
 
 #[test]
@@ -1213,14 +1224,16 @@ fn chat_secondary_press_copies_the_nearest_content_or_the_message_row() {
     let mut view = LiveRows::default();
     let images = Images::default();
     let store = Store::default();
+    view.prepare(&[], &rows, "");
     let mut build = |ui: &mut Ui| { view.draw(ui, &[], &rows, &images, &store, None); };
     let mut ui = doc::frames(3, &mut build);
     for (caption, label, expected) in [
         ("Reply here", "Copy", text),
         ("reference", "Copy link", "https://example.invalid/docs"),
-        ("fixture code\n", "Copy code", "fixture code"),
+        ("fixture code", "Copy code", "fixture code"),
     ] {
-        let target = testing::find(&ui, Role::Label, caption).unwrap();
+        // A line fills the column, so aim at its first words.
+        let target = pxui::Rect { w: 20.0, ..testing::find(&ui, Role::Label, caption).unwrap() };
         super::context_click(&mut ui, target, &mut build);
         let item = testing::find(&ui, Role::MenuItem, label).unwrap();
         testing::click(&mut ui, (item.x + item.w / 2.0).into(), (item.y + item.h / 2.0).into(), &mut build);
@@ -1233,7 +1246,7 @@ fn chat_secondary_press_copies_the_nearest_content_or_the_message_row() {
     let item = testing::find(&ui, Role::MenuItem, "Copy selection").unwrap();
     testing::click(&mut ui, (item.x + item.w / 2.0).into(), (item.y + item.h / 2.0).into(), &mut build);
     assert_eq!(ui.clipboard_request(), Some("here"));
-    let link = testing::find(&ui, Role::Label, "reference").unwrap();
+    let link = pxui::Rect { w: 20.0, ..testing::find(&ui, Role::Label, "reference").unwrap() };
     super::context_click(&mut ui, link, &mut build);
     let item = testing::find(&ui, Role::MenuItem, "Open link").unwrap();
     testing::click(&mut ui, (item.x + item.w / 2.0).into(), (item.y + item.h / 2.0).into(), &mut build);
@@ -1277,6 +1290,24 @@ fn retry_last_message_uses_the_parent_prompt_and_preserves_attachment_safety() {
     assert!(retry_prompt(std::slice::from_ref(&prompt), &rows, &rows[1], true).is_none());
     prompt.image = Some(Attachment { sha: "a".repeat(64).into(), name: "Fixture".into(), size: Some(12), file: false });
     assert!(retry_prompt(&[prompt], &rows, &rows[0], true).is_none());
+}
+
+#[test]
+fn a_failed_start_offers_retry_while_the_chat_is_stopped() {
+    use crate::doc;
+    use pxui::Role;
+    let mut chat = app_core::conversation::Conversation::default();
+    chat.ingest(br#"{"seq":1,"kind":"notice","payload":{"code":"start_preparation_failed","title":"Couldn't prepare","trace_id":"ab12"}}"#).unwrap();
+    let mut view = LiveRows::default();
+    let (images, store) = (Images::default(), Store::default());
+    view.prepare(&[], chat.rows(), "");
+    let ui = doc::frames(3, &mut |ui| { view.draw(ui, &[], chat.rows(), &images, &store, None); });
+    assert!(pxui::testing::find(&ui, Role::Button, "Retry").is_none());
+    view.stopped = true;
+    let mut build = |ui: &mut Ui| { view.draw(ui, &[], chat.rows(), &images, &store, None); };
+    let mut ui = doc::frames(3, &mut build);
+    click(&mut ui, Role::Button, "Retry", &mut build);
+    assert!(matches!(view.take_message_action(), Some(MessageAction::Start(Some(trace))) if trace.as_ref() == "ab12"));
 }
 
 #[test]

@@ -631,7 +631,7 @@ impl Runtime {
 
     pub fn session_write_pending(&self, row: &app_core::store::SessionRow) -> bool {
         self.session_action.as_ref().is_some_and(|pending| pending.command.matches(row)
-            && matches!(pending.command.change, SessionChange::Stop | SessionChange::Restart | SessionChange::Resume | SessionChange::Move(_)))
+            && matches!(pending.command.change, SessionChange::Stop | SessionChange::Restart | SessionChange::Resume(_) | SessionChange::Move(_)))
     }
 
     pub fn session_actions(&mut self, shell: &mut Shell, store: &mut Store) -> bool {
