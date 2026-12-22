@@ -306,8 +306,16 @@ impl App {
 
     #[cfg(all(target_os = "macos", feature = "counting"))]
     pub(super) fn perf_open_session_move(&mut self) {
+        use app_core::readers::session_actions::{MoveDestination, MovePreview};
         let row = self.store.sessions.iter().find(|row| row.transport.as_ref() == "acp" && !row.directory.is_empty()).unwrap();
-        self.app.shell_mut().open_session_move(row);
+        let shell = self.app.shell_mut();
+        shell.open_session_move(row);
+        shell.receive_session_move_preview(MovePreview {
+            node: row.node_id.clone(), session: row.id.clone(), branch: "topic · 2 commits · 1 changed file".into(),
+            destinations: self.store.gateways.iter().filter(|peer| peer.id != row.node_id).map(|peer| MoveDestination {
+                node: peer.id.clone(), summary: "Has fixture checkout".into(), needs_update: false,
+            }).collect(),
+        });
     }
 
     #[cfg(all(target_os = "macos", feature = "counting"))]

@@ -55,6 +55,7 @@ impl Page {
 }
 
 pub(super) enum Data {
+    MovePreview(app_core::readers::session_actions::MovePreview),
     Usage(system::UsageReport),
     Machines(Vec<system::Machine>),
     MachineUpdate(Box<str>, Result<machine_read::UpdateStatus, Error>),
@@ -130,6 +131,7 @@ pub(super) enum Request {
     ChangeReceiptFact(Box<str>, settings::MemoryChange),
     CrewHarness { thread: Box<str>, rev: u64, harness: &'static str },
     Project(Target, ProjectAction),
+    MovePreview(app_core::store::SessionRow, Vec<app_core::store::Gateway>),
 }
 
 impl Request {
@@ -137,6 +139,7 @@ impl Request {
         use settings::Action;
         match self {
             Self::Read(_) => "Couldn't load the gateway view",
+            Self::MovePreview(..) => "Couldn't check the destination checkout",
             Self::ConnectionStatus(_) => "Couldn't check the connection",
             Self::Problems(system::problems::Action::Read(_)) => "Couldn't load problems",
             Self::Problems(system::problems::Action::Change(..)) => "Couldn't update the issue",
@@ -254,6 +257,7 @@ impl Request {
                 let result = client.mcp_login_state(&id);
                 vec![Data::ConnectionStatus(id, result)]
             }
+            Self::MovePreview(row, peers) => vec![Data::MovePreview(client.session_move_preview(row, peers))],
             Self::Project(target, action) => match action {
                 ProjectAction::Env(change) => {
                     let details = client.change_project_env(&target, &change)

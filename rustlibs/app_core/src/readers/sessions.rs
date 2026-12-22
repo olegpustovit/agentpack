@@ -51,6 +51,7 @@ pub struct Project {
     pub directory: Box<str>,
     pub name: Box<str>,
     pub key: Option<Box<str>>,
+    pub project_origin: Option<Box<str>>,
     pub available: bool,
     pub pack: Option<Pack>,
     pub checkouts: Option<Vec<Checkout>>,

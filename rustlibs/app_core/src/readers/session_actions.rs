@@ -3,7 +3,7 @@ use super::{decode, sessions::Session};
 use crate::client::{Client, Error, ErrorKind, Options, Timeout};
 use crate::conversation::valid_id;
 use crate::intents::{id_hex, new_id};
-use crate::store::SessionRow;
+use crate::store::{Gateway, SessionRow};
 use serde::Deserialize;
 use serde_json::json;
 use ureq::http::Method;
@@ -111,7 +111,91 @@ pub enum ActionResult {
     Moving { to: Box<str>, since: Option<u64> },
 }
 
+pub struct MovePreview {
+    pub node: Box<str>,
+    pub session: Box<str>,
+    pub branch: Box<str>,
+    pub destinations: Vec<MoveDestination>,
+}
+
+pub struct MoveDestination {
+    pub node: Box<str>,
+    pub summary: Box<str>,
+    pub needs_update: bool,
+}
+
+fn basename(path: &str) -> &str {
+    path.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or_default()
+}
+
+fn move_destination(node: Box<str>, project: &str, origin: Option<&str>, rows: Result<Vec<super::sessions::Project>, Error>) -> MoveDestination {
+    let needs_update = matches!(&rows, Err(error) if matches!(error.kind, ErrorKind::NeedsUpdate | ErrorKind::Status(404)));
+    let summary = match rows {
+        Ok(rows) => {
+            let has = rows.iter().filter(|row| row.available).any(|row| {
+                match (origin, row.project_origin.as_deref()) {
+                    (Some(source), Some(target)) => source == target,
+                    _ => basename(&row.directory) == project,
+                }
+            });
+            if has { format!("Has {project}").into() } else { format!("Clones {project}").into() }
+        }
+        Err(_) if needs_update => "Needs update".into(),
+        Err(_) => "Checkout unavailable".into(),
+    };
+    MoveDestination { node, summary, needs_update }
+}
+
+#[test]
+fn move_preview_distinguishes_same_named_checkouts_on_the_destination() {
+    let rows = |origin: &str| Ok(vec![super::sessions::Project {
+        directory: "/work/agentpack".into(),
+        project_origin: Some(origin.into()),
+        available: true,
+        ..Default::default()
+    }]);
+    let origin = Some("github.com/source/agentpack");
+    let different = move_destination("peer".into(), "agentpack", origin, rows("github.com/other/agentpack"));
+    assert_eq!(different.summary.as_ref(), "Clones agentpack");
+    let same = move_destination("peer".into(), "agentpack", origin, rows(origin.unwrap()));
+    assert_eq!(same.summary.as_ref(), "Has agentpack");
+    let outdated = move_destination("peer".into(), "agentpack", origin, Err(ErrorKind::NeedsUpdate.into()));
+    assert!(outdated.needs_update);
+}
+
+fn carried_work(git: super::session_git::GitStatus) -> Box<str> {
+    let mut details = Vec::new();
+    if git.available || git.parked {
+        if git.worktree && !git.branch.is_empty() { details.push(git.branch.into_string()); }
+        if git.worktree && git.ahead > 0 {
+            details.push(format!("{} commit{}", git.ahead, if git.ahead == 1 { "" } else { "s" }));
+        }
+        let changed = git.dirty.saturating_add(git.untracked);
+        if changed != 0 {
+            details.push(format!("{changed} changed file{}", if changed == 1 { "" } else { "s" }));
+        }
+    }
+    details.join(" · ").into()
+}
+
 impl Client {
+    pub fn session_move_preview(&mut self, row: SessionRow, peers: Vec<Gateway>) -> MovePreview {
+        let git = self.session_git(&row.node_id, &row.id, true).unwrap_or_default();
+        let main = row.worktree_of.as_deref().filter(|path| !path.is_empty()).unwrap_or(&row.directory);
+        let project = basename(main);
+        let origin = if row.project_key.is_empty() || row.project_key.starts_with("local:") || row.project_key.starts_with("dir:") {
+            let source = self.projects(Some(&row.node_id)).unwrap_or_default();
+            source.into_iter().find(|row| row.directory.as_ref() == main).and_then(|row| row.project_origin)
+        } else {
+            Some(row.project_key.clone())
+        };
+        let destinations = peers.into_iter().filter(|peer| peer.online && peer.id != row.node_id).map(|peer| {
+            let projects = if peer.needs_update { Err(ErrorKind::NeedsUpdate.into()) } else { self.projects(Some(&peer.id)) };
+            move_destination(peer.id, project, origin.as_deref(), projects)
+        }).collect();
+        MovePreview { node: row.node_id, session: row.id, branch: carried_work(git), destinations }
+    }
+
     pub fn session_action(&mut self, command: &SessionCommand) -> Result<ActionResult, Error> {
         use SessionChange::*;
         if !valid_id(&command.id) || crate::intents::parse_id(&command.operation).is_none() {

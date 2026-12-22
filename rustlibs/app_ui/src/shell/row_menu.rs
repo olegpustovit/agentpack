@@ -1,6 +1,6 @@
 use super::{visibility, Alerts};
 use app_core::client::Error;
-use app_core::readers::session_actions::{SessionChange, SessionCommand};
+use app_core::readers::session_actions::{MovePreview, SessionChange, SessionCommand};
 use app_core::store::{SessionRow, Store};
 use pxui::ui::{Menu, MenuContext, MenuItem};
 use pxui::{Button, KeyCode, Mods, Overlay, Point, TextField, Ui};
@@ -37,6 +37,8 @@ pub(super) struct RowMenu {
     confirmation: Option<SessionCommand>,
     alerts: Alerts,
     move_target: Option<Target>,
+    move_preview: Option<MovePreview>,
+    load_move: bool,
     destination: Option<Box<str>>,
     copied_link: String,
 }
@@ -54,7 +56,20 @@ impl RowMenu {
 
     pub fn move_sheet(&mut self, row: &SessionRow) {
         self.move_target = Some(Target::new(row));
+        self.move_preview = None;
+        self.load_move = true;
         self.destination = None;
+    }
+
+    pub fn take_move_request(&mut self, store: &Store) -> Option<SessionRow> {
+        if !std::mem::take(&mut self.load_move) { return None; }
+        self.move_target.as_ref()?.row(store).cloned()
+    }
+
+    pub fn receive_move(&mut self, preview: MovePreview) {
+        if self.move_target.as_ref().is_some_and(|target| target.id == preview.session && target.node == preview.node) {
+            self.move_preview = Some(preview);
+        }
     }
 
     pub fn rename(&mut self, row: &SessionRow) {
@@ -239,21 +254,25 @@ impl RowMenu {
                         .enumerate()
                         .filter(|(_, peer)| peer.id != row.node_id)
                     {
-                        let choice = ui.button(
-                            i as i64,
-                            &peer.name,
-                            &Button::DEFAULT.disabled(!peer.online),
-                        );
-                        if choice.clicked {
-                            self.destination = Some(peer.id.clone());
-                        }
+                        let checkout = self.move_preview.as_ref().and_then(|preview| preview.destinations.iter().find(|row| row.node == peer.id));
+                        let unavailable = peer.needs_update || checkout.is_some_and(|checkout| checkout.needs_update);
+                        let summary = if !peer.online { "Offline" } else if unavailable { "Needs update" }
+                            else { checkout.map_or("Checking checkout…", |row| row.summary.as_ref()) };
+                        ui.id(i as u64, |ui| { ui.row(pxui::ui::Node::row().gap(8.0), |ui| {
+                            let chosen = self.destination.as_ref() == Some(&peer.id);
+                            if ui.button("move-peer", &peer.name, &Button::DEFAULT.selected(chosen).disabled(!peer.online || unavailable)).clicked {
+                                self.destination = Some(peer.id.clone());
+                            }
+                            ui.label(summary, pxui::Label::CAPTION);
+                        }); });
                     }
                     let selected = store
                         .gateways
                         .iter()
-                        .find(|peer| peer.online && self.destination.as_ref() == Some(&peer.id));
-                    if let Some(peer) = selected {
-                        ui.label(&peer.name, pxui::Label::CAPTION);
+                        .find(|peer| peer.online && !peer.needs_update && self.destination.as_ref() == Some(&peer.id)
+                            && !self.move_preview.as_ref().is_some_and(|preview| preview.destinations.iter().any(|row| row.node == peer.id && row.needs_update)));
+                    if let Some(preview) = self.move_preview.as_ref().filter(|preview| !preview.branch.is_empty()) {
+                        ui.label(&preview.branch, pxui::Label::CAPTION);
                     }
                     if ui
                         .button(

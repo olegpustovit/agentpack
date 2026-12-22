@@ -662,6 +662,14 @@ impl Shell {
         self.row_menu.move_sheet(row);
     }
 
+    pub fn take_session_move_preview(&mut self, store: &Store) -> Option<app_core::store::SessionRow> {
+        self.row_menu.take_move_request(store)
+    }
+
+    pub fn receive_session_move_preview(&mut self, preview: app_core::readers::session_actions::MovePreview) {
+        self.row_menu.receive_move(preview);
+    }
+
     pub fn warm_build_list(&mut self, ui: &mut Ui, store: &Store) {
         self.build.warm_scroll_frame(ui, store);
     }
@@ -727,7 +735,7 @@ mod frame_tests {
 
     #[test]
     fn lifecycle_frame_confirms_stop_and_routes_move_to_the_selected_peer() {
-        use app_core::readers::session_actions::SessionChange;
+        use app_core::readers::session_actions::{MoveDestination, MovePreview, SessionChange};
         let mut store = fixtures::store();
         store.sessions.truncate(1);
         let row = &mut store.sessions[0];
@@ -763,7 +771,14 @@ mod frame_tests {
         click(&mut ui, &mut shell, Role::Button, "Confirm");
         assert_eq!(shell.take_session_action().unwrap().change, SessionChange::Stop);
         shell.open_session_move(row);
+        assert_eq!(shell.take_session_move_preview(&store).unwrap().id, row.id);
+        shell.receive_session_move_preview(MovePreview {
+            node: row.node_id.clone(), session: row.id.clone(), branch: "topic · 2 commits · 1 changed file".into(),
+            destinations: vec![MoveDestination { node: "destination".into(), summary: "Clones project".into(), needs_update: false }],
+        });
         frame(&mut ui, &mut shell, &[]);
+        assert!(testing::find(&ui, Role::Label, "Clones project").is_some());
+        assert!(testing::find(&ui, Role::Label, "topic · 2 commits · 1 changed file").is_some());
         click(&mut ui, &mut shell, Role::Button, "Destination");
         assert!(shell.take_session_action().is_none());
         click(&mut ui, &mut shell, Role::Button, "Move");

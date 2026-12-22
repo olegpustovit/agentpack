@@ -546,6 +546,12 @@ impl Runtime {
 
     pub fn session_actions(&mut self, shell: &mut Shell, store: &mut Store) -> bool {
         if store.auth != Auth::SignedIn || self.session_action.is_some() { return false; }
+        if let Some(row) = shell.take_session_move_preview(store) {
+            let peers = store.gateways.clone();
+            if !self.net.command(Command::System(SystemRequest::MovePreview(row, peers))) {
+                self.show_error(ErrorKind::Unreachable.into(), "Couldn't check the destination checkout");
+            }
+        }
         let Some(mut command) = shell.take_session_action() else { return false; };
         if !store.session(&command.node, &command.id).is_some_and(|row| command.change.allowed(row)) {
             return false;
@@ -1178,6 +1184,7 @@ impl Runtime {
         retry: &mut Option<Box<SystemRequest>>,
     ) {
         match update {
+            SystemData::MovePreview(preview) => shell.receive_session_move_preview(preview),
             SystemData::Project(_, Err(error), _) if error.kind == ErrorKind::SignedOut => {
                 self.sign_out(store, shell)
             }
