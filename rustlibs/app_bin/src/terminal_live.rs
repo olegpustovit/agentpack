@@ -3,7 +3,7 @@ use app_core::auth::Auth;
 use app_core::client::{Client, Error, ErrorKind};
 use app_core::conversation::Wake;
 use app_core::store::{SessionRow, Store};
-use app_core::terminal::{GridSize, Key, Modifiers, TermWorker, TerminalError, TerminalStatus};
+use app_core::terminal::{GridSize, Key, Modifiers, ShellPlace, TermWorker, TerminalError, TerminalStatus};
 use app_ui::{
     Route,
     shell::Shell,
@@ -15,7 +15,7 @@ pub(super) enum Request {
     Attach(ChatKey),
     Discover(ChatKey),
     Existing(SessionRow),
-    Child(ChatKey),
+    Child(ChatKey, ShellPlace),
     Promote(SessionRow),
     Close(SessionRow),
 }
@@ -34,15 +34,15 @@ impl Request {
             Self::Discover(parent) => {
                 let mut shells = client.child_shells(&parent.node, &parent.session)?;
                 if shells.is_empty() {
-                    shells.push(client.open_child_shell(&parent.node, &parent.session)?);
+                    shells.push(client.open_child_shell(&parent.node, &parent.session, ShellPlace::Chat)?);
                 }
                 let child = preferred(&shells).ok_or(ErrorKind::InvalidResponse)?;
                 let worker = attach(client, &ChatKey::from_row(child), tag, wake)?;
                 return Ok(Reply::Children(shells, worker));
             }
             Self::Existing(row) => (ChatKey::from_row(&row), Some(row)),
-            Self::Child(parent) => {
-                let child = client.open_child_shell(&parent.node, &parent.session)?;
+            Self::Child(parent, place) => {
+                let child = client.open_child_shell(&parent.node, &parent.session, place)?;
                 (ChatKey::from_row(&child), Some(child))
             }
             Self::Promote(mut child) => {
@@ -183,13 +183,13 @@ impl LiveTerminal {
                 }
                 Request::Close(child.clone())
             }
-            PanelIntent::OpenChild
+            PanelIntent::OpenChild(place)
                 if selected.transport.as_ref() == "acp"
                     && selected.reachable
                     && selected.archived_at.is_none()
                     && selected.closed_at.is_none() =>
             {
-                Request::Child(key.clone())
+                Request::Child(key.clone(), place)
             }
             PanelIntent::OpenAsSession if self.status == TerminalStatus::Ready => {
                 Request::Promote(self.child.clone()?)

@@ -10,6 +10,7 @@ pub mod events;
 pub mod gateway;
 pub mod images;
 pub mod intents;
+pub mod highlight;
 pub mod markdown;
 pub mod notify;
 pub mod preferences;

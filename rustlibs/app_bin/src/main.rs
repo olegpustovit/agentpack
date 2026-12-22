@@ -134,7 +134,6 @@ fn run() -> Result<(), String> {
                         "--performance-crew-asks" => perf::Scenario::Crew("crew-asks", "/agents/t/fixture-thread"),
                         "--performance-crew-choice" => perf::Scenario::Crew("crew-choice", "/agents/t/fixture-thread"),
                         "--performance-crew-offline" => perf::Scenario::Crew("crew-offline", "/agents/t/fixture-thread"),
-                        "--performance-crew-harness-error" => perf::Scenario::Crew("crew-harness-error", "/agents/t/fixture-thread"),
                         "--performance-crew-new-thread" => perf::Scenario::Crew("crew-new-thread", "/agents/new-thread?with=fixture-agent"),
                         "--performance-crew-agent" => perf::Scenario::Crew("crew-agent", "/agents/crew/fixture-agent?oauth_login=opaque"),
                         "--performance-crew-editor" => perf::Scenario::Crew("crew-editor", "/agents/crew/fixture-agent?edit=1"),

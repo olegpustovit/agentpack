@@ -50,6 +50,10 @@ colors! {
     TEXT = 0x0a0a0aff 0xffffffff;
     /// Quiet ink: metadata only.
     TEXT2 = 0x545454ff 0xa8a8a8ff;
+    /// The browser's own radio button: its fill, its ring, and the ring while it cannot be chosen.
+    CONTROL = 0xffffffff 0x3b3b3bff;
+    CONTROL_EDGE = 0x767676ff 0x858585ff;
+    CONTROL_OFF = 0xd1d1d1ff 0x626262ff;
     /// "Your move" fill, never text.
     SIGNAL = 0xc6f432ff 0xc6f432ff;
     ON_SIGNAL = 0x0a0a0aff 0x0a0a0aff;
@@ -167,6 +171,7 @@ control_h = 28
 scrollbar_w = 4
 scrollbar_gap = 2
 ring.width = 2
+scroll_view.border_w = 0
 popup.border_w = 0
 popup.shadow.spread = 2
 modal.border_w = 0
@@ -175,6 +180,7 @@ modal.shadow2.spread = 2
 tooltip.border_w = 0
 tooltip.shadow.spread = 2
 field.border_w = 0
+scroll_view.border_w = 0
 field.focus.border_w = 2
 field.sides = all
 field.selection = #c6f432

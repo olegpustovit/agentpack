@@ -9,12 +9,16 @@ pub struct Agents {
     pub agents: Option<Vec<Agent>>,
 }
 
+/// A character's own drawing parameters, laid over its seed's; kept as sent, unknown ones included.
+pub type Traits = serde_json::Map<String, serde_json::Value>;
+
 #[derive(Default, Deserialize)]
 #[serde(default)]
 pub struct Agent {
     pub id: Box<str>,
     pub name: Box<str>,
     pub seed: i64,
+    pub traits: Option<Traits>,
     pub harness: Box<str>,
     pub model: Box<str>,
     pub job: Box<str>,
@@ -23,9 +27,28 @@ pub struct Agent {
     pub builds_max: Option<u32>,
     pub workspace: Option<Workspace>,
     pub handles: Option<Vec<Box<str>>>,
+    pub hands_off: Box<str>,
+    pub done_when: Box<str>,
+    pub projects: Option<Vec<AgentProject>>,
+    pub exclude_projects: Option<Vec<Box<str>>>,
+    pub exclude_machines: Option<Vec<Box<str>>>,
     pub connectors: Option<Vec<Box<str>>>,
     pub rev: u64,
     pub retired_at: Option<Box<str>>,
+}
+
+/// A project an agent's builds stay in, on `machines` or, when empty, on any.
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct AgentProject {
+    pub project_key: Box<str>,
+    #[serde(deserialize_with = "or_empty")]
+    pub machines: Vec<Box<str>>,
+}
+
+// The gateway writes an empty list as null.
+fn or_empty<'de, D: serde::Deserializer<'de>>(value: D) -> Result<Vec<Box<str>>, D::Error> {
+    Ok(Option::deserialize(value)?.unwrap_or_default())
 }
 
 #[derive(Default, Deserialize)]
@@ -41,7 +64,7 @@ pub struct Memories {
     pub memories: Option<Vec<Memory>>,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct Memory {
     pub id: Box<str>,
@@ -91,6 +114,8 @@ pub struct Wake {
     pub spec: WakeSchedule,
     pub enabled: bool,
     pub next_due: Option<Box<str>>,
+    pub last_slot: Option<Box<str>>,
+    pub failures: u32,
     pub last_status: Option<Box<str>>,
     pub rev: u64,
 }

@@ -1,6 +1,6 @@
-use crate::client::{Client, Error, ErrorKind};
+use crate::client::{Client, Error};
 use crate::conversation::GoalLimits;
-use crate::images::{Attachment, UploadError, ATTACHMENT_LIMIT};
+use crate::images::Attachment;
 use crate::intents::{GoalMethod, Kind};
 use crate::store::{Request, RequestField, RequestFieldKind, RequestKind, RequestOption};
 use serde_json::{json, Value};
@@ -9,6 +9,7 @@ use serde_json::{json, Value};
 pub struct Controls {
     pub requests: Vec<Request>,
     pub queue: Vec<QueuedPrompt>,
+    pub plan: Vec<crate::conversation::PlanStep>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -39,10 +40,11 @@ pub(crate) fn sign_in(payload: &Value) -> Option<Request> {
                     id: id.into(),
                     label: method["label"].as_str().unwrap_or(id).into(),
                     primary: true,
-                    remembered: false,
+                    ..RequestOption::default()
                 })
             })
             .collect(),
+        ..Request::default()
     })
 }
 
@@ -88,6 +90,7 @@ pub(crate) fn request(item: &Value) -> Option<Request> {
                     label: label.into(),
                     primary,
                     remembered,
+                    ..RequestOption::default()
                 })
             })
             .collect()
@@ -102,8 +105,7 @@ pub(crate) fn request(item: &Value) -> Option<Request> {
                 Some(RequestOption {
                     id: data["optionIds"][i].as_str().unwrap_or(label).into(),
                     label: label.into(),
-                    primary: false,
-                    remembered: false,
+                    ..RequestOption::default()
                 })
             })
             .collect()
@@ -126,8 +128,7 @@ pub(crate) fn request(item: &Value) -> Option<Request> {
                             Some(RequestOption {
                                 id: label.into(),
                                 label: label.into(),
-                                primary: false,
-                                remembered: false,
+                                ..RequestOption::default()
                             })
                         })
                         .collect(),
@@ -144,6 +145,8 @@ pub(crate) fn request(item: &Value) -> Option<Request> {
                 label: field["title"].as_str().unwrap_or(id).into(),
                 kind,
                 required,
+                text: field["description"].as_str().unwrap_or_default().into(),
+                multiple: false,
             }
         })
         .collect();
@@ -164,8 +167,8 @@ pub(crate) fn request(item: &Value) -> Option<Request> {
                             Some(RequestOption {
                                 id: value.into(),
                                 label: choice["label"].as_str().unwrap_or(value).into(),
-                                primary: false,
-                                remembered: false,
+                                text: choice["description"].as_str().unwrap_or_default().into(),
+                                ..RequestOption::default()
                             })
                         })
                         .collect::<Vec<_>>();
@@ -176,8 +179,10 @@ pub(crate) fn request(item: &Value) -> Option<Request> {
                     };
                     Some(RequestField {
                         id: id.into(),
-                        label: field["title"].as_str().unwrap_or(id).into(),
+                        label: field["title"].as_str().unwrap_or(if field["description"].is_string() { "" } else { id }).into(),
                         kind,
+                        text: field["description"].as_str().unwrap_or_default().into(),
+                        multiple: field["multiple"] == true,
                         required: false,
                     })
                 }),
@@ -204,6 +209,9 @@ pub(crate) fn request(item: &Value) -> Option<Request> {
             .map(Box::from),
         options,
         fields,
+        multiple: data["allowMultiple"] == true,
+        // Older workers logged the address as the prompt.
+        link: data["agentElicitationId"].as_str().and_then(|_| data["url"].as_str().or(data["prompt"].as_str())).map(Box::from),
     })
 }
 
@@ -212,7 +220,11 @@ pub enum Input {
     Text(String),
     Number(f64),
     Boolean(bool),
+    List(Vec<Box<str>>),
 }
+
+/// Several answers as the gateway takes them.
+pub fn list(ids: &[&str]) -> Box<str> { json!(ids).to_string().into() }
 
 #[derive(Clone)]
 pub enum Operation {
@@ -229,6 +241,15 @@ pub enum Operation {
         id: Box<str>,
         send_now: bool,
     },
+    EditQueue { id: Box<str>, text: Box<str> },
+    /// Ends the running turn.
+    Stop,
+    /// Ends one subagent.
+    StopHelper(Box<str>),
+    /// Restores the files a turn changed.
+    Revert(usize),
+    /// The chat carries on with this agent.
+    ContinueWith(Box<str>),
     Permission {
         request_id: Box<str>,
         option_id: Box<str>,
@@ -280,29 +301,7 @@ impl Operation {
                 steer,
                 image_supported,
             } => {
-                if files.len() > 32 {
-                    return Err(ErrorKind::InvalidResponse.into());
-                }
-                let upload_error = |error| match error {
-                    UploadError::Gateway(error) => error,
-                    UploadError::File(_) | UploadError::TooLarge(_) => {
-                        ErrorKind::InvalidResponse.into()
-                    }
-                };
-                if !files.is_empty() {
-                    client.check_upload(&session).map_err(upload_error)?;
-                }
-                let mut uploaded = Vec::with_capacity(files.len());
-                let mut remaining = ATTACHMENT_LIMIT;
-                for file in files {
-                    let bytes = file.read(remaining).map_err(upload_error)?;
-                    remaining -= bytes.len() as u64;
-                    uploaded.push(
-                        client
-                            .upload_attachment(node, &session, &bytes)
-                            .map_err(upload_error)?,
-                    );
-                }
+                let uploaded = client.upload_attachments(node, &session, files)?;
                 let attachments: Vec<_> = files
                     .iter()
                     .zip(&uploaded)
@@ -363,6 +362,11 @@ impl Operation {
                 },
                 json!({}),
             ),
+            Self::EditQueue { id, text } => (Kind::QueueEdit { session, queue: id.clone() }, json!({"text": text})),
+            Self::Stop => (Kind::Stop { session }, json!({})),
+            Self::StopHelper(id) => (Kind::Stop { session }, json!({"subagent": id})),
+            Self::Revert(turn) => (Kind::Revert { session }, json!({"turn": turn})),
+            Self::ContinueWith(harness) => (Kind::Harness { session }, json!({"harness": harness})),
             Self::Permission {
                 request_id,
                 option_id,
@@ -382,6 +386,7 @@ impl Operation {
                             Input::Text(text) => json!(text),
                             Input::Number(number) => json!(number),
                             Input::Boolean(value) => json!(value),
+                            Input::List(ids) => json!(ids),
                         };
                         (key.to_string(), value)
                     })

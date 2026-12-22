@@ -255,7 +255,7 @@ impl Settings {
         let close = self.github_start(ui, GitHubLoginPurpose::Existing(form.identity.clone()), &mut form.scopes);
         if let (Some(login), Some(error)) = (login, &self.open.error) {
             ledger::refusal(ui, "Couldn't attach the GitHub account.", error);
-            let (cancel, retry) = ledger::sheet_foot(ui, &self.open, "Cancel", "", true);
+            let (cancel, retry) = ledger::sheet_foot(ui, &self.open, "Cancel", "", true, false);
             if retry { self.send(PaneAction::GitHubAttach { identity: form.identity.clone(), login }); }
             return close || cancel;
         }
@@ -272,7 +272,7 @@ impl Settings {
         ledger::sheet_head(ui, "GitHub SSH aliases", "Save host aliases once so agents can use them on every enrolled machine.");
         let enter = ledger::form_field(ui, "aliases", text, &Field { name: "Host names separated by commas", placeholder: "github-cx2", grab: self.open.fresh, ..Field::default() });
         if let Some(error) = &self.open.error { ledger::refusal(ui, "Couldn't save SSH aliases.", error); }
-        let (cancel, save) = ledger::sheet_foot(ui, &self.open, "Cancel", "Save aliases", true);
+        let (cancel, save) = ledger::sheet_foot(ui, &self.open, "Cancel", "Save aliases", true, false);
         if save || enter { self.send(PaneAction::GitAliases(identity.into(), text.split([',', ' ', '\n', '\t']).filter(|name| !name.is_empty()).map(Into::into).collect())); }
         cancel
     }
@@ -290,7 +290,7 @@ impl Settings {
             ui.label("Add this key to GitLab, or your host, for push and signing.", META.color(TEXT).grow().wrap());
             ui.column(Node::column().w(Size::Grow).pad(S[3]).look(pxui::theme::Look::NONE.fill(ink(SURFACE))), |ui| { ui.label(key, pxui::Label::MONO.size(12.0).line_height(17.4).grow().wrap()); });
             let copied = self.open.just_copied(ui, "new-key");
-            let (done, copy) = ledger::sheet_foot(ui, &self.open, "Done", if copied { "Copied" } else { "Copy public key" }, true);
+            let (done, copy) = ledger::sheet_foot(ui, &self.open, "Done", if copied { "Copied" } else { "Copy public key" }, true, false);
             if copy { self.open.copy(ui, "new-key", key); }
             return done;
         }
@@ -330,7 +330,7 @@ impl Settings {
         }
         if let Some(error) = &self.open.error { ledger::refusal(ui, "Couldn't create the identity.", error); }
         let draft = form.draft(login.as_deref());
-        let (cancel, create) = ledger::sheet_foot(ui, &self.open, "Cancel", "Create identity", draft.is_some());
+        let (cancel, create) = ledger::sheet_foot(ui, &self.open, "Cancel", "Create identity", draft.is_some(), false);
         if let Some(draft) = draft.filter(|_| (create || enter) && !self.open.busy) { self.send(PaneAction::CreateGit(draft)); }
         cancel
     }
@@ -403,7 +403,7 @@ impl Settings {
         }
         if let Some(error) = &self.open.error { ledger::refusal(ui, "Couldn't import the identities.", error); }
         let text = format!("Import {} {}", chosen.len(), if chosen.len() == 1 { "identity" } else { "identities" });
-        let (cancel, import) = ledger::sheet_foot(ui, &self.open, "Cancel", &text, !chosen.is_empty());
+        let (cancel, import) = ledger::sheet_foot(ui, &self.open, "Cancel", &text, !chosen.is_empty(), false);
         if import {
             let default = first.then(|| chosen[form.default].email.clone());
             let rows = chosen.into_iter().cloned().collect();

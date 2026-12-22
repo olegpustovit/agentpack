@@ -6,7 +6,10 @@ use pxui::{Keyframes, Ui};
 pub struct LoadingRows(Option<f64>);
 
 impl LoadingRows {
-    pub fn draw(&mut self, ui: &mut Ui, pending: bool, label: &'static str) -> bool {
+    pub fn draw(&mut self, ui: &mut Ui, pending: bool, label: &'static str) -> bool { self.lines(ui, pending, label, 1) }
+
+    /// As `draw`, for the place of `lines` stacked rows.
+    pub fn lines(&mut self, ui: &mut Ui, pending: bool, label: &'static str, lines: usize) -> bool {
         if !pending {
             self.0 = None;
             return false;
@@ -17,7 +20,7 @@ impl LoadingRows {
             ui.repaint_after(show_at - now);
             return false;
         }
-        let line = ui.node("loading", Node::DEFAULT.w(Size::Grow).h_px(2.0).role(Role::StatusBar).look(Look::NONE.fill(ui.tokens().foreground.with_alpha(51))));
+        let line = ui.node("loading", Node::DEFAULT.w(Size::Grow).h_px(2.0 * lines as f32).role(Role::StatusBar).look(Look::NONE.fill(ui.tokens().foreground.with_alpha(51))));
         let shown = (now - show_at) as f32;
         if shown < 0.2 && !ui.tokens().reduced_motion { ui.animate_keys(&line, &[Keyframe::opacity(0.0, 0.0), Keyframe::opacity(0.2, 1.0)], &Keyframes::DEFAULT.offset(shown)); }
         ui.a11y_name(&line, label);

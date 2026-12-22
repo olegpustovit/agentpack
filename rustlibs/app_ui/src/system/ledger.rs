@@ -33,17 +33,21 @@ impl Line {
 }
 
 /// Lines under one head, the first of them of kind `first`. Returns the head, to scroll to.
-pub(crate) fn group(ui: &mut Ui, title: &str, first: Line, mut f: impl FnMut(&mut Ui)) -> Handle {
+pub(crate) fn group(ui: &mut Ui, title: &str, first: Line, f: impl FnMut(&mut Ui)) -> Handle { group_with(ui, title, first, |_| {}, f) }
+
+/// `group` with an action beside its head.
+pub(crate) fn group_with(ui: &mut Ui, title: &str, first: Line, mut action: impl FnMut(&mut Ui), mut f: impl FnMut(&mut Ui)) -> Handle {
     let wide = wide(ui);
     let mut head = None;
     let node = if wide { Node::row().gap(S[5]) } else { Node::column() };
     ui.id(key_of(0, title), |ui| {
         let section = ui.node("group", node.w(Size::Grow).max_w(*MEASURE).padding(Edges::ZERO.t(S[7])).role(Role::Group));
         ui.within(&section, &mut |ui| {
-            let margin = if wide { Node::column().w_px(MARGIN_HEAD).padding(Edges::ZERO.t(first.head())) } else { Node::column() };
-            ui.column(margin, |ui| {
-                let style = if wide { HEAD.line_height(*CTL) } else { *GROUP };
-                head = Some(ui.label(title, style.role(Role::Heading)));
+            let margin = if wide { Node::row().w_px(MARGIN_HEAD).gap(S[4]).padding(Edges::ZERO.t(first.head())) } else { Node::row().align(Align::Center) };
+            ui.row(margin, |ui| {
+                let title_style = if wide { HEAD.line_height(*CTL) } else { GROUP.grow() };
+                head = Some(ui.label(title, title_style.role(Role::Heading)));
+                action(ui);
             });
             ui.column(Node::column().w(Size::Grow), |ui| f(ui));
         });

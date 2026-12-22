@@ -7,19 +7,56 @@ pub use fixture_view::{Action, ChatView};
 mod live_rows;
 mod markdown;
 pub use markdown::{markdown_labels, MarkdownLabel};
-pub use live_rows::{LiveRows, MessageAction};
+pub use live_rows::{helper_foot, helper_of, helper_title, sent_message, Around, LiveRows, MessageAction};
 mod panels;
+pub(crate) mod popover;
 mod requests;
 mod review;
 mod rows;
 mod state;
+mod work;
 pub use state::working;
 pub(crate) use state::working_detail;
 
-pub use composer::{Composer, Edit as ComposerAction};
-pub use config::{Config as ChatConfig, ConfigAction};
-pub use panels::{inspector, live_goal_header, Goal, GoalAction, Inspection, Panel};
+pub use composer::{Ask, Composer, Edit as ComposerAction, QueueEdit, Queued, Reference};
+pub use config::{Config as ChatConfig, ConfigAction, ConfigView, Context};
+pub use panels::{Changes, ChangesAction, Goal, GoalAction, Panel};
+use crate::kit;
 use pxui::{Flags, Handle, Label, Point, Ui, ui::context_clicked};
+
+/// "f" in the 760 px page column, "pad" around it.
+pub fn column(ui: &mut Ui, pad: pxui::ui::Edges, mut f: impl FnMut(&mut Ui)) {
+    use pxui::ui::{Justify, Node, Size};
+    let pad = pad.l(*kit::ORIGIN).r(*kit::ORIGIN);
+    ui.row(Node::row().w(Size::Grow).padding(pad).justify(Justify::Center), |ui| { ui.column(Node::column().w(Size::Grow).max_w(*kit::MEASURE), |ui| f(ui)); });
+}
+
+/// A filled multi-line field "h" high; returns the new text when it changed.
+pub(crate) fn area(ui: &mut Ui, key: &'static str, name: &str, placeholder: &str, value: &str, h: f32, focus: bool) -> Option<String> {
+    let options = pxui::ProseArea { body: *kit::BODY, name, placeholder, placeholder_ink: kit::ink(kit::TEXT2), focus: focus.then_some(true), ..pxui::ProseArea::DEFAULT };
+    let node = pxui::ui::Node::column().w(pxui::Size::Grow).h_px(h).pad_x(kit::S[2] + 1.0).pad_y(kit::S[1] + 1.0).look(pxui::ui::Look::NONE.fill(kit::ink(kit::SURFACE)));
+    ringed_area(ui, key, value, node, &options, kit::ink(kit::PRESS), 2.0)
+}
+
+// A multi-line field that wears a ring outside its edge while it has the keyboard.
+fn ringed_area(ui: &mut Ui, key: &'static str, value: &str, node: pxui::Node, options: &pxui::ProseArea<'_>, color: pxui::geom::Rgba, w: f32) -> Option<String> {
+    let (mut changed, mut focused) = (None, false);
+    // The field clips what it draws, so the ring belongs to the box around it.
+    let edge = ui.column(pxui::ui::Node::column().w(pxui::Size::Grow), |ui| {
+        let area = ui.text_area_prose(key, value, node, options).expect("the field is laid out");
+        (changed, focused) = (area.changed.map(str::to_owned), area.response.focused);
+    });
+    if focused {
+        ui.canvas_over(&edge, move |paint, rect| {
+            let out = w / 2.0;
+            paint.stroke(pxui::Rect::new(rect.x - out, rect.y - out, rect.w + w, rect.h + w), pxui::Stroke::new(color).width(w));
+        });
+    }
+    changed
+}
+
+/// A line that gives way to what shares its row, as a truncated flex item does; `f` draws a label that grows.
+fn giving(ui: &mut Ui, f: impl FnMut(&mut Ui)) { ui.column(pxui::ui::Node::column().shrink(1.0), f); }
 
 const CONTEXT_HIT: Flags = Flags::CLICKABLE.or(Flags::CAPTURE_UNCLAIMED).or(Flags::HOVER_FREE);
 
@@ -79,8 +116,14 @@ fn context_meter_renders_the_prepared_usage_label() {
     let ui = pxui::doc::frames(2, &mut |ui| context_meter(ui, "25% context", Some(0.25)));
     assert!(pxui::testing::find(&ui, pxui::Role::Progress, "25% context").is_some());
 }
-pub use requests::{Answer, Dock, RequestAction, Value};
-pub use review::{Review, ReviewAction};
+pub use requests::{Answer, Asker, Dock, RequestAction, Value};
+pub use review::{Review, ReviewAction, Reviewed};
+
+/// Reply text, `.md` on the web: 15 px on 24, a phone's 17 on 27.2.
+fn reply_text() -> Label { crate::kit::CHAT.line_height(if crate::kit::phone() { 27.2 } else { 24.0 }).wrap().grow() }
+
+/// Code and tool output, 12 px on 19.2, a phone's 14 on 22.4.
+fn code_text() -> Label { crate::kit::META.color(crate::theme::TEXT).font(crate::theme::MONO).line_height(if crate::kit::phone() { 22.4 } else { 19.2 }) }
 
 const REPLY_LINE_HEIGHT: f32 = 16.8;
 const ROW_PADDING_Y: f32 = 5.0;

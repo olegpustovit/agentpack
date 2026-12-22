@@ -82,7 +82,7 @@ fn state_word(row: &SessionRow, state: Glyph, age: bool, now: u64) -> Option<Str
 }
 
 /// The agent CLI's name as people know it.
-pub(crate) fn harness_name(id: &str) -> &str {
+pub fn harness_name(id: &str) -> &str {
     match id {
         "shell" => "Shell",
         "agent" | "cursor" => "Cursor CLI",
@@ -97,7 +97,7 @@ pub(crate) fn harness_name(id: &str) -> &str {
 }
 
 /// A chat's name, else its title, else its agent; an unnamed terminal says that it is one.
-pub(crate) fn session_label(row: &SessionRow) -> String {
+pub fn session_label(row: &SessionRow) -> String {
     match (row.name.as_ref(), row.title.as_ref()) {
         ("", "") if row.transport.as_ref() == "acp" => harness_name(&row.harness).into(),
         ("", "") => format!("Terminal · {}", harness_name(&row.harness)),
@@ -138,7 +138,7 @@ pub(crate) fn project_label(row: &SessionRow) -> &str {
     source.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().filter(|name| !name.is_empty()).unwrap_or("Unknown project")
 }
 
-pub(crate) fn machine_name<'a>(store: &'a Store, row: &'a SessionRow) -> &'a str {
+pub fn machine_name<'a>(store: &'a Store, row: &'a SessionRow) -> &'a str {
     let own = || store.status.as_ref().and_then(|status| status.node_name.as_deref());
     peer_name(store, row).or_else(own).unwrap_or(&row.node_id)
 }
@@ -467,10 +467,11 @@ impl BuildList {
         let mut history = std::mem::take(&mut self.history);
         let mut action = None;
         let mut asked = false;
-        if self.finding().is_empty() && self.rename.is_none() {
+        // A phone's titles wrap, and a wrapped row's height is known a frame late: a kept list would stay where the first guess put it.
+        if self.finding().is_empty() && self.rename.is_none() && !kit::phone() {
             let machines: Vec<_> = store.gateways.iter().map(|peer| (&peer.id, &peer.name, peer.online)).collect();
             let owners: Vec<_> = crew.build_owners().collect();
-            ui.view_of("build-rows", &(self.rows_revision, shown, kit::phone(), machines, owners), |ui| self.draw_rows(ui, store, crew, shown, None, &mut |picked| action = Some(picked)));
+            ui.view_of("build-rows", &(self.rows_revision, shown, machines, owners), |ui| self.draw_rows(ui, store, crew, shown, None, &mut |picked| action = Some(picked)));
         } else {
             let mut paging = |ui: &mut Ui| asked |= history.draw(ui);
             self.draw_rows(ui, store, crew, shown, Some(&mut paging), &mut |picked| action = Some(picked));

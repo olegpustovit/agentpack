@@ -60,6 +60,14 @@ fn twelve(hour: u8) -> (u8, &'static str) {
     ((hour + 11) % 12 + 1, if hour < 12 { "AM" } else { "PM" })
 }
 
+/// The local time of day the web shows beside a reply, "02:32 PM".
+// shortcut: always the 12-hour clock, read the system's time format when a person asks for 24 hours.
+pub(crate) fn time_of_day(ms: i64) -> String {
+    let Some(at) = local(ms / 1000) else { return String::new() };
+    let (hour, half) = twelve(at.hour);
+    format!("{hour:02}:{:02} {half}", at.seconds / 60)
+}
+
 /// Tells the views what this machine's clock shows.
 pub(crate) fn set_local_time() {
     let now = app_core::time::now_ms();

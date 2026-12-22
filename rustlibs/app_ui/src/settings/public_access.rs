@@ -114,7 +114,10 @@ impl PublicForm {
             if let Some(origin) = public.origin.as_ref().filter(|_| public.enabled) {
                 ledger.inset(ui, |ui| {
                     let address = format!("{origin}/mcp");
-                    ledger::form_row(ui, Some(ledger), "MCP address", Some(&address), |ui| {
+                    ledger::form_line(ui, ledger, |ui| {
+                        ui.label("MCP address", *BODY);
+                        ui.label(&address, kit::KEYS.color(TEXT).grow().wrap());
+                    }, |ui| {
                         let copied = open.just_copied(ui, "mcp-address");
                         if kit::word(ui, "copy-mcp", if copied { "Copied" } else { "Copy" }).clicked { open.copy(ui, "mcp-address", &address); }
                     });
@@ -148,7 +151,7 @@ impl PublicForm {
                 });
             }
             if setup && !checking && checks.is_empty() && checked.is_none() {
-                ui.row(Node::row().w(Size::Grow).max_w(430.0), |ui| ledger::note(ui, format_args!("{}",
+                ui.row(Node::row().w(Size::Grow).max_w(if phone() { 417.0 } else { 357.0 }), |ui| ledger::note(ui, format_args!("{}",
                     if public.candidate.is_some() { "Check the detected address before opening the sign-in page and MCP endpoint to the internet." }
                     else if public.catch_all { "Your proxy forwards any host name, so the address isn't suggested. Type your own; it is checked before anything opens." }
                     else { "Put an HTTPS proxy or Tailscale Funnel in front of this gateway and open its address once; it appears here." })));

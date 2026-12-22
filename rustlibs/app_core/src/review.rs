@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
-use similar::{ChangeTag, TextDiff};
+use crate::conversation::body::Diff;
+use crate::highlight::Mark;
 
 pub struct DiffBlock<'a> {
     pub path: &'a str,
@@ -27,6 +28,8 @@ pub struct DiffLine {
     pub number: usize,
     pub deleted: bool,
     pub edit: usize,
+    /// Its syntax and its changed words, as byte ranges after the sign.
+    pub marks: Box<[Mark]>,
 }
 
 // The log records old and new ACP text blocks. Prepare lines on ingest so views only borrow text.
@@ -56,22 +59,16 @@ pub fn files(blocks: &[DiffBlock<'_>], project: &str) -> Vec<DiffFile> {
         let (add, del) = &mut counts[index];
         *add += block.after.lines().count();
         *del += block.before.lines().count();
-        let diff = TextDiff::from_lines(block.before, block.after);
-        for change in diff.iter_all_changes() {
-            let sign = match change.tag() {
-                ChangeTag::Delete => '-',
-                ChangeTag::Insert => '+',
-                ChangeTag::Equal => continue,
-            };
+        for line in Diff::of(path, block.before, block.after, usize::MAX).lines {
             file.lines.push(DiffLine {
                 id: file.lines.len() as u64 + 1,
-                text: format!("{sign} {}", change.value().trim_end_matches(['\r', '\n']))
-                    .into_boxed_str(),
+                text: format!("{} {}", if line.added { '+' } else { '-' }, line.text).into_boxed_str(),
                 turn: block.turn,
                 row: block.row,
-                number: change.new_index().or(change.old_index()).unwrap_or_default() + 1,
-                deleted: sign == '-',
+                number: line.number as usize,
+                deleted: !line.added,
                 edit,
+                marks: line.marks,
             });
         }
     }

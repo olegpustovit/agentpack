@@ -1,5 +1,7 @@
+pub mod body;
 mod cells;
 mod panels;
+pub mod tools;
 pub use panels::{Details, Earlier, Goal, GoalLimits};
 
 use crate::chat_controls::{self, Controls, QueuedPrompt};
@@ -27,9 +29,12 @@ pub enum Kind {
     Permission,
     Elicitation,
     Rich,
+    /// The brief a subagent works from.
+    Task,
+    Goal,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Row {
     pub id: u64,
     pub ts: i64,
@@ -58,12 +63,87 @@ pub struct Row {
     pub hidden: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recorded_files: Option<Box<crate::prompt::RecordedFiles>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extra: Option<Box<Extra>>,
+}
+
+/// What only one kind of row carries.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Extra {
+    Tool(tools::Tool),
+    Helper(Helper),
+    Sender(Sender),
+    Notice(Notice),
+    Turn(Turn),
+    Table(Table),
+    Retry(Retry),
+    /// The goal as last reported; the newest goal row has the current one.
+    Goal(Goal),
+}
+
+/// A model request the agent is trying again, until it moves on.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Retry {
+    pub title: Box<str>,
+    pub details: Box<str>,
+    /// Which try of how many, when the agent counts them.
+    pub attempt: Option<(i64, i64)>,
+    /// When the next try starts, as a Unix time in milliseconds.
+    pub at: Option<i64>,
+}
+
+/// A subagent, on the row that started it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Helper {
+    pub title: Box<str>,
+    pub idle: bool,
+    pub stop: Box<str>,
+    pub cancellable: bool,
+    pub needs_you: bool,
+    pub started: i64,
+    pub end: i64,
+    pub tools: u32,
+    pub last_tool: Box<str>,
+    pub tokens: i64,
+}
+
+/// The chat whose agent sent this message.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Sender {
+    pub label: Box<str>,
+    pub node: Box<str>,
+    pub session: Box<str>,
+    pub reply: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Notice {
+    pub code: Box<str>,
+    pub trace: Box<str>,
+}
+
+/// What the turn that ended with this reply took.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Turn {
+    pub ms: i64,
+    pub tokens: i64,
+    pub cents: i64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Table {
+    pub columns: Vec<Box<str>>,
+    pub rows: Vec<Vec<Box<str>>>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ScriptCell {
     pub source: Box<str>,
-    pub responses: Vec<Box<str>>,
+    pub output: Box<str>,
+    pub result: Box<str>,
+    pub error: Box<str>,
+    pub running: bool,
     pub calls: Vec<(Box<str>, Row)>,
 }
 
@@ -72,6 +152,9 @@ pub struct Attachment {
     pub sha: Box<str>,
     pub name: Box<str>,
     pub size: Option<u64>,
+    /// Offered as a file, not shown as a picture.
+    #[serde(default)]
+    pub file: bool,
 }
 
 fn has_markdown(text: &str) -> bool {
@@ -80,7 +163,9 @@ fn has_markdown(text: &str) -> bool {
 
 impl Row {
     pub fn prepare_markdown(&mut self, streaming: bool) {
-        if matches!(self.kind, Kind::Agent | Kind::Rich)
+        if self.kind == Kind::User { self.markdown = crate::markdown::tagged(&self.text).map(Arc::new); }
+        let reply = matches!(self.extra.as_deref(), Some(Extra::Sender(sender)) if sender.reply);
+        if (reply || matches!(self.kind, Kind::Agent | Kind::Rich | Kind::Task))
             && has_markdown(&self.text)
         {
             self.markdown = Some(Arc::new(crate::markdown::Markdown::parse(
@@ -88,6 +173,44 @@ impl Row {
             )));
         }
     }
+}
+
+/// How full the agent's context window is, in tokens.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContextUse {
+    pub percent: u8,
+    /// "42% context".
+    pub label: Box<str>,
+    pub used: u64,
+    pub limit: u64,
+}
+
+/// One step of the agent's plan.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlanStep {
+    pub text: Box<str>,
+    pub state: StepState,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StepState {
+    Pending,
+    Active,
+    Completed,
+}
+
+/// A command the agent runs from the composer.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Command {
+    /// With its slash.
+    pub name: Box<str>,
+    /// What to write after it.
+    pub argument: Box<str>,
+    pub text: Box<str>,
+}
+
+impl From<&str> for Command {
+    fn from(name: &str) -> Self { Self { name: name.into(), ..Self::default() } }
 }
 
 pub enum Patch {
@@ -98,12 +221,12 @@ pub enum Patch {
     },
     Update(Row),
     Tools(Vec<(usize, Row)>),
-    Controls(Controls, Option<Row>),
+    Controls(Controls, Vec<(usize, Row)>),
     SignIn(crate::store::Request),
     MoveStarted(Box<str>),
     MoveEnded(Row),
-    Context(u8, Box<str>),
-    Commands(Vec<Box<str>>),
+    Context(ContextUse),
+    Commands(Vec<Command>),
     Configuration(Vec<crate::store::ConfigSetting>),
 }
 
@@ -133,9 +256,8 @@ impl RowsChanged {
                 })
             }
             Patch::SignIn(_) | Patch::MoveStarted(_) | Patch::Context(..) | Patch::Commands(_) | Patch::Configuration(_) => None,
-            Patch::Controls(_, row) => row.map(|row| std::mem::replace(&mut rows[self.first], row)),
             Patch::Update(row) => Some(std::mem::replace(&mut rows[self.first], row)),
-            Patch::Tools(changes) => {
+            Patch::Tools(changes) | Patch::Controls(_, changes) => {
                 let mut retired = None;
                 for (index, row) in changes {
                     if index == rows.len() {
@@ -202,6 +324,7 @@ pub struct Conversation {
     cells: cells::Cells,
     turn: u64,
     queue: Vec<QueuedPrompt>,
+    plan: Vec<PlanStep>,
     start_key: Option<Box<str>>,
     requests_open: bool,
     context_percent: Option<u8>,
@@ -210,6 +333,13 @@ pub struct Conversation {
     current: Option<usize>,
     current_capacity: usize,
     returned: Option<mpsc::Receiver<Row>>,
+    goal: Option<(Box<str>, Box<str>, bool)>,
+    context_tokens: i64,
+    cost_cents: i64,
+    /// The prompt under way: when it started, and the context and cost before it.
+    prompt: Option<Turn>,
+    /// The row that holds the retry the agent reported last.
+    retry: Option<usize>,
 }
 
 impl Conversation {
@@ -222,7 +352,7 @@ impl Conversation {
     }
 
     pub fn ingest(&mut self, line: &[u8]) -> Result<Option<RowsChanged>, ErrorKind> {
-        if let Some(first) = self.current {
+        if let Some(first) = self.current.filter(|_| self.retry.is_none()) {
             if let Ok(delta) = serde_json::from_slice::<TextDelta<'_>>(line) {
                 let kind = match delta.kind {
                     "agent_message_chunk" => Some(Kind::Agent),
@@ -251,7 +381,210 @@ impl Conversation {
             return Ok(None);
         }
         self.through = seq;
+        let mut also = self.note(event, seq);
+        let change = self.reduce(event, seq)?;
+        if also.is_empty() { return Ok(change); }
+        also.sort_unstable();
+        also.dedup();
+        let row = |index: usize| (index, self.rows[index].clone());
+        let Some(change) = change else {
+            return Ok(Some(RowsChanged { first: also[0], count: also.len(), patch: Patch::Tools(also.into_iter().map(row).collect()) }));
+        };
+        let patch = match change.patch {
+            Patch::Insert(_) | Patch::Append { .. } | Patch::Update(_) => {
+                also.retain(|index| *index != change.first);
+                also.push(change.first);
+                also.sort_unstable();
+                Patch::Tools(also.into_iter().map(row).collect())
+            }
+            Patch::Tools(mut changes) => {
+                also.retain(|index| !changes.iter().any(|(changed, _)| changed == index));
+                changes.extend(also.into_iter().map(row));
+                changes.sort_unstable_by_key(|(index, _)| *index);
+                Patch::Tools(changes)
+            }
+            Patch::Controls(controls, mut changes) => {
+                also.retain(|index| !changes.iter().any(|(changed, _)| changed == index));
+                changes.extend(also.into_iter().map(row));
+                changes.sort_unstable_by_key(|(index, _)| *index);
+                Patch::Controls(controls, changes)
+            }
+            patch => patch,
+        };
+        let count = match &patch { Patch::Tools(changes) | Patch::Controls(_, changes) => changes.len(), _ => change.count };
+        Ok(Some(RowsChanged { first: change.first, count, patch }))
+    }
+
+    /// Rows an event changes besides its own: the cards of subagents, the settled request, the turn's cost. Returns their indices.
+    fn note(&mut self, event: &Value, seq: u64) -> Vec<usize> {
+        let (kind, payload, ts) = (field(event, "kind"), &event["payload"], event["ts"].as_i64().unwrap_or_default());
+        let mut changed = Vec::new();
+        let settled = match kind {
+            "permission_result" => self.settled("requestId", payload).map(|text| (Kind::Permission, text)),
+            "elicitation_result" => self.settled("elicitationId", payload).map(|text| (Kind::Elicitation, text)),
+            _ => None,
+        };
         self.reducer.apply(event);
+        if let Some((kind, (subagent, text))) = settled {
+            changed.push(self.rows.len());
+            self.rows.push(Row { id: seq, ts, kind, subagent, text, ..Row::default() });
+        }
+        let child = field(payload, "_subagent");
+        if child.is_empty() {
+            if matches!(kind, "agent_message_chunk" | "agent_thought_chunk" | "tool_call" | "tool_call_update" | "turn_end" | "agent_exit" | "prompt") {
+                if let Some(at) = self.retry.take() { self.rows[at].extra = None; changed.push(at); }
+            }
+            match kind {
+                "retry_status" => {
+                    let attempt = payload["attempt"].as_i64();
+                    match (payload["retryAt"].as_i64(), self.retry) {
+                        // The wait of a try the agent has moved on from stays out.
+                        (Some(starts), Some(at)) => if let Some(Extra::Retry(retry)) = self.rows[at].extra.as_deref_mut().filter(|extra| matches!(extra, Extra::Retry(retry) if retry.attempt.map(|(n, _)| n) == attempt)) {
+                            retry.at = Some(starts);
+                            changed.push(at);
+                        },
+                        (Some(_), None) => {}
+                        (None, last) => {
+                            if let Some(at) = last { self.rows[at].extra = None; changed.push(at); }
+                            let retry = Retry { title: field(payload, "title").into(), details: field(payload, "details").into(), attempt: attempt.zip(payload["maxAttempts"].as_i64()), at: None };
+                            self.retry = Some(self.rows.len());
+                            changed.push(self.rows.len());
+                            self.rows.push(Row { id: seq, ts, kind: Kind::Notice, hidden: true, extra: Some(Box::new(Extra::Retry(retry))), ..Row::default() });
+                        }
+                    }
+                }
+                "prompt" if payload["steered"] != true => self.prompt = Some(Turn { ms: ts, tokens: self.context_tokens, cents: self.cost_cents }),
+                "usage_update" => {
+                    if let Some(used) = ["used", "contextTokens"].iter().find_map(|key| payload[*key].as_i64()).filter(|used| *used > 0) { self.context_tokens = used; }
+                    let cost = if payload["cost"].is_object() { payload["cost"]["amount"].as_f64().filter(|_| payload["cost"]["currency"] == "USD") } else { payload["costUsd"].as_f64() };
+                    if let Some(cost) = cost { self.cost_cents = (cost * 100.0).round() as i64; }
+                }
+                "turn_end" => {
+                    if let (Some(start), Some(at)) = (self.prompt.take(), self.rows.iter().rposition(|row| row.kind == Kind::Agent && row.subagent.is_empty())) {
+                        self.rows[at].extra = Some(Box::new(Extra::Turn(Turn {
+                            ms: ts - start.ms,
+                            tokens: if start.tokens > 0 { self.context_tokens - start.tokens } else { 0 },
+                            cents: if start.cents > 0 { self.cost_cents - start.cents } else { 0 },
+                        })));
+                        changed.push(at);
+                    }
+                    // A flattened subagent gets no end of its own; the parent's turn waits for it.
+                    for (at, row) in self.rows.iter_mut().enumerate().filter(|(_, row)| row.target.starts_with("tool:")) {
+                        if let Some(Extra::Helper(helper)) = row.extra.as_deref_mut().filter(|extra| matches!(extra, Extra::Helper(helper) if !helper.idle)) {
+                            (helper.idle, helper.end) = (true, ts);
+                            changed.push(at);
+                        }
+                    }
+                }
+                "agent_exit" => self.prompt = None,
+                "subagent_update" if !field(payload, "sessionId").is_empty() => {
+                    let id = field(payload, "sessionId");
+                    let at = self.helper(id, seq, ts, &mut changed);
+                    changed.push(at);
+                    let Some(Extra::Helper(helper)) = self.rows[at].extra.as_deref_mut() else { return changed };
+                    if let Some(title) = payload["title"].as_str() { helper.title = title.into(); }
+                    if payload.get("capabilities").is_some() { helper.cancellable = !payload["capabilities"]["cancel"].is_null(); }
+                    if payload.get("state").is_some() {
+                        helper.idle = payload["state"]["state"] == "idle";
+                        helper.stop = field(&payload["state"], "stopReason").into();
+                        helper.end = if helper.idle { ts } else { 0 };
+                    }
+                    if let Some(brief) = payload["description"].as_str().filter(|brief| !brief.is_empty()) { self.brief(at, brief); }
+                }
+                "tool_call" | "tool_call_update" => {
+                    let linked = payload["content"].as_array().into_iter().flatten().find(|block| block["type"] == "session").map(|block| field(block, "sessionId"));
+                    if let Some(id) = linked.filter(|id| !id.is_empty()) { self.helper(id, seq, ts, &mut changed); }
+                }
+                _ => {}
+            }
+            return changed;
+        }
+        let key = format!("subagent:{child}");
+        // A settings broadcast is not activity.
+        if matches!(kind, "config_option_update" | "available_commands_update" | "usage_update") && !self.tools.contains_key(&key) { return changed; }
+        let fresh = matches!(kind, "tool_call" | "tool_call_update") && !self.tools.contains_key(field(payload, "toolCallId"));
+        let at = self.helper(child, seq, ts, &mut changed);
+        let waits = self.reducer.state.items.iter().any(|item| item["data"]["_subagent"] == child);
+        if let Some(Extra::Helper(helper)) = self.rows[at].extra.as_deref_mut() {
+            let before = helper.clone();
+            helper.needs_you = waits;
+            if fresh {
+                helper.tools += 1;
+                helper.last_tool = field(payload, "title").into();
+            } else if kind == "tool_call_update" && !field(payload, "title").is_empty() {
+                helper.last_tool = field(payload, "title").into();
+            }
+            if let Some(used) = payload["used"].as_i64().filter(|used| kind == "usage_update" && *used > 0) { helper.tokens = used; }
+            if *helper != before { changed.push(at); }
+        }
+        changed
+    }
+
+    /// The row of a subagent's card, made at its first sight. The tool call that started it becomes the card.
+    fn helper(&mut self, id: &str, seq: u64, ts: i64, changed: &mut Vec<usize>) -> usize {
+        let key = format!("subagent:{id}");
+        let known = self.tools.get(&key).copied();
+        let tool = id.strip_prefix("tool:").and_then(|id| self.tools.get(id)).copied().filter(|at| self.rows[*at].kind == Kind::Tool);
+        let at = match (known, tool) {
+            (Some(at), _) => at,
+            (None, Some(at)) => {
+                let row = &mut self.rows[at];
+                let started = row.ts;
+                let brief = row.tool().map(|tool| field(&tool.input, "prompt").to_owned()).unwrap_or_default();
+                (row.kind, row.target) = (Kind::Subagent, id.into());
+                row.extra = Some(Box::new(Extra::Helper(Helper { started, ..Helper::default() })));
+                self.brief(at, &brief);
+                at
+            }
+            (None, None) => {
+                self.current = None;
+                self.rows.push(Row {
+                    id: seq, ts, kind: Kind::Subagent, target: id.into(),
+                    extra: Some(Box::new(Extra::Helper(Helper { started: ts, ..Helper::default() }))), ..Row::default()
+                });
+                self.rows.len() - 1
+            }
+        };
+        if known.is_none() {
+            self.tools.insert(key, at);
+            changed.push(at);
+        }
+        at
+    }
+
+    // The card's row keeps what the helper was asked, which its own thread shows first.
+    fn brief(&mut self, at: usize, text: &str) {
+        let row = &mut self.rows[at];
+        if row.markdown.is_some() { return; }
+        row.text = text.into();
+        row.markdown = Some(Arc::new(crate::markdown::Markdown::parse(text, false, false)));
+    }
+
+    /// The line an answered request leaves in the thread, with the subagent it came from.
+    fn settled(&self, key: &str, result: &Value) -> Option<(String, String)> {
+        let item = &self.reducer.state.items.iter().find(|item| item["data"][key].is_string() && item["data"][key] == result[key])?["data"];
+        let options = item["options"].as_array().map_or(&[][..], Vec::as_slice);
+        let id = field(result, if key == "requestId" { "optionId" } else { "value" });
+        let option = options.iter().find(|option| option["id"] == id);
+        let label = option.map_or(id, |option| field(option, "label"));
+        let text = if result["cancelled"] == true {
+            "No longer active".into()
+        } else if key == "requestId" {
+            match option.map_or("", |option| field(option, "kind")) {
+                kind if kind.starts_with("allow") => "Allowed".into(),
+                kind if kind.starts_with("reject") => "Denied".into(),
+                _ if label.is_empty() => "Answered".into(),
+                _ => format!("Answered {label}"),
+            }
+        } else {
+            format!("Answered: {}", if label.is_empty() { "—" } else { label })
+        };
+        let summary = field(item, "summary");
+        Some((field(item, "_subagent").into(), if summary.is_empty() || key != "requestId" { text } else { format!("{text}: {summary}") }))
+    }
+
+    fn reduce(&mut self, event: &Value, seq: u64) -> Result<Option<RowsChanged>, ErrorKind> {
+        let ts = event["ts"].as_i64().unwrap_or_default();
         let kind = field(event, "kind");
         let payload = &event["payload"];
         let move_code = if kind == "notice" && payload["_subagent"].is_null() {
@@ -290,19 +623,23 @@ impl Conversation {
             if let Some(commands) = payload["availableCommands"].as_array() {
                 let commands = commands.iter().filter_map(|command| {
                     let name = command["name"].as_str()?.trim_start_matches('/');
-                    (!name.is_empty() && !name.chars().any(char::is_whitespace)).then(|| format!("/{name}").into_boxed_str())
+                    (!name.is_empty() && !name.chars().any(char::is_whitespace)).then(|| Command {
+                        name: format!("/{name}").into(),
+                        argument: command["input"]["hint"].as_str().unwrap_or_default().into(),
+                        text: command["description"].as_str().unwrap_or_default().into(),
+                    })
                 }).collect::<Vec<_>>();
                 return Ok(Some(RowsChanged { first: self.rows.len(), count: 0, patch: Patch::Commands(commands) }));
             }
         }
         if kind == "usage_update" && payload["_subagent"].is_null() {
-            if let Some((fraction, _)) = crate::context::usage(payload) {
+            if let Some((fraction, used, limit)) = crate::context::usage(payload) {
                 let percent = (fraction * 100.0).round() as u8;
                 if self.context_percent.replace(percent) != Some(percent) {
                     return Ok(Some(RowsChanged {
                         first: self.rows.len(),
                         count: 0,
-                        patch: Patch::Context(percent, format!("{percent}% context").into()),
+                        patch: Patch::Context(ContextUse { percent, label: format!("{percent}% context").into(), used, limit }),
                     }));
                 }
             }
@@ -351,6 +688,17 @@ impl Conversation {
             "permission_request" | "permission_result" | "elicitation" | "elicitation_result" => {
                 true
             }
+            "plan" | "plan_update" | "plan_removed" if payload["_subagent"].is_null() => {
+                self.plan = payload["entries"].as_array().into_iter().flatten().filter_map(|entry| Some(PlanStep {
+                    text: entry["content"].as_str()?.into(),
+                    state: match field(entry, "status") {
+                        "completed" => StepState::Completed,
+                        "in_progress" => StepState::Active,
+                        _ => StepState::Pending,
+                    },
+                })).collect();
+                true
+            }
             "turn_end" | "agent_exit"
                 if self.requests_open && self.reducer.state.items.is_empty() =>
             {
@@ -365,11 +713,10 @@ impl Conversation {
             } else {
                 None
             };
-            let (first, row) =
-                finalized.map_or((self.rows.len(), None), |(first, row)| (first, Some(row)));
+            let first = finalized.as_ref().map_or(self.rows.len(), |(first, _)| *first);
             return Ok(Some(RowsChanged {
                 first,
-                count: usize::from(row.is_some()),
+                count: usize::from(finalized.is_some()),
                 patch: Patch::Controls(
                     Controls {
                         requests: self
@@ -380,8 +727,9 @@ impl Conversation {
                             .filter_map(chat_controls::request)
                             .collect(),
                         queue: self.queue.clone(),
+                        plan: self.plan.clone(),
                     },
-                    row,
+                    finalized.into_iter().collect(),
                 ),
             }));
         }
@@ -395,7 +743,7 @@ impl Conversation {
                 .retain(|entry| &*entry.id != field(payload, "queueId"));
             if first {
                 if let Some(row) = self.rows.first_mut().filter(|row| row.initial_prompt) {
-                    update_row(row, payload, text_of(payload));
+                    update_row(row, payload, text_of(payload), ts);
                     return Ok(Some(RowsChanged {
                         first: 0,
                         count: 1,
@@ -404,19 +752,27 @@ impl Conversation {
                 }
             }
         }
-        let text = text_of(payload);
+        // The goal line records a goal command; it is not the person's message.
+        if kind == "prompt" && payload["goal"] == true { return Ok(None); }
+        if kind == "goal_update" && payload["_subagent"].is_null() { return Ok(self.goal_line(seq, ts, payload)); }
+        if kind == "notice" && silent(payload) { return Ok(None); }
+        let brief;
+        let text = if matches!(kind, "session_message" | "session_message_chunk") {
+            brief = content_text(&payload["content"]);
+            &brief
+        } else {
+            text_of(payload)
+        };
         let subagent = field(payload, "_subagent");
         let kind = match kind {
+            "session_message" | "session_message_chunk" if !subagent.is_empty() && !text.is_empty() => Kind::Task,
             "prompt" | "user_message_chunk" => Kind::User,
             "queued_prompt" if initial_prompt => Kind::User,
             "agent_message_chunk" => Kind::Agent,
             "agent_thought_chunk" => Kind::Thought,
             "tool_call" | "tool_call_update" => Kind::Tool,
             "plan" | "plan_update" | "plan_removed" => Kind::Plan,
-            "notice" | "compaction_update" | "compaction_summary_chunk" => Kind::Notice,
-            "permission_request" => Kind::Permission,
-            "elicitation" => Kind::Elicitation,
-            "subagent_update" => Kind::Subagent,
+            "notice" | "compaction_update" => Kind::Notice,
             "rich_block" => Kind::Rich,
             "turn_end" | "agent_exit" => {
                 return Ok(self.finalized_row().map(|(first, row)| RowsChanged {
@@ -429,7 +785,7 @@ impl Conversation {
         };
         let chunk = matches!(
             field(event, "kind"),
-            "agent_message_chunk" | "agent_thought_chunk" | "user_message_chunk"
+            "agent_message_chunk" | "agent_thought_chunk" | "user_message_chunk" | "session_message_chunk"
         );
         if chunk {
             if let Some(first) = self.current.filter(|index| {
@@ -441,14 +797,15 @@ impl Conversation {
         }
         self.current = None;
 
-        let tool = field(payload, "toolCallId");
-        if kind == Kind::Tool && !tool.is_empty() {
+        // One row follows each tool call and each compaction.
+        let tool = field(payload, if kind == Kind::Notice { "compactionId" } else { "toolCallId" });
+        if matches!(kind, Kind::Tool | Kind::Notice) && !tool.is_empty() {
             if let Some(&first) = self.tools.get(tool) {
-                if self.cells.ingest(first, seq, self.turn, payload, &self.rows[first], text) {
+                if kind == Kind::Tool && self.cells.ingest(first, seq, self.turn, payload, &self.rows[first], text, ts) {
                     return Ok(self.project_cells(first));
                 }
                 let row = &mut self.rows[first];
-                update_row(row, payload, text);
+                update_row(row, payload, text, ts);
                 return Ok(Some(RowsChanged {
                     first,
                     count: 1,
@@ -459,7 +816,7 @@ impl Conversation {
         let first = self.rows.len();
         let mut row = Row {
             id: seq,
-            ts: event["ts"].as_i64().unwrap_or_default(),
+            ts,
             kind,
             initial_prompt,
             subagent: subagent.into(),
@@ -472,13 +829,13 @@ impl Conversation {
                 .and_then(crate::intents::parse_id),
             ..Row::default()
         };
-        if kind == Kind::Tool && !tool.is_empty() {
+        if matches!(kind, Kind::Tool | Kind::Notice) && !tool.is_empty() {
             self.tools.insert(tool.into(), first);
-            if self.cells.ingest(first, seq, self.turn, payload, &row, text) {
+            if kind == Kind::Tool && self.cells.ingest(first, seq, self.turn, payload, &row, text, ts) {
                 return Ok(self.project_cells(first));
             }
         }
-        update_row(&mut row, payload, text);
+        update_row(&mut row, payload, text, ts);
         row.prepare_markdown(chunk);
         if chunk {
             self.current = Some(first);
@@ -495,6 +852,43 @@ impl Conversation {
                 Patch::Insert(row)
             },
         }))
+    }
+
+    // One line per change of state, not per clock tick. An agent that goes quiet reads as met and picks the same goal up again
+    // when it wakes: that pair is one pursuit, so the met line goes.
+    fn goal_line(&mut self, seq: u64, ts: i64, goal: &Value) -> Option<RowsChanged> {
+        let state = field(goal, "state");
+        if state.is_empty() { return None; }
+        let (objective, reason) = (field(goal, "objective"), field(goal, "last_reason"));
+        let next = (state.into(), objective.into(), reason == "the agent finished");
+        let old = if state == "cleared" { self.goal.take() } else { self.goal.replace(next) };
+        let resumed = state == "active" && old.as_ref().is_some_and(|(state, goal, quiet)| state.as_ref() == "met" && *quiet && goal.as_ref() == objective);
+        let extra = Goal::deserialize(goal).ok().map(|goal| Box::new(Extra::Goal(goal)));
+        if resumed || old.is_some_and(|(old, ..)| old.as_ref() == state) {
+            let first = self.rows.iter().rposition(|row| row.kind == Kind::Goal)?;
+            let row = &mut self.rows[first];
+            row.hidden |= resumed;
+            row.extra = extra;
+            return Some(RowsChanged { first, count: 1, patch: Patch::Update(row.clone()) });
+        }
+        let (ms, turns) = (goal["active_ms"].as_i64().unwrap_or_default(), goal["turns"].as_i64().unwrap_or_default());
+        let elapsed = if ms > 0 { format!(" in {}", crate::time::clock(ms as u64)) } else { String::new() };
+        let count = if turns > 0 && state != "cleared" { format!(" · {turns} turn{}", if turns == 1 { "" } else { "s" }) } else { String::new() };
+        let title = match state {
+            "active" if turns > 0 || ms > 0 => "Goal resumed".into(),
+            "active" => format!("Goal: {objective}"),
+            "paused" => format!("Goal paused{count}"),
+            "cleared" => "Goal cleared".into(),
+            "blocked" => format!("Goal blocked{elapsed}{count}"),
+            "limited" => format!("Goal limit reached{elapsed}{count}"),
+            "met" => format!("Goal met{elapsed}{count}"),
+            _ => return None,
+        };
+        self.current = None;
+        let text = if matches!(state, "active" | "cleared") { "" } else { reason };
+        let row = Row { id: seq, ts, kind: Kind::Goal, title, text: text.into(), extra, ..Row::default() };
+        self.rows.push(row.clone());
+        Some(RowsChanged { first: self.rows.len() - 1, count: 1, patch: Patch::Insert(row) })
     }
 
     fn append(&mut self, first: usize, text: &str) -> RowsChanged {
@@ -798,7 +1192,7 @@ pub fn row_channel<T: Send + 'static>(
                         let mut markdown = None;
                         for change in changes.iter().flatten() {
                             match &change.patch {
-                                Patch::Insert(row) | Patch::Update(row) | Patch::Controls(_, Some(row)) => {
+                                Patch::Insert(row) | Patch::Update(row) => {
                                     current.id = row.id;
                                     current.kind = row.kind;
                                     current.text.clone_from(&row.text);
@@ -815,7 +1209,7 @@ pub fn row_channel<T: Send + 'static>(
                         Some(&current)
                     } else {
                         match changes[0].as_ref().map(|change| &change.patch) {
-                            Some(Patch::Insert(row) | Patch::Update(row) | Patch::Controls(_, Some(row))) => Some(row),
+                            Some(Patch::Insert(row) | Patch::Update(row)) => Some(row),
                             _ => None,
                         }
                     };
@@ -1008,12 +1402,90 @@ fn attachment(value: &Value) -> Option<Attachment> {
         sha: sha.into(),
         name: if name.is_empty() { "Attachment" } else { name }.into(),
         size: value["size"].as_u64(),
+        file: value["kind"] == "file",
     })
 }
 
-fn update_row(row: &mut Row, payload: &Value, text: &str) {
-    if row.kind == Kind::User {
-        row.recorded_files = crate::prompt::RecordedFiles::from_prompt(payload).map(Box::new);
+// Notices the thread leaves out: older gateways logged a reaped worker and a save failure, and a compaction has its own row.
+fn silent(notice: &Value) -> bool {
+    matches!(field(notice, "title"), "Chat history is not being saved" | "Context compacted")
+        || field(notice, "description").starts_with("Its process ended before the turn finished")
+}
+
+fn content_text(content: &Value) -> String {
+    let blocks = content.as_array().map_or(std::slice::from_ref(content), Vec::as_slice);
+    blocks.iter().filter(|block| block["type"] == "text").filter_map(|block| block["text"].as_str()).collect()
+}
+
+// Agent errors arrive as JSON-RPC error objects; show their words, not the JSON.
+fn notice_text(text: &str) -> String {
+    if text.contains("waiting for a permission or question answer") {
+        return "This message wasn't delivered because the agent was waiting for your answer. Send it again.".into();
+    }
+    let error: Value = serde_json::from_str(text).unwrap_or_default();
+    let Some(message) = error["message"].as_str() else { return text.into() };
+    match error["data"]["details"].as_str().or_else(|| error["data"]["error"].as_str()) {
+        Some(detail) if detail != message => format!("{message}: {detail}"),
+        _ => message.into(),
+    }
+}
+
+fn update_row(row: &mut Row, payload: &Value, text: &str, ts: i64) {
+    let words;
+    let mut text = text;
+    match row.kind {
+        Kind::User => {
+            row.recorded_files = crate::prompt::RecordedFiles::from_prompt(payload).map(Box::new);
+            let from = &payload["from"];
+            if !from.is_null() {
+                let name = Some(field(from, "name")).filter(|name| !name.is_empty()).unwrap_or("another chat");
+                let reply = from["kind"] == "reply";
+                let label = match from["state"].as_str() {
+                    _ if !reply => format!("Message from {name}"),
+                    Some("input_required") => format!("Question from {name}"),
+                    state => format!("Reply from {name} · {}", state.unwrap_or("completed")),
+                };
+                row.extra = Some(Box::new(Extra::Sender(Sender { label: label.into(), node: field(from, "node").into(), session: field(from, "session").into(), reply })));
+            }
+        }
+        Kind::Tool => {
+            if row.extra.is_none() { row.extra = Some(Box::new(Extra::Tool(tools::Tool::default()))); }
+            if let Some(Extra::Tool(tool)) = row.extra.as_deref_mut() { tool.update(payload, ts); }
+            // The card of the helper it started stands in for the call.
+            if payload["content"].as_array().is_some_and(|content| content.iter().any(|block| block["type"] == "session" && !field(block, "sessionId").is_empty())) { row.hidden = true; }
+            words = tools::output(payload);
+            if !words.is_empty() { text = &words; }
+        }
+        Kind::Notice if !field(payload, "compactionId").is_empty() => {
+            // A compaction shows only when it fails; its status names what the agent is doing.
+            if let Some(status) = payload["status"].as_str() { row.status = status.into(); }
+            row.title = match payload["error"].as_str() {
+                Some(error) => format!("Context compaction failed: {error}"),
+                None => String::new(),
+            };
+            row.hidden = row.title.is_empty();
+            row.extra = Some(Box::new(Extra::Notice(Notice { code: "compaction".into(), trace: "".into() })));
+            return;
+        }
+        Kind::Notice => {
+            words = notice_text(text);
+            text = &words;
+            row.extra = Some(Box::new(Extra::Notice(Notice { code: field(payload, "code").into(), trace: field(payload, "trace_id").into() })));
+        }
+        Kind::Rich => {
+            let cells = |value: &Value| value.as_array().into_iter().flatten().map(|cell| tools::plain(cell).into()).collect::<Vec<Box<str>>>();
+            let columns = cells(&payload["table"]["columns"]);
+            if !columns.is_empty() {
+                let rows = payload["table"]["rows"].as_array().into_iter().flatten().map(cells).collect();
+                row.extra = Some(Box::new(Extra::Table(Table { columns, rows })));
+            }
+        }
+        // The call that started a helper is its card now; only the name it falls back to can change.
+        Kind::Subagent => {
+            if let Some(title) = payload["title"].as_str() { row.title = title.into(); }
+            return;
+        }
+        _ => {}
     }
     if let Some(images) = payload["images"]
         .as_array()
@@ -1026,17 +1498,12 @@ fn update_row(row: &mut Row, payload: &Value, text: &str) {
     {
         row.image = Some(file);
     }
-    if row.kind == Kind::Subagent {
-        row.target = field(payload, "sessionId").into();
-    }
     for (field_name, target) in [("title", &mut row.title), ("status", &mut row.status)] {
         if let Some(text) = payload[field_name].as_str() {
             target.clear();
             target.push_str(text);
         }
     }
-    let output = payload["rawOutput"].as_str().filter(|_| row.kind == Kind::Tool);
-    let text = if text.is_empty() { output.unwrap_or_default() } else { text };
     if !text.is_empty() {
         row.text.clear();
         row.text.push_str(text);
@@ -1047,6 +1514,12 @@ fn update_row(row: &mut Row, payload: &Value, text: &str) {
                 if !row.diffs.iter().any(|other| other.as_ref() == path) {
                     row.diffs.push(path.into());
                 }
+            }
+        }
+        // Pictures a tool returned, such as a browser screenshot, named after the call.
+        for file in content.iter().filter_map(|block| attachment(&block["content"])) {
+            if !row.attachments.iter().any(|old| old.sha == file.sha) {
+                row.attachments.push(Attachment { name: if row.title.is_empty() || file.name.as_ref() != "Attachment" { file.name } else { row.title.as_str().into() }, ..file });
             }
         }
     }
@@ -1081,10 +1554,10 @@ mod tests {
     fn command_patches_carry_the_latest_parent_list_and_accept_an_empty_replacement() {
         let mut conversation = Conversation::default();
         let old = conversation.ingest(br#"{"seq":1,"kind":"available_commands_update","payload":{"availableCommands":[{"name":"old"}]}}"#).unwrap().unwrap();
-        assert!(matches!(old.patch, Patch::Commands(commands) if commands[0].as_ref() == "/old"));
+        assert!(matches!(old.patch, Patch::Commands(commands) if &*commands[0].name == "/old"));
         assert!(conversation.ingest(br#"{"seq":2,"kind":"available_commands_update","payload":{"_subagent":"helper","availableCommands":[{"name":"helper-only"}]}}"#).unwrap().is_none());
         let latest = conversation.ingest(br#"{"seq":3,"kind":"available_commands_update","payload":{"availableCommands":[{"name":"compact"},{"name":"/bundle:guide"},{"name":"not a command"}]}}"#).unwrap().unwrap();
-        assert!(matches!(latest.patch, Patch::Commands(commands) if commands == [Box::from("/compact"), Box::from("/bundle:guide")]));
+        assert!(matches!(latest.patch, Patch::Commands(commands) if commands == ["/compact".into(), "/bundle:guide".into()]));
         let empty = conversation.ingest(br#"{"seq":4,"kind":"available_commands_update","payload":{"availableCommands":[]}}"#).unwrap().unwrap();
         assert!(matches!(empty.patch, Patch::Commands(commands) if commands.is_empty()));
     }
@@ -1095,11 +1568,11 @@ mod tests {
         let mut feed = |line: &[u8]| conversation.ingest(line).unwrap();
         let patch = feed(br#"{"seq":1,"kind":"usage_update","payload":{"used":251,"size":1000}}"#).unwrap();
         assert_eq!(patch.count, 0);
-        assert!(matches!(patch.patch, Patch::Context(25, label) if label.as_ref() == "25% context"));
+        assert!(matches!(patch.patch, Patch::Context(context) if context.percent == 25 && &*context.label == "25% context"));
         assert!(feed(br#"{"seq":2,"kind":"usage_update","payload":{"used":252,"size":1000}}"#).is_none());
         assert!(feed(br#"{"seq":3,"kind":"usage_update","payload":{"used":800,"size":1000,"_subagent":"helper"}}"#).is_none());
         let patch = feed(br#"{"seq":4,"kind":"usage_update","payload":{"contextTokens":1002,"contextLimit":1000}}"#).unwrap();
-        assert!(matches!(patch.patch, Patch::Context(100, _)));
+        assert!(matches!(patch.patch, Patch::Context(ContextUse { percent: 100, .. })));
         assert!(feed(br#"{"seq":5,"kind":"usage_update","payload":{"used":22,"size":0}}"#).is_none());
         assert!(conversation.rows().is_empty());
     }
@@ -1179,9 +1652,9 @@ mod tests {
         assert!(matches!(
             &delivery.changes[0],
             Some(RowsChanged {
-                patch: Patch::Controls(_, None),
+                patch: Patch::Controls(_, ref rows),
                 ..
-            })
+            }) if rows.is_empty()
         ));
         for (i, text) in ["one", " two", " three"].into_iter().enumerate() {
             let event = serde_json::json!({"seq": i + 2, "kind": "agent_message_chunk", "payload": {"text": text}});
@@ -1205,12 +1678,13 @@ mod tests {
     #[test]
     fn conversation_controls_fold_queue_and_resolve_permission() {
         let mut conversation = Conversation::default();
+        let mut settled = Vec::new();
         let mut controls = |event: &[u8]| {
             let change = conversation.ingest(event).unwrap().unwrap();
-            assert_eq!(change.count, 0);
-            let Patch::Controls(controls, _) = change.patch else {
+            let Patch::Controls(controls, rows) = change.patch else {
                 panic!("expected a controls patch")
             };
+            settled.extend(rows.into_iter().map(|(_, row)| row.text));
             controls
         };
         let queued = controls(br#"{"seq":1,"kind":"queued_prompt","payload":{"queueId":"queue-1","text":{"text":"Review"},"images":[{"name":"report.pdf"}]}}"#);
@@ -1218,7 +1692,7 @@ mod tests {
             (&*queued.queue[0].id, queued.queue[0].files[0].as_ref()),
             ("queue-1", "report.pdf")
         );
-        let permission = controls(br#"{"seq":2,"kind":"permission_request","payload":{"requestId":"req","tool":"Read","options":[{"id":"allow","label":"Allow"}]}}"#);
+        let permission = controls(br#"{"seq":2,"kind":"permission_request","payload":{"requestId":"req","tool":"Read","summary":"notes.md","options":[{"id":"allow","label":"Allow","kind":"allow_once"}]}}"#);
         assert_eq!(
             (
                 &*permission.requests[0].id,
@@ -1232,6 +1706,42 @@ mod tests {
         assert_eq!(removed.requests.len(), 1);
         let resolved = controls(br#"{"seq":4,"kind":"permission_result","payload":{"requestId":"req","optionId":"allow"}}"#);
         assert!(resolved.requests.is_empty());
+        assert_eq!(settled, ["Allowed: notes.md"], "an answered request leaves one line");
+    }
+
+    #[test]
+    fn helpers_goals_and_turns_become_their_own_rows() {
+        let mut chat = Conversation::default();
+        let mut mirror = Vec::new();
+        let mut seq = 0;
+        let mut feed = |kind: &str, payload: Value| {
+            seq += 1;
+            let event = serde_json::json!({"seq": seq, "ts": 1000 * seq, "kind": kind, "payload": payload});
+            if let Some(change) = chat.ingest(event.to_string().as_bytes()).unwrap() { change.apply(&mut mirror); }
+        };
+        feed("prompt", serde_json::json!({"text": {"text": "Go"}}));
+        feed("tool_call", serde_json::json!({"toolCallId": "task-1", "title": "Review", "status": "in_progress", "rawInput": {"prompt": "Read the **patch**"}}));
+        feed("tool_call", serde_json::json!({"toolCallId": "child", "title": "Read a.rs", "_subagent": "tool:task-1"}));
+        feed("goal_update", serde_json::json!({"state": "active", "objective": "Ship it"}));
+        feed("goal_update", serde_json::json!({"state": "met", "objective": "Ship it", "last_reason": "the agent finished", "turns": 1, "active_ms": 5000}));
+        feed("goal_update", serde_json::json!({"state": "active", "objective": "Ship it", "turns": 1}));
+        feed("tool_call", serde_json::json!({"toolCallId": "task-2", "title": "Check", "content": [{"type": "session", "sessionId": "child-2"}]}));
+        feed("notice", serde_json::json!({"title": "Context compacted"}));
+        feed("retry_status", serde_json::json!({"title": "Overloaded", "attempt": 1, "maxAttempts": 5}));
+        feed("retry_status", serde_json::json!({"attempt": 2, "retryAt": 9}));
+        feed("retry_status", serde_json::json!({"attempt": 1, "retryAt": 12000}));
+        feed("goal_update", serde_json::json!({"state": "active", "objective": "Ship it", "turns": 2}));
+        feed("agent_message_chunk", serde_json::json!({"text": {"text": "Done."}}));
+        feed("turn_end", serde_json::json!({}));
+        assert_eq!(chat.rows(), mirror);
+        let Some(Extra::Helper(helper)) = mirror[1].extra.as_deref() else { panic!("the call became a card") };
+        assert_eq!((mirror[1].kind, mirror[1].title.as_str(), mirror[1].text.as_str()), (Kind::Subagent, "Review", "Read the **patch**"));
+        assert_eq!((helper.tools, helper.last_tool.as_ref(), helper.idle, helper.started, helper.end), (1, "Read a.rs", true, 2000, 9000));
+        let goals: Vec<_> = mirror.iter().filter(|row| row.kind == Kind::Goal && !row.hidden).map(|row| row.title.as_str()).collect();
+        assert_eq!(goals, ["Goal: Ship it"], "a quiet stop and its resume read as one pursuit");
+        assert!(mirror.iter().all(|row| row.kind != Kind::Notice || row.hidden && row.extra.is_none()), "the reply ended the retry");
+        assert!(mirror.iter().any(|row| row.kind == Kind::Tool && row.hidden), "a card stands in for the call it is linked to");
+        assert_eq!(mirror.last().unwrap().extra.as_deref(), Some(&Extra::Turn(Turn { ms: 8000, tokens: 0, cents: 0 })));
     }
 
     #[test]

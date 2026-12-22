@@ -29,6 +29,9 @@ pub enum Block {
     Code {
         language: Box<str>,
         range: Range<usize>,
+        /// Styled words, from the start of the code.
+        #[serde(default)]
+        marks: Box<[crate::highlight::Mark]>,
     },
     Quote(Vec<Block>),
     Rule,
@@ -82,6 +85,48 @@ impl Markdown {
             blocks,
         }
     }
+}
+
+/// A sent message with its chat tags ("[name](/sessions/node/session-id)") as links, if it has any. The rest stays as typed.
+pub fn tagged(source: &str) -> Option<Markdown> {
+    let (mut text, mut spans, mut rest) = (String::new(), Vec::new(), source);
+    let push = |text: &mut String, spans: &mut Vec<Span>, value: &str, link| {
+        if value.is_empty() { return; }
+        let start = text.len();
+        text.push_str(value);
+        spans.push(Span { range: start..text.len(), flags: 0, link });
+    };
+    while let Some(at) = rest.find("](/sessions/") {
+        let (before, target) = (&rest[..at], &rest[at + "](/sessions/".len()..]);
+        let tag = before.rfind('[').filter(|&open| open + 1 < at && !before[open..].contains(['\n', ']'])).and_then(|open| {
+            let (path, _) = target.split_once(')')?;
+            let (node, id) = path.split_once('/')?;
+            let name = |text: &str, signs: &str| !text.is_empty() && text.chars().all(|char| char.is_ascii_alphanumeric() || signs.contains(char));
+            (name(node, "_.:-") && id.strip_prefix("session-").is_some_and(|id| name(id, ""))).then_some((open, node, id, path.len() + 1))
+        });
+        let Some((open, node, id, length)) = tag else {
+            push(&mut text, &mut spans, &rest[..at + 2], None);
+            rest = &rest[at + 2..];
+            continue;
+        };
+        push(&mut text, &mut spans, &before[..open], None);
+        push(&mut text, &mut spans, &before[open + 1..], Some(Link::Session { node: node.into(), id: id.into() }));
+        rest = &target[length..];
+    }
+    spans.iter().any(|span: &Span| span.link.is_some()).then_some(())?;
+    push(&mut text, &mut spans, rest, None);
+    Some(Markdown { text, blocks: vec![Block::Paragraph(spans)] })
+}
+
+#[cfg(test)]
+#[test]
+fn a_sent_message_turns_only_chat_tags_into_links() {
+    let sent = tagged("See [Fix *it*](/sessions/peer-1/session-ab12) and [x](/sessions/a/other) now").unwrap();
+    assert_eq!(sent.text, "See Fix *it* and [x](/sessions/a/other) now");
+    let Block::Paragraph(spans) = &sent.blocks[0] else { unreachable!() };
+    let links: Vec<_> = spans.iter().filter(|span| span.link.is_some()).map(|span| &sent.text[span.range.clone()]).collect();
+    assert_eq!(links, ["Fix *it*"]);
+    assert!(tagged("plain **text**").is_none());
 }
 
 struct Reader<'a> {
@@ -141,7 +186,7 @@ impl Reader<'_> {
                     self.block_break();
                     let start = self.text.len();
                     self.spans(TagEnd::CodeBlock);
-                    let language = match kind {
+                    let language: Box<str> = match kind {
                         CodeBlockKind::Fenced(language) => language
                             .split_whitespace()
                             .next()
@@ -149,9 +194,11 @@ impl Reader<'_> {
                             .into(),
                         CodeBlockKind::Indented => "".into(),
                     };
+                    let marks = crate::highlight::marks(&self.text[start..], &language);
                     Block::Code {
                         language,
                         range: start..self.text.len(),
+                        marks,
                     }
                 }
                 Event::Start(Tag::HtmlBlock) => {
@@ -392,7 +439,7 @@ mod tests {
     fn markdown_fenced_code_reference_and_raw_html_use_native_data() {
         let code = Markdown::parse("\x60\x60\x60go\nfunc main() {}\n\x60\x60\x60", false, false);
         assert!(
-            matches!(&code.blocks[0], Block::Code { language, range } if language.as_ref() == "go" && &code.text[range.clone()] == "func main() {}\n")
+            matches!(&code.blocks[0], Block::Code { language, range, .. } if language.as_ref() == "go" && &code.text[range.clone()] == "func main() {}\n")
         );
         let doc = Markdown::parse("<span>raw</span>\n\n![image](https://evil.test/a.png)\n\n[mail](mailto:hi@example.test) [web](https://example.test)", false, false);
         assert!(doc.text.contains("<span>raw</span>"));

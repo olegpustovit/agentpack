@@ -173,8 +173,8 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
         app.perf_open_session_move();
     }
     let mut usage_chart: Option<pxui::geom::Rect> = None;
+    app.app.shell_mut().head.details = scenario == Scenario::Inspector;
     if let Some(panel) = match scenario {
-        Scenario::Inspector => Some(app_ui::chat::Panel::Inspector),
         Scenario::QuickLook => Some(app_ui::chat::Panel::QuickLook),
         Scenario::Goal => Some(app_ui::chat::Panel::Goal),
         _ => None,
@@ -333,11 +333,6 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
         }
         if name == "crew-offline" {
             app.app.shell_mut().crew.thread_read_failed("fixture-thread".into(), "This thread’s machine is offline");
-        }
-        if name == "crew-harness-error" {
-            app.app.shell_mut().crew.harness_failed("fixture-thread".into(), "claude", app_core::client::Error {
-                kind: app_core::client::ErrorKind::Status(409), trace: Some("fixture-trace".into()),
-            });
         }
     }
     present_fixture(&mut app, &mut window)?;
@@ -845,14 +840,13 @@ impl Scenario {
                 id: "claude".into(),
                 kind: RequestKind::SignIn,
                 title: "Sign in to continue this chat.".into(),
-                detail: None,
-                fields: Vec::new(),
                 options: vec![RequestOption {
                     id: "console".into(),
                     label: "Claude Console".into(),
                     primary: true,
-                    remembered: false,
+                    ..Default::default()
                 }],
+                ..Default::default()
             }];
             return store;
         }

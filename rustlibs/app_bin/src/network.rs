@@ -59,6 +59,7 @@ pub(super) enum Command {
     History(Option<Box<str>>),
     ChatDetails(u64, ChatKey, Box<str>, bool),
     ChatFile(u64, ChatKey, Box<str>),
+    ChatOptions(u64, Box<str>, app_core::readers::launch::StartOptions),
     ChatEarlier(u64, ChatKey, u64),
     LaunchRead(u64, Box<str>, app_ui::shell::new_session::Read),
     StartSession(Box<str>, app_core::readers::launch::Start, bool),
@@ -74,6 +75,7 @@ pub(super) enum Command {
         agent: Option<Box<str>>,
         members: Vec<Box<str>>,
         text: Box<str>,
+        files: Vec<app_core::images::Attachment>,
     },
     CrewRetry {
         tag: u64,
@@ -120,6 +122,7 @@ pub(super) enum Message {
     History(Result<app_core::readers::sessions::History, Error>),
     ChatDetails(u64, Result<app_core::conversation::Details, Error>),
     ChatFile(u64, Box<str>, Result<TextFile, Error>),
+    ChatOptions(u64, Vec<app_core::store::ConfigSetting>),
     ChatEarlier(u64, Result<app_core::conversation::Earlier, Error>),
     LaunchRead(u64, app_ui::shell::new_session::Read, Result<app_ui::shell::new_session::Data, Error>),
     StartRecorded(Box<str>),
@@ -561,13 +564,15 @@ impl Network {
                 let mut git = self.client.session_git(&target.node, &target.session, inspect);
                 if let Ok(status) = &mut git {
                     status.saved_review = self.client.saved_git_review(&self.account, &target.node, &target.session, &status.branch);
+                    status.commits = self.client.commits_as(&target.node, &target.session).ok();
                 }
                 let links = self.client.checkout_app_links(&target.node, &target.directory).unwrap_or_default();
                 publish(Message::Checkout(target, git, links));
             }
             Command::GitChange(target, action) => {
                 let result = (|| {
-                    let id = self.enqueue(Some(&target.node), IntentKind::CheckMutation(action.receipt_kind()), "")?;
+                    let Some(kind) = action.receipt_kind() else { return self.client.session_git_action(&target.node, &target.session, &action) };
+                    let id = self.enqueue(Some(&target.node), IntentKind::CheckMutation(kind), "")?;
                     let result = self.client.session_git_action_with_key(&target.node, &target.session, &action, Some(&id_hex(id)));
                     if result.is_ok() || matches!(&result, Err(error) if confirmed_rejection(&error.kind)) {
                         self.queue.as_mut().expect("queued Git action").record(id)?;
@@ -607,6 +612,11 @@ impl Network {
                 let content = self.client.conversation_file(&key.node, &key.session, &path).map(TextFile::new);
                 publish(Message::ChatFile(generation, path, content));
             }
+            // Only a stand-in for what the chat's own agent reports, so a failure shows nothing.
+            Command::ChatOptions(generation, node, target) => publish(Message::ChatOptions(
+                generation,
+                self.client.start_options(&node, &target).unwrap_or_default(),
+            )),
             Command::ChatEarlier(generation, key, before) => publish(Message::ChatEarlier(
                 generation,
                 self.client
@@ -659,8 +669,9 @@ impl Network {
                 agent,
                 members,
                 text,
+                files,
             } => {
-                self.crew_post(tag, thread, agent, &members, &text, publish);
+                self.crew_post(tag, thread, agent, &members, (&text, &files), publish);
             }
             Command::CrewRetry { tag, id } => self.dispatch_crew(tag, id, publish),
             Command::Send {
@@ -786,7 +797,7 @@ impl Network {
         thread: Option<Box<str>>,
         agent: Option<Box<str>>,
         members: &[Box<str>],
-        text: &str,
+        (text, files): (&str, &[app_core::images::Attachment]),
         publish: &dyn Fn(Message),
     ) {
         let Some(queue) = self.queue.as_mut().filter(|_| !self.account.is_empty()) else {
@@ -797,7 +808,7 @@ impl Network {
             ));
             return;
         };
-        match queue.enqueue_crew_post(&self.client, &self.account, thread.as_deref(), text, agent.as_deref(), members) {
+        match queue.enqueue_crew_post(&self.client, &self.account, thread.as_deref(), text, files, agent.as_deref(), members) {
             Ok(id) => self.dispatch_crew(tag, id, publish),
             Err(_) => publish(Message::CrewPosted(tag, None, Err(ErrorKind::Storage.into()))),
         }

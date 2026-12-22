@@ -1,9 +1,9 @@
 use serde_json::Value;
 
-pub(crate) fn usage(payload: &Value) -> Option<(f64, u64)> {
+pub(crate) fn usage(payload: &Value) -> Option<(f64, u64, u64)> {
     let used = payload["used"].as_f64().or_else(|| payload["contextTokens"].as_f64())?;
     let limit = payload["size"].as_f64().or_else(|| payload["contextLimit"].as_f64())?;
-    (used >= 0.0 && limit > 0.0).then(|| ((used / limit).min(1.0), used as u64))
+    (used >= 0.0 && limit > 0.0).then(|| ((used / limit).min(1.0), used as u64, limit as u64))
 }
 
 // shortcut: estimates tokens from UTF-16 length until agents expose a breakdown.

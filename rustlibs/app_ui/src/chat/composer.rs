@@ -1,15 +1,70 @@
-use std::{cell::Cell, collections::VecDeque};
-
+//! The message field with everything on it: attachments, hints, the words under it, and the queue over it (web "composer.tsx").
+use crate::kit::{self, ink, BODY, CHAT, CTL, META, PRESS, S, TEXT, TEXT2};
+use app_core::conversation::Command;
 use app_core::images::Attachment;
+use pxui::ui::{Align, Edges, Look, Node, Overlay, Size};
+use pxui::{KeyCode, Mods, ProseArea, ProseMark, TextSpan, Ui};
+use std::collections::VecDeque;
 
-use pxui::{
-    ui::{Look, Node, Size},
-    AreaCallbacks, Button, KeyCode, Label, Mods, TextArea, Ui,
-};
+// The gateway runs these itself, at the start of a line only: name, argument, what it does.
+const GATEWAY: &[(&str, &str, &str)] = &[
+    ("/goal", "objective, or pause | resume | clear", "Keep working until a goal is met"),
+    ("/compact", "focus", "Summarise the conversation to free context"),
+    ("/fork", "", "Fork this session"),
+    ("/terminal", "", "Reopen in the agent's own TUI"),
+];
 
-const FIELD: TextArea = TextArea::DEFAULT.wrap(true).name("Message");
-const WORD: Button = Button::DEFAULT.focus_on_click(false);
-const COMMANDS: &[&str] = &["/goal", "/compact", "/fork", "/terminal"];
+/// What a frame of the composer depends on besides its draft.
+#[derive(Clone, Copy, Default)]
+pub struct Ask<'a> {
+    pub placeholder: &'a str,
+    /// The agent's name, over its own commands.
+    pub agent: &'a str,
+    pub attachments: bool,
+    /// Enter on an empty field sends a queued message.
+    pub queued: bool,
+}
+
+struct Hint {
+    value: Box<str>,
+    /// What the row says when that is not the value.
+    label: Option<Box<str>>,
+    argument: Box<str>,
+    text: Box<str>,
+    source: Source,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Source {
+    Gateway,
+    Agent,
+    Crew,
+    Sessions,
+    Files,
+}
+
+/// An agent or a session a message can name with @; sessions come in the order they are offered.
+pub struct Reference {
+    pub value: Box<str>,
+    pub label: Box<str>,
+    /// Empty for an agent.
+    pub detail: Box<str>,
+}
+
+/// One waiting message over the field.
+pub struct Queued<'a> {
+    pub key: u64,
+    pub text: &'a str,
+    pub images: usize,
+    pub steering: bool,
+    pub editable: bool,
+}
+
+pub enum QueueEdit {
+    SendNow,
+    Remove,
+    Save(String),
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum SendMode {
@@ -42,15 +97,25 @@ pub(super) struct Prompt {
 pub struct Composer {
     draft: String,
     edited: String,
-    caret: Cell<usize>,
+    caret: usize,
+    // Puts the caret where code left it, on the next frame.
+    place: bool,
     focus: bool,
+    width: f32,
+    asked: bool,
+    marks: Vec<ProseMark>,
+    editing: Option<(u64, String)>,
     files: Vec<Attachment>,
     pub(super) queue: VecDeque<Prompt>,
     pub(super) sent: Vec<Prompt>,
     failed: Option<(Prompt, SendMode)>,
     next_id: u64,
-    hints: Vec<Box<str>>,
+    hints: Vec<Hint>,
+    query: usize,
     hint: usize,
+    pub references: Vec<Reference>,
+    /// The chat can be forked, so /fork is offered.
+    pub fork: bool,
 }
 
 impl Default for Composer {
@@ -58,15 +123,23 @@ impl Default for Composer {
         Self {
             draft: String::with_capacity(4096),
             edited: String::with_capacity(4096),
-            caret: Cell::new(0),
+            caret: 0,
+            place: false,
             focus: false,
+            width: 0.0,
+            asked: false,
+            marks: Vec::new(),
+            editing: None,
             files: Vec::new(),
             queue: VecDeque::new(),
             sent: Vec::new(),
             failed: None,
             next_id: 1,
             hints: Vec::new(),
+            query: 0,
             hint: 0,
+            references: Vec::new(),
+            fork: false,
         }
     }
 }
@@ -76,7 +149,7 @@ impl Composer {
         (self.draft.trim(), &self.files)
     }
 
-    pub fn quote(&mut self, text: &str, commands: &[Box<str>], files: &[Box<str>]) {
+    pub fn quote(&mut self, text: &str, commands: &[Command], files: &[Box<str>]) {
         self.focus = true;
         if !self.draft.is_empty() { self.draft.push_str("\n\n"); }
         for line in text.split('\n') {
@@ -84,9 +157,20 @@ impl Composer {
             if !line.is_empty() { self.draft.push(' '); self.draft.push_str(line); }
             self.draft.push('\n');
         }
-        self.caret.set(self.draft.len());
+        self.caret_to(self.draft.len());
         self.refresh_hints(commands, files);
     }
+
+    fn caret_to(&mut self, at: usize) {
+        self.caret = at;
+        self.place = true;
+    }
+
+    /// Takes the keyboard on the next frame.
+    pub fn focus(&mut self) { self.focus = true; }
+
+    /// The text, for a page that draws its own field, and whether that field takes the keyboard now.
+    pub fn first_message(&mut self) -> (&mut String, bool) { (&mut self.draft, std::mem::take(&mut self.focus)) }
 
     pub fn saved_draft(&self) -> app_core::intents::Draft {
         app_core::intents::Draft {
@@ -100,25 +184,29 @@ impl Composer {
         self.files = draft.attachments.into_iter().filter_map(|file| {
             file.path.into_os_string().into_string().ok().map(Attachment::from)
         }).collect();
-        self.caret.set(self.draft.len());
+        self.caret_to(self.draft.len());
     }
 
     pub fn sent_live(&mut self) {
         self.draft.clear();
         self.files.clear();
         self.hints.clear();
+        self.marks.clear();
     }
 
-    pub fn append_review(&mut self, review: &str, commands: &[Box<str>], paths: &[Box<str>]) {
+    pub fn append_review(&mut self, review: &str, commands: &[Command], paths: &[Box<str>]) {
         if !self.draft.trim().is_empty() {
             self.draft.push_str("\n\n");
         }
         self.draft.push_str(review);
-        self.caret.set(self.draft.len());
+        self.caret_to(self.draft.len());
         self.refresh_hints(commands, paths);
     }
 
-    pub fn edit(&mut self, edit: Edit, commands: &[Box<str>], paths: &[Box<str>]) {
+    /// An @ is in the draft, so its hints need "references".
+    pub fn mentions(&self) -> bool { self.draft.contains('@') || self.edited.contains('@') }
+
+    pub fn edit(&mut self, edit: Edit, commands: &[Command], paths: &[Box<str>]) {
         debug_assert!(!matches!(
             edit,
             Edit::Submit(_) | Edit::Retry | Edit::RemoveMessage(_)
@@ -126,7 +214,7 @@ impl Composer {
         self.apply(edit, false, false, false, true, commands, paths);
     }
 
-    pub fn refresh_hints(&mut self, commands: &[Box<str>], paths: &[Box<str>]) {
+    pub fn refresh_hints(&mut self, commands: &[Command], paths: &[Box<str>]) {
         self.update_hints(commands, paths);
         self.hint = 0;
     }
@@ -141,123 +229,173 @@ impl Composer {
         self.failed.is_some()
     }
 
-    pub fn draw(&mut self, ui: &mut Ui) -> Option<Edit> {
-        self.draw_composer(ui, false)
-    }
-
-    pub fn draw_with_attachments(&mut self, ui: &mut Ui) -> Option<Edit> {
-        self.draw_composer(ui, true)
-    }
-
-    fn draw_composer(&mut self, ui: &mut Ui, attachments: bool) -> Option<Edit> {
+    /// The composer in the page column. "controls" draws the words after Attach.
+    pub fn draw(&mut self, ui: &mut Ui, ask: &Ask<'_>, controls: &mut dyn FnMut(&mut Ui)) -> Option<Edit> {
         let mut action = None;
         let mut send = None;
-        let command = if ui.platform() == pxui::Platform::Apple {
-            Mods::META
-        } else {
-            Mods::CTRL
-        };
+        let mut field = None;
+        let command = if ui.platform() == pxui::Platform::Apple { Mods::META } else { Mods::CTRL };
         let enter = ui.key_pressed(KeyCode::Enter, Mods::NONE);
         let interrupt = ui.key_pressed(KeyCode::Enter, command);
-        ui.column(Node::column().pad_x(16.0).gap(4.0), |ui| {
-            for prompt in &self.queue {
-                ui.id(prompt.id, |ui| {
-                    ui.row(Node::row().gap(8.0), |ui| {
-                        ui.label("Pending", Label::CAPTION);
-                        ui.label(&prompt.text, Label::BODY);
-                        for file in &prompt.files {
-                            ui.label(file.name(), Label::CAPTION);
-                        }
-                        if ui.button("remove", "Remove", &WORD).clicked {
-                            action = Some(Edit::RemoveMessage(prompt.id));
-                        }
-                    });
-                });
-            }
+        let hint_key = if self.hints.is_empty() { None } else {
+            [(KeyCode::ArrowDown, Edit::MoveHint(1)), (KeyCode::ArrowUp, Edit::MoveHint(-1)), (KeyCode::Tab, Edit::Hint(self.hint)), (KeyCode::Escape, Edit::CloseHints)]
+                .into_iter().find(|(key, _)| ui.key_pressed(*key, Mods::NONE)).map(|(_, edit)| edit)
+        };
+        let ready = !self.draft.trim().is_empty() || !self.files.is_empty();
+        super::column(ui, Edges::new(0.0, S[3], 0.0, S[1]), |ui| {
+            if self.failed.is_some() && small(ui, "retry", "Retry").clicked { action = Some(Edit::Retry); }
             for (i, file) in self.files.iter().enumerate() {
                 ui.id(i as u64, |ui| {
-                    ui.row(Node::row().gap(8.0), |ui| {
-                        ui.label(file.name(), Label::CAPTION);
-                        if ui.button("remove-file", "Remove", &WORD).clicked {
-                            action = Some(Edit::RemoveFile(i));
-                        }
+                    ui.row(Node::row().w(Size::Grow).pad(S[1]).padding(Edges::all(S[1]).b(S[1] * 2.0)).gap(S[1]).align(Align::Center), |ui| {
+                        ui.label(if image(file.name()) { "Image attached · " } else { "File attached · " }, *META);
+                        ui.label(file.name(), META.grow().ellipsis());
+                        let remove = small(ui, "remove-file", "Remove");
+                        if remove.clicked { action = Some(Edit::RemoveFile(i)); }
                     });
                 });
             }
-            if self.failed.is_some() {
-                ui.row(Node::row().gap(8.0), |ui| {
-                    if ui.button("retry", "Retry", &WORD).clicked {
-                        action = Some(Edit::Retry);
-                    }
-                });
-            }
-            for (i, hint) in self.hints.iter().enumerate() {
-                if ui
-                    .button(i as u64, hint, &WORD.selected(i == self.hint))
-                    .clicked
-                {
-                    action = Some(Edit::Hint(i));
-                }
-            }
-            ui.node(
-                "composer-rule",
-                Node::DEFAULT
-                    .w(Size::Grow)
-                    .h_px(1.0)
-                    .look(Look::NONE.fill(ui.tokens().border())),
-            );
-            ui.row(Node::row().gap(8.0), |ui| {
-                let caret = &self.caret;
-                let area = ui.text_area(
-                    "message",
-                    &self.draft,
-                    Node::DEFAULT.w(Size::Grow).h_px(66.0),
-                    &FIELD,
-                    &AreaCallbacks::DEFAULT.on_caret_move(&|at| caret.set(at)),
-                );
-                let handle = area.response.handle;
-                let focused = area.response.focused;
+            let line = ui.row(Node::row().w(Size::Grow).align(Align::End).gap(S[3]).padding(Edges::ZERO.t(S[0]).b(S[0] + 2.0)), |ui| {
+                let body = CHAT.line_height(24.0);
+                let lines = if self.draft.is_empty() || self.width <= 0.0 { 24.0 } else {
+                    ui.text_service().measure(&self.draft, body.wrap(), Some(self.width)).map_or(24.0, |text| text.height)
+                };
+                let options = ProseArea {
+                    body, name: "Message", placeholder: ask.placeholder, placeholder_ink: ink(TEXT2),
+                    selection: std::mem::take(&mut self.place).then_some([self.caret; 2]),
+                    menu_input: enter || interrupt || hint_key.is_some(),
+                    marks: &self.marks, caret_ink: ink(TEXT),
+                    selection_inks: [ink(kit::SIGNAL), ink(kit::SIGNAL), ink(kit::ON_SIGNAL)],
+                    ..ProseArea::DEFAULT
+                };
+                let node = Node::column().w(Size::Grow).h_px((lines + 4.0).clamp(28.0, 180.0)).pad_y(2.0);
+                let area = ui.text_area_prose("message", &self.draft, node, &options).expect("the composer is laid out");
+                let (handle, focused) = (area.response.handle, area.response.focused);
+                self.caret = area.selection[1];
                 if focused && (enter || interrupt || area.submitted) {
                     send = Some(interrupt || area.submitted);
                 } else if let Some(text) = area.changed {
                     self.edited.clear();
                     self.edited.push_str(text);
+                    self.asked = false;
                     action = Some(Edit::Changed);
                 }
+                if focused && hint_key.is_some() { action = hint_key; }
                 if std::mem::take(&mut self.focus) { ui.focus_box(&handle); }
-                if attachments && focused && ui.key_pressed(KeyCode::Char('v'), command) {
-                    let _ = ui.request_media_paste();
+                if ask.attachments && focused && ui.key_pressed(KeyCode::Char('v'), command) { let _ = ui.request_media_paste(); }
+                let width = ui.rect(&handle).w;
+                if width != self.width {
+                    self.width = width;
+                    if !self.draft.is_empty() { ui.request_frame(); }
                 }
-                if focused && !self.hints.is_empty() {
-                    if ui.key_pressed(KeyCode::ArrowDown, Mods::NONE) {
-                        action = Some(Edit::MoveHint(1));
-                    }
-                    if ui.key_pressed(KeyCode::ArrowUp, Mods::NONE) {
-                        action = Some(Edit::MoveHint(-1));
-                    }
-                    if ui.key_pressed(KeyCode::Escape, Mods::NONE) {
-                        action = Some(Edit::CloseHints);
-                    }
-                    if ui.key_pressed(KeyCode::Tab, Mods::NONE) {
-                        action = Some(Edit::Hint(self.hint));
-                    }
+                let looks = if ready { &kit::WASH } else { const { &pxui::ui::States::of(Look::NONE) } };
+                let word = ui.pressable("send", kit::FIT.h_px(*CTL).pad_x(S[1]).margin(Edges::ZERO.b(14.0 - *CTL / 2.0)).align(Align::Center), &pxui::Pressable::DEFAULT.look(looks), |ui, _| {
+                    ui.label("Send", BODY.weight(650).color(if ready { TEXT } else { TEXT2 }));
+                });
+                ui.a11y_name(&word.handle, "Send");
+                if word.clicked { send = Some(false); }
+            });
+            ui.canvas_over(&line, |paint, rect| {
+                paint.fill(pxui::Rect::new(rect.x, rect.y + rect.h - 2.0, rect.w, 2.0), pxui::Fill::new(ink(TEXT)));
+            });
+            field = Some(line);
+            if self.asked && !ready { ui.row(kit::FIT.padding(Edges::ZERO.t(S[1])), |ui| { ui.label("Write a message first.", *META); }); }
+            ui.row(Node::row().w(Size::Grow).min_h(*CTL).margin(Edges::ZERO.t(S[1])).align(Align::Center).gap(S[6]), |ui| {
+                if ask.attachments {
+                    let attach = kit::quiet(ui, "attach", "Attach");
+                    ui.a11y_name(&attach.handle, "Attach files");
+                    if attach.clicked { action = Some(Edit::Attach); }
                 }
-                if attachments && ui.button("attach", "Attach files", &WORD).clicked {
-                    action = Some(Edit::Attach);
-                }
-                if ui.button("send", "Send", &WORD).clicked {
-                    send = Some(false);
+                controls(ui);
+            });
+        });
+        if let (Some(line), false) = (field, self.hints.is_empty()) {
+            let anchor = ui.rect(&line);
+            if let Some(pick) = self.draw_hints(ui, anchor, ask.agent) { action = Some(pick); }
+        }
+        if let Some(interrupt) = send {
+            if !interrupt && enter && !self.hints.is_empty() { return Some(Edit::Hint(self.hint)); }
+            self.asked = !ready && !ask.queued;
+            return Some(Edit::Submit(interrupt));
+        }
+        action
+    }
+
+    // The commands or files that finish the word before the caret, 4 px over the field.
+    fn draw_hints(&self, ui: &mut Ui, field: pxui::Rect, agent: &str) -> Option<Edit> {
+        let mut pick = None;
+        let above = pxui::ui::Placement { side: pxui::ui::Side::Above, align: pxui::ui::Along::Start, gap: S[1], margin: S[3], flip: false };
+        let title = if self.hints[0].value.starts_with('/') { "Commands" } else { "Files in this thread" };
+        let overlay = Overlay::DEFAULT.name(title).w_px(field.w.min(448.0)).max_h_px(320.0f32.min(field.y - 2.0 * S[3])).padding(0.0).place(above);
+        ui.anchored("composer-hints", field, &overlay, |ui| {
+            let ring = Look::NONE.fill(ink(kit::BG)).shadow(pxui::theme::Shadow { color: ink(TEXT), spread: 2.0, ..pxui::theme::Shadow::NONE });
+            ui.column(Node::column().w(Size::Grow).max_h(overlay.max_h.unwrap_or(320.0)).pad(S[0]).look(ring).flags(pxui::ui::Flags::SCROLL.or(pxui::ui::Flags::CLIP).or(pxui::ui::Flags::OVER_THUMB)), |ui| {
+                for (i, hint) in self.hints.iter().enumerate() {
+                    if i == 0 || self.hints[i - 1].source != hint.source {
+                        let heading = match hint.source { Source::Gateway => "Gateway", Source::Agent => agent, Source::Crew => "Agents", Source::Sessions => "Sessions", Source::Files => title };
+                        ui.id(i as u64, |ui| { ui.row(kit::FIT.pad_x(S[2]).pad_y(S[0]), |ui| { ui.label(heading, *META); }); });
+                    }
+                    let looks = if i == self.hint { const { &pxui::ui::States::of(Look::NONE.fill(ink(PRESS))) } } else { &kit::WASH };
+                    let row = ui.pressable(i as u64, Node::column().w(Size::Grow).pad_x(S[2]).pad_y(S[1]).gap(S[0]), &pxui::Pressable::DEFAULT.look(looks).selected(i == self.hint).focus_on_click(false), |ui, _| {
+                        ui.row(Node::row().w(Size::Grow).gap(S[2]), |ui| {
+                            let mono = META.font(kit::MONO).color(TEXT);
+                            let value = ui.label(hint.label.as_ref().unwrap_or(&hint.value), mono);
+                            if let Some(at) = self.matched(&hint.value) {
+                                let _ = ui.text_line_box(&value, &hint.value, mono, &[TextSpan::new(at as u32, (at + self.query) as u32).underline(ink(TEXT))]);
+                            }
+                            if !hint.argument.is_empty() { ui.label_fmt(format_args!("<{}>", hint.argument), mono.color(TEXT2).grow().ellipsis()); }
+                        });
+                        if !hint.text.is_empty() { ui.label(&hint.text, META.wrap().grow()); }
+                    });
+                    ui.a11y_name(&row.handle, hint.label.as_ref().unwrap_or(&hint.value));
+                    if row.clicked { pick = Some(Edit::Hint(i)); }
                 }
             });
         });
-        if let Some(interrupt) = send {
-            return Some(if !interrupt && enter && !self.hints.is_empty() {
-                Edit::Hint(self.hint)
-            } else {
-                Edit::Submit(interrupt)
+        pick
+    }
+
+    // Where a command holds the letters typed after its slash.
+    fn matched(&self, value: &str) -> Option<usize> {
+        let query = self.draft.get(self.caret.checked_sub(self.query)?..self.caret).filter(|query| !query.is_empty() && value.starts_with('/'))?;
+        value.to_ascii_lowercase()[1..].find(&query.to_ascii_lowercase()).map(|at| at + 1)
+    }
+
+    /// A message waiting for the turn, with what can still be done to it.
+    pub fn queue_row(&mut self, ui: &mut Ui, row: &Queued<'_>) -> Option<QueueEdit> {
+        let mut out = None;
+        ui.id(row.key, |ui| {
+            ui.row(Node::row().w(Size::Grow).min_h(*CTL).align(Align::Center).gap(S[4]), |ui| {
+                if let Some((_, text)) = self.editing.as_mut().filter(|(key, _)| *key == row.key) {
+                    let field = kit::field(ui, "edit", text, &kit::Field { name: "Edit queued message", ..Default::default() });
+                    let save = field.focused && ui.key_pressed(KeyCode::Enter, Mods::NONE);
+                    if let Some(next) = field.changed { *text = next; }
+                    if small_edge(ui, "save", "Save").clicked || save {
+                        if !text.trim().is_empty() { out = Some(QueueEdit::Save(text.trim().to_owned())); }
+                    } else if !(field.focused && ui.key_pressed(KeyCode::Escape, Mods::NONE)) {
+                        return;
+                    }
+                    self.editing = None;
+                    return;
+                }
+                ui.row(Node::row().w(Size::Grow).look(Look::NONE.opacity(0.6)), |ui| {
+                    ui.label(if row.steering { "Steering next: " } else { "Next: " }, *META);
+                    if !row.text.is_empty() { ui.label(row.text, META.color(TEXT).ellipsis()); }
+                    if row.images > 0 {
+                        let word = if row.images == 1 { "image" } else { "images" };
+                        ui.label_fmt(format_args!("{}{} {word}", if row.text.is_empty() { "" } else { " · " }, row.images), *META);
+                    }
+                });
+                if !row.editable { return; }
+                if !row.steering && small(ui, "send-now", "Send now").clicked { out = Some(QueueEdit::SendNow); }
+                let edit = small(ui, "edit", "Edit");
+                ui.a11y_name(&edit.handle, "Edit queued message");
+                if edit.clicked { self.editing = Some((row.key, row.text.into())); }
+                let remove = small(ui, "remove", "Remove");
+                ui.a11y_name(&remove.handle, "Remove queued message");
+                if remove.clicked { out = Some(QueueEdit::Remove); }
             });
-        }
-        action
+        });
+        out
     }
 
     pub(super) fn apply(
@@ -267,7 +405,7 @@ impl Composer {
         steering: bool,
         held: bool,
         online: bool,
-        commands: &[Box<str>],
+        commands: &[Command],
         paths: &[Box<str>],
     ) -> bool {
         match edit {
@@ -281,18 +419,17 @@ impl Composer {
                 self.files.remove(i);
             }
             Edit::Hint(i) => {
-                let caret = self
-                    .draft
-                    .floor_char_boundary(self.caret.get().min(self.draft.len()));
-                let Some(hint) = self.hints.get(i) else {
-                    return false;
-                };
-                let marker = if hint.starts_with('/') { '/' } else { '@' };
-                if let Some((start, _)) = fragment(&self.draft[..caret], marker) {
-                    self.draft.replace_range(start..caret, hint);
+                let caret = self.draft.floor_char_boundary(self.caret.min(self.draft.len()));
+                let Some(hint) = self.hints.get(i).map(|hint| hint.value.clone()) else { return false };
+                if let Some((start, _)) = fragment(&self.draft[..caret], if hint.starts_with('/') { '/' } else { '@' }) {
+                    let end = caret + usize::from(self.draft[caret..].starts_with(' '));
+                    self.draft.replace_range(start..end, &hint);
                     self.draft.insert(start + hint.len(), ' ');
+                    self.caret_to(start + hint.len() + 1);
                 }
+                self.update_hints(commands, paths);
                 self.hints.clear();
+                self.focus = true;
             }
             Edit::MoveHint(delta) => {
                 self.hint = if self.hints.is_empty() {
@@ -355,46 +492,84 @@ impl Composer {
         self.files.extend(files);
     }
 
-    fn update_hints(&mut self, commands: &[Box<str>], paths: &[Box<str>]) {
+    // What finishes the word before the caret, and which words of the draft are commands.
+    fn update_hints(&mut self, commands: &[Command], paths: &[Box<str>]) {
         self.hints.clear();
-        let caret = self
-            .draft
-            .floor_char_boundary(self.caret.get().min(self.draft.len()));
+        self.marks.clear();
+        for (start, word) in words(&self.draft).filter(|(_, word)| word.starts_with('/')) {
+            let line = start == 0 || self.draft[..start].ends_with('\n');
+            let name = word;
+            if self.marks.len() < 256 && (commands.iter().any(|command| *command.name == *name) || line && GATEWAY.iter().any(|(value, ..)| *value == name)) {
+                self.marks.push(ProseMark { start: start as u32, end: (start + name.len()) as u32, background: ink(PRESS), ..Default::default() });
+            }
+        }
+        let caret = self.draft.floor_char_boundary(self.caret.min(self.draft.len()));
         let before = &self.draft[..caret];
         if let Some((start, query)) = fragment(before, '/') {
+            self.query = query.len();
             let query = query.to_ascii_lowercase();
             if start == 0 || before[..start].ends_with('\n') {
-                self.hints.extend(
-                    COMMANDS
-                        .iter()
-                        .copied()
-                        .filter(|value| value[1..].contains(&query))
-                        .map(Box::from),
-                );
+                self.hints.extend(GATEWAY.iter().filter(|(value, ..)| value[1..].contains(&query) && (self.fork || *value != "/fork")).map(|&(value, argument, text)| {
+                    Hint { value: value.into(), label: None, argument: argument.into(), text: text.into(), source: Source::Gateway }
+                }));
             }
-            self.hints.extend(
-                commands
-                    .iter()
-                    .filter(|command| {
-                        !COMMANDS.contains(&command.as_ref())
-                            && command
-                                .get(1..)
-                                .is_some_and(|name| name.to_ascii_lowercase().contains(&query))
-                    })
-                    .take(50 - self.hints.len())
-                    .cloned(),
-            );
+            let room = 50 - self.hints.len();
+            self.hints.extend(commands.iter().filter(|command| {
+                !GATEWAY.iter().any(|(value, ..)| *value == &*command.name) && command.name.get(1..).is_some_and(|name| name.to_ascii_lowercase().contains(&query))
+            }).take(room).map(|command| {
+                Hint { value: command.name.clone(), label: None, argument: command.argument.clone(), text: command.text.clone(), source: Source::Agent }
+            }));
         } else if let Some((_, query)) = fragment(before, '@') {
-            let query = query.to_ascii_lowercase();
-            self.hints.extend(
-                paths
-                    .iter()
-                    .filter(|path| path.to_ascii_lowercase().contains(&query))
-                    .take(8)
-                    .map(|path| format!("@{path}").into_boxed_str()),
-            );
+            let query = query.to_lowercase();
+            let (agents, sessions): (Vec<_>, Vec<_>) = self.references.iter().partition(|row| row.detail.is_empty());
+            let hint = |row: &Reference, source| Hint { value: row.value.clone(), label: Some(row.label.clone()), argument: "".into(), text: row.detail.clone(), source };
+            // A finished name offers nothing, so Enter sends.
+            let named = agents.iter().any(|row| row.value[1..].to_lowercase() == query);
+            self.hints.extend(agents.iter().filter(|row| { let name = row.value[1..].to_lowercase(); name.contains(&query) && name != query }).take(8).map(|row| hint(row, Source::Crew)));
+            if !named {
+                let mut ranked: Vec<_> = sessions.iter().filter_map(|row| {
+                    let label = row.label.to_lowercase();
+                    let rank = if label.starts_with(&query) { 0 } else if label.contains(&query) { 1 } else if format!("{} {}", row.detail, row.value).to_lowercase().contains(&query) { 2 } else { return None };
+                    Some((rank, row))
+                }).collect();
+                ranked.sort_by_key(|(rank, _)| *rank);
+                self.hints.extend(ranked.iter().take(8).map(|(_, row)| hint(row, Source::Sessions)));
+            }
+            self.hints.extend(paths.iter().filter(|path| path.to_lowercase().contains(&query)).take(8).map(|path| {
+                Hint { value: format!("@{path}").into(), label: None, argument: "".into(), text: path.clone(), source: Source::Files }
+            }));
         }
     }
+}
+
+// The whitespace-separated words of "text" with where each starts.
+fn words(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    text.split_whitespace().map(|word| (word.as_ptr() as usize - text.as_ptr() as usize, word))
+}
+
+fn image(name: &str) -> bool {
+    name.rsplit_once('.').is_some_and(|(_, ending)| ["png", "jpg", "jpeg", "gif", "webp"].iter().any(|kind| ending.eq_ignore_ascii_case(kind)))
+}
+
+/// The web's small button: 24 px, 12/600, bare until hovered.
+pub(crate) fn small<K: Into<pxui::Key>>(ui: &mut Ui, key: K, text: &str) -> pxui::Response { small_button(ui, key, text, kit::Level::Ghost, false) }
+
+/// "small" with the 2 px edge of a standing button.
+pub(crate) fn small_edge<K: Into<pxui::Key>>(ui: &mut Ui, key: K, text: &str) -> pxui::Response { small_button(ui, key, text, kit::Level::Edge, false) }
+
+pub(crate) fn small_button<K: Into<pxui::Key>>(ui: &mut Ui, key: K, text: &str, level: kit::Level, disabled: bool) -> pxui::Response {
+    use pxui::ui::States;
+    const EDGE: States = States::of(Look::NONE.border(ink(TEXT), 2.0)).hover(Look::NONE.fill(ink(PRESS)).border(ink(TEXT), 2.0));
+    const INKED: States = States::of(Look::NONE.fill(ink(TEXT))).hover(Look::NONE.fill(ink(TEXT)).opacity(0.85)).disabled(Look::NONE.fill(ink(TEXT)).opacity(0.4));
+    let (looks, color, edge) = match level {
+        kit::Level::Primary => (&INKED, kit::BG, 0.0),
+        kit::Level::Edge => (&EDGE, TEXT, 2.0),
+        _ => (&kit::WASH, TEXT, 0.0),
+    };
+    let node = kit::FIT.h_px(if kit::phone() { *CTL } else { 24.0 }).pad_x(S[3] + edge).align(Align::Center);
+    let press = ui.pressable(key, node, &pxui::Pressable::DEFAULT.look(looks).disabled(disabled), |ui, _| { ui.label(text, META.weight(600).color(color)); });
+    ui.a11y_name(&press.handle, text);
+    press
 }
 
 fn fragment(before: &str, marker: char) -> Option<(usize, &str)> {
@@ -448,7 +623,7 @@ mod tests {
                 contents: None,
             }],
         });
-        let ui = pxui::doc::frames(2, &mut |ui| { composer.draw(ui); });
+        let ui = pxui::doc::frames(2, &mut |ui| { composer.draw(ui, &Ask::default(), &mut |_| {}); });
         assert!(testing::find(&ui, Role::Label, "a.png").is_some());
         assert_eq!(composer.saved_draft().text, " edit me ");
     }
@@ -459,13 +634,13 @@ mod tests {
         let mut composer = Composer::default();
         composer.restore_draft(app_core::intents::Draft { text: "/co".into(), ..Default::default() });
         composer.refresh_hints(&["/commit".into()], &[]);
-        let ui = pxui::doc::frames(2, &mut |ui| { composer.draw_with_attachments(ui); });
+        let ui = pxui::doc::frames(2, &mut |ui| { composer.draw(ui, &Ask { attachments: true, ..Default::default() }, &mut |_| {}); });
         assert!(testing::find(&ui, Role::Button, "/commit").is_some());
         composer.refresh_hints(&["/continue".into()], &[]);
-        let ui = pxui::doc::frames(2, &mut |ui| { composer.draw_with_attachments(ui); });
+        let ui = pxui::doc::frames(2, &mut |ui| { composer.draw(ui, &Ask { attachments: true, ..Default::default() }, &mut |_| {}); });
         assert!(testing::find(&ui, Role::Button, "/commit").is_none());
         assert!(testing::find(&ui, Role::Button, "/continue").is_some());
-        let hint = composer.hints.iter().position(|name| name.as_ref() == "/continue").unwrap();
+        let hint = composer.hints.iter().position(|name| &*name.value == "/continue").unwrap();
         composer.edit(Edit::Hint(hint), &[], &[]);
         assert_eq!(composer.input().0, "/continue");
     }
@@ -477,7 +652,7 @@ mod tests {
         composer.restore_draft(app_core::intents::Draft { text: "Review @net".into(), ..Default::default() });
         let paths = ["src/network.rs".into(), "README.md".into()];
         composer.refresh_hints(&[], &paths);
-        let ui = pxui::doc::frames(2, &mut |ui| { composer.draw_with_attachments(ui); });
+        let ui = pxui::doc::frames(2, &mut |ui| { composer.draw(ui, &Ask { attachments: true, ..Default::default() }, &mut |_| {}); });
         assert!(testing::find(&ui, Role::Button, "@src/network.rs").is_some());
         assert!(testing::find(&ui, Role::Button, "@README.md").is_none());
         composer.edit(Edit::Hint(0), &[], &paths);
@@ -519,7 +694,7 @@ mod tests {
         use pxui::{testing, Event, Role};
         let mut composer = Composer::default();
         let mut action = None;
-        let mut build = |ui: &mut Ui| action = composer.draw_with_attachments(ui);
+        let mut build = |ui: &mut Ui| action = composer.draw(ui, &Ask { attachments: true, ..Default::default() }, &mut |_| {});
         let mut ui = pxui::doc::frames(2, &mut build);
         let area = testing::find(&ui, Role::TextArea, "Message").unwrap();
         testing::click(

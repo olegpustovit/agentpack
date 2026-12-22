@@ -7,10 +7,8 @@ use std::collections::HashSet;
 
 #[derive(Default)]
 pub struct Details {
-    pub context: Option<Box<str>>,
-    pub context_detail: Option<Box<str>>,
-    pub cost: Option<Box<str>>,
-    pub plan: Option<Box<str>>,
+    /// Tokens of messages, tools and the rest, estimated.
+    pub parts: Option<[u64; 3]>,
     pub files: Vec<DiffFile>,
 }
 
@@ -19,16 +17,21 @@ pub struct Earlier {
     pub before: Option<u64>,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(default)]
 pub struct Goal {
     pub objective: Box<str>,
     pub checks: Box<str>,
     pub limits: GoalLimits,
     pub state: Box<str>,
+    pub last_reason: Box<str>,
+    pub turns: i64,
+    /// Milliseconds before the current stretch, which began at resumed_at.
+    pub active_ms: i64,
+    pub resumed_at: i64,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(default)]
 pub struct GoalLimits {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -61,7 +64,10 @@ impl Client {
             if before.is_some() {
                 // Older pages contribute turn boundaries and diffs. The latest page supplies inspector context.
                 events.retain_mut(|event| {
-                    if parent_prompt(event) {
+                    if event["kind"] == "user_message_chunk" {
+                        *event = serde_json::json!({"kind":"user_message_chunk"});
+                        true
+                    } else if parent_prompt(event) {
                         *event = serde_json::json!({"kind":"prompt"});
                         true
                     } else if let Some(content) = event["payload"]["content"].as_array_mut() {
@@ -191,32 +197,19 @@ fn details(events: &[Value], project: &str) -> Details {
     let mut diffs = Vec::new();
     let mut repeated = HashSet::new();
     let mut turn = 0;
+    let mut echo = false;
     for event in events {
         let payload = &event["payload"];
+        // Turns count as the worker's revert counts them: an agent's echo of a prompt starts none.
+        let kind = event["kind"].as_str().unwrap_or_default();
+        if kind == "prompt" || kind == "user_message_chunk" && !echo { turn += 1; }
+        echo = matches!(kind, "prompt" | "user_message_chunk");
         if !payload["_subagent"].is_null() {
             continue;
         }
-        if payload["cost"]["currency"] == "USD" {
-            if let Some(cost) = payload["cost"]["amount"].as_f64() {
-                details.cost = Some(format!("{}{:0.2}", '$', cost).into());
-            }
-        }
-        match event["kind"].as_str().unwrap_or_default() {
-            "prompt" if payload["steered"] != true => turn += 1,
+        match kind {
             "usage_update" => {
-                if let Some((fraction, amount)) = crate::context::usage(payload) {
-                    details.context = Some(format!("{:.0}% context", fraction * 100.0).into());
-                    used = Some(amount);
-                }
-            }
-            "plan" | "plan_update" => {
-                let lines = payload["entries"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|entry| entry["content"].as_str())
-                    .collect::<Vec<_>>();
-                details.plan = (!lines.is_empty()).then(|| lines.join("\n").into());
+                if let Some((_, amount, _)) = crate::context::usage(payload) { used = Some(amount); }
             }
             _ => {}
         }
@@ -246,9 +239,7 @@ fn details(events: &[Value], project: &str) -> Details {
         }
     }
     if let Some(used) = used {
-        let [messages, tools, unattributed] = crate::context::parts(events, used);
-        details.context_detail =
-            Some(format!("Messages {messages} · Tools {tools} · Other {unattributed}").into());
+        details.parts = Some(crate::context::parts(events, used));
     }
     details.files = review::files(&diffs, project);
     details
@@ -256,7 +247,7 @@ fn details(events: &[Value], project: &str) -> Details {
 
 #[cfg(test)]
 #[test]
-fn recorded_usage_plan_and_diff_feed_the_panels() {
+fn recorded_usage_and_diff_feed_the_panels() {
     use serde_json::json;
     let details = details(
         &[
@@ -268,9 +259,7 @@ fn recorded_usage_plan_and_diff_feed_the_panels() {
         ],
         "/project",
     );
-    assert_eq!(details.context.as_deref(), Some("40% context"));
-    assert_eq!(details.cost.as_deref(), Some("$0.25"));
-    assert_eq!(details.plan.as_deref(), Some("Update tests"));
+    assert_eq!(details.parts, Some([1, 0, 39]));
     assert_eq!(details.files[0].name.as_ref(), "test.rs");
     assert_eq!(details.files[0].lines.len(), 2);
     assert_eq!(details.files[0].lines[1].text.as_ref(), "+ new");

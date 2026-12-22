@@ -3,8 +3,20 @@ use super::copy_trace;
 use app_core::client::{Error, ErrorKind};
 use app_core::readers::session_git::{web_url, AppLink, GitAction, GitResult, GitStatus};
 use app_core::store::SessionRow;
-use pxui::ui::{Node, Size};
-use pxui::{AreaCallbacks, Button, Dialog, DialogButton, Label, TextArea, Ui};
+use crate::kit::{self, Level, BODY, META, S, TEXT2};
+use crate::chat::popover::{menu, Picked, Row};
+use pxui::ui::{Edges, Justify, MenuItem, Node, Size};
+use pxui::{Rect, Ui};
+
+const MACHINE: &str = "Machine's git settings";
+
+/// What a worktree chat's More menu and Branch section can do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum GitItem {
+    Commit,
+    PullRequest,
+    Merge,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Target {
@@ -36,7 +48,11 @@ pub struct SessionTools {
     git_line: Box<str>,
     review_status: Box<str>,
     review: Option<(Box<str>, Box<str>)>,
-    detail: bool,
+    place_line: Box<str>,
+    merge_line: Box<str>,
+    menu: Option<Rect>,
+    /// The identity menu's anchor and its lit row.
+    identity: Option<(Rect, Option<usize>)>,
     inspected: bool,
     dialog: Option<Confirmation>,
     message: String,
@@ -48,6 +64,7 @@ enum Confirmation {
     Commit,
     PullRequest,
     Merge,
+    Identity(usize),
 }
 
 impl SessionTools {
@@ -179,48 +196,49 @@ impl SessionTools {
                 self.branch_line = if git.removed {
                     "Worktree removed".into()
                 } else if git.branch.is_empty() {
-                    "Branch".into()
+                    "".into()
                 } else if git.ahead == 0 {
                     format!("⑂ {}", git.branch).into_boxed_str()
                 } else {
                     format!("⑂ {} ↑{}", git.branch, git.ahead).into_boxed_str()
                 };
-                let changed = git.dirty + git.untracked;
+                let branch = if git.branch.is_empty() { "detached" } else { &git.branch };
+                self.place_line = if git.base.is_empty() { branch.into() } else { format!("{branch} → {}", git.base).into() };
+                self.merge_line = format!("Merge into {}…", if git.base.is_empty() { "main" } else { &git.base }).into();
                 self.review_status = match &git.pr {
                     Some(pr) => {
                         let checks = &pr.checks;
                         let outcome = if checks.failed > 0 { format!("{} failed of {}", checks.failed, checks.total) }
                             else if checks.pending > 0 { format!("{} running of {}", checks.pending, checks.total) }
                             else if checks.total > 0 { format!("All {} passed", checks.total) }
-                            else { "No checks".into() };
-                        format!("Pull request #{} · {} · {outcome}", pr.number, pr.state.to_ascii_lowercase()).into()
+                            else { "None".into() };
+                        format!("#{} {} · {outcome}", pr.number, pr.state.to_ascii_lowercase()).into()
                     }
-                    None if git.gh => "Checks run after the pull request opens".into(),
-                    None => "Install gh to see checks".into(),
+                    None => "No pull request".into(),
                 };
-                self.git_line = if git.parked {
-                    "Parked · Restored when you send".into()
-                } else if git.removed {
-                    "Worktree removed. The chat stays readable.".into()
-                } else if git.merged && git.ahead == 0 {
-                    "Merged".into()
-                } else {
-                    format!(
-                        "{} ahead · {} behind · {} changed",
-                        git.ahead, git.behind, changed
-                    )
-                    .into_boxed_str()
-                };
+                let changed = git.dirty + git.untracked;
+                let files = match changed { 0 => "clean".to_owned(), 1 => "1 changed file".to_owned(), n => format!("{n} changed files") };
+                self.git_line = [
+                    git.parked.then(|| "Parked".to_owned()),
+                    (git.ahead > 0).then(|| format!("{} ahead", git.ahead)),
+                    (git.behind > 0 && !git.parked).then(|| format!("{} behind", git.behind)),
+                    (!git.parked || changed > 0).then_some(files),
+                    (git.merged && git.ahead == 0 && !git.parked).then(|| "merged".to_owned()),
+                ].into_iter().flatten().collect::<Vec<_>>().join(" · ").into();
                 if let Some(pr) = git
                     .pr
                     .as_ref()
                     .filter(|pr| pr.state.as_ref() == "OPEN" && web_url(&pr.url))
                 {
-                    self.review = Some(("Open pull request".into(), pr.url.clone()));
+                    self.review = Some((format!("Pull request #{}", pr.number).into(), pr.url.clone()));
+                }
+                if git.pr.is_none() {
+                    if let Some((label, _)) = &self.review { self.review_status = label.clone(); }
                 }
                 if self.review.is_none() {
                     if let Some(saved) = &git.saved_review {
                         self.review = Some((review_label(saved.created).into(), saved.url.clone()));
+                        if git.pr.is_none() { self.review_status = review_label(saved.created).into(); }
                     }
                 }
                 self.git = Some(git);
@@ -244,14 +262,16 @@ impl SessionTools {
                 self.previous = None;
                 self.error = None;
                 self.load = true;
+                if matches!(action, GitAction::Identity(_)) { return None; }
                 if !result.url.is_empty() {
+                    self.review_status = review_label(result.created).into();
                     self.review = Some((review_label(result.created).into(), result.url));
                 }
                 Some(match action {
                     GitAction::Commit(_) => "Committed",
                     GitAction::PullRequest(_) if result.created => "Pull request created",
                     GitAction::PullRequest(_) => "Branch pushed",
-                    GitAction::Merge => "Merged into the main folder",
+                    _ => "Merged into the main folder",
                 })
             }
             Err(error) => {
@@ -262,243 +282,276 @@ impl SessionTools {
         }
     }
 
-    pub fn draw(&mut self, ui: &mut Ui) -> bool {
-        let Some(target) = self.target.as_ref() else {
-            return false;
-        };
-        let mut dirty = false;
-        ui.row(Node::row().gap(8.0).wrap(), |ui| {
-            for (index, link) in self.links.iter().enumerate() {
-                if !self.read_only
-                    && ui
-                        .button(
-                            pxui::ui::int_key(index as i64, 1),
-                            &link.label,
-                            &Button::DEFAULT,
-                        )
-                        .clicked
-                {
-                    self.action = Some(Action::Open(link.url.clone()));
-                    dirty = true;
-                }
+    pub(super) fn links(&self) -> &[AppLink] { if self.read_only { &[] } else { &self.links } }
+
+    /// The branch and its unpushed commits, or empty.
+    pub(super) fn branch(&self) -> &str {
+        if self.git.as_ref().is_some_and(|git| git.available || git.removed) { &self.branch_line } else { "" }
+    }
+
+    pub fn open(&mut self, url: Box<str>) { self.action = Some(Action::Open(url)); }
+
+    fn worktree(&self) -> Option<&GitStatus> { self.git.as_ref().filter(|git| git.writable_worktree() && !self.read_only) }
+
+    /// The worktree's rows of the chat's More menu: what each does, its text and whether it can be pressed.
+    pub(super) fn menu(&self) -> impl Iterator<Item = (GitItem, &str, bool)> {
+        let busy = self.pending || self.rechecking;
+        self.worktree().into_iter().flat_map(move |git| {
+            let changed = git.dirty + git.untracked != 0;
+            let review = match &self.review {
+                Some((label, _)) => (GitItem::PullRequest, label.as_ref(), true),
+                None => (GitItem::PullRequest, "Create pull request…", !busy && git.ahead > 0 && !git.branch.is_empty()),
+            };
+            [(GitItem::Commit, if changed { "Commit…" } else { "Nothing to commit" }, changed && !busy), review]
+        })
+    }
+
+    pub(super) fn choose(&mut self, item: GitItem) {
+        match item {
+            GitItem::Commit => {
+                self.message.clear();
+                self.message.push_str(&self.title);
+                self.dialog = Some(Confirmation::Commit);
             }
-            if self
-                .git
-                .as_ref()
-                .is_some_and(|git| git.available || git.parked || git.removed)
-            {
-                if ui
-                    .button(
-                        "git-branch",
-                        &self.branch_line,
-                        &Button::DEFAULT.name("Branch"),
-                    )
-                    .clicked
-                {
-                    self.detail = !self.detail;
-                    dirty = true;
-                }
-            } else if !self.read_only && self.git.as_ref().is_some_and(|git| git.deferred) {
-                if ui
-                    .button("inspect-git", "Inspect Git", &Button::DEFAULT)
-                    .clicked
-                {
-                    self.action = Some(Action::Load(target.clone(), true));
-                    self.detail = true;
-                    self.inspected = true;
-                    dirty = true;
+            GitItem::PullRequest => self.request_pull_request(),
+            GitItem::Merge => self.dialog = Some(Confirmation::Merge),
+        }
+    }
+
+    /// The Branch section of the details panel.
+    pub(super) fn draw_branch(&mut self, ui: &mut Ui) -> bool {
+        let Some(target) = self.target.as_ref() else { return false };
+        let mut dirty = false;
+        let mut choose = None;
+        let Some(git) = self.git.as_ref().filter(|git| git.available || git.parked || (git.removed && git.worktree)) else {
+            if !self.read_only && self.git.as_ref().is_some_and(|git| git.deferred) {
+                section(ui, "Branch", |_| {}, |ui| {
+                    if kit::button(ui, "inspect-git", "Load Git details", Level::Edge).clicked {
+                        self.action = Some(Action::Load(target.clone(), true));
+                        self.inspected = true;
+                        dirty = true;
+                    }
+                });
+            }
+            return dirty;
+        };
+        let live = git.writable_worktree() && !git.path.is_empty();
+        let mut menu = None;
+        section(ui, "Branch", |ui| {
+            if live { menu = more_button(ui, "branch-actions", "Branch actions"); }
+        }, |ui| {
+            if git.removed {
+                ui.label("Worktree removed. The chat stays readable.", META.wrap().grow());
+                return;
+            }
+            fact(ui, if git.worktree { "Worktree" } else { "Branch" }, &self.place_line);
+            fact(ui, "State", &self.git_line);
+            if git.parked {
+                ui.label("Restored when you send.", *META);
+            } else if !git.branch.is_empty() {
+                let url = self.review.as_ref().map(|(_, url)| url).or(git.pr.as_ref().map(|pr| &pr.url).filter(|url| web_url(url)));
+                match url {
+                    Some(url) => {
+                        let line = fact_link(ui, "Review", &self.review_status);
+                        ui.a11y_name(&line.handle, self.review.as_ref().map_or("Open pull request", |(label, _)| label));
+                        if line.clicked {
+                            self.action = Some(Action::Open(url.clone()));
+                            dirty = true;
+                        }
+                    }
+                    None => fact(ui, "Review", &self.review_status),
                 }
             }
         });
-        if self.detail {
-            if let Some(git) = &self.git {
-                ui.label(&self.git_line, Label::CAPTION);
-                if !git.branch.is_empty() && !git.removed && !git.parked {
-                    ui.label(&self.review_status, Label::CAPTION);
-                }
-                if !git.path.is_empty() {
-                    ui.row(Node::row().gap(8.0), |ui| {
-                        ui.label(&git.path, Label::CAPTION);
-                        if ui
-                            .button("copy-worktree", "Copy path", &Button::DEFAULT)
-                            .clicked
-                        {
-                            let _ = ui.request_clipboard_write(&git.path);
-                        }
-                    });
-                }
-                if let Some((label, url)) = &self.review {
-                    if ui.button("open-pr", label, &Button::DEFAULT).clicked {
-                        self.action = Some(Action::Open(url.clone()));
-                        dirty = true;
-                    }
-                } else if let Some(pr) = git.pr.as_ref().filter(|pr| web_url(&pr.url)) {
-                    if ui.button("open-pr", "Open pull request", &Button::DEFAULT).clicked {
-                        self.action = Some(Action::Open(pr.url.clone()));
-                        dirty = true;
-                    }
-                }
-                if !self.read_only && git.writable_worktree() {
-                    let branches = !git.branch.is_empty() && git.ahead > 0;
-                    ui.row(Node::row().gap(8.0).wrap(), |ui| {
-                        let changed = git.dirty + git.untracked != 0;
-                        if ui
-                            .button(
-                                "commit",
-                                if changed {
-                                    "Commit…"
-                                } else {
-                                    "Nothing to commit"
-                                },
-                                &Button::DEFAULT.disabled(!changed || self.pending || self.rechecking),
-                            )
-                            .clicked
-                        {
-                            self.message.clear();
-                            self.message.push_str(&self.title);
-                            self.dialog = Some(Confirmation::Commit);
-                            dirty = true;
-                        }
-                        if self.review.is_none()
-                            && ui
-                                .button(
-                                    "create-pr",
-                                    "Create pull request…",
-                                    &Button::DEFAULT.disabled(!branches || self.pending || self.rechecking),
-                                )
-                                .clicked
-                        {
-                            self.dialog = Some(Confirmation::PullRequest);
-                            dirty = true;
-                        }
-                        if ui
-                            .button(
-                                "merge",
-                                "Merge…",
-                                    &Button::DEFAULT.disabled(!branches || self.pending || self.rechecking),
-                            )
-                            .clicked
-                        {
-                            self.dialog = Some(Confirmation::Merge);
-                            dirty = true;
-                        }
-                    });
-                }
+        if let Some(anchor) = menu { self.menu = if self.menu.is_some() { None } else { Some(anchor) }; dirty = true; }
+        if let Some(anchor) = self.menu.filter(|_| live) {
+            let busy = self.pending || self.rechecking;
+            let items = [MenuItem::new("Copy path"), MenuItem::new(&self.merge_line).disabled(self.read_only || busy || git.ahead == 0)];
+            let menu = kit::menu_under(ui, "branch-menu", anchor, true, "Branch actions", &items);
+            match menu.chosen {
+                Some(0) => { let _ = ui.request_clipboard_write(&git.path); }
+                Some(1) => choose = Some(GitItem::Merge),
+                _ => {}
             }
+            if menu.dismissed || menu.chosen.is_some() { self.menu = None; dirty = true; }
         }
-        if self.pending || self.rechecking {
-            ui.label("Pending", Label::CAPTION);
-        }
-        if let Some(error) = &self.error {
-            let missing = matches!(error.kind, ErrorKind::NeedsUpdate | ErrorKind::Status(404));
-            let message = if missing {
-                "Needs update"
-            } else {
-                match self.previous.as_ref() {
-                    Some(GitAction::Commit(_)) => "Couldn't commit",
-                    Some(GitAction::PullRequest(_)) => "Couldn't create pull request",
-                    Some(GitAction::Merge) => "Couldn't merge",
-                    _ => "Couldn't load Git status",
-                }
-            };
-            ui.label(message, Label::CAPTION);
+        if let Some(item) = choose { self.choose(item); }
+        dirty | self.draw_error(ui)
+    }
+
+    /// The details panel's last section: who the chat's commits are by.
+    pub(super) fn draw_commits(&mut self, ui: &mut Ui) -> bool {
+        let Some(commits) = self.git.as_ref().and_then(|git| git.commits.as_ref()) else { return false };
+        let current = commits.current();
+        let missing = current.is_none() && !commits.identity.is_empty();
+        let shown = self.identity.is_some();
+        let mut anchor = None;
+        section(ui, "Commits as", |_| {}, |ui| {
+            let quiet = META.wrap().grow();
+            ui.label(current.map_or(if missing { "Deleted identity" } else { MACHINE }, |row| &row.label), META.weight(500).color(kit::TEXT).wrap().grow());
+            if let Some(row) = current { ui.label_fmt(format_args!("{} <{}>", row.name, row.email), quiet); }
+            ui.label(&commits.reason(), quiet);
+            if let Some(key) = current.and_then(|row| row.key.as_ref()) { ui.label(&key.fingerprint, META.font(kit::MONO).wrap().grow()); }
+            if !commits.github_setup.is_empty() { ui.label(&commits.github_setup, quiet); }
+            if missing { ui.label("Restart and choose another identity.", quiet); }
+            if self.read_only { return; }
+            let press = ui.pressable("identity", kit::FIT.h_px(*kit::CTL).padding(Edges::new(S[3], 0.0, S[2], 0.0)).gap(S[2]).align(pxui::ui::Align::Center), &pxui::Pressable::DEFAULT.disabled(self.pending), |ui, _| {
+                ui.label(current.map_or(MACHINE, |row| &row.label), BODY.ellipsis());
+                let icon = ui.node("chevron", Node::DEFAULT.w_px(12.0).h_px(12.0));
+                ui.canvas(&icon, |paint, rect| {
+                    let (x, y, stroke) = (rect.x + 3.0, rect.y + 4.5, pxui::Stroke::new(kit::ink(TEXT2)));
+                    paint.line((x, y), (x + 3.0, y + 3.0), stroke);
+                    paint.line((x + 3.0, y + 3.0), (x + 6.0, y), stroke);
+                });
+            });
+            ui.a11y_name(&press.handle, "Change identity");
+            if press.clicked { anchor = Some(ui.rect(&press.handle)); }
+        });
+        if let Some(anchor) = anchor { self.identity = if shown { None } else { Some((anchor, None)) }; return true; }
+        let Some((anchor, lit)) = &mut self.identity else { return false };
+        let own = commits.identities.iter().position(|row| row.id == commits.identity).unwrap_or(commits.identities.len());
+        let name = |at: usize, label: &str| if at == own { label.to_owned() } else { format!("Restart with {label}") };
+        let names: Vec<_> = commits.identities.iter().map(|row| &*row.label).chain([MACHINE]).enumerate().map(|(at, label)| name(at, label)).collect();
+        let mut rows: Vec<_> = names.iter().enumerate().map(|(at, text)| Row::Item { text, note: commits.identities.get(at).map_or("", |row| &row.email), keys: "", danger: false, off: false, action: at }).collect();
+        rows.insert(names.len() - 1, Row::head("No identity"));
+        let picked = menu(ui, "identity-menu", "Change identity", pxui::Point::new(anchor.x, anchor.y - S[1]), 0.0, anchor.w, false, &rows, lit);
+        if matches!(picked, Picked::Nothing) { return false; }
+        if let Picked::Row(at) = picked { if at != own { self.dialog = Some(Confirmation::Identity(at)); } }
+        self.identity = None;
+        true
+    }
+
+    /// A failed Git step, with what can be done about it.
+    fn draw_error(&mut self, ui: &mut Ui) -> bool {
+        let (Some(error), Some(target)) = (&self.error, &self.target) else { return false };
+        let missing = matches!(error.kind, ErrorKind::NeedsUpdate | ErrorKind::Status(404));
+        let message = if missing { "Needs update" } else {
+            match self.previous.as_ref() {
+                Some(GitAction::Commit(_)) => "Couldn't commit.",
+                Some(GitAction::PullRequest(_)) => "Couldn't create the pull request.",
+                Some(GitAction::Merge) => "Couldn't merge.",
+                Some(GitAction::Identity(_)) => "Couldn't restart the chat.",
+                _ => "Couldn't load Git status.",
+            }
+        };
+        let mut dirty = false;
+        let mut retry = false;
+        ui.column(Node::column().w(Size::Grow).pad_x(S[5]).gap(S[1]), |ui| {
+            ui.label(message, META.color(kit::DANGER).wrap().grow());
             copy_trace(ui, error.trace.as_deref());
             if error.kind == ErrorKind::GitMergeConflict && !self.read_only {
                 if let Some(git) = &self.git {
-                    if ui
-                        .button("ask-rebase", "Ask the agent to rebase", &Button::DEFAULT)
-                        .clicked
-                    {
-                        let base = if git.base.is_empty() {
-                            "the main folder's branch"
-                        } else {
-                            &git.base
-                        };
+                    if kit::button(ui, "ask-rebase", "Ask the agent to rebase", Level::Edge).clicked {
+                        let base = if git.base.is_empty() { "the main folder's branch" } else { &git.base };
                         let prompt = format!("Rebase this branch ({}) onto {base} and resolve the conflicts, then commit.", git.branch);
-                        self.action =
-                            Some(Action::AskRebase(target.clone(), prompt.into_boxed_str()));
+                        self.action = Some(Action::AskRebase(target.clone(), prompt.into_boxed_str()));
                         dirty = true;
                     }
                 }
             }
-            if !missing && !self.rechecking
-                && !self.read_only
-                && ui.button("retry-git", "Retry", &Button::DEFAULT).clicked
-            {
-                self.rechecking = self.previous.is_some();
-                self.action = Some(Action::Load(target.clone(), self.rechecking || self.detail));
-                self.error = None;
-                dirty = true;
-            }
-        }
-        if let Some(dialog) = self.dialog.filter(|_| !self.read_only) {
-            let (title, finish, body) = match dialog {
-                Confirmation::Commit => (
-                    "Commit changes?",
-                    "Commit",
-                    "Stages every change in this worktree.",
-                ),
-                Confirmation::PullRequest => (
-                    "Create pull request?",
-                    "Create pull request",
-                    "Pushes this branch to origin.",
-                ),
-                Confirmation::Merge => (
-                    "Merge into the main folder?",
-                    "Merge",
-                    "Creates a merge commit in the main folder.",
-                ),
-            };
-            let choices = [
-                DialogButton::new("Cancel").cancel(),
-                DialogButton::new(finish).primary().disabled(
-                    matches!(dialog, Confirmation::Commit) && self.message.trim().is_empty(),
-                ),
-            ];
-            let chosen = ui.dialog(
-                "git-confirm",
-                title,
-                &choices,
-                &Dialog::DEFAULT,
-                &mut |ui| {
-                    ui.label(&self.branch_line, Label::CAPTION);
-                    ui.label(body, Label::BODY);
-                    if matches!(dialog, Confirmation::Commit) {
-                        let response = ui.text_area(
-                            "commit-message",
-                            &self.message,
-                            Node::column().w(Size::Grow).h(Size::Px(74.0)),
-                            &TextArea::DEFAULT.name("Commit message"),
-                            &AreaCallbacks::DEFAULT,
-                        );
-                        if let Some(text) = response.changed {
-                            self.message.clear();
-                            self.message.push_str(text);
-                            dirty = true;
-                        }
-                    }
-                },
-            );
-            if let Some(index) = chosen.chosen {
-                self.dialog = None;
-                if index == 1 {
-                    let action = match dialog {
-                        Confirmation::Commit => GitAction::Commit(self.message.trim().into()),
-                        Confirmation::PullRequest => GitAction::PullRequest(
-                            self.git
-                                .as_ref()
-                                .map_or_else(Box::<str>::default, |status| status.branch.clone()),
-                        ),
-                        Confirmation::Merge => GitAction::Merge,
-                    };
-                    self.action = Some(Action::Change(target.clone(), action));
-                    self.pending = true;
-                }
-                dirty = true;
-            }
+            retry = !missing && !self.rechecking && !self.read_only && kit::button(ui, "retry-git", "Retry", Level::Edge).clicked;
+        });
+        if retry {
+            self.rechecking = self.previous.is_some();
+            self.action = Some(Action::Load(target.clone(), self.rechecking || self.inspected));
+            self.error = None;
+            dirty = true;
         }
         dirty
     }
+
+    /// The commit sheet and the pull request and merge confirmations.
+    pub(super) fn draw_dialog(&mut self, ui: &mut Ui) -> bool {
+        let (Some(dialog), Some(target), Some(git)) = (self.dialog, self.target.as_ref(), self.git.as_ref()) else { return false };
+        if self.read_only { return false; }
+        let mut accepted = None;
+        let open = match dialog {
+            Confirmation::Commit => {
+                let (mut text, mut answer) = (None, kit::Answer::Open);
+                let open = kit::sheet(ui, "git-commit", "Commit", 520.0, |ui| {
+                    let changed = git.dirty + git.untracked;
+                    ui.column(Node::column().w(Size::Grow).gap(S[1]), |ui| {
+                        ui.label_fmt(format_args!("Commit {changed} {}", if changed == 1 { "file" } else { "files" }), kit::TITLE.role(pxui::Role::Heading));
+                        ui.label_fmt(format_args!("Stages every change in the worktree and commits it on {}.", git.branch), META.wrap().grow());
+                    });
+                    text = crate::chat::area(ui, "commit-message", "Commit message", "", &self.message, 91.0, false);
+                    answer = kit::sheet_actions(ui, "Commit", self.message.trim().is_empty());
+                });
+                if answer == kit::Answer::Confirmed { accepted = Some(GitAction::Commit(self.message.trim().into())); }
+                if let Some(text) = text { self.message = text; }
+                open && answer != kit::Answer::Cancelled
+            }
+            Confirmation::PullRequest => {
+                let body = format!("Pushes branch {} to origin. Once pushed, you can open the pull request or finish creating it on GitHub.", git.branch);
+                let answer = kit::confirm(ui, "git-pr", "Create pull request?", &body, "Create pull request", false);
+                if answer == kit::Answer::Confirmed { accepted = Some(GitAction::PullRequest(git.branch.clone())); }
+                answer == kit::Answer::Open
+            }
+            Confirmation::Merge => {
+                let commits = format!("{} {}", git.ahead, if git.ahead == 1 { "commit" } else { "commits" });
+                let body = format!("Creates a merge commit in the main folder with {commits}. Refused if the main folder has uncommitted changes.");
+                let title = format!("Merge {} into {}?", git.branch, if git.base.is_empty() { "main" } else { &git.base });
+                let answer = kit::confirm(ui, "git-merge", &title, &body, "Merge", false);
+                if answer == kit::Answer::Confirmed { accepted = Some(GitAction::Merge); }
+                answer == kit::Answer::Open
+            }
+            Confirmation::Identity(at) => {
+                let row = git.commits.as_ref().and_then(|commits| commits.identities.get(at));
+                let title = row.map_or("Restart with the machine's git settings?".to_owned(), |row| format!("Restart with “{}”?", row.label));
+                let answer = kit::confirm(ui, "git-identity", &title, "The agent restarts and keeps the conversation. Its next commits use the new identity.", "Restart", false);
+                if answer == kit::Answer::Confirmed { accepted = Some(GitAction::Identity(row.map_or_else(Box::default, |row| row.id.clone()))); }
+                answer == kit::Answer::Open
+            }
+        };
+        let done = accepted.is_some();
+        if let Some(action) = accepted {
+            self.action = Some(Action::Change(target.clone(), action));
+            self.pending = true;
+        }
+        if done || !open { self.dialog = None; }
+        done || !open
+    }
+}
+
+/// A titled block of the details panel, 12 px in, with its action at the end of the title.
+pub(crate) fn section(ui: &mut Ui, title: &'static str, action: impl FnMut(&mut Ui), body: impl FnMut(&mut Ui)) { section_text(ui, title, title, action, body) }
+
+pub(crate) fn section_text(ui: &mut Ui, key: &'static str, title: &str, mut action: impl FnMut(&mut Ui), mut body: impl FnMut(&mut Ui)) {
+    ui.id(key, |ui| {
+        ui.column(Node::column().w(Size::Grow).pad_x(S[4]).pad_y(S[4]), |ui| {
+            ui.row(Node::row().w(Size::Grow).align(pxui::ui::Align::Center).gap(S[2]), |ui| {
+                ui.label(title, kit::TITLE.grow().ellipsis().role(pxui::Role::Heading));
+                action(ui);
+            });
+            ui.column(Node::column().w(Size::Grow).padding(pxui::ui::Edges::ZERO.t(S[2])).gap(S[1]), |ui| body(ui));
+        });
+    });
+}
+
+/// A ⋯ button; reports where its menu hangs when pressed.
+pub(crate) fn more_button(ui: &mut Ui, key: &'static str, name: &str) -> Option<pxui::Rect> {
+    let press = ui.pressable(key, kit::FIT.w_px(*kit::CTL).h_px(*kit::CTL).align(pxui::ui::Align::Center).justify(Justify::Center), &pxui::Pressable::DEFAULT.look(&kit::WASH), |ui, _| {
+        let icon = ui.node("dots", Node::DEFAULT.w_px(14.0).h_px(14.0));
+        ui.canvas(&icon, |paint, rect| {
+            for x in [-4.1, 0.0, 4.1] { paint.circle((rect.x + 7.0 + x, rect.y + 7.0), 1.2, Some(pxui::Fill::new(kit::ink(kit::TEXT))), None); }
+        });
+    });
+    ui.a11y_name(&press.handle, name);
+    press.clicked.then(|| ui.rect(&press.handle))
+}
+
+// A quiet name with its value at the end of the line.
+fn fact(ui: &mut Ui, name: &str, value: &str) { ui.row(FACT, |ui| fact_text(ui, name, value)); }
+
+fn fact_link(ui: &mut Ui, name: &str, value: &str) -> pxui::Response {
+    ui.pressable("review-link", FACT, &pxui::Pressable::DEFAULT, |ui, _| fact_text(ui, name, value))
+}
+
+const FACT: Node = Node::row().w(Size::Grow).gap(S[3]);
+
+fn fact_text(ui: &mut Ui, name: &str, value: &str) {
+    ui.label(name, *META);
+    ui.row(Node::row().w(Size::Grow).justify(Justify::End), |ui| { ui.label(value, META.color(kit::TEXT).ellipsis()); });
 }
 
 fn review_label(created: bool) -> &'static str {
@@ -532,7 +585,6 @@ pub fn fixture(session: &SessionRow) -> SessionTools {
             url: "http://localhost:3001".into(),
         }],
     );
-    tools.detail = true;
     tools
 }
 

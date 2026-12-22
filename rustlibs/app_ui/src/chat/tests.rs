@@ -313,8 +313,6 @@ fn sign_in_card_offers_the_gateway_methods_and_selects_one() {
         id: "claude".into(),
         kind: RequestKind::SignIn,
         title: "Sign in to continue this chat.".into(),
-        detail: None,
-        fields: Vec::new(),
         options: [
             ("claudeai", "Claude account"),
             ("console", "Claude Console"),
@@ -324,9 +322,10 @@ fn sign_in_card_offers_the_gateway_methods_and_selects_one() {
             id: id.into(),
             label: label.into(),
             primary: true,
-            remembered: false,
+            ..Default::default()
         })
         .collect(),
+        ..Default::default()
     };
     let requests = std::slice::from_ref(&request);
     let mut dock = Dock::default();

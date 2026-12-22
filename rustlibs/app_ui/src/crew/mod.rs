@@ -1,19 +1,26 @@
+//! Crew agents, their threads, memory and triggers: the state behind every Agents screen. Each screen draws in its own file.
 pub mod dispatch;
-mod wakes;
-mod connections;
+pub mod face;
+mod agent;
+pub mod builder;
 mod context;
+mod field;
+mod list;
+mod pick;
+mod thread;
+mod wakes;
 
+use crate::settings::Panes;
 use crate::Route;
 use app_core::client::Error;
-use app_core::readers::crew::{Wake, WakeDraft, WakeRun};
+use app_core::readers::crew::{AgentProject, Traits, Wake, WakeDraft, WakeRun};
 use app_core::readers::system_panes::Connection;
 use app_core::readers::project::Target;
 use app_core::store::Store;
-use pxui::ui::{Keyframe, Node, Segment, Size, key_of};
-use pxui::{
-    AreaCallbacks, Button, Dropdown, Fill, Keyframes, Label, Repeat, Rgba, Segmented, TextArea,
-    TextField, Ui,
-};
+use face::Look;
+use pxui::{Label, Ui};
+
+pub use thread::{Ask, AskKind, Body, Post, PostKind, Saved, CHARTER};
 
 #[cfg(any(test, feature = "fixtures"))]
 mod fixtures;
@@ -24,25 +31,24 @@ pub use fixtures::crew_fixture;
 pub struct Crew {
     available: Option<bool>,
     pub agents: Vec<Agent>,
+    /// Retired agents: they keep their name and face in what they wrote.
+    retired: Vec<Agent>,
     pub threads: Vec<Thread>,
     /// The words in the column's Find field; `None` while it is closed.
     pub(crate) find: Option<Box<str>>,
     thread_matches: Vec<usize>,
-    receipt_editor: context::FactEditor,
     draft: Option<Draft>,
     drafted_for: Option<Box<str>>,
     action: Option<Action>,
     recipient: Option<(Box<str>, Box<str>)>,
     addressing: dispatch::Addressing,
     harness_pending: Option<Box<str>>,
-    harness_failure: Option<(Box<str>, &'static str, Error)>,
+
     new_members: Option<Vec<Box<str>>>,
-    retire: Option<Box<str>>,
+    confirming: Option<Confirming>,
     pub wakes: Option<Vec<Wake>>,
     wake_draft: Option<WakeDraft>,
-    delete_wake: Option<(Box<str>, u64)>,
-    delete_thread: Option<Box<str>>,
-    thread_menu: Option<(Box<str>, pxui::Point)>,
+    menu: Option<(list::MenuOf, pxui::Point)>,
     deleting: Option<(usize, Thread)>,
     delete_failed: Option<Box<str>>,
     unavailable_thread: Option<(Box<str>, &'static str)>,
@@ -50,6 +56,36 @@ pub struct Crew {
     retry_wake: Option<WakeRun>,
     pub connections: Option<Result<Vec<Connection>, Error>>,
     connector_change: Option<(Box<str>, Vec<Box<str>>)>,
+    pick: pick::Open,
+    /// Where something drawn inside a thread's log leads.
+    next: Option<Route>,
+    head_menu: Option<(thread::HeadMenu, pxui::Rect)>,
+    /// The rows of the log that are open.
+    expanded: Vec<u64>,
+    /// The notice whose Continue was pressed.
+    continued: Option<u64>,
+    /// The latest reply: its agent and row.
+    pub latest: Option<(Box<str>, u64)>,
+    /// The answer being written, for the request it is for.
+    reply: (u64, String),
+    /// Start was pressed on an unfinished new thread.
+    tried: bool,
+    first_to: Option<Box<str>>,
+    /// Writes a time as the web does ("12:04 AM"); the host knows the time zone.
+    pub clock: Clock,
+}
+
+pub struct Clock(pub fn(u64) -> String);
+
+impl Default for Clock {
+    fn default() -> Self { Self(|_| String::new()) }
+}
+
+/// What an open confirmation removes.
+enum Confirming {
+    Thread(Box<str>),
+    Wake(Box<str>, u64),
+    Agent(Box<str>),
 }
 
 #[derive(Default)]
@@ -58,14 +94,24 @@ pub struct Agent {
     pub rev: u64,
     pub name: Box<str>,
     pub seed: i64,
+    pub traits: Traits,
+    /// The character `seed` and `traits` draw; `Crew::replace` and `saved` fill it.
+    pub look: Look,
     pub job: Box<str>,
     pub instructions: Box<str>,
+    pub handles: Vec<Box<str>>,
+    pub hands_off: Box<str>,
+    pub done_when: Box<str>,
     pub builds: Builds,
     pub builds_max: Option<u32>,
+    pub projects: Vec<AgentProject>,
+    pub exclude_projects: Vec<Box<str>>,
+    pub exclude_machines: Vec<Box<str>>,
     pub harness: Box<str>,
     pub model: Box<str>,
     pub workspace: Option<Target>,
     pub connectors: Vec<Box<str>>,
+    pub retired: bool,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -81,10 +127,19 @@ pub struct Thread {
     pub id: Box<str>,
     pub title: Box<str>,
     pub last_message: Box<str>,
+    /// Who wrote it: an agent, or the person when empty.
+    pub last_author: Option<Box<str>>,
+    pub lead: Box<str>,
     pub members: Vec<Box<str>>,
     pub needs_you: bool,
     pub working: bool,
     pub working_agent: Box<str>,
+    pub asking_agent: Box<str>,
+    pub working_builds: u32,
+    /// How the latest turn ended when it did not end well: "failed" or "interrupted".
+    pub last_turn: Box<str>,
+    /// The members that have replied, in the thread's order.
+    pub replied: Vec<Box<str>>,
     pub working_since: Option<f64>,
     pub activity: Option<TurnActivity>,
     pub context: Option<Context>,
@@ -113,38 +168,48 @@ impl TurnActivity {
 #[derive(Default)]
 pub struct Context {
     pub key: Box<str>,
+    /// The message its turn answered.
+    pub sent: Option<Box<str>>,
     pub instructions: Option<Box<str>>,
     pub summary: Option<Box<str>>,
-    pub context_size: Option<Box<str>>,
+    /// Tokens used and the size of the window.
+    pub usage: Option<(u64, u64)>,
     pub harness: Option<Box<str>>,
     pub harness_reason: Option<Box<str>>,
-    pub model: Option<Box<str>>,
     pub turn_session: Option<Box<str>>,
     pub source_node: Option<Box<str>>,
     pub detail: app_core::readers::system_panes::ReceiptDetail,
-    pub facts: Vec<ReceiptFact>,
     pub receipt_error: Option<Error>,
 }
 
-pub struct ReceiptFact {
-    pub recorded_id: Box<str>,
-    pub live_id: Box<str>,
-    pub text: Box<str>,
-    pub scope: Box<str>,
-}
-
+/// An agent being made or edited.
 #[derive(Clone, Default)]
 pub struct Draft {
     pub id: Option<Box<str>>,
     pub rev: u64,
     pub name: String,
+    pub seed: i64,
+    pub traits: Traits,
     pub job: String,
     pub instructions: String,
+    /// One per line.
+    pub handles: String,
+    pub hands_off: String,
+    pub done_when: String,
     pub builds: Builds,
-    pub builds_max: String,
-    pub harness: Box<str>,
-    pub model: String,
+    pub builds_max: u32,
+    pub projects: Vec<AgentProject>,
+    pub exclude_projects: Vec<Box<str>>,
+    pub exclude_machines: Vec<Box<str>>,
+    look: Look,
+    /// Saving was tried, so empty fields say what they need.
+    tried: bool,
+    /// More is open.
+    more: bool,
 }
+
+/// The id of a thread the gateway has not made yet.
+pub const STARTING: &str = "starting";
 
 pub enum Action {
     SaveAgent(Draft),
@@ -153,11 +218,12 @@ pub enum Action {
     DeleteWake(Box<str>, u64),
     DeleteThread(Box<str>),
     CheckThreadDeletion(Box<str>),
+    StopThread(Box<str>),
+    ContinueThread(Box<str>),
     RunWake(WakeRun),
     ChangeConnectors { agent: Box<str>, rev: u64, ids: Vec<Box<str>> },
     ReadConnections,
     ReadThread,
-    ChangeReceiptFact(Box<str>, crate::settings::MemoryChange),
     ThreadHarness {
         thread: Box<str>,
         rev: u64,
@@ -165,19 +231,18 @@ pub enum Action {
     },
 }
 
-const HARNESSES: [&str; 8] = [
-    "", "claude", "codex", "cursor", "opencode", "omp", "grok", "agy",
-];
-const HARNESS_CHOICES: [Segment<'static>; 8] = [
-    Segment::new("Auto"),
-    Segment::new("Claude Code"),
-    Segment::new("Codex"),
-    Segment::new("Cursor"),
-    Segment::new("OpenCode"),
-    Segment::new("Oh My Pi"),
-    Segment::new("Grok"),
-    Segment::new("Antigravity"),
-];
+pub(crate) fn harness_name(id: &str) -> &str {
+    match id {
+        "claude" => "Claude",
+        "codex" => "Codex",
+        "cursor" | "agent" => "Cursor CLI",
+        "opencode" => "OpenCode",
+        "omp" => "Oh My Pi",
+        "grok" => "Grok",
+        "agy" => "Antigravity",
+        _ => id,
+    }
+}
 
 impl Crew {
     pub fn replace(&mut self, agents: Vec<Agent>, mut threads: Vec<Thread>) {
@@ -192,9 +257,12 @@ impl Crew {
                 row.activity = prior.activity.take();
             }
         }
-        threads.sort_by_key(|row| (!row.needs_you, !row.working));
+        if let Some(index) = self.threads.iter().position(|row| row.id.as_ref() == STARTING) { threads.push(self.threads.swap_remove(index)); }
+        threads.sort_by(|a, b| b.needs_you.cmp(&a.needs_you).then_with(|| b.updated_at.cmp(&a.updated_at)));
         self.available = Some(true);
-        self.agents = agents;
+        let mut agents = agents;
+        for agent in &mut agents { agent.look = Look::new(agent.seed, &agent.traits); }
+        (self.retired, self.agents) = agents.into_iter().partition(|agent| agent.retired);
         if let Some((index, prior)) = &mut self.deleting {
             if let Some(current) = threads.iter().position(|row| row.id == prior.id) {
                 *index = current;
@@ -206,6 +274,25 @@ impl Crew {
         if let Some(members) = &mut self.new_members {
             members.retain(|id| self.agents.iter().any(|agent| agent.id == *id));
         }
+    }
+
+    /// Shows the thread of `members` while the gateway makes it.
+    pub fn start_thread(&mut self, members: Vec<Box<str>>, text: &str) {
+        self.threads.retain(|row| row.id.as_ref() != STARTING);
+        let title: String = text.lines().next().unwrap_or_default().chars().take(48).collect();
+        // It stands first in the list: "~" sorts after every date.
+        let thread = Thread { id: STARTING.into(), title: title.into(), last_message: text.into(), last_author: Some("".into()), lead: members.first().cloned().unwrap_or_default(), members, updated_at: "~".into(), ..Thread::default() };
+        let index = self.threads.iter().take_while(|row| row.needs_you).count();
+        self.threads.insert(index, thread);
+        self.reset_new_thread();
+        self.filter_threads();
+    }
+
+    /// The thread being made is `id` now.
+    pub fn thread_started(&mut self, id: &str) {
+        if self.threads.iter().any(|row| row.id.as_ref() == id) { self.threads.retain(|row| row.id.as_ref() != STARTING); }
+        if let Some(row) = self.threads.iter_mut().find(|row| row.id.as_ref() == STARTING) { row.id = id.into(); }
+        self.filter_threads();
     }
 
     pub fn unavailable(&mut self) {
@@ -223,38 +310,6 @@ impl Crew {
 
     pub fn take_action(&mut self) -> Option<Action> {
         self.action.take()
-    }
-
-    pub(crate) fn confirmation(&self) -> Option<(&'static str, &'static str)> {
-        if self.delete_wake.is_some() {
-            Some((
-                "Delete this wake?",
-                "Its schedule stops. Earlier runs stay in the thread.",
-            ))
-        } else if self.delete_thread.is_some() {
-            Some(("Delete this thread?", "Running replies stop and the thread leaves your list."))
-        } else if self.retire.is_some() {
-            Some((
-                "Retire this Crew agent?",
-                "Its history stays available. It can no longer join turns or run wakes.",
-            ))
-        } else {
-            None
-        }
-    }
-
-    pub(crate) fn confirm(&mut self, confirmed: bool) {
-        if let Some((id, rev)) = self.delete_wake.take() {
-            if confirmed {
-                self.action = Some(Action::DeleteWake(id, rev));
-            }
-        } else if let Some(id) = self.delete_thread.take() {
-            if confirmed {
-                self.action = Some(Action::DeleteThread(id));
-            }
-        } else if let Some(id) = self.retire.take().filter(|_| confirmed) {
-            self.action = Some(Action::RetireAgent(id));
-        }
     }
 
     pub fn thread_unavailable(&self, id: &str) -> Option<&'static str> {
@@ -297,7 +352,8 @@ impl Crew {
         }
     }
 
-    pub fn saved(&mut self, agent: Agent) {
+    pub fn saved(&mut self, mut agent: Agent) {
+        agent.look = Look::new(agent.seed, &agent.traits);
         if let Some(draft) = self
             .draft
             .as_mut()
@@ -314,7 +370,15 @@ impl Crew {
     }
 
     pub(crate) fn reset_new_thread(&mut self) {
-        self.new_members = None;
+        (self.new_members, self.first_to, self.tried) = (None, None, false);
+    }
+
+    pub fn finish_connectors(&mut self) { self.connector_change = None; }
+
+    /// The rows of a thread that are open belong to it alone.
+    pub(crate) fn left_thread(&mut self) {
+        self.expanded.clear();
+        (self.continued, self.latest, self.head_menu) = (None, None, None);
     }
 
     pub fn new_members(&self, with: Option<&str>) -> &[Box<str>] {
@@ -336,11 +400,6 @@ impl Crew {
         .then_some(agent.as_ref())
     }
 
-    pub fn harness_failed(&mut self, thread: Box<str>, harness: &'static str, error: Error) {
-        self.harness_pending = None;
-        self.harness_failure = Some((thread, harness, error));
-    }
-
     pub fn finish_harness(&mut self, thread: &str, update: Option<(Box<str>, u64)>) {
         if self.harness_pending.as_deref() == Some(thread) {
             self.harness_pending = None;
@@ -357,592 +416,89 @@ impl Crew {
         }
     }
 
-    #[cfg(feature = "fixtures")]
-    pub fn perf_thread_menu(&mut self) {
-        if let Some(thread) = self.threads.first() {
-            self.thread_menu = Some((thread.id.clone(), pxui::Point::new(120.0, 100.0)));
-        }
-    }
-
     fn filter_threads(&mut self) {
-        self.thread_matches.clear();
+        let mut matches = std::mem::take(&mut self.thread_matches);
+        matches.clear();
         let query = self.find.as_deref().unwrap_or_default().trim().to_lowercase();
-        if query.is_empty() {
-            return;
-        }
         let mut text = String::new();
-        self.thread_matches.extend(self.threads.iter().enumerate().filter_map(|(index, row)| {
+        matches.extend(self.threads.iter().enumerate().filter_map(|(index, row)| {
             text.clear();
             text.push_str(row.title());
             for id in &row.members {
                 text.push(' ');
-                text.push_str(agent_name(&self.agents, id));
+                text.push_str(self.name(id));
             }
             text.push(' ');
             text.push_str(&row.last_message);
-            text.to_lowercase().contains(&query).then_some(index)
+            (!query.is_empty() && text.to_lowercase().contains(&query)).then_some(index)
         }));
+        self.thread_matches = matches;
     }
 
     #[cfg(feature = "fixtures")]
     pub fn perf_thread_search(&mut self, search: &str) { self.set_find(Some(search.into())); }
+
+    #[cfg(feature = "fixtures")]
+    pub fn perf_thread_menu(&mut self) {
+        if let Some(thread) = self.threads.first() {
+            self.menu = Some((list::MenuOf::Thread(thread.id.clone()), pxui::Point::new(120.0, 100.0)));
+        }
+    }
 
     pub(crate) fn set_find(&mut self, find: Option<Box<str>>) {
         self.find = find;
         self.filter_threads();
     }
 
-    pub(crate) fn draw_threads(&mut self, ui: &mut Ui) -> Option<Route> {
-        let mut next = None;
-        let mut open = None;
-        let filtered = self.find.as_deref().is_some_and(|find| !find.trim().is_empty());
-        let count = if filtered { self.thread_matches.len() } else { self.threads.len() };
-        if filtered && count == 0 {
-            ui.label("No thread matches.", Label::BODY);
-        }
-        let row = |index| &self.threads[if filtered { self.thread_matches[index] } else { index }];
-        ui.list(
-            "crew-threads",
-            count,
-            48.0,
-            &|index| pxui::ui::key_of(0, &row(index).id),
-            |ui, index| {
-                let thread = row(index);
-                ui.column(Node::column().w(Size::Grow).gap(4.0), |ui| {
-                    ui.row(Node::row().gap(4.0), |ui| {
-                        let title = ui.button("open-thread", thread.title(), &Button::DEFAULT);
-                        if title.clicked {
-                            next = Some(Route::Thread { id: thread.id.clone(), context: None });
-                        }
-                        let more = ui.button("thread-actions", "More", &Button::DEFAULT);
-                        if more.clicked || title.secondary {
-                            let handle = if more.clicked { more.handle } else { title.handle };
-                            let (x, y) = ui.signal(&handle).press_point;
-                            open = Some((thread.id.clone(), pxui::Point::new(x as f32, y as f32)));
-                        }
-                    });
-                    ui.row(Node::row().gap(6.0), |ui| {
-                        for (index, member) in thread.members.iter().take(3).enumerate() {
-                            face(ui, &self.agents, member, index == 0 && thread.working);
-                            ui.label(agent_name(&self.agents, member), Label::CAPTION);
-                        }
-                        if thread.needs_you {
-                            ui.label("Needs you", Label::CAPTION);
-                        } else if thread.working {
-                            ui.label("Working", Label::CAPTION);
-                        }
-                    });
-                });
-            },
-        );
-        if let Some(menu) = open {
-            self.thread_menu = Some(menu);
-        }
-        next.or_else(|| self.draw_thread_menu(ui))
+    /// The agent `id`, retired ones included.
+    fn agent(&self, id: &str) -> Option<&Agent> {
+        self.agents.iter().chain(&self.retired).find(|agent| agent.id.as_ref() == id)
     }
 
-    pub(crate) fn draw(&mut self, ui: &mut Ui, store: &Store, route: &Route) -> Option<Route> {
-        let mut next = None;
-        if let Route::Thread { id, context } = route {
-            ui.column(Node::column().w(Size::Grow).pad_x(16.0).gap(8.0), |ui| {
-                next = self.draw_thread(ui, store, id, context.as_deref());
-            });
-            return next;
-        }
-        ui.scroll_view(
-            "crew-pane",
-            Node::column()
-                .w(Size::Grow)
-                .h(Size::Grow)
-                .pad(24.0)
-                .gap(12.0),
-            |ui| match route {
-                Route::Agents => {
-                    ui.label("Agents", Label::TITLE);
-                    if self.threads.is_empty() {
-                        ui.label("No threads yet", Label::BODY);
-                    }
-                }
-                Route::NewThread { with } => {
-                    ui.label("New thread", Label::TITLE);
-                    if self.agents.is_empty() {
-                        ui.label("Create a Crew agent to start a thread", Label::BODY);
-                        return;
-                    }
-                    let members = self.new_members(with.as_deref());
-                    if let Some(lead) = members.first() {
-                        ui.label_fmt(
-                            format_args!("First reply from {}", agent_name(&self.agents, lead)),
-                            Label::BODY,
-                        );
-                    } else {
-                        ui.label("Choose an agent to start", Label::BODY);
-                    }
-                    let mut picked = None;
-                    ui.row(Node::row().gap(8.0).wrap(), |ui| {
-                        for agent in &self.agents {
-                            if ui
-                                .button(
-                                    key_of(0, &agent.id),
-                                    &agent.name,
-                                    &Button::DEFAULT.selected(members.contains(&agent.id)),
-                                )
-                                .clicked
-                            {
-                                picked = Some(&agent.id);
-                            }
-                        }
-                    });
-                    if let Some(id) = picked {
-                        let mut members = self
-                            .new_members
-                            .take()
-                            .unwrap_or_else(|| self.new_members(with.as_deref()).to_vec());
-                        if let Some(index) = members.iter().position(|row| row == id) {
-                            members.remove(index);
-                        } else {
-                            members.push(id.clone());
-                        }
-                        self.new_members = Some(members);
-                        ui.repaint_after(0.0);
-                    }
-                }
-                Route::Crew { saved } => next = self.draw_agents(ui, saved.as_deref()),
-                Route::CrewAgent { id, .. } => next = self.draw_agent(ui, id),
-                Route::CrewEdit { id } => next = self.draw_editor(ui, id),
-                _ => {}
-            },
-        );
-        next
-    }
+    /// The name of the agent `id`, or the id when nobody knows it.
+    fn name<'a>(&'a self, id: &'a str) -> &'a str { self.agent(id).map_or(id, |agent| agent.name.as_ref()) }
 
-    fn draw_agents(&self, ui: &mut Ui, saved: Option<&str>) -> Option<Route> {
-        let mut next = None;
-        ui.label("Crew", Label::TITLE);
-        if ui
-            .button("create-agent", "New agent", &Button::DEFAULT)
-            .clicked
-        {
-            next = Some(Route::CrewEdit { id: "new".into() });
-        }
-        if self.agents.is_empty() {
-            ui.label("No agents yet", Label::BODY);
-        }
-        for agent in &self.agents {
-            ui.id(pxui::ui::key_of(0, &agent.id), |ui| {
-                ui.row(Node::row().gap(12.0), |ui| {
-                    face(ui, &self.agents, &agent.id, false);
-                    if ui
-                        .button("open-agent", &agent.name, &Button::DEFAULT.selected(saved == Some(agent.id.as_ref())))
-                        .clicked
-                    {
-                        next = Some(Route::CrewAgent { id: agent.id.clone(), oauth_login: None });
-                    }
-                    ui.label(&agent.job, Label::BODY);
-                });
-            });
-        }
-        next
-    }
-
-    fn draw_agent(&mut self, ui: &mut Ui, id: &str) -> Option<Route> {
-        let Some(agent) = self.agents.iter().find(|row| row.id.as_ref() == id) else {
-            ui.label("Agent is unavailable", Label::TITLE);
-            return None;
+    /// A page of the Agents section. The host draws the log and the fields of a thread with `body`.
+    pub(crate) fn draw(&mut self, ui: &mut Ui, store: &Store, route: &Route, panes: &mut Panes, body: Option<&mut Body<'_>>) -> Option<Route> {
+        let next = match route {
+            Route::Thread { .. } => self.draw_thread(ui, store, route, panes, body),
+            Route::NewThread { .. } => {
+                if let Some(body) = body { body(ui, route, crate::shell::ChatPart::Thread(self, panes)); }
+                self.next.take()
+            }
+            Route::Crew { saved } => self.draw_sheet(ui, saved.as_deref()),
+            Route::CrewAgent { id, .. } => self.draw_agent(ui, store, id, panes),
+            Route::CrewEdit { id } if id.as_ref() == "new" => self.draw_new_agent(ui),
+            Route::CrewEdit { id } => self.draw_builder(ui, store, id),
+            _ => None,
         };
-        ui.label(&agent.name, Label::TITLE);
-        ui.label(&agent.job, Label::BODY);
-        if !agent.instructions.is_empty() {
-            ui.label(&agent.instructions, Label::BODY.wrap().grow());
-        }
-        if ui.button("edit-agent", "Edit", &Button::DEFAULT).clicked {
-            return Some(Route::CrewEdit { id: agent.id.clone() });
-        }
-        if let Some(workspace) = &agent.workspace {
-            if ui.button("agent-packages", "Packages", &Button::DEFAULT).clicked {
-                return Some(Route::Project {
-                    machine: workspace.machine.clone(), folder: workspace.directory.clone(),
-                    install: false, find: Some("".into()),
-                });
-            }
-        }
-        if let Some(route) = self.draw_connections(ui, id) {
-            return Some(route);
-        }
-        self.draw_wakes(ui, id);
-        None
-    }
-
-    fn draw_thread(
-        &mut self,
-        ui: &mut Ui,
-        store: &Store,
-        id: &str,
-        context: Option<&str>,
-    ) -> Option<Route> {
-        let Some(thread_index) = self.threads.iter().position(|row| row.id.as_ref() == id) else {
-            ui.label("Thread is unavailable", Label::TITLE);
-            return None;
-        };
-        let working = &mut self.threads[thread_index];
-        if working.working {
-            working.working_since.get_or_insert_with(|| ui.now());
-        } else {
-            working.working_since = None;
-        }
-        if let Some(activity) = &mut working.activity {
-            activity.observed.get_or_insert_with(|| ui.now());
-        }
-        let thread = &self.threads[thread_index];
-        let unavailable = self.thread_unavailable(id);
-        ui.row(Node::row().gap(8.0).wrap(), |ui| {
-            ui.label(thread.title(), Label::TITLE.grow());
-            if unavailable.is_some() {
-                return;
-            }
-            if self.delete_failed.as_deref() == Some(id) {
-                if ui.button("retry-delete-thread", "Check thread deletion", &Button::DEFAULT).clicked {
-                    self.action = Some(Action::CheckThreadDeletion(thread.id.clone()));
-                }
-            } else if ui.button("delete-thread", "Delete thread…", &Button::DEFAULT.disabled(self.deleting.is_some())).clicked {
-                self.delete_thread = Some(thread.id.clone());
-            }
-        });
-        if let Some(label) = unavailable {
-            ui.row(Node::row().gap(8.0), |ui| {
-                ui.label(label, Label::CAPTION);
-                if label != "Needs update" && ui.button("retry-thread", "Retry connection", &Button::DEFAULT).clicked {
-                    self.action = Some(Action::ReadThread);
-                }
-            });
-        }
-        let activity = thread.activity.as_ref();
-        let done = activity.filter(|turn| turn.done && !thread.working && !thread.needs_you && unavailable.is_none());
-        if let Some(turn) = done {
-            let age = turn.elapsed.unwrap_or(0.0) + ui.now() - turn.observed.unwrap_or(ui.now());
-            if age < 2.4 {
-                ui.row(Node::row().gap(8.0), |ui| {
-                    face(ui, &self.agents, &turn.agent, false);
-                    ui.label_fmt(format_args!("{} · Done", agent_name(&self.agents, &turn.agent)), Label::BODY.bold());
-                });
-                ui.repaint_after(2.4 - age);
-            }
-        }
-        if let Some(since) = thread.working_since.filter(|_| !thread.needs_you && unavailable.is_none()) {
-            let running = activity.filter(|turn| !turn.done);
-            let since = running.and_then(TurnActivity::started_at).unwrap_or(since);
-            let step = running.and_then(|turn| turn.step.as_deref()).unwrap_or("Thinking");
-            let agent = if thread.working_agent.is_empty() {
-                thread.members.first().map_or("", Box::as_ref)
-            } else {
-                &thread.working_agent
-            };
-            ui.row(Node::row().gap(8.0), |ui| {
-                face(ui, &self.agents, agent, true);
-                ui.label(agent_name(&self.agents, agent), Label::CAPTION);
-                crate::chat::working_detail(ui, since, step);
-            });
-        }
-        let target = self.recipient(id);
-        let mut recipient = None;
-        ui.row(Node::row().gap(6.0).wrap(), |ui| {
-            if ui
-                .button(
-                    "everyone",
-                    "Everyone",
-                    &Button::DEFAULT.selected(target.is_none()).disabled(unavailable.is_some()),
-                )
-                .clicked
-            {
-                recipient = Some(None);
-            }
-            for (index, member) in thread.members.iter().enumerate() {
-                face(ui, &self.agents, member, index == 0 && thread.working);
-                let selected = target == Some(member.as_ref());
-                if ui
-                    .button(
-                        key_of(0, member),
-                        agent_name(&self.agents, member),
-                        &Button::DEFAULT.selected(selected).disabled(unavailable.is_some()),
-                    )
-                    .clicked
-                {
-                    recipient = Some(Some((thread.id.clone(), member.clone())));
-                }
-            }
-        });
-        if let Some(recipient) = recipient {
-            self.recipient = recipient;
-        }
-        if unavailable.is_none() {
-            let addressing = &self.addressing;
-            let chosen = (addressing.thread.as_ref() == id)
-                .then(|| addressing.member.and_then(|index| self.agents.get(index)))
-                .flatten()
-                .map(|agent| agent.id.as_ref())
-                .or_else(|| self.recipient(id));
-            ui.label_fmt(format_args!("To {}", chosen.map_or("Everyone", |agent| agent_name(&self.agents, agent))), Label::CAPTION);
-            if addressing.thread.as_ref() == id {
-                for agent in addressing.outside.iter().filter_map(|index| self.agents.get(*index)) {
-                    ui.label_fmt(format_args!("{} isn't in this thread", agent.name), Label::CAPTION);
-                }
-            }
-        }
-        if thread.harness.is_empty() {
-            if let Some(harness) = thread.context.as_ref().and_then(|receipt| receipt.harness.as_deref()) {
-                ui.label_fmt(format_args!("Auto · {harness}"), Label::CAPTION);
-            }
-        }
-        let pending = self.harness_pending.as_deref() == Some(id);
-        let failure = self.harness_failure.as_ref().filter(|(thread, _, _)| thread.as_ref() == id);
-        let needs_update = failure.is_some_and(|(_, _, error)| error.kind == app_core::client::ErrorKind::NeedsUpdate);
-        if pending {
-            ui.label("Changing coding agent…", Label::CAPTION);
-        } else if !needs_update && unavailable.is_none() {
-            let harness = ui.dropdown(
-                "thread-harness",
-                "Coding agent",
-                &HARNESS_CHOICES,
-                HARNESSES
-                    .iter()
-                    .position(|harness| *harness == thread.harness.as_ref()),
-                &Dropdown::DEFAULT,
-            );
-            if let Some(pick) = harness.chosen.filter(|_| harness.response.changed) {
-                self.harness_failure = None;
-                self.harness_pending = Some(thread.id.clone());
-                self.action = Some(Action::ThreadHarness {
-                    thread: thread.id.clone(),
-                    rev: thread.rev,
-                    harness: HARNESSES[pick],
-                });
-            }
-        }
-        if let Some((_, requested, error)) = self.harness_failure.as_ref().filter(|(thread, _, _)| thread.as_ref() == id && unavailable.is_none()) {
-            let requested = *requested;
-            ui.row(Node::row().gap(8.0).wrap(), |ui| {
-                ui.label(if needs_update { "Needs update" } else { "Couldn't change coding agent" }, Label::CAPTION);
-                crate::shell::copy_trace(ui, error.trace.as_deref());
-                if !needs_update && ui.button("retry-harness", "Retry coding agent change", &Button::DEFAULT).clicked {
-                    self.harness_pending = Some(thread.id.clone());
-                    self.action = Some(Action::ThreadHarness { thread: thread.id.clone(), rev: thread.rev, harness: requested });
-                }
-            });
-            if self.harness_pending.as_deref() == Some(id) {
-                self.harness_failure = None;
-            }
-        }
-        let selected = thread
-            .context
-            .as_ref()
-            .filter(|row| Some(row.key.as_ref()) == context);
-        if let Some(selected) = selected {
-            ui.label("Context", Label::TITLE);
-            if let Some(action) = self.receipt_editor.draw_receipt(ui, selected, unavailable.is_none()) {
-                self.action = Some(action);
-            }
-            if let Some(id) = &selected.turn_session {
-                let node = store.sessions.iter().chain(&store.history)
-                    .find(|row| row.id == *id)
-                    .map(|session| &session.node_id)
-                    .or(selected.source_node.as_ref());
-                if let Some(machine) = node {
-                    if ui.button("turn-source", "Open source chat", &Button::DEFAULT).clicked {
-                        return Some(Route::Session {
-                            machine: machine.clone(),
-                            id: id.clone(),
-                            filters: Default::default(),
-                        });
-                    }
-                }
-            }
-        }
-        if let Some(receipt) = &thread.context {
-            let label = if selected.is_some() {
-                "Close context"
-            } else {
-                "Context"
-            };
-            if ui.button("thread-context", label, &Button::DEFAULT).clicked {
-                return Some(Route::Thread {
-                    id: thread.id.clone(),
-                    context: selected.is_none().then(|| receipt.key.clone()),
-                });
-            }
-        }
-        None
-    }
-
-    fn draw_editor(&mut self, ui: &mut Ui, id: &str) -> Option<Route> {
-        if self.drafted_for.as_deref() != Some(id) {
-            let agent = self.agents.iter().find(|agent| agent.id.as_ref() == id);
-            if agent.is_none() && id != "new" {
-                ui.label("Agent is unavailable", Label::TITLE);
-                return None;
-            }
-            self.draft = Some(agent.map_or_else(
-                || Draft {
-                    builds_max: "1".into(),
-                    ..Draft::default()
-                },
-                Draft::from,
-            ));
-            self.drafted_for = Some(id.into());
-            self.wake_draft = None;
-        }
-        let draft = self.draft.as_mut().expect("editor draft");
-        let creating = draft.id.is_none();
-        ui.label(
-            if creating { "New agent" } else { "Edit agent" },
-            Label::TITLE,
-        );
-        ui.label("Name", Label::BODY);
-        if let Some(value) = ui
-            .text_field("agent-name", &draft.name, &TextField::DEFAULT.name("Name"))
-            .changed
-        {
-            draft.name.clear();
-            draft.name.push_str(value);
-        }
-        edit_area(ui, "agent-job", "Job", &mut draft.job);
-        edit_area(
-            ui,
-            "agent-instructions",
-            "Instructions",
-            &mut draft.instructions,
-        );
-        let harness = ui.dropdown(
-            "agent-harness",
-            "Coding agent",
-            &HARNESS_CHOICES,
-            HARNESSES
-                .iter()
-                .position(|harness| *harness == draft.harness.as_ref()),
-            &Dropdown::DEFAULT,
-        );
-        if let Some(pick) = harness.chosen.filter(|_| harness.response.changed) {
-            draft.harness = HARNESSES[pick].into();
-        }
-        edit_field(ui, "agent-model", "Model", &mut draft.model);
-        let options = [
-            Segment::new("Never"),
-            Segment::new("Ask first"),
-            Segment::new("Auto"),
-        ];
-        const BUILDS: [Builds; 3] = [Builds::Never, Builds::Ask, Builds::Auto];
-        let selected = BUILDS.iter().position(|policy| *policy == draft.builds);
-        if let Some(pick) = ui
-            .segmented(
-                "agent-builds",
-                &options,
-                selected,
-                &Segmented::DEFAULT.name("Builds"),
-            )
-            .chosen
-        {
-            draft.builds = BUILDS[pick];
-        }
-        edit_field(
-            ui,
-            "agent-builds-max",
-            "Maximum builds",
-            &mut draft.builds_max,
-        );
-        if !creating && draft.builds_max.trim().parse::<u32>().is_err() {
-            ui.label("Enter a whole number of builds", Label::CAPTION);
-        }
-        if ui
-            .button(
-                "save-agent",
-                if creating { "Create" } else { "Save" },
-                &Button::DEFAULT.disabled(!draft.valid()),
-            )
-            .clicked
-        {
-            self.action = Some(Action::SaveAgent(draft.clone()));
-        }
-        if !creating {
-            let agent = self.agents.iter().find(|row| row.id.as_ref() == id);
-            if let Some(workspace) = agent.and_then(|row| row.workspace.as_ref()) {
-                if ui
-                    .button("agent-packages", "Packages", &Button::DEFAULT)
-                    .clicked
-                {
-                    return Some(Route::Project {
-                        machine: workspace.machine.clone(),
-                        folder: workspace.directory.clone(),
-                        install: false,
-                        find: Some("".into()),
-                    });
-                }
-            }
-            if ui
-                .button("retire-agent", "Retire agent…", &Button::DEFAULT)
-                .clicked
-            {
-                self.retire = Some(id.into());
-            }
-            if let Some(route) = self.draw_connections(ui, id) {
-                return Some(route);
-            }
-            self.draw_wakes(ui, id);
-        }
-        if ui
-            .button("cancel-agent", "Cancel", &Button::DEFAULT)
-            .clicked
-        {
-            self.draft = None;
-            self.drafted_for = None;
-            return Some(if creating {
-                Route::Crew { saved: None }
-            } else {
-                Route::CrewAgent { id: id.into(), oauth_login: None }
-            });
-        }
-        None
-    }
-}
-
-fn face(ui: &mut Ui, agents: &[Agent], id: &str, working: bool) {
-    let Some(agent) = agents.iter().find(|row| row.id.as_ref() == id) else {
-        return;
-    };
-    const COLORS: [Rgba; 4] = [
-        Rgba::rgb(231, 173, 142),
-        Rgba::rgb(157, 188, 229),
-        Rgba::rgb(198, 173, 224),
-        Rgba::rgb(219, 194, 139),
-    ];
-    let tone = COLORS[agent.seed.rem_euclid(COLORS.len() as i64) as usize];
-    let node = ui.view_of(key_of(1 + i64::from(working), id), &agent.seed, |ui| {
-        let face = ui.node("face", Node::DEFAULT.w_px(22.0).h_px(22.0));
-        ui.canvas(&face, move |paint, rect| {
-            let x = rect.x + rect.w * 0.5;
-            let y = rect.y + rect.h * 0.5;
-            let ink = Some(Fill::new(Rgba::rgb(42, 33, 39)));
-            paint.circle((x, y), 10.0, Some(Fill::new(tone)), None);
-            paint.circle((x - 3.5, y - 1.0), 1.3, ink, None);
-            paint.circle((x + 3.5, y - 1.0), 1.3, ink, None);
-            paint.circle((x, y + 3.8), if working { 1.5 } else { 0.9 }, ink, None);
-        });
-    });
-    if working && !ui.tokens().reduced_motion {
-        ui.animate_keys(
-            &node,
-            &[
-                Keyframe::scale(0.0, 1.0, 1.0),
-                Keyframe::scale(0.7, 0.91, 0.95),
-            ],
-            &Keyframes::DEFAULT.repeat(Repeat::Forever).autoreverse(),
-        );
+        let menu = self.draw_menu(ui);
+        self.draw_confirm(ui, false).or(menu).or(next)
     }
 }
 
 pub fn agent_name<'a>(agents: &'a [Agent], id: &'a str) -> &'a str {
-    agents
-        .iter()
-        .find(|agent| agent.id.as_ref() == id)
-        .map_or(id, |agent| agent.name.as_ref())
+    agents.iter().find(|agent| agent.id.as_ref() == id).map_or(id, |agent| agent.name.as_ref())
+}
+
+/// The last part of a project key: "github.com/acme/deck" is "deck".
+pub(crate) fn project_label(key: &str) -> &str {
+    key.strip_prefix("folder:").unwrap_or(key).split('/').rfind(|part| !part.is_empty()).unwrap_or(key)
+}
+
+/// The name of the machine `node`, or its id.
+/// The gateway lists its peers, never itself, so a machine that is not among them is its own.
+fn machine_name<'a>(store: &'a Store, node: &'a str) -> &'a str {
+    match store.gateways.iter().find(|row| row.id.as_ref() == node) {
+        Some(row) => if row.name.is_empty() { node } else { &row.name },
+        None => store.status.as_ref().and_then(|status| status.node_name.as_deref()).unwrap_or(node),
+    }
+}
+
+/// A one-line label as wide as its text, cut at `max` with an ellipsis.
+fn clipped(ui: &mut Ui, text: &str, label: Label, max: f32) -> pxui::Handle {
+    let w = ui.text_service().width(text, label, None).unwrap_or(max).ceil().min(max);
+    ui.label(text, label.w_px(w).ellipsis())
 }
 
 impl Thread {
@@ -955,54 +511,26 @@ impl Thread {
     }
 }
 
-impl Draft {
-    fn valid(&self) -> bool {
-        let name = self.name.trim();
-        !self.job.trim().is_empty()
-            && (self.id.is_none() || !name.is_empty())
-            && name.chars().count() <= 18
-            && self.model.trim().len() <= 512
-            && !self.model.trim().chars().any(char::is_control)
-            && self.builds_max.trim().parse::<u32>().is_ok()
-    }
-}
-
 impl From<&Agent> for Draft {
     fn from(agent: &Agent) -> Self {
         Self {
             id: Some(agent.id.clone()),
             rev: agent.rev,
             name: agent.name.to_string(),
+            seed: agent.seed,
+            traits: agent.traits.clone(),
+            look: agent.look,
             job: agent.job.to_string(),
             instructions: agent.instructions.to_string(),
+            handles: agent.handles.join("\n"),
+            hands_off: agent.hands_off.to_string(),
+            done_when: agent.done_when.to_string(),
             builds: agent.builds,
-            builds_max: agent.builds_max.unwrap_or(1).to_string(),
-            harness: agent.harness.clone(),
-            model: agent.model.to_string(),
+            builds_max: agent.builds_max.unwrap_or(1),
+            projects: agent.projects.clone(),
+            exclude_projects: agent.exclude_projects.clone(),
+            exclude_machines: agent.exclude_machines.clone(),
+            ..Self::default()
         }
-    }
-}
-
-fn edit_field(ui: &mut Ui, key: &'static str, label: &'static str, draft: &mut String) {
-    ui.label(label, Label::BODY);
-    if let Some(value) = ui
-        .text_field(key, draft, &TextField::DEFAULT.name(label))
-        .changed
-    {
-        draft.clear();
-        draft.push_str(value);
-    }
-}
-
-fn edit_area(ui: &mut Ui, key: &'static str, label: &'static str, draft: &mut String) {
-    ui.label(label, Label::BODY);
-    let style = TextArea::DEFAULT.wrap(true).name(label);
-    let layout = Node::DEFAULT.w(Size::Grow).h_px(72.0);
-    if let Some(value) = ui
-        .text_area(key, draft, layout, &style, &AreaCallbacks::DEFAULT)
-        .changed
-    {
-        draft.clear();
-        draft.push_str(value);
     }
 }
