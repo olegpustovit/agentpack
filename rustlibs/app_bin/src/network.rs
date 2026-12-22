@@ -1889,6 +1889,42 @@ mod tests {
     }
 
     #[test]
+    fn new_chat_opens_before_the_network_worker_records_the_start() {
+        use app_core::readers::launch::Start;
+        use app_core::store::{LaunchStep, Store};
+        use app_ui::{shell::Shell, Route, SessionQuery};
+
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let gateway = Gateway::new(&format!("http://{}", server.local_addr().unwrap()), "", "test").unwrap();
+        let client = Client::new(gateway, TokenStorage {
+            save: |_, _| Ok(()), load: |_| Ok(Some(format!("app-{}", "a".repeat(64)))),
+        }).unwrap();
+        let data = PathBuf::from(std::env::var_os("AGENTPACK_TEST_HOME").expect("run with cargo t")).join("immediate-start");
+        let net = NetWorker::start(client, data, Arc::new(|| {}), None).unwrap();
+        let status = incoming(&server, "/api/status").0;
+        let home = Route::Sessions { filters: SessionQuery { new: true, ..Default::default() } };
+        let mut shell = Shell::new(home.clone());
+        let mut store = Store::default();
+        let start = Start {
+            directory: "/fixture".into(), harness: "claude".into(), transport: "acp".into(),
+            first_message: "First prompt".into(), ..Start::default()
+        };
+        let pending = crate::launch::Starting::begin(&net, &mut shell, &mut store, "desk".into(), start).unwrap();
+        let route = shell.route.clone();
+        let id = pending.id().to_owned();
+        assert_eq!(store.session("desk", &id).unwrap().launch_step, LaunchStep::Pending);
+        assert!(pending.first.is_some());
+        drop(net);
+        drop(status);
+        drop(server);
+        assert!(matches!(route, Route::Session { machine, id: selected, .. } if machine.as_ref() == "desk" && selected.as_ref() == id));
+
+        shell.navigate(home.clone());
+        pending.record(&mut shell);
+        assert_eq!(shell.route, home);
+    }
+
+    #[test]
     fn restart_replays_the_first_prompt_and_attachment_with_the_original_start_id() {
         use app_core::readers::launch::{FirstImage, Start};
         let server = TcpListener::bind("127.0.0.1:0").unwrap();

@@ -75,7 +75,6 @@ pub(super) struct Starting {
     pub(super) failed: bool,
     accepted: Option<SessionRow>,
     listed: bool,
-    sheet_route: Option<Route>,
 }
 
 impl Starting {
@@ -92,10 +91,8 @@ impl Starting {
         pending.show(shell, store);
         if shell.new_sheet.open {
             shell.new_sheet.await_start_record(pending.input.id.clone());
-            pending.sheet_route = Some(shell.route.clone());
-        } else {
-            pending.open(shell);
         }
+        pending.open(shell);
         Ok(pending)
     }
 
@@ -107,7 +104,7 @@ impl Starting {
 
     fn new(node: Box<str>, input: Start) -> Self {
         let first = input.first_row();
-        Self { node, input, first, failed: false, accepted: None, listed: false, sheet_route: None }
+        Self { node, input, first, failed: false, accepted: None, listed: false }
     }
 
     fn show(&mut self, shell: &mut Shell, store: &mut Store) {
@@ -116,11 +113,8 @@ impl Starting {
         shell.build.invalidate();
     }
 
-    pub(super) fn record(&mut self, shell: &mut Shell) {
+    pub(super) fn record(&self, shell: &mut Shell) {
         shell.new_sheet.clear_recorded_input(&self.input);
-        if self.sheet_route.take().as_ref() == Some(&shell.route) {
-            self.open(shell);
-        }
     }
 
     fn open(&self, shell: &mut Shell) {

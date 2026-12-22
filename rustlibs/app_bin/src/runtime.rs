@@ -2444,7 +2444,7 @@ impl Runtime {
                     self.starting.push(crate::launch::Starting::recover(node, input, shell, store));
                 }
                 Message::StartRecorded(id) => {
-                    if let Some(starting) = self.starting.iter_mut().find(|item| item.id() == &*id) {
+                    if let Some(starting) = self.starting.iter().find(|item| item.id() == &*id) {
                         starting.record(shell);
                     }
                 }
