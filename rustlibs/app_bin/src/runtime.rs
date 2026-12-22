@@ -1708,6 +1708,15 @@ impl Runtime {
     }
 
     #[cfg(target_os = "ios")]
+    fn register_push(&mut self, platform: &Platform) {
+        self.push_registration = PushRegistration::Registering;
+        if platform.register_remote_notifications().is_err() {
+            self.push_registration = PushRegistration::Failed;
+            self.show_error(ErrorKind::Unreachable.into(), "Couldn't register this device for push notifications");
+        }
+    }
+
+    #[cfg(target_os = "ios")]
     fn push_action(&mut self, kind: app_core::intents::Kind, after: Option<settings::Action>) -> bool {
         if let Some(endpoint) = &self.push_endpoint {
             if self.net.command(Command::Push(kind, endpoint.clone(), after)) {
@@ -1762,10 +1771,7 @@ impl Runtime {
                     );
                     #[cfg(target_os = "ios")]
                     if *granted && self.notifications_enabled && !self.push_disabling && push_environment().is_some() {
-                        if platform.register_remote_notifications().is_err() {
-                            self.push_registration = PushRegistration::Failed;
-                            self.show_error(ErrorKind::Unreachable.into(), "Couldn't register this device for push notifications");
-                        }
+                        self.register_push(platform);
                     }
                     redraw = true;
                 }
@@ -2270,6 +2276,12 @@ impl Runtime {
                         }
                         Push::TestPush if current && self.notification_test == settings::NotificationTest::Pending => {
                             self.notification_test = if result.is_ok() { settings::NotificationTest::Sent } else { settings::NotificationTest::Idle };
+                            if matches!(&result, Err(error) if error.kind == ErrorKind::Status(410)) {
+                                if self.notifications_enabled && !self.push_disabling {
+                                    self.register_push(platform);
+                                }
+                                continue;
+                            }
                         }
                         _ => {}
                     }

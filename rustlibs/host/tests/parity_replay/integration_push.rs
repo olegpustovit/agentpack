@@ -34,6 +34,7 @@ fn apns_subscription_and_key_use_existing_tables() {
         .status,
         204
     );
+    assert_eq!(call("/api/push/test").status, 410);
     assert_eq!(call("/api/push/subscription").status, 204);
     assert_eq!(
         super::db_value(

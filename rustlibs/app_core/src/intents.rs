@@ -570,7 +570,7 @@ impl Queue {
         } else {
             None
         };
-        client.request(
+        let result = client.request(
             method,
             &path,
             Some(crew_body.as_deref().unwrap_or(&intent.body).as_bytes()),
@@ -580,8 +580,14 @@ impl Queue {
                 idempotency_key: Some(&key),
                 ..Options::default()
             },
-        )?;
-        self.record(id)
+        ).map(drop);
+        let expired_test = matches!(intent.kind, Kind::TestPush)
+            && matches!(&result, Err(error) if error.kind == ErrorKind::Status(410));
+        if result.is_err() && !expired_test {
+            return result;
+        }
+        self.record(id)?;
+        result
     }
 
     pub fn record(&mut self, id: Id) -> Result<(), Error> {
@@ -835,7 +841,7 @@ mod tests {
         net::TcpListener,
     };
 
-    fn receiver(first_status: u16) -> (Client, std::thread::JoinHandle<Vec<String>>) {
+    fn receiver<const N: usize>(statuses: [u16; N]) -> (Client, std::thread::JoinHandle<Vec<String>>) {
         let server = TcpListener::bind("127.0.0.1:0").unwrap();
         let client = Client::new(
             crate::gateway::Gateway::new(
@@ -853,7 +859,7 @@ mod tests {
         let thread = std::thread::spawn(move || {
             let mut keys = Vec::new();
             let mut recorded = HashSet::new();
-            for status in [first_status, 200] {
+            for status in statuses {
                 let (mut wire, _) = server.accept().unwrap();
                 wire.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
                 let mut key = String::new();
@@ -893,7 +899,7 @@ mod tests {
 
     fn queue_fixture(status: u16, expected: ErrorKind) {
         let directory = std::env::temp_dir().join(format!("ap-intents-{}-{status}", std::process::id()));
-        let (mut client, server) = receiver(status);
+        let (mut client, server) = receiver([status, 200]);
         let mut queue = Queue::open(&directory).unwrap();
         let id = queue
             .enqueue(
@@ -946,7 +952,7 @@ mod tests {
     #[test]
     fn intents_persist_the_prompt_before_dispatch_and_replay_its_original_key() {
         let directory = std::env::temp_dir().join(format!("ap-staged-prompt-{}", std::process::id()));
-        let (mut client, server) = receiver(0);
+        let (mut client, server) = receiver([0, 200]);
         let mut queue = Queue::open(&directory).unwrap();
         let operation = crate::chat_controls::Operation::Prompt {
             text: "fixture".into(), files: Vec::new(), steer: false, image_supported: None,
@@ -968,6 +974,19 @@ mod tests {
         assert!(queue.pending().is_empty());
         assert_eq!(server.join().unwrap(), [id_hex(id), id_hex(id)]);
         drop(queue);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn expired_test_push_is_reported_and_leaves_no_intent_to_replay() {
+        let directory = std::env::temp_dir().join(format!("ap-expired-push-{}", std::process::id()));
+        let (mut client, server) = receiver([410]);
+        let mut queue = Queue::open(&directory).unwrap();
+        let id = queue.enqueue(client.gateway.origin(), "owner", None, Kind::TestPush, r#"{"text":"fixture"}"#).unwrap();
+        assert_eq!(queue.dispatch(&mut client, "owner", id).unwrap_err().kind, ErrorKind::Status(410));
+        drop(queue);
+        assert!(Queue::open(&directory).unwrap().pending().is_empty());
+        assert_eq!(server.join().unwrap(), [id_hex(id)]);
         std::fs::remove_dir_all(directory).unwrap();
     }
 

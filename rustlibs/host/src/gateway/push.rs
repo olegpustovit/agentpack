@@ -11,6 +11,7 @@ use std::{
     time::Duration,
 };
 
+const EXPIRED: Failure = (410, "This device needs to register for push notifications again.");
 const SUBSCRIPTIONS: Failure = (500, "push subscription unavailable");
 const REFUSED: Failure = (
     502,
@@ -126,7 +127,7 @@ pub(super) fn test(g: &mut Gateway, mut request: Request, call: &Call) {
             .map_err(|_| SUBSCRIPTIONS)?
             .into_iter()
             .next()
-            .ok_or((404, "this device is not subscribed"))
+            .ok_or(EXPIRED)
     })();
     let subscription = match subscription {
         Ok(subscription) => subscription,
@@ -141,14 +142,10 @@ pub(super) fn test(g: &mut Gateway, mut request: Request, call: &Call) {
     let observation = g.logs.hook.current.borrow().clone();
     std::thread::spawn(move || {
         let message = json!({"title":"agentpack","body":"Notifications from this gateway reach this device.","tag":"agentpack-test","url":"/sessions"});
-        let result = apns::send(&subscription, &message).and_then(|gone| {
-            if gone {
-                subscription.forget(&mut open(&home)?)?;
-            }
-            Ok(())
-        });
+        let result = apns::send(&subscription, &message)
+            .and_then(|gone| test_delivery(gone, || subscription.forget(&mut open(&home)?)));
         let reply = match result {
-            Ok(()) => empty(),
+            Ok(reply) => reply,
             Err(err) => {
                 observation.lock().unwrap().fail(&err);
                 error(REFUSED.0, REFUSED.1)
@@ -157,6 +154,26 @@ pub(super) fn test(g: &mut Gateway, mut request: Request, call: &Call) {
         http::respond(request, reply);
         jobs.fetch_sub(1, Ordering::AcqRel);
     });
+}
+
+fn test_delivery(gone: bool, forget: impl FnOnce() -> Result<(), String>) -> Result<Reply, String> {
+    if gone {
+        forget()?;
+        return Ok(error(EXPIRED.0, EXPIRED.1));
+    }
+    Ok(empty())
+}
+
+#[test]
+fn expired_test_push_forgets_subscription_and_returns_gone() {
+    let mut forgotten = false;
+    let reply = test_delivery(true, || {
+        forgotten = true;
+        Ok(())
+    }).unwrap();
+    assert!(forgotten);
+    assert_eq!(reply.status_code().0, 410);
+    assert_eq!(test_delivery(false, || panic!("a delivered test cannot expire the subscription")).unwrap().status_code().0, 204);
 }
 
 impl Subscription {
