@@ -607,8 +607,7 @@ impl Shell {
                 filters,
                 ..
             } => {
-                let session = store.session(machine, id).cloned();
-                let row = session.as_ref();
+                let row = store.session(machine, id);
                 if row.is_some_and(|row| row.transport.as_ref() != "acp") {
                     let row = row.expect("a terminal session has a row");
                     let place = session_head::place(store, row);
@@ -624,7 +623,6 @@ impl Shell {
                 let review = matches!(&self.route, Route::Session { filters, .. } if filters.review);
                 #[cfg(any(test, feature = "fixtures"))]
                 let filters = filters.clone();
-                let (machine, id) = (machine.clone(), id.clone());
                 let mut dirty = false;
                 let details = self.head.details && row.is_some();
                 ui.row(Node::row().w(Size::Grow).h(Size::Grow), |ui| {
@@ -636,11 +634,11 @@ impl Shell {
                                     if let Some(row) = row { dirty |= self.session_head(ui, store, row); }
                                     if let Some(draw) = chat.as_mut() {
                                         draw(ui, &self.route, ChatPart::Chat);
-                                        self.system.settings.draw_chat_login(ui, &machine, &id);
+                                        if let Route::Session { machine, id, .. } = &self.route { self.system.settings.draw_chat_login(ui, machine, id); }
                                         return;
                                     }
                                     #[cfg(any(test, feature = "fixtures"))]
-                                    if let Some(index) = row.and_then(|_| store.chats.iter().position(|chat| chat.session_id == id)) {
+                                    if let Some(index) = row.and_then(|row| store.chats.iter().position(|chat| chat.session_id == row.id)) {
                                         if self.chat.is_none() {
                                             self.chat = ChatView::new(store);
                                         }
@@ -651,11 +649,15 @@ impl Shell {
                                         }
                                         return;
                                     }
-                                    if row.is_none() { ui.label(&id, *crate::kit::BODY); }
+                                    if let (None, Route::Session { id, .. }) = (row, &self.route) { ui.label(id, *crate::kit::BODY); }
                                 }); });
                             }
                             let host = crate::terminal::Host {
-                                machine: row.map_or(&machine, |row| build_list::machine_name(store, row)),
+                                machine: match (row, &self.route) {
+                                    (Some(row), _) => build_list::machine_name(store, row),
+                                    (None, Route::Session { machine, .. }) => machine,
+                                    _ => "",
+                                },
                                 directory: row.map_or("", |row| &row.directory),
                                 worktree_of: row.and_then(|row| row.worktree_of.as_deref()),
                                 offline: row.is_some_and(|row| !row.reachable),

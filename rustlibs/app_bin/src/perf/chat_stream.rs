@@ -61,6 +61,7 @@ impl Stream {
         self.seen += count;
         if count != 0 {
             self.view.changed();
+            self.view.prepare(&[], &self.rows, "");
         }
         Ok(count != 0)
     }
