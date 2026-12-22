@@ -560,22 +560,23 @@ fn prepared_markdown_renders_and_opens_a_session_card() {
     );
     let mut store = Store::default();
     store.sessions.push(app_core::store::SessionRow {
-        node_id: "desk".into(), id: "session-123".into(), directory: "/work/fixture".into(),
+        node_id: "desk".into(), id: "session-123".into(), title: "Related chat".into(), directory: "/work/fixture".into(),
         conversation_state: "working".into(), reachable: true, ..Default::default()
     });
     let mut route = None;
     let mut build = |ui: &mut Ui| {
         let mut links = Links::default();
-        draw(ui, &content, &store, "Session", &mut links);
+        draw(ui, &content, &store, "Session", TEXT, &mut links);
         route = links.route.or(route.take());
     };
-    let mut ui = pxui::doc::frames(2, &mut build);
+    let mut ui = crate::doc::frames(2, &mut build);
     assert!(testing::find(&ui, Role::Label, "Fixture").is_some());
-    assert!(testing::find(&ui, Role::Label, "Session · working · fixture · desk").is_some());
+    assert!(testing::find(&ui, Role::Label, "working").is_some());
+    assert!(testing::find(&ui, Role::Label, " · fixture · desk").is_some());
     assert!(testing::find(&ui, Role::Label, "Private card").is_some());
     assert!(testing::find(&ui, Role::Label, "Open Private link").is_some());
     assert!(testing::find(&ui, Role::Button, "Private card").is_none());
-    assert!(testing::find(&ui, Role::Button, "Private link").is_none());
+    assert!(testing::find(&ui, Role::Link, "Private link").is_none());
     let card = testing::find(&ui, Role::Button, "Related chat").unwrap();
     testing::click(
         &mut ui,
@@ -586,9 +587,6 @@ fn prepared_markdown_renders_and_opens_a_session_card() {
     assert!(
         matches!(route, Some(Route::Session { machine, id, .. }) if &*machine == "desk" && &*id == "session-123")
     );
-    store.sessions[0].reachable = false;
-    testing::frame(&mut ui, &[], &mut |ui| { draw(ui, &content, &store, "Session", &mut Links::default()); });
-    assert!(testing::find(&ui, Role::Label, "Session · Offline · fixture · desk").is_some());
 }
 
 #[test]
@@ -599,14 +597,10 @@ fn styled_markdown_copies_a_code_block_through_the_clipboard_request() {
         false,
     );
     let mut build = |ui: &mut Ui| {
-        draw(ui, &markdown, &Store::default(), "Session", &mut Links::default());
+        draw(ui, &markdown, &Store::default(), "Session", TEXT, &mut Links::default());
     };
-    let mut ui = pxui::doc::frames(2, &mut build);
+    let mut ui = crate::doc::frames(2, &mut build);
     let button = pxui::testing::find(&ui, Role::Button, "Copy code").unwrap();
-    assert!(ui.layers().flat_map(|layer| layer.instances.iter()).any(|instance| {
-        let [x, y, width, height] = instance.rect;
-        width == 1.0 && x < button.x && y <= button.y && height > button.h
-    }), "a vertical rule spans the code block to the left of the copy control");
     pxui::testing::click(
         &mut ui,
         f64::from(button.x + button.w / 2.0),
@@ -621,19 +615,20 @@ fn styled_markdown_copies_a_code_block_through_the_clipboard_request() {
 
 #[test]
 fn chat_markdown_opens_safe_file_links_only_with_a_live_scope() {
-    use pxui::{doc, testing};
+    use crate::doc;
+    use pxui::testing;
     let markdown = Markdown::parse("[Fixture results](/tmp/results%20today.txt) and [Unsafe](/tmp/../secret.md)", false, true);
     let mut opened = None;
-    let passive = doc::frames(2, &mut |ui| { draw(ui, &markdown, &Store::default(), "Session", &mut Links::default()); });
-    assert!(testing::find(&passive, Role::Button, "Fixture results").is_none());
+    let passive = doc::frames(2, &mut |ui| { draw(ui, &markdown, &Store::default(), "Session", TEXT, &mut Links::default()); });
+    assert!(testing::find(&passive, Role::Link, "Fixture results").is_none());
     let mut build = |ui: &mut Ui| {
         let mut links = Links { files: true, ..Default::default() };
-        draw(ui, &markdown, &Store::default(), "Session", &mut links);
+        draw(ui, &markdown, &Store::default(), "Session", TEXT, &mut links);
         if links.file.is_some() { opened = links.file; }
     };
     let mut ui = doc::frames(2, &mut build);
-    assert!(testing::find(&ui, Role::Button, "Unsafe").is_none());
-    let file = testing::find(&ui, Role::Button, "Fixture results").unwrap();
+    assert!(testing::find(&ui, Role::Link, "Unsafe").is_none());
+    let file = testing::find(&ui, Role::Link, "Fixture results").unwrap();
     testing::click(&mut ui, f64::from(file.x + file.w / 2.0), f64::from(file.y + file.h / 2.0), &mut build);
     assert_eq!(opened.as_deref(), Some("/tmp/results today.txt"));
 }

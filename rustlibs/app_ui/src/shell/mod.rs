@@ -769,6 +769,11 @@ impl Shell {
         self.row_menu.submit(row, app_core::readers::session_actions::SessionChange::Fork)
     }
 
+    /// Starts a chat whose agent did not start again; `trace` names a failed preparation.
+    pub fn retry_start(&mut self, row: &app_core::store::SessionRow, trace: Option<Box<str>>) -> bool {
+        self.row_menu.submit(row, app_core::readers::session_actions::SessionChange::Resume(trace))
+    }
+
     pub fn warm_build_list(&mut self, ui: &mut Ui, store: &Store) {
         self.build.warm_scroll_frame(ui, store);
     }

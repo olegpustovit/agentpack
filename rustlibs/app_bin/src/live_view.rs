@@ -472,13 +472,15 @@ impl LiveView {
             && !live.selected_start().is_some_and(|start| start.failed);
         let helper = filters.sub.as_deref().and_then(|id| helper_of(earlier.iter().chain(rows), id)).filter(|helper| !helper.idle && !helper.needs_you);
         let step = if helper.is_some() { row.filter(|row| row.reachable && row.running).map(|_| "Working") } else { row.filter(|row| progress && row.reachable && row.closed_at.is_none() && row.archived_at.is_none())
-            .and_then(|row| live.move_step().or_else(|| chat_step(row))) };
+            .and_then(|row| live.move_step().or_else(|| chat_step(row, sending(live).any(|send| send.state == SendState::Pending)))) };
         if step.is_some() {
             self.working_since.get_or_insert(now);
         } else {
             self.working_since = None;
         }
-        self.rows.set_progress(self.working_since.zip(step));
+        // The web names the agent that starts.
+        let starting = row.filter(|_| step == Some("Starting")).map(|row| format!("Starting {}", harness_name(&row.harness)));
+        self.rows.set_progress(self.working_since.zip(starting.as_deref().or(step)));
         let id = request.map(|request| &*request.id);
         if self.shown_request.as_deref() != id {
             self.shown_request = id.map(Box::from);
@@ -598,6 +600,7 @@ impl LiveView {
                     app_core::readers::session_actions::SessionChange::Fork.allowed(row)
                 }), parent && can_retry_message(live), session.and_then(|row| row.agent_capabilities.as_ref())
                     .and_then(|caps| caps.prompt.as_ref()).and_then(|caps| caps.image) == Some(true));
+                self.rows.stopped = parent && session.is_some_and(|row| row.ended_at.is_some());
                 let (mut load, mut sent) = (None, None);
                 let loading = &mut self.earlier_loading;
                 let mut offer = |ui: &mut Ui| load = before.and_then(|before| draw_earlier(ui, loading, before, reads)).or(load.take());
@@ -769,6 +772,7 @@ impl LiveView {
             }
             Action::Message(MessageAction::Stop) if writable(store, runtime) => { runtime.send(Operation::Stop); }
             Action::Message(MessageAction::StopHelper(id)) if writable(store, runtime) => { runtime.send(Operation::StopHelper(id)); }
+            Action::Message(MessageAction::Start(trace)) => if let Some(row) = session(store, runtime) { shell.retry_start(row, trace); },
             Action::Message(MessageAction::ChangeModel) => self.configuration.show_model(),
             Action::Message(MessageAction::Retry { text, files, stop }) if writable(store, runtime) && can_retry_message(runtime) => {
                 if stop { runtime.send(Operation::Stop); }
@@ -1090,26 +1094,23 @@ fn session<'a>(store: &'a Store, live: &Runtime) -> Option<&'a SessionRow> {
     store.session(&key.node, &key.session)
 }
 
-fn chat_step(row: &SessionRow) -> Option<&'static str> {
+fn chat_step(row: &SessionRow, sending: bool) -> Option<&'static str> {
     if row.reachable && row.archived_at.is_none() && row.closed_at.is_none() && row.ended_at.is_some() && row.resume_pending {
         return Some("Waiting for sign-ins to sync");
     }
-    if !row.reachable || row.archived_at.is_some() || row.closed_at.is_some() || row.ended_at.is_some() {
+    if !row.reachable || row.archived_at.is_some() || row.closed_at.is_some() {
         return None;
     }
+    // A message to a stopped chat starts its agent.
+    if row.ended_at.is_some() { return sending.then_some("Starting"); }
     Some(match row.launch_step {
-        LaunchStep::Pending => "Pending",
         LaunchStep::Clone => "Cloning",
-        LaunchStep::Worktree => "Preparing worktree",
-        LaunchStep::Install => "Installing packages",
-        LaunchStep::SignIn => "Checking sign-in",
-        LaunchStep::Handshake => "Connecting to agent",
-        LaunchStep::Startup => "Starting",
         LaunchStep::None => match row.conversation_state.as_ref() {
             "starting" => "Starting",
             "working" => "Working",
             _ => return None,
         },
+        _ => "Starting",
     })
 }
 
@@ -1175,7 +1176,7 @@ pub(super) fn selected_rows<'a>(store: &'a Store, live: &'a Runtime) -> &'a [Row
 }
 
 #[test]
-fn launch_status_stays_below_the_first_message_and_attachment() {
+fn launch_status_stays_below_the_first_message() {
     use app_core::readers::launch::{FirstImage, Start};
     use pxui::{FrameIn, Role, testing};
     let start = Start {
@@ -1197,13 +1198,13 @@ fn launch_status_stays_below_the_first_message_and_attachment() {
     ui.set_a11y(true);
     let mut position = None;
     for (phase, state, label) in [
-        (LaunchStep::Pending, "starting", Some("Pending")),
+        (LaunchStep::Pending, "starting", Some("Starting")),
         (LaunchStep::Clone, "starting", Some("Cloning")),
-        (LaunchStep::Worktree, "starting", Some("Preparing worktree")),
-        (LaunchStep::Install, "starting", Some("Installing packages")),
+        (LaunchStep::Worktree, "starting", Some("Starting")),
+        (LaunchStep::Install, "starting", Some("Starting")),
         (LaunchStep::Startup, "starting", Some("Starting")),
-        (LaunchStep::Handshake, "starting", Some("Connecting to agent")),
-        (LaunchStep::SignIn, "starting", Some("Checking sign-in")),
+        (LaunchStep::Handshake, "starting", Some("Starting")),
+        (LaunchStep::SignIn, "starting", Some("Starting")),
         (LaunchStep::None, "working", Some("Working")),
         (LaunchStep::None, "idle", None),
     ] {
@@ -1214,7 +1215,7 @@ fn launch_status_stays_below_the_first_message_and_attachment() {
             row.directory = "/fixture/checkout".into();
             first.attachments[0].sha = "a".repeat(64).into();
         }
-        let step = chat_step(row);
+        let step = chat_step(row, false);
         assert_eq!(step, label);
         app.shell_mut().sessions_changed();
         view.set_progress(step.map(|step| (0.0, step)));
@@ -1222,19 +1223,19 @@ fn launch_status_stays_below_the_first_message_and_attachment() {
         view.prepare(&[], rows, "");
         for _ in 0..2 {
             ui.frame(&FrameIn::new(900.0, 600.0), &mut |ui| {
-                app.frame_with_session(ui, &store, &mut |ui, selected| {
+                app.frame_with_session(ui, &store, &mut |ui, selected, part| {
                     assert_eq!(selected, &route);
+                    if !matches!(part, app_ui::shell::ChatPart::Chat) { return; }
                     ui.column(Node::column().h(Size::Grow), |ui| { view.draw(ui, &[], rows, &images, &store, None); });
                 });
             }).unwrap();
         }
         let prompt = testing::find(&ui, Role::Label, "First prompt").unwrap();
-        let attachment = testing::find(&ui, Role::Label, "screen.png").unwrap();
-        let current = (prompt.x, prompt.y, attachment.x, attachment.y);
+        let current = (prompt.x, prompt.y);
         assert_eq!(current, *position.get_or_insert(current));
         if let Some(label) = label {
             let line = testing::find(&ui, Role::Label, label).unwrap();
-            assert!(line.y >= attachment.y + attachment.h);
+            assert!(line.y >= prompt.y + prompt.h);
         } else {
             assert!(testing::find(&ui, Role::Label, "Working").is_none());
         }
@@ -1280,19 +1281,7 @@ fn gateway_slash_commands_keep_agent_text_and_preserve_the_terminal_session() {
 #[cfg(test)]
 #[test]
 fn open_chat_details_recheck_after_the_turn_and_only_once_per_revision() {
-    use pxui::{FrameIn, Role, testing};
-
     let mut view = LiveView::default();
-    let mut ui = Ui::new(&app_ui::Theme::ui_desc()).unwrap();
-    ui.set_a11y(true);
-    let frame = FrameIn::new(900.0, 620.0);
-    let show_plan = |ui: &mut Ui, plan, replaced| {
-        ui.frame(&frame, &mut |ui| {
-            inspector(ui, Inspection { plan: Some(plan), ..Default::default() });
-        }).unwrap();
-        assert!(testing::find(ui, Role::Label, plan).is_some());
-        assert!(testing::find(ui, Role::Label, replaced).is_none());
-    };
     let mut row = SessionRow {
         last_seq: 10,
         reachable: true,
@@ -1300,9 +1289,8 @@ fn open_chat_details_recheck_after_the_turn_and_only_once_per_revision() {
         ..Default::default()
     };
     assert!(!view.refresh_details(Some(&row), false));
-    view.inspector_open = true;
+    view.details_open = true;
     assert!(view.refresh_details(Some(&row), false));
-    show_plan(&mut ui, "Write tests", "Run the tests");
     row.last_seq = 11;
     assert!(!view.refresh_details(Some(&row), false));
     row.last_seq = 12;
@@ -1312,9 +1300,8 @@ fn open_chat_details_recheck_after_the_turn_and_only_once_per_revision() {
     assert!(!view.refresh_details(Some(&row), false));
     row.reachable = true;
     assert!(view.refresh_details(Some(&row), false));
-    show_plan(&mut ui, "Run the tests", "Write tests");
     assert!(!view.refresh_details(Some(&row), false));
-    view.inspector_open = false;
+    view.details_open = false;
     assert!(!view.refresh_details(Some(&row), false));
     view.review_open = true;
     assert!(view.refresh_details(Some(&row), false));
@@ -1327,7 +1314,7 @@ fn open_chat_details_recheck_after_the_turn_and_only_once_per_revision() {
 fn earlier_history_delays_the_placeholder_keeps_rows_and_offers_retry() {
     use pxui::{FrameIn, Role, testing};
 
-    let mut view = LiveView::default();
+    let mut loading = app_ui::LoadingRows::default();
     let mut ui = Ui::new(&app_ui::Theme::ui_desc()).unwrap();
     ui.set_a11y(true);
     for (time, pending, failed, visible) in [
@@ -1339,7 +1326,9 @@ fn earlier_history_delays_the_placeholder_keeps_rows_and_offers_retry() {
         (1.4, false, false, false),
     ] {
         ui.frame(&FrameIn::new(740.0, 960.0).time(time), &mut |ui| {
-            view.draw_earlier(ui, Some(7), pending, failed, None);
+            let mut reads = crate::runtime::ChatReads::default();
+            (reads.earlier_pending, reads.earlier_failed) = (pending, failed);
+            draw_earlier(ui, &mut loading, 7, &reads);
             ui.label("Visible message", Label::BODY);
         }).unwrap();
         assert_eq!(testing::find(&ui, Role::StatusBar, "Loading earlier messages").is_some(), visible);

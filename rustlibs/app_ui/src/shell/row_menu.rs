@@ -116,7 +116,7 @@ impl RowMenu {
         let local = act.and_then(|act| match act {
             Act::Rename => Some(Local::Rename(row.node_id.clone(), row.id.clone())),
             Act::CopyId => { let _ = ui.request_clipboard_write(&row.id); None }
-            Act::Restart => { self.submit(row, if resumes(row) { SessionChange::Resume } else { SessionChange::Restart }); None }
+            Act::Restart => { self.submit(row, if resumes(row) { SessionChange::Resume(None) } else { SessionChange::Restart }); None }
             Act::Move => { self.move_sheet(row); None }
             Act::Install | Act::Settings => Some(Local::Route(Route::Project {
                 machine: row.node_id.clone(), folder: project_directory(row).into(), install: act == Act::Install, find: None,
@@ -142,7 +142,7 @@ impl RowMenu {
         let items = [
             (0, Act::Rename, "Rename…", "F2", free && row.archived_at.is_none() && row.conversation_state.as_ref() != "starting"),
             (0, Act::CopyId, "Copy session ID", "", true),
-            (1, Act::Restart, if resumes(row) { "Resume" } else { "Restart…" }, "", change(if resumes(row) { SessionChange::Resume } else { SessionChange::Restart })),
+            (1, Act::Restart, if resumes(row) { "Resume" } else { "Restart…" }, "", change(if resumes(row) { SessionChange::Resume(None) } else { SessionChange::Restart })),
             (1, Act::Move, "Move to…", "", free && SessionChange::can_move(row) && store.gateways.iter().any(|peer| peer.online && peer.id != row.node_id)),
             (1, Act::Install, "Install package…", "", row.reachable && !row.directory.is_empty()),
             (1, Act::Settings, "Project settings…", "", row.reachable && !row.directory.is_empty()),

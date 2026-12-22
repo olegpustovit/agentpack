@@ -86,10 +86,10 @@ mod tests {
     fn pending_working_idle_and_read_only_use_registered_language() {
         let state = std::cell::Cell::new(State::Pending);
         let mut build = |ui: &mut Ui| {
-            ui.label("Fixture chat", Label::BODY);
+            ui.label("Fixture chat", pxui::Label::BODY);
             state.get().draw(ui, 2.0);
         };
-        let mut ui = pxui::doc::frames(1, &mut build);
+        let mut ui = crate::doc::frames(1, &mut build);
         assert!(testing::find(&ui, Role::Label, "Pending").is_some());
         state.set(State::Working {
             since: 0.0,
