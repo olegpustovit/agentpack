@@ -179,7 +179,7 @@ impl Images {
     }
 }
 
-fn prepare_attachments(
+pub(super) fn prepare_attachments(
     media: ClipboardMedia,
     slots: usize,
     remaining: u64,

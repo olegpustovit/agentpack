@@ -181,16 +181,20 @@ fn drafts_flush_and_restore_by_account_node_and_chat() {
     assert!(key == crew);
     assert_eq!(legacy.text, "legacy text");
     assert!(worker.save("user@example.test", &crew, Draft::default()));
+    let original = data.join("a.png");
+    std::fs::write(&original, b"fixture bytes").unwrap();
+    let attachments = super::image_worker::prepare_attachments(
+        pxui_host::ClipboardMedia::Files(vec![original.clone().into()]),
+        1,
+        app_core::images::ATTACHMENT_LIMIT,
+    ).unwrap();
+    std::fs::remove_file(original).unwrap();
     let result = worker.save(
         "user@example.test",
         &chat,
         Draft {
             text: " drafted text ".into(),
-            attachments: vec![app_core::intents::Attachment {
-                path: "/fixture/a.png".into(),
-                name: "a.png".into(),
-                contents: Some(std::sync::Arc::new(b"fixture bytes".to_vec())),
-            }],
+            attachments: attachments.iter().map(app_core::intents::Attachment::from_image).collect(),
         },
     );
     assert!(result);

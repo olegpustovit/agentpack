@@ -1154,7 +1154,16 @@ impl App {
             {
                 if self.app.shell().new_sheet.open { continue; }
                 if let Some(runtime) = &mut self.runtime {
-                    redraw |= self.live_view.attach(paths, &self.store, runtime);
+                    if let (Some(key), Some((slots, remaining))) = (
+                        runtime.selected.clone(),
+                        self.live_view.attachment_budget(&self.store, runtime),
+                    ) {
+                        let files = paths.iter().map(|path| path.as_str().into()).collect();
+                        runtime.prepare_attachments(
+                            AttachmentTarget::Chat(key), ClipboardMedia::Files(files), slots, remaining,
+                        );
+                        redraw = true;
+                    }
                 } else {
                     #[cfg(feature = "fixtures")]
                     {

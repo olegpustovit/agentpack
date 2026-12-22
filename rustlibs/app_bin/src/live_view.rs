@@ -222,18 +222,6 @@ impl LiveView {
         *self = Self::default();
     }
 
-    pub fn attach(&mut self, paths: &[String], store: &Store, live: &mut Runtime) -> bool {
-        if writable(store, live) {
-            if let Some(i) = self.draft {
-                let slot = &mut self.drafts[i];
-                slot.composer.attach(paths);
-                if !slot.save(store, live) { live.draft_failed(); }
-                return true;
-            }
-        }
-        false
-    }
-
     pub fn attachment_budget(&self, store: &Store, live: &Runtime) -> Option<(usize, u64)> {
         if !writable(store, live) {
             return None;
