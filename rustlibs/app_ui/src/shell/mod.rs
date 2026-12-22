@@ -24,6 +24,8 @@ use build_list::BuildList;
 use new_session::NewSheet;
 use project::ProjectPage;
 
+const COMPACT_WIDTH: f32 = 700.0;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ListSwitch {
     Agents,
@@ -167,13 +169,12 @@ impl Shell {
             self.chat_drawn = false;
             self.chat_action = None;
         }
-        self.build.changing_visibility = self.visibility.pending();
-        let (mut dirty, local) = self.row_menu.draw(ui, store);
+        let (mut dirty, local) = self.row_menu.draw(ui, store, self.visibility.pending());
         if let Some(local) = local {
             match local {
                 row_menu::Local::Route(route) => self.navigate(route),
                 row_menu::Local::Visibility(change) => {
-                    if !self.visibility.pending() { self.build.pending_visibility = Some(change); }
+                    self.visibility.queue(change);
                 }
                 row_menu::Local::Terminal(route) => {
                     let chat = matches!(&route, Route::Session { machine, id, .. } if store.session(machine, id).is_some_and(|row| row.transport.as_ref() == "acp"));
@@ -210,7 +211,7 @@ impl Shell {
             dirty = true;
         }
         let content = ui.content_rect();
-        if content.w < 700.0 {
+        if content.w < COMPACT_WIDTH {
             let view = ui.view_size();
             let [safe_top, safe_right, safe_bottom, safe_left] = ui.environment().safe_area;
             let padding = pxui::geom::Edges::new(
@@ -381,6 +382,9 @@ impl Shell {
         let tabs = if self.crew.available() { &TABS[..] } else { &TABS[1..] };
         let offset = usize::from(tabs.len() == 2);
         let pick = ui.segmented("compact-tabs", tabs, selected.checked_sub(offset), &pxui::Segmented::DEFAULT.name("Main tabs"));
+        if !pick.response.clicked && !pick.response.changed {
+            return false;
+        }
         let Some(chosen) = pick.chosen.map(|index| index + offset) else { return false };
         let at_root = matches!(self.route, Route::Agents | Route::Sessions { .. } | Route::System { .. });
         if chosen == selected && at_root {
@@ -614,9 +618,7 @@ impl Shell {
     pub fn reset_session_actions(&mut self) { self.row_menu = Default::default(); }
 
     pub fn take_visibility_action(&mut self) -> Option<visibility::Change> {
-        self.visibility
-            .take_action()
-            .or_else(|| self.build.pending_visibility.take())
+        self.visibility.take_action()
     }
 
     pub fn sessions_changed(&mut self) {
@@ -788,6 +790,119 @@ mod frame_tests {
         frame(&mut ui, &[Event::pointer(Event::POINTER_PRESSED, 0, x, y)]);
         frame(&mut ui, &[Event::pointer(Event::POINTER_RELEASED, 0, x, y)]);
         assert_eq!(ui.clipboard_request(), Some(row.id.as_ref()));
+    }
+
+    #[test]
+    fn build_rows_keep_their_title_metadata_and_menu_together() {
+        use app_core::store::{Gateway, SessionRow};
+
+        let mut store = Store::default();
+        store.gateways.push(Gateway {
+            id: "peer".into(),
+            name: "Mac mini".into(),
+            ..Default::default()
+        });
+        store.sessions = vec![
+            SessionRow {
+                id: "review".into(),
+                node_id: "peer".into(),
+                name: "Review the changes".into(),
+                harness: "codex".into(),
+                conversation_state: "needs_you".into(),
+                ..Default::default()
+            },
+            SessionRow {
+                id: "finish".into(),
+                node_id: "peer".into(),
+                name: "Finish the draft".into(),
+                harness: "claude".into(),
+                ..Default::default()
+            },
+        ];
+        for (width, height, safe_area, touch, list_right) in [
+            (393.0, 852.0, [54.0, 0.0, 34.0, 0.0], 44.0, 393.0),
+            (1200.0, 800.0, [0.0; 4], 28.0, 288.0),
+        ] {
+            let route = if width < COMPACT_WIDTH {
+                Route::Sessions { filters: SessionQuery::default() }
+            } else {
+                palette::session_route(&store.sessions[0])
+            };
+            let mut shell = Shell::new(route);
+            let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
+            ui.set_a11y(true);
+            let input = pxui::FrameIn::new(width, height)
+                .environment(pxui::Environment::new(safe_area));
+            for _ in 0..3 {
+                ui.frame(&input, &mut |ui| { shell.frame(ui, &store); }).unwrap();
+            }
+            let marker = testing::find(&ui, Role::Label, "Needs you").unwrap();
+            let menus = ui.a11y_nodes().iter().filter(|node| {
+                node.is_role(Role::Button)
+                    && ui.a11y_name_of(node) == "Session actions"
+                    && node.rect.x < list_right
+            });
+            assert_eq!(menus.clone().count(), 2);
+            for ((title, detail), menu) in [
+                ("Review the changes", "codex · Mac mini"),
+                ("Finish the draft", "claude · Mac mini"),
+            ].into_iter().zip(menus) {
+                let open = testing::find(&ui, Role::Button, title).unwrap();
+                let name = testing::find(&ui, Role::Label, title).unwrap();
+                let detail = testing::find(&ui, Role::Label, detail).unwrap();
+                assert_eq!(name.x, detail.x);
+                assert!(open.y <= name.y && name.y + name.h <= detail.y);
+                assert!(detail.y + detail.h <= open.y + open.h);
+                assert!(open.x + open.w <= menu.rect.x && menu.rect.x + menu.rect.w <= list_right);
+                assert!(menu.rect.y >= open.y && menu.rect.y + menu.rect.h <= open.y + open.h);
+                assert!(menu.rect.w >= touch && menu.rect.h >= touch);
+                let text_center = (name.y + detail.y + detail.h) / 2.0;
+                let menu_center = menu.rect.y + menu.rect.h / 2.0;
+                assert!((text_center - menu_center).abs() <= 2.0);
+                assert!(marker.x + marker.w <= name.x);
+            }
+            assert_eq!((marker.w, marker.h), (6.0, 6.0));
+            assert_eq!(ui.layers().flat_map(|layer| layer.instances.iter())
+                .filter(|instance| instance.color == [198, 244, 50, 255]).count(), 1);
+            assert!(testing::find(&ui, Role::Button, "Close").is_none());
+        }
+    }
+
+    #[test]
+    fn session_reopen_frame_emits_the_owning_node_and_saved_id() {
+        let mut store = Store::default();
+        store.history.push(app_core::store::SessionRow {
+            id: "earlier".into(),
+            node_id: "peer".into(),
+            name: "Closed chat".into(),
+            closed_at: Some("fixture".into()),
+            reachable: true,
+            ..Default::default()
+        });
+        let mut shell = Shell::new(Route::Sessions {
+            filters: SessionQuery { view_history: true, ..Default::default() },
+        });
+        let mut ui = doc::frames(1, &mut |_| {});
+        let frame = |ui: &mut Ui, shell: &mut Shell, event: &[Event]| {
+            let time = ui.now() + 0.1;
+            ui.frame(&pxui::FrameIn::new(393.0, 852.0).time(time).events(event),
+                &mut |ui| { shell.frame(ui, &store); }).unwrap();
+        };
+        for _ in 0..3 { frame(&mut ui, &mut shell, &[]); }
+        let more = testing::find(&ui, Role::Button, "Session actions").unwrap();
+        let (x, y) = (f64::from(more.x + more.w / 2.0), f64::from(more.y + more.h / 2.0));
+        for kind in [Event::POINTER_PRESSED, Event::POINTER_RELEASED] {
+            frame(&mut ui, &mut shell, &[Event::pointer(kind, 0, x, y)]);
+        }
+        frame(&mut ui, &mut shell, &[]);
+        let reopen = ui.a11y_nodes().iter().find(|node| {
+            node.is_role(Role::MenuItem) && ui.a11y_name_of(node) == "Reopen"
+        }).unwrap().id;
+        ui.inject_a11y(&[pxui::A11yAction { id: reopen, action_code: 1, ..Default::default() }]);
+        frame(&mut ui, &mut shell, &[]);
+        assert_eq!(shell.take_visibility_action(), Some(visibility::Change {
+            node: "peer".into(), session: "earlier".into(), closed: false,
+        }));
     }
 
     #[test]

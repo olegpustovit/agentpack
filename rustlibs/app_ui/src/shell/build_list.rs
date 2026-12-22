@@ -1,8 +1,9 @@
 use app_core::store::{SessionRow, Store};
-use pxui::ui::{int_key, Node, SectionList, SectionPart};
-use pxui::{SearchField, Ui};
+use pxui::geom::{Rect, Rgba};
+use pxui::ui::{int_key, Along, Axis, Look, Node, Role, SectionList, SectionPart, Size};
+use pxui::{Button, Fill, Icon, IconButton, Label, Paint, Point, SearchField, Ui};
 
-use super::{history::Paging, visibility::Change};
+use super::{history::Paging, COMPACT_WIDTH};
 use crate::route::{Route, SessionQuery};
 
 pub const MAX_VISIBLE: usize = 1024;
@@ -24,8 +25,6 @@ pub struct BuildList {
     rows_revision: u64,
     history: Paging,
     history_changed: bool,
-    pub(super) pending_visibility: Option<Change>,
-    pub(super) changing_visibility: bool,
     pub(super) pending_open: Option<usize>,
     pub(super) pending_context: Option<(usize, pxui::Point)>,
 }
@@ -43,8 +42,6 @@ impl BuildList {
             rows_revision: 0,
             history: Paging::default(),
             history_changed: false,
-            pending_visibility: None,
-            changing_visibility: false,
             pending_open: None,
             pending_context: None,
         };
@@ -191,61 +188,41 @@ impl BuildList {
         if self.shows_older() {
             dirty |= self.history.draw(ui);
         }
-        let visible_len = self.visible_len;
-        let list = SectionList::new(visible_len)
-            .row_h(40.0)
-            .overlay_scrollbar();
-        let mut visibility = None;
-        let mut click_open = None;
+        let compact = ui.content_rect().w < COMPACT_WIDTH;
+        let mut open = None;
         let mut context = None;
         let mut draw_rows = |ui: &mut Ui| {
-            ui.section_list(
-                "build-sessions",
-                &list,
-                &|i| i as i64,
-                &mut |ui, part, _| {
-                    if let SectionPart::Row(i) = part {
-                        let index = self.visible_idx[i];
-                        let Some(row) = store.session_at(index) else {
-                            return;
-                        };
-                        match draw_row(ui, row, i as i64, self.changing_visibility) {
-                            Some(RowAction::Open) => click_open = Some(index),
-                            Some(RowAction::Visibility(closed)) => {
-                                visibility = Some((index, closed))
-                            }
-                            Some(RowAction::Context(at)) => context = Some((index, at)),
-                            None => {}
-                        }
-                    }
-                },
-            );
+            self.draw_rows(ui, store, compact, &mut |index, action| match action {
+                RowAction::Open => open = Some(index),
+                RowAction::Context(at) => context = Some((index, at)),
+            });
         };
-        if visible_len > 0 {
-            ui.view_of(
-                "build-rows",
-                &(self.rows_revision, self.changing_visibility),
-                &mut draw_rows,
-            );
+        if self.visible_len > 0 {
+            ui.view_of("build-rows", &(self.rows_revision, compact), &mut draw_rows);
         } else {
             draw_rows(ui);
         }
-        if let Some((index, closed)) = visibility {
-            self.pending_visibility = store
-                .session_at(index)
-                .map(|row| Change::from_row(row, closed));
-            dirty = true;
-        }
-        self.pending_open = click_open;
+        self.pending_open = open;
         self.pending_context = context;
         dirty || context.is_some()
     }
 
     pub fn warm_scroll_frame(&mut self, ui: &mut Ui, store: &Store) {
         self.rebuild(store);
-        let visible_len = self.visible_len;
-        let list = SectionList::new(visible_len)
-            .row_h(40.0)
+        self.draw_rows(ui, store, ui.content_rect().w < COMPACT_WIDTH, &mut |_, _| {});
+    }
+
+    fn draw_rows(
+        &self,
+        ui: &mut Ui,
+        store: &Store,
+        compact: bool,
+        action: &mut dyn FnMut(usize, RowAction),
+    ) {
+        let height = if compact { 64.0 } else { 40.0 };
+        let menu_size = if compact { 44.0 } else { 28.0 };
+        let list = SectionList::new(self.visible_len)
+            .row_h(height)
             .overlay_scrollbar();
         ui.section_list(
             "build-sessions",
@@ -255,7 +232,16 @@ impl BuildList {
                 if let SectionPart::Row(i) = part {
                     let index = self.visible_idx[i];
                     if let Some(row) = store.session_at(index) {
-                        let _ = draw_row(ui, row, i as i64, self.changing_visibility);
+                        if let Some(picked) = draw_row(
+                            ui,
+                            row,
+                            machine_name(store, row),
+                            i as i64,
+                            height,
+                            menu_size,
+                        ) {
+                            action(index, picked);
+                        }
                     }
                 }
             },
@@ -263,13 +249,17 @@ impl BuildList {
     }
 }
 
-fn matches_find(store: &Store, row: &SessionRow, find: &str) -> bool {
-    let folder = row.directory.rsplit(['/', '\\']).next().unwrap_or_default();
-    let machine = store
+fn machine_name<'a>(store: &'a Store, row: &'a SessionRow) -> &'a str {
+    store
         .gateways
         .iter()
         .find(|gateway| gateway.id == row.node_id)
-        .map_or(row.node_id.as_ref(), |gateway| gateway.name.as_ref());
+        .filter(|gateway| !gateway.name.is_empty())
+        .map_or(row.node_id.as_ref(), |gateway| gateway.name.as_ref())
+}
+
+fn matches_find(store: &Store, row: &SessionRow, find: &str) -> bool {
+    let folder = row.directory.rsplit(['/', '\\']).next().unwrap_or_default();
     let parent = (!row.parent_id.is_empty())
         .then(|| store.session(&row.node_id, &row.parent_id))
         .flatten();
@@ -283,7 +273,7 @@ fn matches_find(store: &Store, row: &SessionRow, find: &str) -> bool {
         row.title.as_ref(),
         row.project_key.as_ref(),
         folder,
-        machine,
+        machine_name(store, row),
         row.harness.as_ref(),
         working,
         parent.map_or("", |parent| &parent.name),
@@ -301,45 +291,94 @@ fn matches_find(store: &Store, row: &SessionRow, find: &str) -> bool {
 
 enum RowAction {
     Open,
-    Visibility(bool),
-    Context(pxui::Point),
+    Context(Point),
 }
 
-fn draw_row(ui: &mut Ui, row: &SessionRow, row_key: i64, changing: bool) -> Option<RowAction> {
+const NEEDS_YOU: Rgba = Rgba::rgb(198, 244, 50);
+
+fn draw_more(paint: &mut Paint<'_>, rect: Rect, ink: Rgba, _: u32) {
+    let (x, y) = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
+    for dx in [-5.0, 0.0, 5.0] {
+        paint.circle((x + dx, y), 1.4, Some(Fill::new(ink)), None);
+    }
+}
+
+fn draw_row(
+    ui: &mut Ui,
+    row: &SessionRow,
+    machine: &str,
+    key: i64,
+    height: f32,
+    menu_size: f32,
+) -> Option<RowAction> {
+    let name = if row.name.is_empty() {
+        row.title.as_ref()
+    } else {
+        row.name.as_ref()
+    };
+    let name = if name.is_empty() {
+        row.id.as_ref()
+    } else {
+        name
+    };
     let mut action = None;
-    let archived = row.archived_at.is_some();
-    let closed = row.closed_at.is_some();
-    let needs_you = row.conversation_state.as_ref() == "needs_you";
-    let disabled = changing || !row.reachable;
-    ui.row(Node::row().gap(6.0), |ui| {
-        if needs_you {
-            ui.label("Needs you", pxui::Label::CAPTION);
-        }
-        let button = ui.button(
-            int_key(row_key, 3),
-            row.name.as_ref(),
-            &pxui::Button::DEFAULT,
-        );
-        if button.secondary {
-            let (x, y) = ui.signal(&button.handle).press_point;
-            action = Some(RowAction::Context(pxui::Point::new(x as f32, y as f32)));
-        } else if button.clicked {
-            action = Some(RowAction::Open);
-        }
-        ui.label(row.harness.as_ref(), pxui::Label::CAPTION);
-        if !archived {
-            if ui
-                .button(
-                    int_key(row_key, 4),
-                    if closed { "Reopen" } else { "Close" },
-                    &pxui::Button::DEFAULT.disabled(disabled),
-                )
-                .clicked
-            {
-                action = Some(RowAction::Visibility(!closed));
+    ui.row(
+        Node::row()
+            .w(Size::Grow)
+            .h_px(height)
+            .center()
+            .gap(6.0)
+            .pad_x(8.0),
+        |ui| {
+            let marker = Node::DEFAULT.w_px(6.0).h_px(6.0);
+            if row.conversation_state.as_ref() == "needs_you" {
+                let dot = ui.node(
+                    "state",
+                    marker
+                        .role(Role::Label)
+                        .look(Look::NONE.fill(NEEDS_YOU).radius(3.0)),
+                );
+                ui.a11y_name(&dot, "Needs you");
+            } else {
+                ui.node("state", marker);
             }
-        }
-    });
+            let open = ui.button_content(
+                int_key(key, 3),
+                &Button::DEFAULT
+                    .size(Size::Grow, Size::Px(height))
+                    .centered()
+                    .axis(Axis::Column)
+                    .content_align(Along::Start)
+                    .name(name),
+                |ui, _| {
+                    ui.label(name, Label::BODY.weight(600).grow().ellipsis());
+                    let meta = Label::CAPTION.grow().ellipsis();
+                    let agent = row.harness.as_ref();
+                    if agent.is_empty() || machine.is_empty() {
+                        ui.label(if agent.is_empty() { machine } else { agent }, meta);
+                    } else {
+                        ui.label_fmt(format_args!("{agent} · {machine}"), meta);
+                    }
+                },
+            );
+            if open.secondary {
+                let (x, y) = ui.signal(&open.handle).press_point;
+                action = Some(RowAction::Context(Point::new(x as f32, y as f32)));
+            } else if open.clicked {
+                action = Some(RowAction::Open);
+            }
+            let more = ui.icon_button(
+                int_key(key, 4),
+                Icon::draw(draw_more, 0),
+                "Session actions",
+                &IconButton::sized(menu_size, menu_size),
+            );
+            if more.clicked {
+                let at = ui.rect(&more.handle);
+                action = Some(RowAction::Context(Point::new(at.x, at.y + at.h)));
+            }
+        },
+    );
     action
 }
 
@@ -372,50 +411,4 @@ fn build_history_renders_archived_matches_and_find_older() {
     assert!(testing::find(&ui, Role::Button, "Find older").is_some());
     assert!(testing::find(&ui, Role::Button, "Close").is_none());
     assert_eq!(list.visible_len, 1);
-}
-
-#[cfg(test)]
-#[test]
-fn session_reopen_frame_emits_the_owning_node_and_saved_id() {
-    use pxui::{testing, ui::Role, FrameIn};
-    let mut store = Store::default();
-    store.history.push(SessionRow {
-        id: "earlier".into(),
-        node_id: "peer".into(),
-        name: "Closed chat".into(),
-        closed_at: Some("fixture".into()),
-        ..Default::default()
-    });
-    let mut list = BuildList::new(SessionQuery {
-        view_history: true,
-        ..SessionQuery::default()
-    });
-    list.finish_history(Ok("".into()));
-    let mut ui = Ui::new(&pxui::UiDesc::DEFAULT).unwrap();
-    ui.set_a11y(true);
-    let mut build = |ui: &mut Ui| {
-        list.draw(ui, &store);
-    };
-    for _ in 0..3 {
-        ui.frame(&FrameIn::new(1200.0, 800.0), &mut build).unwrap();
-    }
-    let reopen = testing::find(&ui, Role::Button, "Reopen").unwrap();
-    for kind in [pxui::Event::POINTER_PRESSED, pxui::Event::POINTER_RELEASED] {
-        let event = pxui::Event {
-            kind,
-            x: (reopen.x + reopen.w / 2.) as f64,
-            y: (reopen.y + reopen.h / 2.) as f64,
-            ..Default::default()
-        };
-        ui.frame(&FrameIn::new(1200.0, 800.0).events(&[event]), &mut build)
-            .unwrap();
-    }
-    assert_eq!(
-        list.pending_visibility,
-        Some(Change {
-            node: "peer".into(),
-            session: "earlier".into(),
-            closed: false
-        })
-    );
 }

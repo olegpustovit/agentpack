@@ -61,6 +61,12 @@ impl Visibility {
         };
     }
 
+    pub(super) fn queue(&mut self, change: Change) {
+        if !self.pending && self.next.is_none() {
+            self.next = Some(change);
+        }
+    }
+
     pub(super) fn take_action(&mut self) -> Option<Change> {
         self.next.take()
     }

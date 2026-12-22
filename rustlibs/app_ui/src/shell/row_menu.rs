@@ -68,7 +68,7 @@ impl RowMenu {
         }
     }
 
-    pub fn draw(&mut self, ui: &mut Ui, store: &Store) -> (bool, Option<Local>) {
+    pub fn draw(&mut self, ui: &mut Ui, store: &Store, changing_visibility: bool) -> (bool, Option<Local>) {
         let mut dirty = self.alerts.draw(ui);
         if let Some(confirmed) = self.alerts.take_confirmation() {
             let command = self.confirmation.take();
@@ -130,7 +130,7 @@ impl RowMenu {
                     MenuItem::new("Stop agent…")
                         .disabled(busy || !SessionChange::Stop.allowed(row)),
                     MenuItem::new(if closed { "Reopen" } else { "Close" })
-                        .disabled(busy || !row.reachable || row.archived_at.is_some()),
+                        .disabled(busy || changing_visibility || !row.reachable || row.archived_at.is_some()),
                     MenuItem::new("Fork chat").disabled(busy || !SessionChange::Fork.allowed(row)),
                     MenuItem::new(if row.tools {
                         "Turn off agentpack tools"
