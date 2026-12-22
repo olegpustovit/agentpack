@@ -873,6 +873,9 @@ impl LiveView {
             Action::Compose(edit) => {
                 if let Some(i) = self.draft {
                     let slot = &mut self.drafts[i];
+                    if matches!(edit, ComposerAction::Changed) && slot.composer.mentions() {
+                        slot.composer.references = app_ui::shell::session_head::references(store, &shell.crew);
+                    }
                     slot.composer.edit(edit, runtime.commands().1, runtime.file_hints());
                     // These take no argument, so picking one runs it.
                     if matches!(edit, ComposerAction::Hint(_)) && matches!(slot.composer.input().0, "/fork" | "/terminal") {
@@ -896,6 +899,7 @@ impl LiveView {
                 let Some(request) = active_request(runtime) else {
                     return;
                 };
+                if let (RequestAction::Open, Some(link)) = (action, &request.link) { shell.session_tools.open(link.clone()); }
                 self.dock.apply(action, std::slice::from_ref(request));
                 if let Some(answer) = self.dock.answers.pop() {
                     let operation = match answer {

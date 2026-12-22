@@ -27,6 +27,8 @@ pub struct Ask<'a> {
 
 struct Hint {
     value: Box<str>,
+    /// What the row says when that is not the value.
+    label: Option<Box<str>>,
     argument: Box<str>,
     text: Box<str>,
     source: Source,
@@ -36,7 +38,17 @@ struct Hint {
 enum Source {
     Gateway,
     Agent,
+    Crew,
+    Sessions,
     Files,
+}
+
+/// An agent or a session a message can name with @; sessions come in the order they are offered.
+pub struct Reference {
+    pub value: Box<str>,
+    pub label: Box<str>,
+    /// Empty for an agent.
+    pub detail: Box<str>,
 }
 
 /// One waiting message over the field.
@@ -101,6 +113,7 @@ pub struct Composer {
     hints: Vec<Hint>,
     query: usize,
     hint: usize,
+    pub references: Vec<Reference>,
 }
 
 impl Default for Composer {
@@ -123,6 +136,7 @@ impl Default for Composer {
             hints: Vec::new(),
             query: 0,
             hint: 0,
+            references: Vec::new(),
         }
     }
 }
@@ -182,6 +196,9 @@ impl Composer {
         self.caret_to(self.draft.len());
         self.refresh_hints(commands, paths);
     }
+
+    /// An @ is in the draft, so its hints need "references".
+    pub fn mentions(&self) -> bool { self.draft.contains('@') || self.edited.contains('@') }
 
     pub fn edit(&mut self, edit: Edit, commands: &[Command], paths: &[Box<str>]) {
         debug_assert!(!matches!(
@@ -300,30 +317,31 @@ impl Composer {
     // The commands or files that finish the word before the caret, 4 px over the field.
     fn draw_hints(&self, ui: &mut Ui, field: pxui::Rect, agent: &str) -> Option<Edit> {
         let mut pick = None;
+        let line = ui.color(TEXT);
         let above = pxui::ui::Placement { side: pxui::ui::Side::Above, align: pxui::ui::Along::Start, gap: S[1], margin: S[3], flip: false };
-        let title = if self.hints[0].source == Source::Files { "Files in this thread" } else { "Commands" };
+        let title = if self.hints[0].value.starts_with('/') { "Commands" } else { "Files in this thread" };
         let overlay = Overlay::DEFAULT.name(title).w_px(field.w.min(448.0)).max_h_px(320.0f32.min(field.y - 2.0 * S[3])).padding(0.0).place(above);
         ui.anchored("composer-hints", field, &overlay, |ui| {
             let ring = Look::NONE.fill(ink(kit::BG)).shadow(pxui::theme::Shadow { color: ink(TEXT), spread: 2.0, ..pxui::theme::Shadow::NONE });
             ui.column(Node::column().w(Size::Grow).max_h(overlay.max_h.unwrap_or(320.0)).pad(S[0]).look(ring).flags(pxui::ui::Flags::SCROLL.or(pxui::ui::Flags::CLIP)), |ui| {
                 for (i, hint) in self.hints.iter().enumerate() {
                     if i == 0 || self.hints[i - 1].source != hint.source {
-                        let heading = match hint.source { Source::Gateway => "Gateway", Source::Agent => agent, Source::Files => title };
+                        let heading = match hint.source { Source::Gateway => "Gateway", Source::Agent => agent, Source::Crew => "Agents", Source::Sessions => "Sessions", Source::Files => title };
                         ui.id(i as u64, |ui| { ui.row(kit::FIT.pad_x(S[2]).pad_y(S[0]), |ui| { ui.label(heading, *META); }); });
                     }
                     let looks = if i == self.hint { const { &pxui::ui::States::of(Look::NONE.fill(ink(PRESS))) } } else { &kit::WASH };
                     let row = ui.pressable(i as u64, Node::column().w(Size::Grow).pad_x(S[2]).pad_y(S[1]).gap(S[0]), &pxui::Pressable::DEFAULT.look(looks).selected(i == self.hint).focus_on_click(false), |ui, _| {
                         ui.row(Node::row().w(Size::Grow).gap(S[2]), |ui| {
                             let mono = META.font(kit::MONO).color(TEXT);
-                            let value = ui.label(&hint.value, mono);
+                            let value = ui.label(hint.label.as_ref().unwrap_or(&hint.value), mono);
                             if let Some(at) = self.matched(&hint.value) {
-                                let _ = ui.text_line_box(&value, &hint.value, mono, &[TextSpan::new(at as u32, (at + self.query) as u32).underline(ink(TEXT))]);
+                                let _ = ui.text_line_box(&value, &hint.value, mono, &[TextSpan::new(at as u32, (at + self.query) as u32).underline(line)]);
                             }
                             if !hint.argument.is_empty() { ui.label_fmt(format_args!("<{}>", hint.argument), mono.color(TEXT2).grow().ellipsis()); }
                         });
                         if !hint.text.is_empty() { ui.label(&hint.text, META.wrap().grow()); }
                     });
-                    ui.a11y_name(&row.handle, &hint.value);
+                    ui.a11y_name(&row.handle, hint.label.as_ref().unwrap_or(&hint.value));
                     if row.clicked { pick = Some(Edit::Hint(i)); }
                 }
             });
@@ -487,19 +505,33 @@ impl Composer {
             let query = query.to_ascii_lowercase();
             if start == 0 || before[..start].ends_with('\n') {
                 self.hints.extend(GATEWAY.iter().filter(|(value, ..)| value[1..].contains(&query)).map(|&(value, argument, text)| {
-                    Hint { value: value.into(), argument: argument.into(), text: text.into(), source: Source::Gateway }
+                    Hint { value: value.into(), label: None, argument: argument.into(), text: text.into(), source: Source::Gateway }
                 }));
             }
             let room = 50 - self.hints.len();
             self.hints.extend(commands.iter().filter(|command| {
                 !GATEWAY.iter().any(|(value, ..)| *value == &*command.name) && command.name.get(1..).is_some_and(|name| name.to_ascii_lowercase().contains(&query))
             }).take(room).map(|command| {
-                Hint { value: command.name.clone(), argument: command.argument.clone(), text: command.text.clone(), source: Source::Agent }
+                Hint { value: command.name.clone(), label: None, argument: command.argument.clone(), text: command.text.clone(), source: Source::Agent }
             }));
         } else if let Some((_, query)) = fragment(before, '@') {
-            let query = query.to_ascii_lowercase();
-            self.hints.extend(paths.iter().filter(|path| path.to_ascii_lowercase().contains(&query)).take(8).map(|path| {
-                Hint { value: format!("@{path}").into(), argument: "".into(), text: path.clone(), source: Source::Files }
+            let query = query.to_lowercase();
+            let (agents, sessions): (Vec<_>, Vec<_>) = self.references.iter().partition(|row| row.detail.is_empty());
+            let hint = |row: &Reference, source| Hint { value: row.value.clone(), label: Some(row.label.clone()), argument: "".into(), text: row.detail.clone(), source };
+            // A finished name offers nothing, so Enter sends.
+            let named = agents.iter().any(|row| row.value[1..].to_lowercase() == query);
+            self.hints.extend(agents.iter().filter(|row| { let name = row.value[1..].to_lowercase(); name.contains(&query) && name != query }).take(8).map(|row| hint(row, Source::Crew)));
+            if !named {
+                let mut ranked: Vec<_> = sessions.iter().filter_map(|row| {
+                    let label = row.label.to_lowercase();
+                    let rank = if label.starts_with(&query) { 0 } else if label.contains(&query) { 1 } else if format!("{} {}", row.detail, row.value).to_lowercase().contains(&query) { 2 } else { return None };
+                    Some((rank, row))
+                }).collect();
+                ranked.sort_by_key(|(rank, _)| *rank);
+                self.hints.extend(ranked.iter().take(8).map(|(_, row)| hint(row, Source::Sessions)));
+            }
+            self.hints.extend(paths.iter().filter(|path| path.to_lowercase().contains(&query)).take(8).map(|path| {
+                Hint { value: format!("@{path}").into(), label: None, argument: "".into(), text: path.clone(), source: Source::Files }
             }));
         }
     }

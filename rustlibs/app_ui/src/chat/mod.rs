@@ -17,7 +17,7 @@ mod state;
 pub use state::working;
 pub(crate) use state::working_detail;
 
-pub use composer::{Ask, Composer, Edit as ComposerAction, QueueEdit, Queued};
+pub use composer::{Ask, Composer, Edit as ComposerAction, QueueEdit, Queued, Reference};
 pub use config::{Config as ChatConfig, ConfigAction, ConfigView, Context};
 pub use panels::{Changes, ChangesAction, Goal, GoalAction, Panel};
 use crate::kit;
