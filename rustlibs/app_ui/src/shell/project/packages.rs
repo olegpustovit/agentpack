@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 #[derive(Default)]
 pub(super) struct Packages {
     find: String,
+    focus_search: bool,
     server_name: String,
     server_url: String,
     catalog: Option<Catalog>,
@@ -51,9 +52,12 @@ impl Packages {
         if self.login.take().is_some() { self.login_failed = true; }
     }
 
-    pub fn seed(&mut self, text: &str) {
+    pub fn seed(&mut self, text: &str, focus: bool) {
         self.find.clear();
         self.find.push_str(text);
+        self.focus_search = focus;
+        self.catalog = None;
+        self.intent = (!text.trim().is_empty()).then_some(Intent::Search);
     }
 
     pub fn replace(&mut self, catalog: Catalog) {
@@ -70,16 +74,18 @@ impl Packages {
         let write = enabled && row.available;
         let mut redraw = false;
         ui.label("Packages", Label::TITLE);
-        if let Some(value) = ui
-            .search_field(
-                "catalog-search",
-                &self.find,
-                &SearchField::DEFAULT.name("Search packages"),
-            )
-            .changed
-        {
+        let search = ui.search_field(
+            "catalog-search",
+            &self.find,
+            &SearchField::DEFAULT.name("Search packages"),
+        );
+        let handle = search.response.handle;
+        if let Some(value) = search.changed {
             self.find.clear();
             self.find.push_str(value);
+        }
+        if std::mem::take(&mut self.focus_search) {
+            ui.focus_box(&handle);
         }
         ui.row(Node::row().gap(8.0), |ui| {
             if ui

@@ -159,7 +159,7 @@ impl ProjectPage {
             self.install_focus = *install;
             if *install || find.is_some() {
                 self.section = Section::Packages;
-                self.packages.seed(find.as_deref().unwrap_or(""));
+                self.packages.seed(find.as_deref().unwrap_or(""), *install);
             }
             if let Some(find) = find {
                 let bytes = find.as_bytes();
@@ -490,6 +490,29 @@ mod tests {
     use crate::route::Route;
     use pxui::ui::Role;
     use pxui::{doc, testing};
+
+    #[test]
+    fn project_package_deep_link_focuses_and_searches_once() {
+        let mut page = ProjectPage::fixture();
+        page.perf_fixture(Section::Packages);
+        page.sync(&crate::parse("/sessions/project/desk/%2Fcheckout?install=1&find=deploy").unwrap());
+        let target = page.target.clone().unwrap();
+        assert!(page.take_action().is_none());
+        page.replace(&target, Reply::Details(Details {
+            row: Some(Project { name: "Fixture".into(), available: true, ..Default::default() }),
+            vault: Vec::new(), apps: Ok(Apps::default()),
+        }, false));
+        let ui = doc::frames(2, &mut |ui| { page.draw(ui); });
+        assert!(ui.a11y_nodes().iter().any(|node| {
+            node.is_role(Role::TextField)
+                && node.states & pxui::A11yStates::FOCUSED.bits() != 0
+                && ui.a11y_value_of(node) == Some("deploy")
+        }));
+        assert!(matches!(page.take_action(), Some((target, Action::Package(PackageAction::Search(query))))
+            if target.directory.as_ref() == "/checkout" && query.as_ref() == "deploy"));
+        page.replace(&target, Reply::Package(PackageReply::Catalog(Default::default())));
+        assert!(page.take_action().is_none());
+    }
 
     #[test]
     fn install_focus_and_mcp_sign_in_states() {

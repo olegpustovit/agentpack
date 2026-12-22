@@ -289,6 +289,9 @@ impl App {
             find: None,
         });
         shell.project.perf_fixture(section);
+        if section == app_ui::shell::project::Section::Packages {
+            shell.navigate(app_ui::parse("/sessions/project/fixture-desk/%2Ffixture%2Fagentpack?install=1").unwrap());
+        }
     }
 
     #[cfg(all(target_os = "macos", feature = "counting"))]
