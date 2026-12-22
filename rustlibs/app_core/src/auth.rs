@@ -69,6 +69,19 @@ impl TokenStorage {
         self.read(origin)?.active.map(Token::parse).transpose()
     }
 
+    /// Keeps the sign-in when the same gateway answers at another address.
+    pub fn move_sign_in(self, from: &str, to: &str) -> io::Result<()> {
+        let Some(active) = self.read(from)?.active else {
+            return Ok(());
+        };
+        self.update(to, |saved| {
+            saved.active = Some(active);
+            true
+        })?;
+        self.update(from, |saved| saved.active.take().is_some())?;
+        Ok(())
+    }
+
     fn read(self, origin: &str) -> io::Result<Credentials> {
         match (self.load)(origin)? {
             Some(value) if value.starts_with('{') => serde_json::from_str(&value).map_err(|_| {
@@ -403,6 +416,30 @@ mod tests {
         client.token = Some(Token::parse(format!("app-{}", "a".repeat(64))).unwrap());
         client.invalidate_token().unwrap();
         assert_eq!(client.auth(), Auth::SignedOut);
+    }
+
+    #[test]
+    fn a_moved_gateway_keeps_its_sign_in() {
+        static SAVED: Mutex<std::collections::BTreeMap<String, String>> =
+            Mutex::new(std::collections::BTreeMap::new());
+        let storage = TokenStorage {
+            save: |origin, token| {
+                let mut saved = SAVED.lock().unwrap();
+                match token {
+                    Some(token) => saved.insert(origin.into(), token.into()),
+                    None => saved.remove(origin),
+                };
+                Ok(())
+            },
+            load: |origin| Ok(SAVED.lock().unwrap().get(origin).cloned()),
+        };
+        let token = format!("app-{}", "a".repeat(64));
+        (storage.save)("http://127.0.0.1:1", Some(&token)).unwrap();
+        storage.move_sign_in("http://127.0.0.1:1", "http://127.0.0.1:2").unwrap();
+        storage.move_sign_in("http://127.0.0.1:1", "http://127.0.0.1:2").unwrap();
+        let saved = SAVED.lock().unwrap();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved["http://127.0.0.1:2"], token);
     }
 
     #[test]

@@ -14,6 +14,7 @@ pub struct GatewayForm {
     pub since: Option<f64>,
     pub unreachable: bool,
     recovery: bool,
+    other: bool,
     email: String,
     password: String,
     confirm: String,
@@ -119,22 +120,29 @@ impl GatewayForm {
                     ui.label("Ask the owner to run ap gateway passwd EMAIL on the gateway machine.", Label::BODY);
                     ui.label("To start over, the owner can run ap gateway reset-owner. This removes all accounts and revokes their logins.", Label::BODY);
                 }
-                const ADDRESS: TextField<'static> = LITERAL.name("Gateway address");
-                if let Some(value) = ui.text_field("gateway-address", &self.address, &ADDRESS).changed {
-                    value.clone_into(&mut self.address);
+                let other = !known || self.unreachable || self.other;
+                if !other && ui.button("gateway-other", "Other gateway", &Button::DEFAULT).clicked {
+                    self.other = true;
+                    action = Some(GatewayAction::Redraw);
+                }
+                if other {
+                    const ADDRESS: TextField<'static> = LITERAL.name("Gateway address");
+                    if let Some(value) = ui.text_field("gateway-address", &self.address, &ADDRESS).changed {
+                        value.clone_into(&mut self.address);
+                        if !known {
+                            self.error = None;
+                        }
+                    }
                     if !known {
-                        self.error = None;
+                        self.draw_error(ui);
                     }
                 }
-                if !known {
-                    self.draw_error(ui);
-                }
                 ui.row(Node::row().gap(8.0), |ui| {
-                    if ui.button("gateway-connect", "Connect", &Button::DEFAULT.disabled(self.address.trim().is_empty())).clicked {
+                    if other && ui.button("gateway-connect", "Connect", &Button::DEFAULT.disabled(self.address.trim().is_empty())).clicked {
                         action = Some(GatewayAction::Connect(self.address.clone()));
                     }
                     #[cfg(not(target_os = "ios"))]
-                    if ui.button("gateway-local", "Use local gateway", &Button::DEFAULT).clicked {
+                    if other && ui.button("gateway-local", "Use local gateway", &Button::DEFAULT).clicked {
                         action = Some(GatewayAction::Local);
                     }
                     if cached && ui.button("cached-sessions", "Go to Sessions", &Button::DEFAULT).clicked {
@@ -194,6 +202,8 @@ fn gateway_claim_and_sign_in_use_secure_password_fields() {
     ui.frame(&frame, &mut |ui| { entry.draw(ui, false); }).unwrap();
     assert!(testing::find(&ui, Role::Button, "Sign in").is_some());
     assert!(testing::find(&ui, Role::TextField, "Confirm password").is_none());
+    assert!(testing::find(&ui, Role::TextField, "Gateway address").is_none());
+    assert!(testing::find(&ui, Role::Button, "Other gateway").is_some());
     entry.unreachable = true;
     ui.frame(&frame, &mut |ui| { entry.draw(ui, true); }).unwrap();
     assert!(testing::find(&ui, Role::Label, "Couldn’t reach the gateway").is_some());
@@ -240,7 +250,7 @@ fn gateway_account_recovery_shows_both_owner_commands() {
 fn gateway_fields_request_their_native_keyboard_traits() {
     use pxui::{Event, FrameIn, Role, testing};
 
-    let mut form = GatewayForm { status: Some(Default::default()), ..Default::default() };
+    let mut form = GatewayForm { status: Some(Default::default()), other: true, ..Default::default() };
     let mut ui = Ui::new(&pxui::UiDesc::DEFAULT).unwrap();
     ui.set_a11y(true);
     let mut frame = |ui: &mut Ui, events: &[Event]| {

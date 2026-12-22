@@ -397,7 +397,10 @@ fn connect(job: Job, storage: TokenStorage, snapshot: Option<Cache>) -> Outcome 
         if !configured {
             let mut gateways =
                 gateway::load(&setup.data).map_err(|_| "Couldn't read saved gateways.")?;
-            gateways.retain(|candidate| candidate.origin() != setup.gateway.origin());
+            gateways.retain(|candidate| {
+                candidate.origin() != setup.gateway.origin()
+                    && !(candidate.is_local() && setup.gateway.is_local())
+            });
             gateways.insert(0, setup.gateway.clone());
             gateway::save(&setup.data, &gateways)
                 .map_err(|_| "Couldn't save the gateway address.")?;
@@ -457,6 +460,15 @@ fn connect(job: Job, storage: TokenStorage, snapshot: Option<Cache>) -> Outcome 
         Ok(())
     })();
     outcome.error = result.err();
+    if outcome.unreachable && setup.gateway.is_local() {
+        if let Some(found) = local().ok().filter(|found| found.gateway.origin() != setup.gateway.origin()) {
+            return if storage.move_sign_in(setup.gateway.origin(), found.gateway.origin()).is_ok() {
+                connect(Job::Probe(Some(found)), storage, None)
+            } else {
+                outcome
+            };
+        }
+    }
     outcome
 }
 

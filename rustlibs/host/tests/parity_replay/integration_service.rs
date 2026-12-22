@@ -324,6 +324,7 @@ fn recorded_integration_gateway_lifecycle_restart() {
     gone(&replay, process);
     let (process, second) = managed(&replay);
     assert_ne!(first.secret, second.secret);
+    assert_eq!(first.address, second.address, "apps keep the saved address across a restart");
     let reply = peer_http(
         "GET",
         "/api/identity",

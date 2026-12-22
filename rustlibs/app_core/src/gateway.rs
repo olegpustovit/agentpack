@@ -7,6 +7,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 use ureq::http::Uri;
 
+const LOCAL: &str = "Local gateway";
 pub const ADDRESS_ERROR: &str = "Use the gateway's HTTPS address";
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -27,6 +28,11 @@ impl Gateway {
 
     pub fn origin(&self) -> &str {
         &self.origin
+    }
+
+    /// Found through this machine's `ap`, so its port can change.
+    pub fn is_local(&self) -> bool {
+        &*self.name == LOCAL && self.origin.starts_with("http://127.0.0.1:")
     }
 }
 
@@ -64,7 +70,7 @@ fn desktop_origin(output: &str) -> io::Result<Gateway> {
         .strip_prefix("http://127.0.0.1:")
         .and_then(|port| port.parse::<u16>().ok());
     if port.is_some_and(|port| port != 0 && address == format!("http://127.0.0.1:{port}")) {
-        return Gateway::new(address, "", "Local gateway").map_err(io::Error::other);
+        return Gateway::new(address, "", LOCAL).map_err(io::Error::other);
     }
     Err(io::Error::new(
         io::ErrorKind::InvalidData,

@@ -12,6 +12,7 @@ use subtle::ConstantTimeEq;
 const STOP: &str = "/api/node/stop";
 const DISABLED_FILE: &str = "disabled";
 const GATEWAY_LOCK: &str = "gateway.lock";
+const PORT_FILE: &str = "port";
 const DISABLED: &[u8] = b"Run agentpack gateway start to enable sharing.\n";
 pub(super) const STOPPING: &str = "{\"stopping\":true}\n";
 const LOCAL_ACCOUNT: Failure = (
@@ -57,6 +58,12 @@ impl Lifecycle {
         })
     }
 
+    /// The port this gateway last served, so apps and agents keep a working address across restarts.
+    pub(super) fn last_port(&self) -> Option<u16> {
+        let port = fs::read_to_string(self.directory.join(PORT_FILE)).ok()?;
+        port.parse().ok().filter(|port| *port != 0)
+    }
+
     pub(super) fn publish(
         &mut self,
         db: &mut Handle,
@@ -88,6 +95,9 @@ impl Lifecycle {
         })
         .map_err(|error| format!("install gateway shutdown handler: {error}"))?;
         let data = serde_json::to_vec(&record).map_err(|error| error.to_string())?;
+        if let Some((_, port)) = address.rsplit_once(':') {
+            publish_private(&self.directory.join(PORT_FILE), port.as_bytes())?;
+        }
         publish_private(&self.directory.join("node.json"), &data)?;
         self.authorization = format!("Bearer {}", record.secret);
         Ok(())

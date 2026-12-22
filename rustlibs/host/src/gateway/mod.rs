@@ -132,10 +132,19 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
         runtime.record(event);
     }
     let _omp_overlay = projects::Overlay::start(&home, &logs.hook.logs)?;
-    let server = Arc::new(
-        Server::http_with_streams(address, routes::stream_socket)
+    // Another program may have taken the previous port; any free port still works.
+    let previous = lifecycle
+        .as_ref()
+        .filter(|_| address.port() == 0)
+        .and_then(lifecycle::Lifecycle::last_port)
+        .and_then(|port| {
+            Server::http_with_streams(SocketAddr::new(address.ip(), port), routes::stream_socket).ok()
+        });
+    let server = Arc::new(match previous {
+        Some(server) => server,
+        None => Server::http_with_streams(address, routes::stream_socket)
             .map_err(|error| error.to_string())?,
-    );
+    });
     let host = server.server_addr().to_string();
     let origin = format!("http://{host}");
     let (mesh, events) = mesh::Mesh::new(&mut db, &server, managed, &logs)?;
