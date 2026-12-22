@@ -1131,7 +1131,9 @@ impl App {
                 if self.loading_fixture {
                     redraw = self.app.frame_with_session(ui, &self.store, &mut |ui, _, _| {
                         self.live_view.draw_loading(ui, true);
-                        self.live_view.draw_earlier(ui, Some(7), true, false, None);
+                        let mut reads = crate::runtime::ChatReads::default();
+                        reads.earlier_pending = true;
+                        live_view::draw_earlier(ui, &mut self.live_view.earlier_loading, 7, &reads);
                     });
                     return;
                 }

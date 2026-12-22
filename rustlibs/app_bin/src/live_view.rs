@@ -39,7 +39,7 @@ pub(super) struct LiveView {
     commands_revision: Option<u64>,
     configuration: ChatConfig,
     loading: app_ui::LoadingRows,
-    earlier_loading: app_ui::LoadingRows,
+    pub(super) earlier_loading: app_ui::LoadingRows,
     /// The details panel is open.
     details_open: bool,
     changes: Changes,
@@ -102,7 +102,7 @@ pub(super) enum Action {
 }
 
 // The line over the transcript that offers earlier history.
-fn draw_earlier(ui: &mut Ui, loading: &mut app_ui::LoadingRows, cursor: u64, reads: &crate::runtime::ChatReads) -> Option<Action> {
+pub(super) fn draw_earlier(ui: &mut Ui, loading: &mut app_ui::LoadingRows, cursor: u64, reads: &crate::runtime::ChatReads) -> Option<Action> {
     if loading.lines(ui, reads.earlier_pending, "Loading earlier messages", 1) || reads.earlier_pending { return None; }
     if let Some(label) = reads.earlier_unavailable {
         ui.label(label, *kit::META);
