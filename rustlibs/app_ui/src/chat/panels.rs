@@ -5,7 +5,7 @@ use crate::shell::session_tools::{more_button, section_text};
 use app_core::chat_controls::GoalChange;
 use app_core::conversation::{Goal as SavedGoal, GoalLimits, PlanStep, StepState};
 use app_core::review::DiffFile;
-use pxui::ui::{Edges, Justify, MenuItem, Node, Size};
+use pxui::ui::{Edges, MenuItem, Node, Size};
 use pxui::{Image, ImageStyle, KeyCode, Label, Mods, Pressable, Rect, Ui};
 use pxui::ui::Overlay;
 
@@ -116,7 +116,7 @@ impl Goal {
         let valid = self.valid();
         let mut action = None;
         let field = |ui: &mut Ui, label: &str, f: &mut dyn FnMut(&mut Ui)| {
-            ui.column(Node::column().w(Size::Grow).gap(S[2]), |ui| {
+            ui.column(Node::column().w(Size::Grow).gap(S[1]), |ui| {
                 ui.label(label, *META);
                 f(ui);
             });
@@ -128,19 +128,13 @@ impl Goal {
             });
             ui.column(Node::column().w(Size::Grow).gap(S[4]), |ui| {
                 field(ui, "Objective", &mut |ui| {
-                    if let Some(text) = super::area(ui, "objective", "Objective", "", &self.objective, 69.0, std::mem::take(&mut self.grab)) { self.objective = text; }
+                    if let Some(text) = super::area(ui, "objective", "Objective", "", &self.objective, 71.0, std::mem::take(&mut self.grab)) { self.objective = text; }
                 });
                 field(ui, "Done when", &mut |ui| {
-                    if let Some(text) = super::area(ui, "checks", "Done when", "go test ./... passes; the PR description is updated", &self.checks, 49.0, false) { self.checks = text; }
+                    if let Some(text) = super::area(ui, "checks", "Done when", "go test ./... passes; the PR description is updated", &self.checks, 51.0, false) { self.checks = text; }
                 });
                 ui.column(Node::column().w(Size::Grow).gap(S[2]), |ui| {
-                    let toggle = ui.pressable("limits", kit::FIT.align(pxui::ui::Align::Center).gap(S[2]), &Pressable::DEFAULT, |ui, _| {
-                        ui.label(if self.limited { "▾" } else { "▸" }, *META);
-                        ui.label("Optional limits", *META);
-                    });
-                    ui.a11y_name(&toggle.handle, "Optional limits");
-                    kit::expandable(ui, &toggle.handle, self.limited);
-                    if toggle.clicked {
+                    if crate::settings::ledger::disclosure(ui, "limits", "Optional limits", self.limited) {
                         self.limited = !self.limited;
                         action = Some(GoalAction::Redraw);
                     }
@@ -157,10 +151,11 @@ impl Goal {
                     }
                 });
             });
-            ui.row(Node::row().w(Size::Grow).justify(Justify::End).gap(S[4]), |ui| {
-                if kit::button_sized(ui, "cancel", "Cancel", kit::Level::Edge, 80.0, false).clicked { action = Some(GoalAction::Done); }
-                if kit::button_sized(ui, "save", if self.saved.is_some() { "Save" } else { "Start" }, kit::Level::Primary, 80.0, !valid).clicked { action = Some(GoalAction::Save); }
-            });
+            match kit::sheet_actions(ui, if self.saved.is_some() { "Save" } else { "Start" }, !valid) {
+                kit::Answer::Open => {}
+                kit::Answer::Cancelled => action = Some(GoalAction::Done),
+                kit::Answer::Confirmed => action = Some(GoalAction::Save),
+            }
         });
         if open { action } else { Some(GoalAction::Done) }
     }

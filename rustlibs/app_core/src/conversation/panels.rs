@@ -17,7 +17,7 @@ pub struct Earlier {
     pub before: Option<u64>,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(default)]
 pub struct Goal {
     pub objective: Box<str>,
@@ -31,7 +31,7 @@ pub struct Goal {
     pub resumed_at: i64,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(default)]
 pub struct GoalLimits {
     #[serde(skip_serializing_if = "Option::is_none")]

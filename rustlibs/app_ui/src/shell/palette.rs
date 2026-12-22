@@ -43,6 +43,7 @@ enum Target {
     Stop,
     Close,
     Fork,
+    CopyLink,
     PullRequest,
     Compact,
     RetryActivity,
@@ -185,6 +186,7 @@ impl Palette {
             if row.reachable && !row.directory.is_empty() { push(Target::Install, HERE, "Install package…", "", ""); }
             if live && row.closed_at.is_none() { push(Target::Close, HERE, if super::build_list::busy(store, row) { "Close session…" } else { "Close session" }, "", ""); }
             if SessionChange::Fork.allowed(row) { push(Target::Fork, HERE, "Fork conversation", "", ""); }
+            push(Target::CopyLink, HERE, "Copy link", "", "");
         }
         if let Some(label) = self.context.git { push(Target::PullRequest, HERE, label, "", ""); }
         if self.context.compact { push(Target::Compact, HERE, "Compact context", "", ""); }
@@ -335,6 +337,12 @@ impl Shell {
                     }
                     None
                 }
+                Target::CopyLink => {
+                    if let Route::Session { machine, id, .. } = &self.route {
+                        let _ = ui.request_clipboard_write(&format!("agentpack://sessions/{machine}/{id}"));
+                    }
+                    None
+                }
                 Target::PullRequest => {
                     if self.session_tools.palette_git_label(&self.route).is_some() {
                         self.session_tools.request_pull_request();
@@ -409,6 +417,13 @@ mod tests {
         };
         choose(&mut shell, "open github compare");
         assert!(matches!(shell.session_tools.take_action(), Some(session_tools::Action::Open(url)) if url.as_ref() == "https://github.com/fixture/project/compare/native"));
+        shell.open_palette();
+        shell.palette.query.push_str("copy link");
+        shell.prepare_palette(&store, true);
+        let mut draw = |ui: &mut Ui| { shell.palette_frame(ui, &store); };
+        let mut ui = pxui::doc::frames(2, &mut draw);
+        pxui::testing::key(&mut ui, KeyCode::Enter, &mut draw);
+        assert_eq!(ui.clipboard_request(), Some(format!("agentpack://sessions/{}/{}", row.node_id, row.id).as_str()));
         choose(&mut shell, "compact context");
         assert!(shell.take_compact_context());
         choose(&mut shell, "retry");

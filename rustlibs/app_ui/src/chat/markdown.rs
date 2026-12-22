@@ -34,7 +34,7 @@ impl MarkdownLabel {
     }
 }
 
-fn heading(level: u8) -> MarkdownLabel { if level == 2 { MarkdownLabel::Title } else { MarkdownLabel::Bold } }
+fn heading(level: u8) -> MarkdownLabel { match level { 2 => MarkdownLabel::Title, 1 | 3 => MarkdownLabel::Bold, _ => MarkdownLabel::Reply } }
 
 /// Visit labels whose width is determined by the row, so its worker can prepare them before drawing.
 pub fn markdown_labels(markdown: &Markdown, width: f32, mut visit: impl FnMut(&str, MarkdownLabel, f32, &[TextSpan])) {
@@ -221,9 +221,9 @@ pub(super) fn plain_table(ui: &mut Ui, columns: &[Box<str>], rows: &[Vec<Box<str
     let mut longest = [0.0f32; COLUMNS];
     let mut service = ui.text_service();
     for (i, widest) in longest[..count].iter_mut().enumerate() {
-        *widest = service.width(&columns[i], kit::META.weight(500), None).unwrap_or_default();
-        for text in rows.iter().filter_map(|row| row.get(i)) { *widest = widest.max(service.width(text, *kit::META, None).unwrap_or_default()); }
-        *widest = widest.ceil() + 16.0;
+        *widest = service.width(&columns[i], meta().weight(500), None).unwrap_or_default();
+        for text in rows.iter().filter_map(|row| row.get(i)) { *widest = widest.max(service.width(text, meta(), None).unwrap_or_default()); }
+        *widest += 16.0;
     }
     let whole: f32 = longest[..count].iter().sum();
     let node = ui.node("table", Node::column().w(Size::Grow));
@@ -232,8 +232,8 @@ pub(super) fn plain_table(ui: &mut Ui, columns: &[Box<str>], rows: &[Vec<Box<str
         for (i, row) in std::iter::once(None).chain(rows.iter().map(Some)).enumerate() {
             ui.id(i as u64, |ui| { ui.row(Node::row(), |ui| {
                 for (j, width) in longest[..count].iter().enumerate() {
-                    let (text, style) = match row { None => (columns.get(j), kit::META.weight(500)), Some(row) => (row.get(j), kit::META.color(TEXT)) };
-                    ui.column(Node::column().w_px(width * share).pad_x(8.0).pad_y(4.0), |ui| { ui.label(text.map_or("", |text| text), style.wrap().grow()); });
+                    let (text, style) = match row { None => (columns.get(j), meta().weight(500)), Some(row) => (row.get(j), meta().color(TEXT)) };
+                    ui.column(Node::column().w_px(width * share).pad_x(8.0).pad_y(if i == 0 { 4.25 } else { 4.5 }), |ui| { ui.label(text.map_or("", |text| text), style.wrap().grow()); });
                 }
             }); });
         }
@@ -282,8 +282,8 @@ fn block_view(ui: &mut Ui, view: View<'_>, block: &Block, links: &mut Links) {
                     if copy_button(ui, "Copy code", meta(), 4.0, true) { let _ = ui.request_clipboard_write(code.trim_end_matches('\n')); }
                 });
                 let offset = links.row_selection.then_some(links.offset + range.start);
-                let menu = ui.column(Node::column().w(Size::Grow).padding(Edges::new(6.0, 0.0, 6.0, 7.0)).flags(Flags::SCROLL_X.or(Flags::CLIP).or(super::CONTEXT_HIT)), |ui| {
-                    code_lines(ui, code, marks, code_text().line_height(if phone() { 27.2 } else { 24.0 }), offset, &mut links.copy);
+                let menu = ui.column(Node::column().w(Size::Grow).flags(Flags::SCROLL_X.or(Flags::CLIP).or(super::CONTEXT_HIT)), |ui| {
+                    ui.column(Node::column().padding(Edges::new(6.0, 0.0, 6.0, 7.0)), |ui| code_lines(ui, code, marks, code_text().line_height(if phone() { 27.2 } else { 24.0 }), offset, &mut links.copy));
                 });
                 if links.copy.is_none() {
                     links.copy = super::context_point(ui, &menu).map(|point| CopyMenu { point, label: "Copy code", text: code.into(), open: None });
@@ -306,7 +306,7 @@ fn block_view(ui: &mut Ui, view: View<'_>, block: &Block, links: &mut Links) {
 }
 
 /// 12 px quiet text on a reply's line height.
-fn meta() -> Label { kit::META.line_height(if phone() { 22.4 } else { 19.2 }) }
+pub(super) fn meta() -> Label { kit::META.line_height(if phone() { 22.4 } else { 19.2 }) }
 
 /// The word Copy, quiet until hovered, which reads Copied for a moment after a press.
 pub(super) fn copy_button(ui: &mut Ui, name: &'static str, label: Label, pad: f32, shown: bool) -> bool {
@@ -463,6 +463,12 @@ pub(super) fn mark_span(mark: &Mark, start: usize, end: usize) -> TextSpan {
     if mark.style & highlight::ITALIC != 0 { span = span.italic(); }
     if mark.style & highlight::DELETED != 0 { span = span.color(ink(DANGER)); }
     span
+}
+
+/// The mark of a changed line of "len" bytes; the words that changed stand on "strong".
+pub(super) fn diff_span(mark: &Mark, len: usize, strong: pxui::theme::ColorToken) -> TextSpan {
+    let span = mark_span(mark, 0, len);
+    if mark.style & app_core::conversation::body::CHANGED != 0 { span.background(ink(strong)) } else { span }
 }
 
 /// One paragraph as one label, so its links wrap with it. Each link's lines get a pressable laid over them.

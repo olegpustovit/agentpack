@@ -1,7 +1,7 @@
 mod machines;
 mod settings;
 mod usage;
-pub(crate) use usage::set_local_time;
+pub(crate) use usage::{set_local_time, time_of_day};
 use machines::machines;
 use usage::{now, usage};
 use app_core::client::{Client, Error, ErrorKind};
@@ -1309,10 +1309,7 @@ impl CrewFeed {
 }
 
 /// "9:05 PM", here, for a Unix time in milliseconds.
-pub(super) fn time_of_day(at: u64) -> String { usage::clock(at as i64 / 1000).unwrap_or_default() }
-
-/// The same with the two-digit hour a chat's replies show, "09:05 PM".
-pub(super) fn reply_time(at: i64) -> String { format!("{:0>8}", time_of_day(at as u64)) }
+pub(super) fn hour_and_minute(at: u64) -> String { usage::clock(at as i64 / 1000).unwrap_or_default() }
 
 /// The messages with which an agent takes the word.
 fn replies(items: &[threads::Item]) -> impl Iterator<Item = &threads::Item> {

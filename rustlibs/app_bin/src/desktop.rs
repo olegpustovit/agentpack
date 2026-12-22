@@ -1051,7 +1051,8 @@ impl App {
         }
         if let Some(runtime) = &mut self.runtime {
             self.redraw |= self.live_view.prepare_drafts(&mut self.crew_view, &self.store, runtime);
-            self.redraw |= self.live_view.sync_head(&self.store, runtime, &mut self.app.shell_mut().head);
+            let shell = self.app.shell_mut();
+            self.redraw |= self.live_view.sync_head(&self.store, runtime, &shell.route, &mut shell.head);
             self.redraw |= self
                 .live_view
                 .prepare(&self.store, runtime, &self.app.shell().route, now);
@@ -1080,6 +1081,8 @@ impl App {
         {
             return Ok(None);
         }
+        // Pictures in a chat are up to a column wide.
+        self.graphics.configure_images(window.scale() as f32, 1024).map_err(|error| error.to_string())?;
 
         #[cfg(all(any(target_os = "macos", target_os = "ios", target_os = "linux"), feature = "counting"))]
         let build_started = thread_cpu_time_ns()?;

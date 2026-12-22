@@ -19,6 +19,12 @@ pub struct ChatHead {
     /// A turn is running and can be stopped.
     pub working: bool,
     pub details: bool,
+    /// Helpers at work, and all of them.
+    pub helpers: (u16, u16),
+    /// The person asked where the helpers are.
+    pub show_helpers: bool,
+    /// The title of the open subagent.
+    pub subagent: Box<str>,
     /// The person pressed Stop.
     pub stop: bool,
     subject: Box<str>,
@@ -60,10 +66,14 @@ impl Shell {
         let bar = ui.row(Node::row().w(Size::Grow), |ui| {
             kit::sticky_head(ui, "session-head", "", |ui| {
                 ui.row(Node::row().w(Size::Grow).h(Size::Grow).align(pxui::ui::Align::Center).gap(S[3]), |ui| {
-                    if subagent && quiet(ui, "parent", "‹ Back").clicked {
-                        next = Some(route(row, SessionQuery { sub: None, ..query(&self.route) }));
+                    let title = session_label(row);
+                    if subagent {
+                        let text = if kit::phone() { "‹".into() } else { format!("‹ {title}") };
+                        let back = quiet(ui, "parent", &text);
+                        ui.a11y_name(&back.handle, "Back to the conversation");
+                        if back.clicked { next = Some(route(row, SessionQuery { sub: None, ..query(&self.route) })); }
                     }
-                    ui.label(&session_label(row), BODY.weight(650).ellipsis().role(pxui::Role::Heading));
+                    ui.label(if subagent { &head.subagent } else { &title }, BODY.weight(650).ellipsis().role(pxui::Role::Heading));
                     ui.label(&head.place, META.grow().ellipsis());
                     if let Some((thread, origin)) = self.crew.build_origin(&row.id) {
                         if text_button(ui, "source-crew-thread", &origin.label, META.weight(700).color(TEXT), TEXT, *CTL, true).clicked {
@@ -81,6 +91,12 @@ impl Shell {
                 if head.working && !subagent && word(ui, "stop", "Stop").clicked { head.stop = true; }
                 if !subagent {
                     if !head.changed.is_empty() && word(ui, "changed", &head.changed).clicked { review = true; }
+                    let (working, all) = head.helpers;
+                    if all > 0 {
+                        let count = if working > 0 { working } else { all };
+                        let text = format!("{count} helper{}{}", if count == 1 { "" } else { "s" }, if working > 0 && !kit::phone() { " working" } else { "" });
+                        if word(ui, "helpers", &text).clicked { head.show_helpers = true; }
+                    }
                     for (index, link) in self.session_tools.links().iter().enumerate() {
                         if word(ui, pxui::ui::int_key(index as i64, 1), &link.label).clicked { open = Some(link.url.clone()); }
                     }
@@ -121,7 +137,7 @@ impl Shell {
                 None => {}
             }
         }
-        let dirty = head.stop || toggle || open.is_some() || reopen || context.is_some() || review || next.is_some() || shown != (head.menu.is_some(), head.details);
+        let dirty = head.stop || head.show_helpers || toggle || open.is_some() || reopen || context.is_some() || review || next.is_some() || shown != (head.menu.is_some(), head.details);
         if toggle { self.terminal.command(false); }
         if let Some(url) = open { self.session_tools.open(url); }
         if reopen { self.visibility.queue(visibility::Change::from_row(row, false)); }
@@ -139,7 +155,7 @@ impl Shell {
     /// The details panel: changed files, then the branch.
     pub(super) fn session_details(&mut self, ui: &mut Ui, chat: &mut Option<&mut dyn FnMut(&mut Ui, &Route, super::ChatPart<'_>)>) -> bool {
         let mut dirty = false;
-        let node = Node::column().w_px(kit::LIST_W).h(Size::Grow).look(pxui::ui::Look::NONE.fill(kit::ink(kit::SURFACE))).flags(Flags::SCROLL.or(Flags::CLIP));
+        let node = Node::column().w_px(kit::LIST_W).h(Size::Grow).look(pxui::ui::Look::NONE.fill(kit::ink(kit::SURFACE))).flags(Flags::SCROLL.or(Flags::CLIP).or(Flags::OVER_THUMB));
         ui.id("details", |ui| { ui.column(node, |ui| {
             ui.row(Node::row().w(Size::Grow).padding(pxui::ui::Edges::new(S[4], 0.0, S[4], S[1])).justify(pxui::ui::Justify::End), |ui| {
                 if word(ui, "hide-details", "Hide details").clicked {

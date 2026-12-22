@@ -60,6 +60,7 @@ pub struct Config {
     model: Rect,
     drag: Option<usize>,
     confirm: Option<&'static str>,
+    wanted: bool,
 }
 
 impl Config {
@@ -68,6 +69,17 @@ impl Config {
 
     /// The context popover is open, so its breakdown is wanted.
     pub fn shows_context(&self) -> bool { matches!(self.open, Some((Open::Context, _))) }
+
+    /// The model in use, when there is a choice of them.
+    pub fn model_name(options: &[ConfigSetting]) -> Option<&str> {
+        options.iter().find_map(|option| match &option.kind {
+            ConfigKind::Choice { selected, choices } if option.role == ConfigRole::Model => choices.get(*selected).map(|choice| recommended(&choice.name)),
+            _ => None,
+        })
+    }
+
+    /// Opens the model and effort popover, as its word does.
+    pub fn show_model(&mut self) { self.wanted = true; }
 
     pub fn draw(&mut self, ui: &mut Ui, view: &ConfigView<'_>) -> Option<ConfigAction> {
         let mut action = None;
@@ -101,7 +113,7 @@ impl Config {
             if let Some(level) = &level { words.push(level); }
             let word = chosen(ui, "model-effort", &words, TEXT);
             ui.a11y_name(&word.handle, &words.join(", "));
-            if word.clicked { open = Some((Open::Effort { models: false, agents: false }, ui.rect(&word.handle))); }
+            if std::mem::take(&mut self.wanted) || word.clicked { open = Some((Open::Effort { models: false, agents: false }, ui.rect(&word.handle))); }
         }
         if let Some(context) = view.context {
             let color = if context.percent >= 90 { kit::DANGER } else { TEXT2 };

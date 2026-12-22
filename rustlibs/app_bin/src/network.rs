@@ -59,6 +59,7 @@ pub(super) enum Command {
     History(Option<Box<str>>),
     ChatDetails(u64, ChatKey, Box<str>, bool),
     ChatFile(u64, ChatKey, Box<str>),
+    ChatOptions(u64, Box<str>, app_core::readers::launch::StartOptions),
     ChatEarlier(u64, ChatKey, u64),
     LaunchRead(u64, Box<str>, app_ui::shell::new_session::Read),
     StartSession(Box<str>, app_core::readers::launch::Start, bool),
@@ -121,6 +122,7 @@ pub(super) enum Message {
     History(Result<app_core::readers::sessions::History, Error>),
     ChatDetails(u64, Result<app_core::conversation::Details, Error>),
     ChatFile(u64, Box<str>, Result<TextFile, Error>),
+    ChatOptions(u64, Vec<app_core::store::ConfigSetting>),
     ChatEarlier(u64, Result<app_core::conversation::Earlier, Error>),
     LaunchRead(u64, app_ui::shell::new_session::Read, Result<app_ui::shell::new_session::Data, Error>),
     StartRecorded(Box<str>),
@@ -610,6 +612,11 @@ impl Network {
                 let content = self.client.conversation_file(&key.node, &key.session, &path).map(TextFile::new);
                 publish(Message::ChatFile(generation, path, content));
             }
+            // Only a stand-in for what the chat's own agent reports, so a failure shows nothing.
+            Command::ChatOptions(generation, node, target) => publish(Message::ChatOptions(
+                generation,
+                self.client.start_options(&node, &target).unwrap_or_default(),
+            )),
             Command::ChatEarlier(generation, key, before) => publish(Message::ChatEarlier(
                 generation,
                 self.client
