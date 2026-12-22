@@ -177,6 +177,7 @@ pub(super) struct ConnectAttempt {
     state: ConnectState,
 }
 
+#[derive(Clone)]
 pub enum ConnectState {
     Opening,
     Waiting,

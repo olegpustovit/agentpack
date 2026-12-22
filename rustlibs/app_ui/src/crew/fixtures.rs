@@ -491,3 +491,36 @@ fn click_thread_menu_item(
     }
     ui.frame(frame, draw).unwrap();
 }
+
+#[test]
+fn crew_saved_roster_opens_a_profile_before_editing() {
+    use pxui::{FrameIn, Role, testing};
+    let mut crew = crew_fixture();
+    let store = Store::default();
+    let mut route = crate::parse("/agents/crew?saved=fixture-agent").unwrap();
+    let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
+    ui.set_a11y(true);
+    let draw = |ui: &mut Ui, events: &[pxui::Event], crew: &mut Crew, route: &mut Route| {
+        ui.frame(&FrameIn::new(740.0, 960.0).events(events), &mut |ui| {
+            if let Some(next) = crew.draw(ui, &store, route) {
+                *route = next;
+            }
+        }).unwrap();
+    };
+    for (label, expected) in [("Dana", "/agents/crew/fixture-agent"), ("Edit", "/agents/crew/fixture-agent?edit=1")] {
+        draw(&mut ui, &[], &mut crew, &mut route);
+        if label == "Dana" {
+            assert!(ui.a11y_nodes().iter().any(|node| ui.a11y_name_of(node) == "Dana"
+                && node.states & pxui::A11yStates::SELECTED.bits() != 0));
+        } else {
+            assert!(testing::find(&ui, Role::Button, "Save").is_none());
+            assert!(testing::find(&ui, Role::Button, "Packages").is_some());
+        }
+        let control = testing::find(&ui, Role::Button, label).unwrap();
+        for kind in [pxui::Event::POINTER_PRESSED, pxui::Event::POINTER_RELEASED] {
+            draw(&mut ui, &[pxui::Event::pointer(kind, 0, f64::from(control.x + control.w / 2.0),
+                f64::from(control.y + control.h / 2.0))], &mut crew, &mut route);
+        }
+        assert_eq!(route, crate::parse(expected).unwrap());
+    }
+}

@@ -126,8 +126,8 @@ impl Shell {
             }
             Route::System { .. } | Route::Machine { .. } => ListSwitch::Build,
             Route::Agents
-            | Route::Crew
-            | Route::CrewEdit { .. }
+            | Route::Crew { .. }
+            | Route::CrewAgent { .. } | Route::CrewEdit { .. }
             | Route::NewThread { .. }
             | Route::Thread { .. } => ListSwitch::Agents,
             _ => self.list,
@@ -201,8 +201,8 @@ impl Shell {
             && matches!(
                 self.route,
                 Route::Agents
-                    | Route::Crew
-                    | Route::CrewEdit { .. }
+                    | Route::Crew { .. }
+                    | Route::CrewAgent { .. } | Route::CrewEdit { .. }
                     | Route::NewThread { .. }
                     | Route::Thread { .. }
             )
@@ -441,7 +441,7 @@ impl Shell {
                 .button("nav-crew", "Crew", &pxui::Button::DEFAULT)
                 .clicked
             {
-                self.navigate(Route::Crew);
+                self.navigate(Route::Crew { saved: None });
                 dirty = true;
             }
         } else if ui
@@ -576,13 +576,19 @@ impl Shell {
                 }
             }
             Route::Agents
-            | Route::Crew
-            | Route::CrewEdit { .. }
+            | Route::Crew { .. }
+            | Route::CrewAgent { .. } | Route::CrewEdit { .. }
             | Route::NewThread { .. }
             | Route::Thread { .. } => {
                 if !self.crew.available() {
                     ui.label("Checking Crew access", pxui::Label::BODY);
                     return false;
+                }
+                if let Route::CrewAgent { id, oauth_login } = &self.route {
+                    if self.system.settings.panes.draw_connection_return(ui, oauth_login.as_deref(), None) {
+                        self.navigate(Route::CrewAgent { id: id.clone(), oauth_login: None });
+                        return true;
+                    }
                 }
                 let next = self.crew.draw(ui, store, &self.route);
                 if matches!(self.route, Route::Thread { .. } | Route::NewThread { .. }) {

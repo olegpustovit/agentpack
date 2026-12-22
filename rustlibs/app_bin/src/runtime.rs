@@ -446,6 +446,7 @@ pub(super) struct Runtime {
 
 struct ConnectionLogin {
     id: Box<str>,
+    returning: bool,
     next: Option<Instant>,
     expires: Instant,
 }
@@ -1040,11 +1041,25 @@ impl Runtime {
                 self.login_due = None;
             }
         }
+        if let Some(id) = shell.route.connection_return() {
+            if shell.system.settings.panes.begin_connection_return(id)
+                && !self.connection_login.as_ref().is_some_and(|login| login.id.as_ref() == id)
+            {
+                let now = Instant::now();
+                self.connection_login = Some(ConnectionLogin {
+                    id: id.into(), returning: true, next: Some(now), expires: now + Duration::from_secs(60),
+                });
+            }
+        }
         if let Some(login) = &mut self.connection_login {
             let now = Instant::now();
             if now >= login.expires {
+                let state = settings::ConnectState::Failed(ErrorKind::Status(410).into());
+                shell.system.settings.panes.finish_connection_return(&login.id, state.clone());
+                if !login.returning {
+                    shell.system.settings.panes.connection_state(state);
+                }
                 self.connection_login = None;
-                shell.system.settings.panes.connection_state(settings::ConnectState::Failed(ErrorKind::Status(410).into()));
             } else if login.next.is_some_and(|next| now >= next) {
                 login.next = if self.net.command(Command::System(SystemRequest::ConnectionStatus(login.id.clone()))) {
                     None
@@ -1286,7 +1301,7 @@ impl Runtime {
                     Ok(login) if !login.login.is_empty() && notify::open_url(platform, &login.authorize_url).is_ok() => {
                         let now = Instant::now();
                         self.connection_login = Some(ConnectionLogin {
-                            id: login.login, next: Some(now), expires: now + Duration::from_secs(10 * 60),
+                            id: login.login, returning: false, next: Some(now), expires: now + Duration::from_secs(10 * 60),
                         });
                         settings::ConnectState::Waiting
                     }
@@ -1298,6 +1313,7 @@ impl Runtime {
             SystemData::ConnectionStatus(id, result) => {
                 use app_core::readers::system_panes::McpLoginState;
                 if let Some(login) = self.connection_login.as_mut().filter(|login| login.id == id) {
+                    let returning = login.returning;
                     let state = match result {
                         Ok(McpLoginState::Pending) => {
                             login.next = Some(Instant::now() + Duration::from_secs(2));
@@ -1315,7 +1331,10 @@ impl Runtime {
                         Err(error) => settings::ConnectState::Failed(error),
                     };
                     self.connection_login = None;
-                    shell.system.settings.panes.connection_state(state);
+                    shell.system.settings.panes.finish_connection_return(&id, state.clone());
+                    if !returning {
+                        shell.system.settings.panes.connection_state(state);
+                    }
                 }
             }
             SystemData::SecretSaved(error) => {
@@ -1328,13 +1347,17 @@ impl Runtime {
                 let id = agent.id.clone();
                 shell.crew.saved(agent);
                 if matches!(&shell.route, Route::CrewEdit { id } if id.as_ref() == previous.as_deref().unwrap_or("new")) {
-                    shell.navigate(Route::CrewEdit { id });
+                    shell.navigate(if previous.is_none() {
+                        Route::Crew { saved: Some(id) }
+                    } else {
+                        Route::CrewAgent { id, oauth_login: None }
+                    });
                 }
             }
             SystemData::CrewRetired(id) => {
                 shell.crew.agents.retain(|row| row.id != id);
                 if matches!(&shell.route, Route::CrewEdit { id: current } if current == &id) {
-                    shell.navigate(Route::Crew);
+                    shell.navigate(Route::Crew { saved: None });
                 }
                 self.reload_system();
             }

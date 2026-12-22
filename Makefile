@@ -146,6 +146,7 @@ app-perf: app-build
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-problem-detail || result=1; \
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-vault || result=1; \
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-vault-secret || result=1; \
+	    "$(APP_PRODUCTS)/agentpack-app" --performance-vault-return || result=1; \
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-git-identities || result=1; \
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-connections || result=1; \
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-omp || result=1; \
@@ -159,6 +160,7 @@ app-perf: app-build
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-crew-offline || result=1; \
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-crew-asks || result=1; \
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-crew-new-thread || result=1; \
+	    "$(APP_PRODUCTS)/agentpack-app" --performance-crew-agent || result=1; \
 	    "$(APP_PRODUCTS)/agentpack-app" --performance-crew-editor || result=1; \
 	    for scenario in fixture-chat-stream long-chat fling text-typing requests chat-sign-in working inspector quick-look goal review older-machine older-vault system-retry; do \
 	        "$(APP_PRODUCTS)/agentpack-app" --performance-$$scenario || result=1; \

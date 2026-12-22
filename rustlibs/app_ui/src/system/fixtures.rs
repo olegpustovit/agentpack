@@ -171,3 +171,37 @@ fn usage_route_shows_fixture_totals_limits_and_hover() {
             .collect::<Vec<_>>()
     );
 }
+
+#[test]
+fn vault_return_shows_result_and_dismisses_only_callback_query() {
+    use super::{Route, Store, System};
+    use pxui::{FrameIn, Role, Ui, testing};
+    let mut system = System::default();
+    system.settings.panes = crate::settings::panes_fixture();
+    let store = Store::default();
+    let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
+    ui.set_a11y(true);
+    let frame = FrameIn::new(900.0, 900.0);
+    let mut query = crate::SystemQuery { oauth_login: Some("fixture-login".into()), ..Default::default() };
+    assert!(system.settings.panes.begin_connection_return("fixture-login"));
+    assert!(!system.settings.panes.begin_connection_return("fixture-login"));
+    system.settings.panes.finish_connection_return("unrelated", crate::settings::ConnectState::Connected);
+    ui.frame(&frame, &mut |ui| { system.draw(ui, &store, &query, Some("vault")); }).unwrap();
+    assert!(testing::find(&ui, Role::Label, "Checking sign-in").is_some());
+    system.settings.panes.finish_connection_return("fixture-login", crate::settings::ConnectState::Connected);
+    ui.frame(&frame, &mut |ui| { system.draw(ui, &store, &query, Some("vault")); }).unwrap();
+    assert!(testing::find(&ui, Role::Label, "Connection signed in").is_some());
+    query.callback = Some("denied".into());
+    query.range = Some("week".into());
+    ui.frame(&frame, &mut |ui| { system.draw(ui, &store, &query, Some("vault")); }).unwrap();
+    assert!(testing::find(&ui, Role::Label, "The server declined sign-in.").is_some());
+    let done = testing::find(&ui, Role::Button, "Done").unwrap();
+    let mut next = None;
+    for kind in [pxui::Event::POINTER_PRESSED, pxui::Event::POINTER_RELEASED] {
+        let event = pxui::Event::pointer(kind, 0, f64::from(done.x + done.w / 2.0), f64::from(done.y + done.h / 2.0));
+        ui.frame(&FrameIn::new(900.0, 900.0).events(&[event]), &mut |ui| {
+            next = system.draw(ui, &store, &query, Some("vault")).or(next.take());
+        }).unwrap();
+    }
+    assert_eq!(next, Some(Route::System { query: crate::SystemQuery { range: Some("week".into()), ..Default::default() }, anchor: Some("vault".into()) }));
+}

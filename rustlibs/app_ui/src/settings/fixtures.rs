@@ -205,15 +205,15 @@ fn settings_connections_follow_browser_completion_and_show_scopes() {
     let frame = FrameIn::new(900.0, 900.0);
     panes.begin_connection("https://build.example.test/mcp".into(), "Build server".into());
     panes.connection_state(ConnectState::Waiting);
-    ui.frame(&frame, &mut |ui| { panes.draw(ui, Pane::Connections); }).unwrap();
+    ui.frame(&frame, &mut |ui| { panes.draw(ui, Pane::Connections, None); }).unwrap();
     assert!(testing::find(&ui, Role::Button, "Stop waiting").is_some());
     assert!(testing::find(&ui, Role::Label, "fixture/package").is_some());
     assert!(testing::find(&ui, Role::Button, "Revoke access").is_some());
     panes.connection_state(ConnectState::Failed(ErrorKind::Status(410).into()));
-    ui.frame(&frame, &mut |ui| { panes.draw(ui, Pane::Connections); }).unwrap();
+    ui.frame(&frame, &mut |ui| { panes.draw(ui, Pane::Connections, None); }).unwrap();
     assert!(testing::find(&ui, Role::Button, "Retry sign-in").is_some());
     panes.connection_state(ConnectState::Connected);
-    ui.frame(&frame, &mut |ui| { panes.draw(ui, Pane::Connections); }).unwrap();
+    ui.frame(&frame, &mut |ui| { panes.draw(ui, Pane::Connections, None); }).unwrap();
     assert!(testing::find(&ui, Role::Label, "Connection signed in").is_some());
 }
 
@@ -231,7 +231,7 @@ fn settings_vault_shows_shared_sign_ins_and_github_permissions() {
     let frame = FrameIn::new(900.0, 900.0);
     ui.frame(&frame, &mut |ui| {
         settings.draw_shared_agents(ui);
-        settings.panes.draw(ui, Pane::Vault);
+        settings.panes.draw(ui, Pane::Vault, None);
     }).unwrap();
     assert!(testing::find(&ui, Role::Label, "Shared with enrolled machines").is_some());
     assert!(testing::find(&ui, Role::Label, "Sign-in expired").is_some());
@@ -240,7 +240,7 @@ fn settings_vault_shows_shared_sign_ins_and_github_permissions() {
     let github = settings.panes.git.as_mut().unwrap()[0].github.as_mut().unwrap();
     github.connected = false;
     ui.frame(&frame, &mut |ui| {
-        settings.panes.draw(ui, Pane::Git);
+        settings.panes.draw(ui, Pane::Git, None);
     }).unwrap();
     assert!(testing::find(&ui, Role::Label, "GitHub disconnected").is_some());
     assert!(testing::find(&ui, Role::Button, "Sign in to GitHub…").is_some());
@@ -340,7 +340,7 @@ fn older_settings_keep_account_and_supported_vault_sections() {
     assert!(testing::find(&ui, Role::Button, "Sign in with Grok").is_none());
     let mut panes = panes_fixture();
     panes.set_needs_update(Pane::Git, true);
-    ui.frame(&frame, &mut |ui| { panes.draw(ui, Pane::Vault); }).unwrap();
+    ui.frame(&frame, &mut |ui| { panes.draw(ui, Pane::Vault, None); }).unwrap();
     assert!(testing::find(&ui, Role::Label, "Needs update").is_some());
     assert!(testing::find(&ui, Role::Label, "Build credentials").is_some());
     assert!(testing::find(&ui, Role::Button, "Add Git identity").is_none());

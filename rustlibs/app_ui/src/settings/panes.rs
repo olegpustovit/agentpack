@@ -61,6 +61,7 @@ pub struct Panes {
     editing: Option<(Box<str>, String)>,
     form: Option<Form>,
     connect: Option<ConnectAttempt>,
+    returned_login: Option<(Box<str>, ConnectState)>,
 }
 
 pub enum PaneAction {
@@ -288,6 +289,54 @@ impl Panes {
         }
     }
 
+    pub fn begin_connection_return(&mut self, id: &str) -> bool {
+        if self.returned_login.as_ref().is_some_and(|(active, _)| active.as_ref() == id) {
+            return false;
+        }
+        self.returned_login = Some((id.into(), ConnectState::Waiting));
+        true
+    }
+
+    pub fn finish_connection_return(&mut self, id: &str, state: ConnectState) {
+        if let Some((_, current)) = self.returned_login.as_mut().filter(|(active, _)| active.as_ref() == id) {
+            *current = state;
+        }
+    }
+
+    pub(crate) fn draw_connection_return(&self, ui: &mut Ui, id: Option<&str>, callback: Option<&str>) -> bool {
+        let feedback = match callback {
+            Some("denied") => Some(("The server declined sign-in.", None)),
+            Some("expired") => Some(("This sign-in link expired or was already used.", None)),
+            Some("canceled") => Some(("Sign-in canceled.", None)),
+            _ => None,
+        };
+        let feedback = if let Some(feedback) = feedback {
+            feedback
+        } else if let Some(id) = id.filter(|id| app_core::conversation::valid_id(id)) {
+            match self.returned_login.as_ref().filter(|(active, _)| active.as_ref() == id).map(|(_, state)| state) {
+                Some(ConnectState::Connected) => ("Connection signed in", None),
+                Some(ConnectState::Failed(error)) => (
+                    if error.kind == ErrorKind::NeedsUpdate { "Needs update" } else { "Couldn't complete the connection" },
+                    error.trace.as_deref(),
+                ),
+                _ => {
+                    ui.label("Checking sign-in", Label::BODY);
+                    return false;
+                }
+            }
+        } else {
+            return false;
+        };
+        let (message, trace) = feedback;
+        let mut done = false;
+        ui.row(Node::row().gap(8.0), |ui| {
+            ui.label(message, Label::BODY);
+            crate::shell::copy_trace(ui, trace);
+            done = ui.button("connection-return-done", "Done", &Button::DEFAULT).clicked;
+        });
+        done
+    }
+
     pub fn stop_connection_wait(&mut self) {
         self.connect = None;
     }
@@ -323,7 +372,7 @@ impl Panes {
         self.action.take()
     }
 
-    pub(crate) fn draw(&mut self, ui: &mut Ui, pane: Pane) -> Option<Pane> {
+    pub(crate) fn draw(&mut self, ui: &mut Ui, pane: Pane, connection: Option<&str>) -> Option<Pane> {
         if pane == Pane::Memory {
             self.draw_memory(ui);
             return None;
@@ -346,10 +395,10 @@ impl Panes {
             Pane::Vault => {
                 ui.label("Vault", Label::TITLE);
                 self.draw_git(ui);
-                self.draw_connections(ui, true);
+                self.draw_connections(ui, true, None);
             }
             Pane::Git => self.draw_git(ui),
-            Pane::Connections => self.draw_connections(ui, false),
+            Pane::Connections => self.draw_connections(ui, false, connection),
             Pane::Omp => self.draw_omp(ui),
             Pane::Memory => unreachable!(),
         }
@@ -456,7 +505,7 @@ impl Panes {
         }
     }
 
-    fn draw_connections(&mut self, ui: &mut Ui, secrets: bool) {
+    fn draw_connections(&mut self, ui: &mut Ui, secrets: bool, selected: Option<&str>) {
         ui.label(
             if secrets { "Secrets" } else { "Connections" },
             Label::TITLE,
@@ -501,7 +550,8 @@ impl Panes {
         {
             shown = true;
             ui.column(Node::column().w(Size::Grow).gap(4.0), |ui| {
-                ui.label(&row.label, Label::BODY);
+                let label = if selected == Some(row.id.as_ref()) { Label::BODY.bold() } else { Label::BODY };
+                ui.label(&row.label, label);
                 if let Some(server) = &row.server {
                     ui.label(server, Label::CAPTION);
                 }
@@ -1037,10 +1087,10 @@ mod tests {
         ui.set_a11y(true);
         let frame = FrameIn::new(900.0, 900.0);
         panes.begin_omp("git.enabled".into(), OmpChange::Reset);
-        ui.frame(&frame, &mut |ui| { panes.draw(ui, Pane::Omp); }).unwrap();
+        ui.frame(&frame, &mut |ui| { panes.draw(ui, Pane::Omp, None); }).unwrap();
         assert!(testing::find(&ui, Role::Label, "Updating value…").is_some());
         panes.finish_omp("git.enabled", Err(ErrorKind::Unreachable.into()));
-        ui.frame(&frame, &mut |ui| { panes.draw(ui, Pane::Omp); }).unwrap();
+        ui.frame(&frame, &mut |ui| { panes.draw(ui, Pane::Omp, None); }).unwrap();
         assert_eq!(panes.omp.as_ref().unwrap()[0].value.as_ref(), "Off");
         assert!(testing::find(&ui, Role::Button, "Retry").is_some());
     }

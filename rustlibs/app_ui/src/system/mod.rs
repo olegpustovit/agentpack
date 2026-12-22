@@ -119,7 +119,15 @@ impl System {
                             if pane == Pane::Vault {
                                 self.settings.draw_shared_agents(ui);
                             }
-                            if let Some(pane) = self.settings.panes.draw(ui, pane) {
+                            let linked_connection = matches!(pane, Pane::Vault | Pane::Connections);
+                            if linked_connection && self.settings.panes.draw_connection_return(ui, query.oauth_login.as_deref(), query.callback.as_deref()) {
+                                next = Some(Route::System {
+                                    query: SystemQuery { callback: None, oauth_login: None, connection: None, ..query.clone() },
+                                    anchor: Some(pane.anchor().into()),
+                                });
+                            }
+                            let displayed = if pane == Pane::Vault && query.connection.is_some() { Pane::Connections } else { pane };
+                            if let Some(pane) = self.settings.panes.draw(ui, displayed, query.connection.as_deref()) {
                                 next = Some(Route::System {
                                     query: query.clone(),
                                     anchor: Some(pane.anchor().into()),

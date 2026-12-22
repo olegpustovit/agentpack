@@ -44,8 +44,8 @@ impl Page {
             },
             Route::Machine { id } => Self::Machine(id.clone()),
             Route::Project { machine, folder, .. } => Self::Project(Target { machine: machine.clone(), directory: folder.clone() }),
-            Route::CrewEdit { .. } => Self::CrewEditor,
-            Route::Agents | Route::Crew | Route::NewThread { .. } => {
+            Route::CrewAgent { .. } | Route::CrewEdit { .. } => Self::CrewEditor,
+            Route::Agents | Route::Crew { .. } | Route::NewThread { .. } => {
                 Self::Crew
             }
             Route::Thread { id, context } => Self::Thread(id.clone(), context.clone()),

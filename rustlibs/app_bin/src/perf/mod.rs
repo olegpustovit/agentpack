@@ -49,6 +49,7 @@ pub(super) enum Scenario {
     PublicAccess,
     Problems(bool),
     VaultSecret,
+    VaultReturn,
     OmpModels,
     Pane(app_ui::settings::Pane),
     OlderMachine,
@@ -254,6 +255,10 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
     }
     if scenario == Scenario::VaultSecret {
         app.perf_show_vault_secret();
+    }
+    if scenario == Scenario::VaultReturn {
+        app.perf_show_settings_pane(app_ui::settings::Pane::Vault);
+        app.app.shell_mut().navigate(app_ui::parse("/system?callback=denied#vault").unwrap());
     }
     if scenario == Scenario::OmpModels {
         app.perf_show_omp_models();
@@ -555,6 +560,7 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
         Scenario::Problems(false) => ("problems", MEASURED_FRAMES),
         Scenario::Problems(true) => ("problem-detail", MEASURED_FRAMES),
         Scenario::VaultSecret => ("vault-secret", MEASURED_FRAMES),
+        Scenario::VaultReturn => ("vault-return", MEASURED_FRAMES),
         Scenario::OmpModels => ("omp-models", MEASURED_FRAMES),
         Scenario::Pane(pane) => (pane.anchor(), MEASURED_FRAMES),
         Scenario::OlderMachine => ("older-machine", MEASURED_FRAMES),

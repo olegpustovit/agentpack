@@ -770,6 +770,30 @@ mod tests {
     }
 
     #[test]
+    fn connection_return_checks_the_login_at_the_gateway() {
+        use app_core::readers::system_panes::McpLoginState;
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let gateway = Gateway::new(&format!("http://{}", server.local_addr().unwrap()), "", "test").unwrap();
+        let worker = thread::spawn(move || {
+            for status in ["pending", "connected"] {
+                let (wire, _, _) = incoming(&server, "/api/mcp/logins/fixture-login");
+                answer(wire, "200 OK", &format!(r#"{{"status":"{status}"}}"#));
+            }
+        });
+        let route = app_ui::parse("/agents/crew/fixture?oauth_login=fixture-login").unwrap();
+        let id = route.connection_return().unwrap();
+        let mut client = Client::new(gateway, TokenStorage {
+            save: |_, _| Ok(()), load: |_| Ok(Some(format!("app-{}", "a".repeat(64)))),
+        }).unwrap();
+        for expected in [McpLoginState::Pending, McpLoginState::Connected] {
+            let data = SystemRequest::ConnectionStatus(id.into()).run(&mut client).unwrap();
+            assert!(matches!(data.as_slice(), [SystemData::ConnectionStatus(login, Ok(actual))]
+                if login.as_ref() == id && *actual == expected));
+        }
+        worker.join().unwrap();
+    }
+
+    #[test]
     fn older_helpers_keep_supported_settings_and_machine_reads() {
         use system_data::{collect, Data, Page};
         let server = TcpListener::bind("127.0.0.1:0").unwrap();

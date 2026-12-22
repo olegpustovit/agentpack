@@ -439,7 +439,8 @@ impl Crew {
                         ui.repaint_after(0.0);
                     }
                 }
-                Route::Crew => next = self.draw_agents(ui),
+                Route::Crew { saved } => next = self.draw_agents(ui, saved.as_deref()),
+                Route::CrewAgent { id, .. } => next = self.draw_agent(ui, id),
                 Route::CrewEdit { id } => next = self.draw_editor(ui, id),
                 _ => {}
             },
@@ -447,7 +448,7 @@ impl Crew {
         next
     }
 
-    fn draw_agents(&self, ui: &mut Ui) -> Option<Route> {
+    fn draw_agents(&self, ui: &mut Ui, saved: Option<&str>) -> Option<Route> {
         let mut next = None;
         ui.label("Crew", Label::TITLE);
         if ui
@@ -464,18 +465,44 @@ impl Crew {
                 ui.row(Node::row().gap(12.0), |ui| {
                     face(ui, &self.agents, &agent.id, false);
                     if ui
-                        .button("open-agent", &agent.name, &Button::DEFAULT)
+                        .button("open-agent", &agent.name, &Button::DEFAULT.selected(saved == Some(agent.id.as_ref())))
                         .clicked
                     {
-                        next = Some(Route::CrewEdit {
-                            id: agent.id.clone(),
-                        });
+                        next = Some(Route::CrewAgent { id: agent.id.clone(), oauth_login: None });
                     }
                     ui.label(&agent.job, Label::BODY);
                 });
             });
         }
         next
+    }
+
+    fn draw_agent(&mut self, ui: &mut Ui, id: &str) -> Option<Route> {
+        let Some(agent) = self.agents.iter().find(|row| row.id.as_ref() == id) else {
+            ui.label("Agent is unavailable", Label::TITLE);
+            return None;
+        };
+        ui.label(&agent.name, Label::TITLE);
+        ui.label(&agent.job, Label::BODY);
+        if !agent.instructions.is_empty() {
+            ui.label(&agent.instructions, Label::BODY.wrap().grow());
+        }
+        if ui.button("edit-agent", "Edit", &Button::DEFAULT).clicked {
+            return Some(Route::CrewEdit { id: agent.id.clone() });
+        }
+        if let Some(workspace) = &agent.workspace {
+            if ui.button("agent-packages", "Packages", &Button::DEFAULT).clicked {
+                return Some(Route::Project {
+                    machine: workspace.machine.clone(), folder: workspace.directory.clone(),
+                    install: false, find: Some("".into()),
+                });
+            }
+        }
+        if let Some(route) = self.draw_connections(ui, id) {
+            return Some(route);
+        }
+        self.draw_wakes(ui, id);
+        None
     }
 
     fn draw_thread(
@@ -778,7 +805,11 @@ impl Crew {
         {
             self.draft = None;
             self.drafted_for = None;
-            return Some(Route::Crew);
+            return Some(if creating {
+                Route::Crew { saved: None }
+            } else {
+                Route::CrewAgent { id: id.into(), oauth_login: None }
+            });
         }
         None
     }

@@ -20,7 +20,8 @@ pub enum Route {
     Agents,
     Thread { id: Box<str>, context: Option<Box<str>> },
     NewThread { with: Option<Box<str>> },
-    Crew,
+    Crew { saved: Option<Box<str>> },
+    CrewAgent { id: Box<str>, oauth_login: Option<Box<str>> },
     CrewEdit { id: Box<str> },
     Sessions { filters: SessionQuery },
     Session { machine: Box<str>, id: Box<str>, filters: SessionQuery },
@@ -68,8 +69,13 @@ fn parse_segments(path: &[&str], query: &str, anchor: Option<&str>) -> Result<Ro
         ["agents"] => Ok(Route::Agents),
         ["agents", "t", id] => Ok(Route::Thread { id: Box::from(*id), context: take_query(query, "context") }),
         ["agents", "new-thread"] => Ok(Route::NewThread { with: take_query(query, "with") }),
-        ["agents", "crew"] => Ok(Route::Crew),
-        ["agents", "crew", id] => Ok(Route::CrewEdit { id: Box::from(*id) }),
+        ["agents", "crew"] => Ok(Route::Crew { saved: take_query(query, "saved") }),
+        ["agents", "crew", id] if *id == "new" || flag_query(query, "edit") => {
+            Ok(Route::CrewEdit { id: (*id).into() })
+        }
+        ["agents", "crew", id] => Ok(Route::CrewAgent {
+            id: (*id).into(), oauth_login: take_query(query, "oauth_login"),
+        }),
         ["sessions"] => Ok(Route::Sessions { filters: session_q }),
         ["sessions", "project", machine, folder] => Ok(Route::Project {
             machine: Box::from(*machine),
@@ -90,13 +96,25 @@ fn parse_segments(path: &[&str], query: &str, anchor: Option<&str>) -> Result<Ro
                 "connections" => "vault",
                 "diagnostics" => "problems",
                 "replication" => "machines",
-                "agents" | "omp" | "notifications" | "sharing" | "vault" | "git" | "memory" => *pane,
+                "agents" | "omp" | "notifications" | "sharing" | "vault" | "git" | "git-identities" | "memory" => *pane,
                 _ => "settings",
             };
             Ok(Route::System { query: parse_system_query(query), anchor: Some(anchor.into()) })
         }
         ["library"] | ["library", ..] => Ok(Route::Sessions { filters: SessionQuery::default() }),
         _ => Err(ParseError::BadPath),
+    }
+}
+
+impl Route {
+    pub fn connection_return(&self) -> Option<&str> {
+        let id = match self {
+            Self::CrewAgent { oauth_login, .. } => oauth_login.as_deref(),
+            Self::System { query, anchor } if matches!(anchor.as_deref(), Some("vault" | "connections"))
+                && !matches!(query.callback.as_deref(), Some("denied" | "expired" | "canceled")) => query.oauth_login.as_deref(),
+            _ => None,
+        }?;
+        app_core::conversation::valid_id(id).then_some(id)
     }
 }
 
@@ -196,10 +214,27 @@ mod tests {
     #[test]
     fn route_login_crew_threads() {
         assert_eq!(parse("/login?return_to=%2Fsessions").unwrap(), Route::Login { return_to: Some(Box::from("/sessions")) });
-        assert_eq!(parse("/agents/crew").unwrap(), Route::Crew);
+        assert_eq!(parse("/agents/crew").unwrap(), Route::Crew { saved: None });
+        assert_eq!(parse("/agents/crew?saved=guide").unwrap(), Route::Crew { saved: Some("guide".into()) });
+        assert_eq!(parse("/agents/crew/guide?edit=1").unwrap(), Route::CrewEdit { id: "guide".into() });
+        assert_eq!(parse("/agents/crew/guide?oauth_login=opaque").unwrap(), Route::CrewAgent {
+            id: "guide".into(), oauth_login: Some("opaque".into()),
+        });
         assert_eq!(parse("/agents/crew/new").unwrap(), Route::CrewEdit { id: Box::from("new") });
         assert_eq!(parse("/agents/t/t1?context=agent").unwrap(), Route::Thread { id: Box::from("t1"), context: Some(Box::from("agent")) });
         assert_eq!(parse("/agents/new-thread?with=claude").unwrap(), Route::NewThread { with: Some(Box::from("claude")) });
+    }
+
+    #[test]
+    fn connection_return_polls_only_valid_ids_on_the_returning_view() {
+        for path in ["/agents/crew/guide?oauth_login=opaque", "/system?oauth_login=opaque#vault", "/settings/connections?oauth_login=opaque"] {
+            assert_eq!(parse(path).unwrap().connection_return(), Some("opaque"));
+        }
+        for path in ["/agents/crew/guide?edit&oauth_login=opaque", "/system?oauth_login=opaque#usage",
+            "/system?callback=denied&oauth_login=opaque#vault", "/system?oauth_login=%2Fother#vault"]
+        {
+            assert_eq!(parse(path).unwrap().connection_return(), None);
+        }
     }
 
     #[test]
