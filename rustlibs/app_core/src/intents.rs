@@ -3,7 +3,7 @@ use crate::conversation::valid_id;
 use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
 use std::fs::{File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -270,6 +270,20 @@ enum Record {
     Recorded(Id),
 }
 
+fn read_record(line: &[u8]) -> Option<Record> {
+    serde_json::from_slice(line).ok().or_else(|| {
+        // Older appends could join a complete record to a torn prefix without a newline.
+        line.iter().enumerate().skip(1).find_map(|(index, byte)| {
+            let suffix = &line[index..];
+            if *byte == b'{' && (suffix.starts_with(b"{\"pending\":") || suffix.starts_with(b"{\"recorded\":")) {
+                serde_json::from_slice(suffix).ok()
+            } else {
+                None
+            }
+        })
+    })
+}
+
 pub struct Queue {
     path: PathBuf,
     pending: Vec<Intent>,
@@ -292,16 +306,10 @@ impl Queue {
             Ok(mut file) => {
                 let mut bytes = Vec::new();
                 file.read_to_end(&mut bytes)?;
-                // A crash before fsync can leave a partial final append. All prior lines are durable.
-                let end = bytes
-                    .iter()
-                    .rposition(|byte| *byte == b'\n')
-                    .map_or(0, |index| index + 1);
-                for line in bytes[..end]
-                    .split(|byte| *byte == b'\n')
-                    .filter(|line| !line.is_empty())
-                {
-                    match serde_json::from_slice(line)? {
+                for line in bytes.split(|byte| *byte == b'\n') {
+                    // A bad line can survive an interrupted append. Later records remain valid.
+                    let Some(record) = read_record(line) else { continue };
+                    match record {
                         Record::Pending(intent) => {
                             if let Some(old) = pending
                                 .iter_mut()
@@ -320,7 +328,8 @@ impl Queue {
                     serde_json::to_writer(&mut compact, &serde_json::json!({"pending":intent}))?;
                     compact.push(b'\n');
                 }
-                crate::disk::replace(&path, &compact)?;
+                // Recovery can still proceed when there is no space to write a compacted copy.
+                let _ = crate::disk::replace(&path, &compact);
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
@@ -482,15 +491,22 @@ impl Queue {
     }
 
     fn append(&self, record: &serde_json::Value) -> io::Result<()> {
-        if !self.path.exists() {
-            // Publish the first entry as an atomic replacement so creation is durable too.
-            let mut line = serde_json::to_vec(record)?;
-            line.push(b'\n');
-            return crate::disk::replace(&self.path, &line);
-        }
-        let mut file = OpenOptions::new().append(true).open(&self.path)?;
         let mut line = serde_json::to_vec(record)?;
         line.push(b'\n');
+        if !self.path.exists() {
+            // Publish the first entry as an atomic replacement so creation is durable too.
+            return crate::disk::replace(&self.path, &line);
+        }
+        let mut file = OpenOptions::new().read(true).append(true).open(&self.path)?;
+        if file.metadata()?.len() > 0 {
+            let mut last = [0];
+            file.seek(SeekFrom::End(-1))?;
+            file.read_exact(&mut last)?;
+            // Separate a torn append without discarding a complete JSON record missing its newline.
+            if last != [b'\n'] {
+                file.write_all(b"\n")?;
+            }
+        }
         file.write_all(&line)?;
         file.sync_all()
     }
@@ -840,6 +856,40 @@ mod tests {
         io::{BufRead, BufReader},
         net::TcpListener,
     };
+
+    #[test]
+    fn intents_recover_complete_records_around_a_torn_append() {
+        let directory = std::env::temp_dir().join(format!("ap-torn-intents-{}", std::process::id()));
+        let mut queue = Queue::open(&directory).unwrap();
+        let enqueue = |queue: &mut Queue| {
+            queue.enqueue("gateway", "owner", None, Kind::TestPush, "{}").unwrap()
+        };
+        let first = enqueue(&mut queue);
+        OpenOptions::new().append(true).open(&queue.path).unwrap()
+            .write_all(b"{\"pending\":").unwrap();
+        let second = enqueue(&mut queue);
+        let legacy = [42; 16];
+        let mut file = OpenOptions::new().append(true).open(&queue.path).unwrap();
+        file.write_all(b"{\"pending\":").unwrap();
+        serde_json::to_writer(&mut file, &Record::Pending(Intent {
+            id: legacy,
+            gateway: "gateway".into(),
+            account: "owner".into(),
+            node: None,
+            kind: Kind::TestPush,
+            body: "{}".into(),
+            attempts: 0,
+            display_files: Vec::new(),
+        })).unwrap();
+        let third = enqueue(&mut queue);
+        OpenOptions::new().write(true).open(&queue.path).unwrap()
+            .set_len(std::fs::metadata(&queue.path).unwrap().len() - 1).unwrap();
+        drop(queue);
+        let queue = Queue::open(&directory).unwrap();
+        assert_eq!(queue.pending().iter().map(|intent| intent.id).collect::<Vec<_>>(), [first, second, legacy, third]);
+        drop(queue);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
 
     fn receiver<const N: usize>(statuses: [u16; N]) -> (Client, std::thread::JoinHandle<Vec<String>>) {
         let server = TcpListener::bind("127.0.0.1:0").unwrap();
