@@ -44,6 +44,13 @@ fn serve() -> Option<(GatewayProcess, Gateway)> {
 }
 
 fn serve_with_agent(synthetic_agent: bool) -> Option<(GatewayProcess, Gateway)> {
+    serve_fixture(synthetic_agent, None)
+}
+
+fn serve_fixture(
+    synthetic_agent: bool,
+    legacy_fixture_hash: Option<&str>,
+) -> Option<(GatewayProcess, Gateway)> {
     let binary = std::env::var_os("AP_NATIVE_TEST_HOST")?;
     // cargo t supplies temporary HOME, AGENTPACK_HOME and XDG paths. Refuse a standalone run.
     let root = std::env::var_os("AGENTPACK_TEST_HOME").expect("run with cargo t");
@@ -53,6 +60,11 @@ fn serve_with_agent(synthetic_agent: bool) -> Option<(GatewayProcess, Gateway)> 
         std::process::id(),
         HOME_NUMBER.fetch_add(1, Ordering::Relaxed)
     ));
+    if let Some(hash) = legacy_fixture_hash {
+        let network = root.join("network");
+        std::fs::create_dir_all(&network).unwrap();
+        std::fs::write(network.join("root-password"), hash).unwrap();
+    }
     let mut command = Command::new(binary);
     command.env_clear().env("AGENTPACK_ACTIVE_PROBES", "0");
     #[cfg(unix)]
@@ -706,28 +718,27 @@ fn native_local_items_move_out_and_put_back_in_the_selected_checkout() {
         project::{Target, artifacts::{ArtifactAction, ArtifactReply, Selection}},
     };
 
-    let Some((_process, gateway)) = serve_with_agent(true) else {
+    // A precomputed hash of PASSWORD for the isolated legacy-claim fixture.
+    const FIXTURE_HASH: &str = "$2a$04$IgmoIgmoIgmoIgmoIgmoIeV9Xcebyni3ibxm4/Q.P6WZ69cH4rbEi";
+    let Some((_process, gateway)) = serve_fixture(true, Some(FIXTURE_HASH)) else {
         eprintln!("AP_NATIVE_TEST_HOST is required for the live gateway contract");
         return;
     };
     let mut client = Client::new(gateway, STORAGE).unwrap();
-    client.claim(EMAIL, PASSWORD, PASSWORD, None).unwrap();
+    client.claim(EMAIL, PASSWORD, PASSWORD, Some(PASSWORD)).unwrap();
     client.sign_in(EMAIL, PASSWORD).unwrap();
     let checkout = std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
         .join("local items checkout");
     let skill = checkout.join(".agents/skills/fixture/SKILL.md");
     let contents = "---\nname: fixture\ndescription: A local fixture skill.\n---\nKeep this file.\n";
-    std::fs::create_dir_all(skill.parent().unwrap()).unwrap();
-    std::fs::write(&skill, contents).unwrap();
-    std::fs::write(checkout.join("agentpack.toml"), "[dependencies]\n").unwrap();
-    let git = |args: &[&str]| {
-        let output = Command::new("git").arg("-C").arg(&checkout).args(args).output().unwrap();
-        assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
-    };
-    git(&["init", "-q"]);
-    git(&["add", "."]);
-    git(&["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "Track local skill"]);
-
+    // The local bundle contains the manifest and the clean, tracked skill.
+    let clone = Command::new("git")
+        .args(["clone", "--quiet", "--template=", "--"])
+        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/local-items-checkout.bundle"))
+        .arg(&checkout)
+        .output()
+        .unwrap();
+    assert!(clone.status.success(), "git clone: {}", String::from_utf8_lossy(&clone.stderr));
     let mut chat = Start {
         directory: checkout.to_str().unwrap().into(),
         harness: "codex".into(),
