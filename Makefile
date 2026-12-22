@@ -78,7 +78,7 @@ pxui/Cargo.toml:
 	git submodule update --init pxui
 
 app-lib: pxui/Cargo.toml
-	cd pxui && PXUI_CONSUMER_DEFAULT_STACK=1 $(SLOT) $(CARGO) build --locked -p pxui_dylib $(APP_CARGO_PROFILE) $(APP_COUNTING) --config 'profile.app.inherits="release"' --config 'profile.hotfix={inherits="release",lto=false,incremental=true,codegen-units=256}' --target-dir "$(abspath $(CARGO_TARGET_DIR))"
+	cd pxui && PXUI_CONSUMER_DEFAULT_STACK=1 $(SLOT) $(CARGO) build --locked -p pxui_dylib $(APP_CARGO_PROFILE) $(APP_COUNTING) --config 'profile.app.inherits="release"' --config 'profile.hotfix.inherits="release"' --config 'profile.hotfix.lto=false' --config 'profile.hotfix.incremental=true' --config 'profile.hotfix.codegen-units=256' --target-dir "$(abspath $(CARGO_TARGET_DIR))"
 	@test "$$(readlink "$(APP_PRODUCTS)/$(APP_PXUI_ABI)")" = "$(APP_PXUI_LIB)" || ln -sfn "$(APP_PXUI_LIB)" "$(APP_PRODUCTS)/$(APP_PXUI_ABI)"
 
 ifneq ($(APP_SDL),)
