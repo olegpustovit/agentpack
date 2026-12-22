@@ -54,7 +54,7 @@ impl Drop for FakeServer {
 pub(super) struct Mesh {
     _daemon: FakeServer,
     socket: tempfile::TempDir,
-    peer: SocketAddr,
+    ports: [SocketAddr; 2],
     pub(super) inbound: SocketAddr,
 }
 
@@ -64,12 +64,24 @@ impl Mesh {
     }
 
     pub(super) fn with_ids(peer: SocketAddr, local: &str, remote: &str) -> Self {
+        let reservation = TcpListener::bind("127.0.0.1:0").unwrap();
+        Self::side([peer, reservation.local_addr().unwrap()], 1, local, remote)
+    }
+
+    pub(super) fn pair(first: &str, second: &str) -> (Self, Self) {
+        let left = TcpListener::bind("127.0.0.1:0").unwrap();
+        let right = TcpListener::bind("127.0.0.1:0").unwrap();
+        let ports = [left.local_addr().unwrap(), right.local_addr().unwrap()];
+        (Self::side(ports, 0, first, second), Self::side(ports, 1, second, first))
+    }
+
+    fn side(ports: [SocketAddr; 2], own: usize, local: &str, remote: &str) -> Self {
         let socket = tempfile::tempdir_in("/tmp").unwrap();
         let status = json!({
             "BackendState":"Running",
-            "Self":{"ID":local,"HostName":"rust","UserID":7,"TailscaleIPs":["100.64.0.2"]},
+            "Self":{"ID":local,"HostName":"rust","UserID":7,"TailscaleIPs":[format!("100.64.0.{}", own + 1)]},
             "Peer":{
-                "go":{"ID":remote,"HostName":"go","UserID":7,"Online":true,"TailscaleIPs":["100.64.0.1"]},
+                "go":{"ID":remote,"HostName":"go","UserID":7,"Online":true,"TailscaleIPs":[format!("100.64.0.{}", 2 - own)]},
                 "blocked":{"ID":"blocked","HostName":"blocked","UserID":8,"Online":true}
             }
         });
@@ -89,19 +101,18 @@ impl Mesh {
                 let _ = r.respond(reply);
             },
         );
-        let reservation = TcpListener::bind("127.0.0.1:0").unwrap();
         Self {
             _daemon: daemon,
             socket,
-            peer,
-            inbound: reservation.local_addr().unwrap(),
+            ports,
+            inbound: ports[own],
         }
     }
 
     pub(super) fn configure(&self, command: &mut std::process::Command) {
         command.env("TS_SOCKET", self.socket.path().join("ts")).env(
             "AGENTPACK_TEST_MESH_PORTS",
-            format!("{},{}", self.peer.port(), self.inbound.port()),
+            format!("{},{}", self.ports[0].port(), self.ports[1].port()),
         );
     }
 

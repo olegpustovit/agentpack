@@ -233,3 +233,72 @@ fn recorded_gateway_mesh() {
     drop((server, mesh, peer, worker));
     replay.check_budget(name);
 }
+
+#[test]
+fn apps_and_machine_settings_read_and_write_the_selected_peer() {
+    use super::{integration_projects::Projects, moves::{git, git_env}};
+
+    let Some(mut left) = Projects::setup(true, gateway_db) else { return };
+    let Some(mut right) = Projects::setup(true, gateway_db) else { return };
+    // A definition for the same project key is supposed to replicate to both peers.
+    git(&left.replay, &left.bin, &left.root.join("checkout"), &[
+        "remote", "set-url", "origin", "https://github.com/Test/OtherFixture.git",
+    ]);
+    for (fixture, local, remote) in [(&mut left, "left", "right"), (&mut right, "right", "left")] {
+        sql(&mut fixture.db, &format!(
+            "UPDATE local_node SET node_id='{local}' WHERE id=1;
+             UPDATE mesh_settings SET value='{local}' WHERE key='main_node';
+             UPDATE sessions SET node_id='{local}';
+             INSERT INTO registry_peers(node_id,mesh) VALUES('{remote}',1);"
+        ));
+    }
+    let (left_mesh, right_mesh) = mesh::Mesh::pair("left", "right");
+    let start = |fixture: &Projects, mesh: &mesh::Mesh| {
+        let mut command = fixture.replay.command();
+        git_env(&mut command, &fixture.bin);
+        mesh.configure(&mut command);
+        command.args(["gateway", "serve", "--listen", "127.0.0.1:0"]);
+        serve(command)
+    };
+    let (_left_server, via) = start(&left, &left_mesh);
+    let (_right_server, peer) = start(&right, &right_mesh);
+    left_mesh.ready();
+    right_mesh.ready();
+
+    let request = |host, method, path, input| {
+        let headers = json!({"Origin":"$ORIGIN", "Cookie":"agentpack_session=owner", "Content-Type":"application/json"});
+        let result = peer_http(method, path, headers, input).request(host);
+        assert_eq!(result.status, 200, "{method} {path}: {}", String::from_utf8_lossy(&result.body));
+        serde_json::from_slice::<Value>(&result.body).unwrap()
+    };
+    let own = request(via, "GET", "/api/worktrees/settings", "");
+    let peer_initial = request(peer, "GET", "/api/worktrees/settings", "");
+    assert_eq!(request(via, "GET", "/api/worktrees/settings?node=right", ""), peer_initial);
+    let changed = request(via, "PUT", "/api/worktrees/settings?node=right", r#"{"clean_after":"30d"}"#);
+    assert_eq!(changed["clean_after"], "30d");
+    assert_eq!(request(peer, "GET", "/api/worktrees/settings", ""), changed);
+    assert_eq!(request(via, "GET", "/api/worktrees/settings", ""), own);
+    assert_eq!(request(via, "GET", "/api/worktrees?node=right", ""), request(peer, "GET", "/api/worktrees", ""));
+    let machine = request(via, "GET", "/api/machine?node=right", "");
+    assert_eq!(machine["os"], request(peer, "GET", "/api/machine", "")["os"]);
+    assert!(machine["cores"].as_u64().is_some_and(|cores| cores > 0));
+
+    let checkout = right.root.join("checkout");
+    let directory = |fixture: &Projects| {
+        url::form_urlencoded::byte_serialize(fixture.root.join("checkout").as_os_str().as_encoded_bytes())
+            .collect::<String>()
+    };
+    let read = format!("/api/projects/apps?directory={}", directory(&right));
+    let left_read = format!("/api/projects/apps?directory={}", directory(&left));
+    let proxy_read = format!("{read}&node=right");
+    let left_before = request(via, "GET", &left_read, "");
+    let peer_before = request(peer, "GET", &read, "");
+    assert_ne!(left_before["project_key"], peer_before["project_key"]);
+    assert_eq!(request(via, "GET", &proxy_read, ""), peer_before);
+    let edit = json!({"directory":checkout,"app":{"run":"echo fixture"}}).to_string();
+    request(via, "PUT", "/api/projects/apps/review?node=right", &edit);
+    let after = request(via, "GET", &proxy_read, "");
+    assert_eq!(after, request(peer, "GET", &read, ""));
+    assert!(after["apps"].as_array().unwrap().iter().any(|app| app["name"] == "review" && app["run"] == "echo fixture"));
+    assert_eq!(request(via, "GET", &left_read, ""), left_before);
+}
