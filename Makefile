@@ -31,6 +31,7 @@ APP_PXUI_LIB = libpxui.so
 APP_PXUI_ABI = libpxui.so.2
 ifeq ($(shell uname -s),Linux)
 APP_BUILD_ENV = $(if $(filter app,$(APP_PROFILE)),CARGO_PROFILE_APP_OPT_LEVEL=z CARGO_PROFILE_APP_LTO=fat CARGO_PROFILE_APP_PANIC=abort)
+APP_STRIP = $(if $(filter app,$(APP_PROFILE)),strip --remove-section=.comment "$(APP_PRODUCTS)/agentpack-app")
 endif
 endif
 
@@ -84,6 +85,7 @@ endif
 
 app-build: app-lib $(APP_SDL)
 	cd rustlibs && $(SLOT) env PXUI_CONSUMER_DEFAULT_STACK=1 $(APP_SDL_ENV) $(APP_BUILD_ENV) $(CARGO) build --locked -p app_bin --bin agentpack-app $(APP_CARGO_PROFILE) $(APP_BIN_FEATURES_FLAG) --target-dir "$(abspath $(CARGO_TARGET_DIR))"
+	$(APP_STRIP)
 
 app-run: app-build
 	"$(APP_PRODUCTS)/agentpack-app"
