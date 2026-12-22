@@ -20,7 +20,7 @@ const FRAMES: usize = 30 * HZ;
 const TOTAL: usize = 30 * DELTAS;
 const FIRST_DELTAS: usize = 2 * ROW_BATCH;
 const WARMUP_DELTAS: usize = super::WARMUP_FRAMES * DELTAS / HZ;
-const HISTORY_ROWS: usize = 10_000;
+pub(super) const HISTORY_ROWS: usize = 10_000;
 // Rounded up from the recorded prepared-stream baseline (a66a6e6a).
 const EVENTS_ALLOCS_PER_1000: u64 = 11_013;
 const LAYOUT_ALLOCS_PER_1000: u64 = 2_038_710;
@@ -123,10 +123,11 @@ pub(super) struct Fixture {
     length: usize,
     line: Vec<u8>,
     history: usize,
+    mixed: bool,
 }
 
 impl Fixture {
-    pub fn start(app: &mut App, mixed: bool) -> Result<Self, String> {
+    pub fn start(app: &mut App, history: usize, mixed: bool) -> Result<Self, String> {
         let text = ChatText::new(&mut app.ui).map_err(|error| error.to_string())?;
         let worker_text = text.clone();
         let (done, ready) = mpsc::channel();
@@ -139,15 +140,18 @@ impl Fixture {
         .map_err(|error| error.to_string())?;
         let mut stream = Stream::new(rows, Some(text));
         let mut line = Vec::new();
-        let history = if mixed { HISTORY_ROWS } else { 0 };
+        let varied: Option<[String; 8]> = (!mixed && history > 0).then(|| std::array::from_fn(|i| {
+            "An older message that wraps across several lines in the transcript. ".repeat(i + 1)
+        }));
         for seq in 1..=history {
+            let prompt = varied.as_ref().map_or("Fixture message", |rows| rows[seq % rows.len()].as_str());
             line.clear();
-            write!(line, r#"{{"seq":{seq},"kind":"prompt","payload":{{"text":"Fixture message"}}}}"#)
+            write!(line, r#"{{"seq":{seq},"kind":"prompt","payload":{{"text":"{prompt}"}}}}"#)
                 .expect("writing to a Vec");
             decoder.ingest(&line).map_err(|error| format!("fixture history: {error:?}"))?;
         }
         if decoder.rows().len() != history {
-            return Err("The mixed stream did not start with 10,000 rows".into());
+            return Err(format!("The fixture stream did not start with {history} rows"));
         }
         stream.rows.extend_from_slice(decoder.rows());
         app.stream = Some(stream);
@@ -159,6 +163,7 @@ impl Fixture {
             length: 0,
             line,
             history,
+            mixed,
         })
     }
 
@@ -166,7 +171,7 @@ impl Fixture {
         let length = (index + 1) * TOTAL / frames;
         let seq = self.history + index + 1;
         self.line.clear();
-        if self.history != 0 && index % 2 == 0 {
+        if self.mixed && index % 2 == 0 {
             write!(self.line, r#"{{"seq":{seq},"kind":"tool_call","payload":{{"toolCallId":"tool-{seq}","status":"completed","title":"Read notes"}}}}"#)
                 .expect("writing to a Vec");
         } else {
@@ -192,13 +197,14 @@ impl Fixture {
 
     pub fn finished(&self, app: &App, frames: usize) -> bool {
         app.stream.as_ref().is_some_and(|stream| {
-            if self.history != 0 {
+            if self.mixed {
                 return stream.seen == frames && stream.rows.len() == self.history + frames
                     && stream.rows[self.history..].iter().enumerate().all(|(index, row)| {
                         row.kind == if index % 2 == 0 { Kind::Tool } else { Kind::Agent }
                     });
             }
             stream.seen == frames
+                && stream.rows.len() == self.history + 1
                 && stream
                     .rows
                     .last()

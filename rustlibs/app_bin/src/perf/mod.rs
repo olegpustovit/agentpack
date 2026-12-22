@@ -86,6 +86,7 @@ pub(super) enum Scenario {
     SystemRetry,
     Crew(&'static str, &'static str),
     FixtureChatStream,
+    FixtureLongChatStream,
     MixedChatStream,
     Transcript(bool),
     LongChat,
@@ -173,6 +174,7 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
             | Scenario::EventLoss
             | Scenario::Project(_)
             | Scenario::FixtureChatStream
+            | Scenario::FixtureLongChatStream
             | Scenario::MixedChatStream
             | Scenario::Transcript(_)
     ) {
@@ -245,10 +247,11 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
         chat_stream::Stream::transcript(&mut app, open_file)?;
         if !open_file { app.ui.set_a11y(true); }
     }
-    let mut stream = if matches!(scenario, Scenario::FixtureChatStream | Scenario::MixedChatStream) {
-        Some(chat_stream::Fixture::start(&mut app, scenario == Scenario::MixedChatStream)?)
-    } else {
-        None
+    let mut stream = match scenario {
+        Scenario::FixtureChatStream => Some(chat_stream::Fixture::start(&mut app, 0, false)?),
+        Scenario::FixtureLongChatStream => Some(chat_stream::Fixture::start(&mut app, chat_stream::HISTORY_ROWS - 1, false)?),
+        Scenario::MixedChatStream => Some(chat_stream::Fixture::start(&mut app, chat_stream::HISTORY_ROWS, true)?),
+        _ => None,
     };
     let mut wall = [0; MEASURED_FRAMES];
     let mut present_wall = [0; MEASURED_FRAMES];
@@ -427,7 +430,7 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
         {
             app.settle_redraw();
         }
-        let time = if scenario == Scenario::FixtureChatStream {
+        let time = if matches!(scenario, Scenario::FixtureChatStream | Scenario::FixtureLongChatStream) {
             now + index as f64 * 30.0 / 181.0
         } else {
             now + index as f64 / 60.0
@@ -681,6 +684,7 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
         Scenario::SystemRetry => ("system-retry", MEASURED_FRAMES),
         Scenario::Crew(name, _) => (name, MEASURED_FRAMES),
         Scenario::FixtureChatStream => ("fixture-chat-stream", MEASURED_FRAMES),
+        Scenario::FixtureLongChatStream => ("fixture-long-chat-stream", MEASURED_FRAMES),
         Scenario::MixedChatStream => ("mixed-chat-stream", MEASURED_FRAMES),
         Scenario::Transcript(false) => ("chat-transcript", MEASURED_FRAMES),
         Scenario::Transcript(true) => ("chat-file", MEASURED_FRAMES),
@@ -737,7 +741,7 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
         wall[98] as f64 / 1_000_000.0,
         present_wall[98] as f64 / 1_000_000.0,
     );
-    if matches!(scenario, Scenario::LongChat | Scenario::FixtureChatStream) {
+    if matches!(scenario, Scenario::LongChat | Scenario::FixtureChatStream | Scenario::FixtureLongChatStream | Scenario::MixedChatStream) {
         build_passes.sort_unstable();
         prepare.sort_unstable();
         finish.sort_unstable();
@@ -799,6 +803,9 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
             );
         }
     }
+    if scenario == Scenario::FixtureLongChatStream && build_passes[98] != 1 {
+        return Err("The long fixture stream requires one build at p99".into());
+    }
     if frames != expected || allocs != 0 {
         return Err(format!(
             "Performance workload {name} expected {expected} frames and zero allocations"
@@ -806,7 +813,7 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
     }
     if matches!(
         scenario,
-        Scenario::SessionList | Scenario::FixtureChatStream | Scenario::MixedChatStream
+        Scenario::SessionList | Scenario::FixtureChatStream | Scenario::FixtureLongChatStream | Scenario::MixedChatStream
             | Scenario::LongChat | Scenario::Fling
     )
     {

@@ -21,11 +21,7 @@ pub struct LiveRows {
     reveal: bool,
     earliest: Option<u64>,
     prepended: usize,
-    offset: f32,
-    height: f32,
-    count: usize,
     indexed_count: Option<usize>,
-    visible_count: usize,
     subagent: String,
     indices: Vec<usize>,
     hidden: bool,
@@ -54,11 +50,7 @@ impl Default for LiveRows {
             reveal: true,
             earliest: None,
             prepended: 0,
-            offset: 0.0,
-            height: 0.0,
-            count: 0,
             indexed_count: None,
-            visible_count: 0,
             subagent: String::new(),
             indices: Vec::new(),
             hidden: false,
@@ -119,7 +111,6 @@ impl LiveRows {
         {
             self.indexed_count = None;
         }
-        self.reveal = self.follow;
     }
 
     pub fn jump_to_latest(&mut self) {
@@ -183,7 +174,6 @@ impl LiveRows {
         let indices = std::mem::take(if filtered { &mut self.indices } else { &mut self.visible_indices });
         let indexed = filtered || self.hidden;
         let count = if indexed { indices.len() } else { earlier.len() + rows.len() };
-        self.visible_count = count;
         let at = |i| {
             let index = if indexed { indices[i] } else { i };
             earlier
@@ -196,11 +186,13 @@ impl LiveRows {
         if let Some(list) = self.list.filter(|_| self.prepended != 0) {
             ui.keep_scroll_on_prepend(&list, std::mem::take(&mut self.prepended));
         }
+        self.reveal = false;
         let list = ui.section_list(
             "thread",
             &SectionList::new(count)
                 .row_h(ROW_ESTIMATE)
                 .measured()
+                .follow_end(self.follow)
                 .overlay_scrollbar()
                 .trail(END_LINE),
             &|i| at(i).id as i64,
@@ -236,10 +228,6 @@ impl LiveRows {
         }
         if filtered { self.indices = indices; } else { self.visible_indices = indices; }
         self.list = Some(list.handle);
-        if self.reveal {
-            ui.set_scroll_offset(&list.handle, f32::MAX);
-            self.reveal = false;
-        }
         if !self.follow
             && ui
                 .button("latest", "Jump to latest", &Button::DEFAULT)
@@ -266,29 +254,19 @@ impl LiveRows {
     }
 
     pub fn finish(&mut self, ui: &Ui) -> bool {
-        let count = self.visible_count;
         let Some(list) = self.list else { return false };
         let rect = ui.rect(&list);
         if rect.h <= 0.0 {
             return false;
         }
-        let offset = ui.scroll(&list).settled;
         let at_end = self.tail.is_some_and(|tail| {
             let end = ui.rect(&tail);
             end.h > 0.0 && end.y + end.h <= rect.y + rect.h + END_TOLERANCE
         });
         let previous = self.follow;
-        let changed = self.height != rect.h || self.count != count;
-        if at_end {
-            self.follow = true;
-        } else if offset < self.offset - 0.5 && !changed {
-            self.follow = false;
-        } else if changed && self.follow {
-            self.reveal = true;
+        if !self.reveal {
+            self.follow = at_end;
         }
-        self.offset = offset;
-        self.height = rect.h;
-        self.count = count;
         std::mem::take(&mut self.redraw) || self.reveal || previous != self.follow
     }
 
@@ -572,36 +550,48 @@ fn live_rows_follow_growth_until_the_reader_scrolls_up() {
     let row = |id| Row {
         id,
         kind: Kind::Agent,
-        text: "Reply".into(),
+        text: "A reply with a variable height. ".repeat((id as usize % 5) + 1),
         ..Row::default()
     };
-    let mut rows: Vec<_> = (1..=64).map(row).collect();
+    let mut rows: Vec<_> = (1..=10_000).map(row).collect();
     let mut view = LiveRows::default();
     let mut ui = Ui::new(&pxui::UiDesc::DEFAULT).unwrap();
     let render = |view: &mut LiveRows, ui: &mut Ui, rows: &[Row]| {
         view.prepare(&[], rows, "");
+        let mut builds = 0;
         ui.frame(&FrameIn::new(500.0, 300.0), &mut |ui| {
+            builds += 1;
             ui.column(Node::column().h(Size::Grow), |ui| {
                 view.draw(ui, &[], rows, &images, &Store::default(), None);
             });
         })
         .unwrap();
         view.finish(ui);
+        builds
+    };
+    let assert_tail = |view: &LiveRows, ui: &Ui| {
+        let tail = ui.rect(&view.tail.unwrap());
+        let list = ui.rect(&view.list.unwrap());
+        assert!((tail.y + tail.h - list.y - list.h).abs() < 0.1);
     };
     render(&mut view, &mut ui, &rows);
     render(&mut view, &mut ui, &rows);
     let offset = ui.scroll(&view.list.unwrap()).settled;
     assert!(offset > 1_000.0);
-    rows.push(row(65));
+    rows.last_mut().unwrap().text.push_str(&"More of the same reply. ".repeat(12));
     view.changed();
-    render(&mut view, &mut ui, &rows);
-    render(&mut view, &mut ui, &rows);
+    assert_eq!(render(&mut view, &mut ui, &rows), 1, "growing the last row");
+    assert_tail(&view, &ui);
+    rows.push(row(10_001));
+    view.changed();
+    assert_eq!(render(&mut view, &mut ui, &rows), 1, "appending a row");
+    assert_tail(&view, &ui);
     assert!(ui.scroll(&view.list.unwrap()).settled > offset);
 
     ui.set_scroll_offset(&view.list.unwrap(), 0.0);
     render(&mut view, &mut ui, &rows);
     assert!(!view.follow);
-    rows.push(row(66));
+    rows.push(row(10_002));
     view.changed();
     render(&mut view, &mut ui, &rows);
     assert_eq!(ui.scroll(&view.list.unwrap()).settled, 0.0);
