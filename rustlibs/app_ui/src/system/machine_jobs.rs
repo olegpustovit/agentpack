@@ -307,7 +307,7 @@ impl MaintenanceUi {
                 let field = kit::field(ui, "worktree-folder", folder, &kit::Field { name: "Folder", grab: opening, ..Default::default() });
                 if let Some(text) = field.changed { *folder = text; }
                 let empty = folder.trim().is_empty();
-                let save = kit::button_sized(ui, "save-worktree-folder", "Save", Level::Primary, 0.0, empty).clicked;
+                let save = kit::button_small(ui, "save-worktree-folder", "Save", Level::Primary, empty).clicked;
                 if (save || field.focused && ui.key_pressed(KeyCode::Enter, Mods::NONE)) && !empty {
                     let path = folder.trim().into();
                     self.change(node, WorktreeAction::SetFolder(path));

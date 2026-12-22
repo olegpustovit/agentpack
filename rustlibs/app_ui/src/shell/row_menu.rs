@@ -68,6 +68,11 @@ enum Act {
 impl RowMenu {
     pub fn open(&mut self, row: &SessionRow, at: MenuAt) { self.open = Some((Target::new(row), at)); }
 
+    /// The chat whose menu was opened on its row.
+    pub fn row_opened(&self) -> Option<(&str, &str)> {
+        self.open.as_ref().filter(|(_, at)| matches!(at, MenuAt::Point(_))).map(|(target, _)| (target.node.as_ref(), target.id.as_ref()))
+    }
+
     pub fn move_sheet(&mut self, row: &SessionRow) {
         self.move_target = Some(Target::new(row));
         self.move_preview = None;
@@ -192,7 +197,7 @@ impl RowMenu {
         let name = session_label(row);
         let line = format!("{} {} on {} · {name}", if verb == "Restart" { "Restarts" } else { "Stops" }, harness_name(&row.harness), machine_name(store, row));
         kit::confirm_with(ui, "session-ask", &format!("{verb} “{name}”?"), body, action, true, |ui| {
-            ui.row(Node::row().w(Size::Grow).padding(pxui::geom::Edges::xy(0.0, S[1]).t(S[2] + S[1])), |ui| { ui.label(&line, BODY.color(TEXT2).grow().wrap()); });
+            ui.row(Node::row().w(Size::Grow).padding(pxui::geom::Edges::xy(0.0, S[1])), |ui| { ui.label(&line, BODY.color(TEXT2).grow().wrap()); });
         })
     }
 
