@@ -140,6 +140,10 @@ pub struct SessionRow {
     pub reachable: bool,
     pub parent_id: Box<str>,
     pub origin_id: Box<str>,
+    pub started_by: Option<Actor>,
+    pub started_at: Option<Box<str>>,
+    pub last_used: Option<Box<str>>,
+    pub last_event_at: Option<Box<str>>,
     pub ended_at: Option<Box<str>>,
     pub archived_at: Option<Box<str>>,
     pub closed_at: Option<Box<str>>,
@@ -148,6 +152,13 @@ pub struct SessionRow {
     pub goal: Option<crate::conversation::Goal>,
     pub waiting: Vec<WaitItem>,
     pub agent_capabilities: Option<AgentCapabilities>,
+}
+
+/// Who started a chat; `agent` is set when another chat did.
+#[derive(Clone, Default, serde::Deserialize, serde::Serialize, PartialEq)]
+#[serde(default)]
+pub struct Actor {
+    pub agent: Option<Box<str>>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
@@ -193,6 +204,7 @@ pub struct PromptCapabilities {
 #[derive(Clone, Default, serde::Deserialize, serde::Serialize, PartialEq)]
 #[serde(default)]
 pub struct WaitItem {
+    pub kind: Box<str>,
     pub until: Option<i64>,
 }
 
@@ -226,6 +238,10 @@ impl Default for SessionRow {
             reachable: true,
             parent_id: "".into(),
             origin_id: "".into(),
+            started_by: None,
+            started_at: None,
+            last_used: None,
+            last_event_at: None,
             ended_at: None,
             archived_at: None,
             closed_at: None,

@@ -3,7 +3,7 @@
 use pxui::bodies::{BodyConfig, MenuRowConfig, SearchFieldConfig, TextFieldConfig};
 use pxui::geom::{Edges, Rect, Rgba};
 use pxui::theme::{ColorToken, Font, Look, State, States};
-use pxui::ui::{Justify, Node, Size};
+use pxui::ui::{Align, Justify, Node, Size};
 use pxui::{
     Chosen, Fill, Flags, Handle, Key, Keyframes, Label, Menu, MenuContext, MenuItem, Overlay, Part, Point, Presentation,
     Pressable, Repeat, Response, SearchField, TextField, Ui,
@@ -49,9 +49,12 @@ pub static ORIGIN: Fit<f32> = Fit(48.0, 20.0);
 /// `--measure`: a page's column, all of a phone.
 pub static MEASURE: Fit<f32> = Fit(760.0, 760.0);
 
-/// A type role: size, weight and CSS line height, tabular figures (the web sets them on `body`), ink.
+/// A row as wide as what it holds. A plain `Node::row()` takes all the width there is.
+pub const FIT: Node = Node::row().w(Size::Fit);
+
+/// A type role: size, weight and CSS line height, tabular figures (the web sets them on `body`), ink, as wide as its text.
 const fn style(size: f32, weight: u16, line: f32) -> Label {
-    Label::BODY.size(size).weight(weight).line_height(line).tabular().color(TEXT)
+    Label::BODY.size(size).weight(weight).line_height(line).tabular().color(TEXT).w(Size::Fit).pad(0.0)
 }
 /// `.page-title`: one per screen.
 pub static HERO: Fit<Label> = Fit(style(24.0, 700, 32.0).tracking(-0.03), style(28.0, 700, 32.0).tracking(-0.03));
@@ -107,7 +110,7 @@ pub fn button_sized<K: Into<Key>>(ui: &mut Ui, key: K, text: &str, level: Level,
         Level::Destructive => (&RED_EDGE, DANGER, 18.0),
         Level::Danger => (&RED, BG, 16.0),
     };
-    let node = Node::row().h_px(*CTL).min_w(min_w).pad_x(pad).center().justify(Justify::Center);
+    let node = FIT.h_px(*CTL).min_w(min_w).pad_x(pad).align(Align::Center).justify(Justify::Center);
     let press = ui.pressable(key, node, &Pressable::DEFAULT.look(looks).disabled(disabled), |ui, _| {
         ui.label(text, BODY.weight(600).color(color));
     });
@@ -121,7 +124,7 @@ pub fn button<K: Into<Key>>(ui: &mut Ui, key: K, text: &str, level: Level) -> Re
 /// wide and `h` high.
 pub fn text_button<K: Into<Key>>(ui: &mut Ui, key: K, text: &str, label: Label, hover: ColorToken, h: f32, wash: bool) -> Response {
     let looks = if wash { &WASH } else { const { &States::of(PLAIN) } };
-    let press = ui.pressable(key, Node::row().h_px(h).center(), &Pressable::DEFAULT.look(looks), |ui, state| {
+    let press = ui.pressable(key, FIT.h_px(h).align(Align::Center), &Pressable::DEFAULT.look(looks), |ui, state| {
         ui.label(text, if state.hovered { label.color(hover) } else { label });
     });
     ui.a11y_name(&press.handle, text);
@@ -136,7 +139,7 @@ pub fn quiet<K: Into<Key>>(ui: &mut Ui, key: K, text: &str) -> Response { text_b
 
 /// A changeable value: underlined `label` text, the underline 2 px thick and 4 px under the baseline.
 pub fn value<K: Into<Key>>(ui: &mut Ui, key: K, text: &str, label: Label, h: f32) -> Response {
-    let press = ui.pressable(key, Node::row().h_px(h).center(), &Pressable::DEFAULT.look(&WASH), |ui, _| {
+    let press = ui.pressable(key, FIT.h_px(h).align(Align::Center), &Pressable::DEFAULT.look(&WASH), |ui, _| {
         let text = ui.label(text, label);
         underline(ui, &text, label);
     });
@@ -152,15 +155,25 @@ pub fn underline(ui: &mut Ui, text: &Handle, label: Label) {
     });
 }
 
+/// `text` cut after a whole word to fit `w`, as the web's `line-clamp` cuts; a single long word is left to the label.
+pub fn whole_words<'a>(ui: &mut Ui, text: &'a str, label: Label, w: f32) -> std::borrow::Cow<'a, str> {
+    let mut service = ui.text_service();
+    let mut fits = |text: &str| service.width(text, label, None).map_or(true, |width| width <= w);
+    if fits(text) { return text.into(); }
+    let cuts: Vec<usize> = text.match_indices(' ').map(|(at, _)| at).collect();
+    let cut = cuts.partition_point(|&at| fits(&format!("{}…", &text[..at])));
+    if cut == 0 { text.into() } else { format!("{}…", &text[..cuts[cut - 1]]).into() }
+}
+
 /// Words of which one is current (bold ink, the rest quiet), 16 px apart; returns the word pressed.
 pub fn words<K: Into<Key>>(ui: &mut Ui, key: K, name: &str, items: &[&str], current: Option<usize>, label: Label) -> Option<usize> {
     let mut chosen = None;
     ui.id(key, |ui| {
-        let row = ui.row(Node::row().gap(S[5]).center().role(pxui::Role::TabList), |ui| {
+        let row = ui.row(FIT.gap(S[5]).align(Align::Center).role(pxui::Role::TabList), |ui| {
             for (index, text) in items.iter().enumerate() {
                 let on = current == Some(index);
                 let style = if on { label.weight(700).color(TEXT) } else { label.color(TEXT2) };
-                let node = Node::row().h_px(*CTL).min_w(*CTL).center().justify(Justify::Center);
+                let node = FIT.h_px(*CTL).min_w(*CTL).align(Align::Center).justify(Justify::Center);
                 let press = ui.pressable(index as i64, node, &Pressable::DEFAULT.selected(on), |ui, state| {
                     ui.label(text, if state.hovered { style.color(TEXT) } else { style });
                 });
@@ -175,13 +188,19 @@ pub fn words<K: Into<Key>>(ui: &mut Ui, key: K, name: &str, items: &[&str], curr
 
 /// A switch is a word, On or Off, 28 px square at least, its text at the end.
 pub fn switch<K: Into<Key>>(ui: &mut Ui, key: K, name: &str, on: bool) -> Response {
-    let node = Node::row().h_px(*CTL).min_w(*CTL).center().justify(Justify::End);
+    let node = FIT.h_px(*CTL).min_w(*CTL).align(Align::Center).justify(Justify::End);
     let press = ui.pressable(key, node, &Pressable::DEFAULT, |ui, _| {
         if on { ui.label("On", BODY.weight(700)); } else { ui.label("Off", BODY.color(TEXT2)); }
     });
     ui.set_role(&press.handle, pxui::Role::Toggle, if on { pxui::A11yStates::CHECKABLE.with(pxui::A11yStates::CHECKED) } else { pxui::A11yStates::CHECKABLE });
     ui.a11y_name(&press.handle, name);
     press
+}
+
+/// Announces a button that opens or closes what it heads.
+pub fn expandable(ui: &mut Ui, button: &Handle, open: bool) {
+    let states = pxui::A11yStates::EXPANDABLE;
+    ui.set_role(button, pxui::Role::Button, if open { states.with(pxui::A11yStates::EXPANDED) } else { states });
 }
 
 /// How `field` draws and behaves; the default is a filled 28 px field.
@@ -217,7 +236,7 @@ pub fn field<K: Into<Key>>(ui: &mut Ui, key: K, value: &str, field: &Field<'_>) 
         };
         if value.is_empty() && !result.changed.as_ref().is_some_and(|text| !text.is_empty()) && !field.placeholder.is_empty() {
             let pad = if field.underlined { 0.0 } else { S[4] };
-            ui.row(Node::row().w(Size::Grow).h(Size::Grow).pad_x(pad).center(), |ui| {
+            ui.row(Node::row().w(Size::Grow).h(Size::Grow).padding(Edges::xy(pad, 0.0).b(if field.underlined { 2.0 } else { 0.0 })).align(Align::Center), |ui| {
                 ui.label(field.placeholder, BODY.color(TEXT2).grow().ellipsis().role(pxui::Role::Unknown));
             });
         }
@@ -259,14 +278,14 @@ fn menu_row_body(ui: &mut Ui, config: &MenuRowConfig) {
     let danger = config.danger != 0;
     let lit = state.hovered && !state.disabled;
     let fill = if danger { DANGER } else { TEXT };
-    ui.set_node_layout(&config.row, &Node::row().w(Size::Grow).h_px(config.row_h).pad_x(S[4]).center().gap(S[3]));
+    ui.set_node_layout(&config.row, &Node::row().w(Size::Grow).h_px(config.row_h).pad_x(S[4]).align(Align::Center).gap(S[3]));
     let look = if state.disabled { PLAIN.opacity(0.4) } else if lit { PLAIN.fill(ink(fill)) } else { PLAIN };
     ui.style(&config.row, &States::of(look), State::default());
     let row = config.row;
     ui.within(&row, &mut |ui| {
         ui.label(config.text_of(&config.text), BODY.color(if lit { BG } else if danger { DANGER } else { TEXT }).grow().ellipsis());
         if config.has_shortcut != 0 {
-            ui.row(Node::row().padding(Edges::ZERO.l(S[5])), |ui| {
+            ui.row(FIT.padding(Edges::ZERO.l(S[5])), |ui| {
                 ui.label(config.text_of(&config.shortcut), META.color(if lit { BG } else { TEXT2 }));
             });
         }
@@ -328,12 +347,18 @@ pub enum Answer {
 
 /// The centred alert of an irreversible action: 440 px, title, sentence, Cancel, then the action.
 pub fn confirm<K: Into<Key>>(ui: &mut Ui, key: K, title: &str, body: &str, action: &str, danger: bool) -> Answer {
+    confirm_with(ui, key, title, body, action, danger, |_| {})
+}
+
+/// `confirm` with `detail` under its sentence, such as what will stop.
+pub fn confirm_with<K: Into<Key>>(ui: &mut Ui, key: K, title: &str, body: &str, action: &str, danger: bool, mut detail: impl FnMut(&mut Ui)) -> Answer {
     let mut answer = Answer::Open;
     let w = 440.0f32.min(ui.content_rect().w - 32.0);
     let open = ui.modal(key, &Overlay::DEFAULT.name(title).w_px(w), |ui| {
         ui.column(Node::column().w(Size::Grow).pad(*MARGIN - 1.0).gap(S[2]), |ui| {
             ui.label(title, TITLE.grow().wrap().lines(2).ellipsis().role(pxui::Role::Heading));
             ui.label(body, BODY.color(TEXT2).grow().wrap());
+            detail(ui);
             ui.row(Node::row().w(Size::Grow).justify(Justify::End).gap(S[4]).padding(Edges::ZERO.t(S[4])), |ui| {
                 if button(ui, "cancel", "Cancel", Level::Edge).clicked { answer = Answer::Cancelled; }
                 if button(ui, "confirm", action, if danger { Level::Danger } else { Level::Primary }).clicked { answer = Answer::Confirmed; }
@@ -345,7 +370,7 @@ pub fn confirm<K: Into<Key>>(ui: &mut Ui, key: K, title: &str, body: &str, actio
 
 /// A page: one scrolling pane with the centred 760 px column every work screen shares, 24 px from the top.
 pub fn page<K: Into<Key>>(ui: &mut Ui, key: K, mut f: impl FnMut(&mut Ui)) -> Handle {
-    ui.scroll_view(key, Node::column().w(Size::Grow).h(Size::Grow).align(pxui::ui::Align::Center), |ui| {
+    ui.scroll_view(key, Node::column().w(Size::Grow).h(Size::Grow).align(Align::Center), |ui| {
         ui.column(Node::column().w(Size::Grow).max_w(*MEASURE + 2.0 * *ORIGIN).padding(Edges::new(*ORIGIN, S[7], *ORIGIN, S[8])), |ui| f(ui));
     })
 }
@@ -355,9 +380,9 @@ pub fn page<K: Into<Key>>(ui: &mut Ui, key: K, mut f: impl FnMut(&mut Ui)) -> Ha
 pub fn sticky_head<K: Into<Key>>(ui: &mut Ui, key: K, back: &str, mut f: impl FnMut(&mut Ui)) -> bool {
     let (key, mut pressed, phone) = (key.into(), false, phone());
     let head = ui.row(Node::row().w(Size::Grow).justify(Justify::Center).pad_x(*ORIGIN), |ui| {
-        ui.id(key, |ui| { ui.row(Node::row().w(Size::Grow).max_w(*MEASURE).min_h(if phone { 44.0 } else { 40.0 }).center().gap(S[4]), |ui| {
+        ui.id(key, |ui| { ui.row(Node::row().w(Size::Grow).max_w(*MEASURE).min_h(if phone { 44.0 } else { 40.0 }).align(Align::Center).gap(S[4]), |ui| {
             if phone && !back.is_empty() {
-                let word = ui.pressable("back", Node::row().h_px(*CTL).min_w(24.0).center(), &Pressable::DEFAULT.look(&WASH), |ui, _| { ui.label("‹", HEAD.weight(700)); });
+                let word = ui.pressable("back", FIT.h_px(*CTL).min_w(24.0).align(Align::Center), &Pressable::DEFAULT.look(&WASH), |ui, _| { ui.label("‹", HEAD.weight(700)); });
                 ui.a11y_name(&word.handle, back);
                 pressed = word.clicked;
             }
@@ -375,7 +400,7 @@ pub fn rule(ui: &mut Ui, node: &Handle, top: bool) {
 
 /// A one-line navigation row, 32 px, the current one bold beside a 3 px ink bar.
 pub fn nav_row<K: Into<Key>>(ui: &mut Ui, key: K, text: &str, selected: bool, pad: f32) -> Response {
-    let press = ui.pressable(key, Node::row().w(Size::Grow).h_px(*ROW).pad_x(pad).center(), &Pressable::DEFAULT.look(&WASH).selected(selected), |ui, _| {
+    let press = ui.pressable(key, Node::row().w(Size::Grow).h_px(*ROW).pad_x(pad).align(Align::Center), &Pressable::DEFAULT.look(&WASH).selected(selected), |ui, _| {
         ui.label(text, BODY.weight(if selected { 600 } else { 400 }).grow().ellipsis());
     });
     if selected { left_bar(ui, &press.handle, 3.0, TEXT, 0.0); }
@@ -394,7 +419,7 @@ pub fn working_line(ui: &mut Ui) {
     ui.row(Node::row().w_px(24.0).h_px(2.0).flags(Flags::CLIP), |ui| {
         let bar = ui.node("progress", Node::DEFAULT.w_px(9.6).h_px(2.0).look(PLAIN.fill(ink(TEXT))));
         if !still {
-            let ease = pxui::theme::Curve::Bezier { duration: 0.0, points: [0.1, 0.9, 0.2, 1.0] };
+            let ease = pxui::theme::Curve::Bezier { duration: 1.2, points: [0.1, 0.9, 0.2, 1.0] };
             ui.animate_keys(&bar, &[pxui::ui::Keyframe::offset(0.0, -9.6, 0.0), pxui::ui::Keyframe::offset(1.2, 24.0, 0.0).curve(ease)], &Keyframes::DEFAULT.repeat(Repeat::Forever));
         }
     });
@@ -420,7 +445,7 @@ pub fn banner<K: Into<Key>>(ui: &mut Ui, key: K, tone: Tone, text: &str, action:
     let mut pressed = false;
     ui.id(key, |ui| {
         let role = if tone == Tone::Info { pxui::Role::StatusBar } else { pxui::Role::Label };
-        let row = ui.row(Node::row().w(Size::Grow).pad_x(*MARGIN).pad_y(S[2]).gap(S[4]).center().role(role), |ui| {
+        let row = ui.row(Node::row().w(Size::Grow).pad_x(*MARGIN).pad_y(S[2]).gap(S[4]).align(Align::Center).role(role), |ui| {
             let (weight, color) = match tone { Tone::Info => (400, TEXT2), Tone::Warn => (600, TEXT), Tone::Danger => (600, DANGER) };
             ui.label(text, BODY.weight(weight).color(color).wrap());
             pressed = !action.is_empty() && button(ui, "action", action, Level::Ghost).clicked;
@@ -428,4 +453,22 @@ pub fn banner<K: Into<Key>>(ui: &mut Ui, key: K, tone: Tone, text: &str, action:
         ui.a11y_name(&row, text);
     });
     pressed
+}
+
+#[cfg(test)]
+#[test]
+fn a_word_washes_under_the_pointer_and_work_shows_its_line() {
+    use pxui::{Event, FrameIn};
+    let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
+    crate::Theme::open(false).unwrap().apply(&mut ui).unwrap();
+    let mut colors = Vec::new();
+    for time in 0..4 {
+        ui.frame(&FrameIn::new(300.0, 200.0).time(f64::from(time) * 0.2).events(&[Event::pointer(Event::POINTER_MOVED, 0, 20.0, 10.0)]), &mut |ui| {
+            word(ui, "word", "A long word");
+            working_line(ui);
+        }).unwrap();
+        colors = ui.layers().flat_map(|layer| layer.instances.iter()).map(|instance| instance.color).collect();
+    }
+    assert!(colors.contains(&[230, 230, 227, 255]));
+    assert!(colors.contains(&[10, 10, 10, 255]));
 }
