@@ -27,7 +27,7 @@ pub fn phone() -> bool { PHONE.get() }
 
 /// A value the phone changes. `*BODY` and `*CTL` are this frame's; builders apply directly (`BODY.weight(600)`).
 #[derive(Clone, Copy, Debug)]
-pub struct Fit<T>(T, T);
+pub struct Fit<T>(pub T, pub T);
 
 impl<T> std::ops::Deref for Fit<T> {
     type Target = T;
@@ -114,8 +114,8 @@ pub fn button_sized<K: Into<Key>>(ui: &mut Ui, key: K, text: &str, level: Level,
 }
 
 /// The web's `size="sm"` button: 24 px high, 8 px padding, 12/600.
-pub fn button_small<K: Into<Key>>(ui: &mut Ui, key: K, text: &str, level: Level) -> Response {
-    draw_button(ui, key.into(), text, level, FIT.h_px(if phone() { *CTL } else { 24.0 }).pad_x(8.0), *META, false)
+pub fn button_small<K: Into<Key>>(ui: &mut Ui, key: K, text: &str, level: Level, disabled: bool) -> Response {
+    draw_button(ui, key.into(), text, level, FIT.h_px(if phone() { *CTL } else { 24.0 }).pad_x(8.0), *META, disabled)
 }
 
 fn draw_button(ui: &mut Ui, key: Key, text: &str, level: Level, mut node: Node, label: Label, disabled: bool) -> Response {
@@ -124,7 +124,7 @@ fn draw_button(ui: &mut Ui, key: Key, text: &str, level: Level, mut node: Node, 
         Level::Edge => (&EDGE, TEXT, 2.0),
         Level::Ghost => (&WASH, TEXT, 0.0),
         Level::Destructive => (&RED_EDGE, DANGER, 2.0),
-        Level::Danger => (&RED, BG, 0.0),
+        Level::Danger => (&RED, BG, 2.0),
     };
     (node.padding.l, node.padding.r) = (node.padding.l + edge, node.padding.r + edge);
     press(ui, key, text, node.align(Align::Center).justify(Justify::Center), &Pressable::DEFAULT.look(looks).disabled(disabled), |ui, _| {
@@ -277,7 +277,7 @@ pub fn field<K: Into<Key>>(ui: &mut Ui, key: K, value: &str, field: &Field<'_>) 
             FieldResponse { changed: text.changed.map(str::to_owned), focused: text.response.focused, handle: text.response.handle }
         };
         if value.is_empty() && !result.changed.as_ref().is_some_and(|text| !text.is_empty()) && !field.placeholder.is_empty() {
-            let pad = if field.underlined { 0.0 } else { S[4] };
+            let pad = if field.underlined { 0.0 } else { S[4] + 2.0 };
             ui.row(Node::row().w(Size::Grow).h(Size::Grow).padding(Edges::xy(pad, 0.0).b(if field.underlined { 2.0 } else { 0.0 })).align(Align::Center), |ui| {
                 ui.label(field.placeholder, BODY.color(TEXT2).grow().ellipsis().role(pxui::Role::Unknown));
             });
@@ -303,7 +303,7 @@ const EDIT_LIFT: f32 = 4.0;
 
 fn editor(ui: &mut Ui, row: &Handle, variant: u16, state: State) -> Handle {
     let ruled = variant == 1;
-    let pad = if ruled { 0.0 } else { S[4] - 2.0 };
+    let pad = if ruled { 0.0 } else { S[4] };
     ui.set_node_layout(row, &Node::row().w(Size::Grow).h(Size::Grow).padding(Edges::xy(pad, 0.0)));
     ui.style(row, match variant { 0 => &FILLED, 1 => &RULED, _ => &REFUSED }, State::default().focused(state.focused));
     let margin = if ruled { Edges::ZERO.l(-2.0).b(EDIT_LIFT + 2.0) } else { Edges::ZERO.b(EDIT_LIFT) };
@@ -487,7 +487,7 @@ pub fn confirm_with<K: Into<Key>>(ui: &mut Ui, key: K, title: &str, body: &str, 
     let mut answer = Answer::Open;
     let w = if phone() { 320.0 } else { 384.0 };
     let open = ui.modal(key, &Overlay::DEFAULT.name(title).w_px(w), |ui| {
-        ui.column(Node::column().w(Size::Grow).pad(S[7] - 1.0).gap(S[2]), |ui| {
+        let body = ui.column(Node::column().w(Size::Grow).pad(S[7] - 1.0).gap(S[2]), |ui| {
             let title = whole_words(ui, title, *TITLE, w - 2.0 * S[7], 2);
             ui.label(&title, TITLE.grow().wrap().role(pxui::Role::Heading));
             ui.label(body, BODY.color(TEXT2).grow().wrap());
@@ -497,6 +497,12 @@ pub fn confirm_with<K: Into<Key>>(ui: &mut Ui, key: K, title: &str, body: &str, 
                 if button(ui, "confirm", action, if danger { Level::Danger } else { Level::Primary }).clicked { answer = Answer::Confirmed; }
             });
         });
+        // It is centred by the height its words wrapped to, which is known a frame late.
+        let height = ui.rect(&body).h.to_bits() as i64;
+        if ui.state(&body, -1) != height {
+            ui.set_state(&body, height);
+            ui.request_frame();
+        }
     }).open;
     if !open && answer == Answer::Open { Answer::Cancelled } else { answer }
 }

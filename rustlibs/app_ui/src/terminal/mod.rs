@@ -246,10 +246,10 @@ impl TerminalView {
     }
 
     pub fn draw(&self, ui: &mut Ui) -> Handle {
-        self.draw_fit(ui, false)
+        self.draw_fit(ui, false, true)
     }
 
-    fn draw_fit(&self, ui: &mut Ui, fill: bool) -> Handle {
+    fn draw_fit(&self, ui: &mut Ui, fill: bool, read: bool) -> Handle {
         let width = self.columns as f32 * self.cell_width;
         let height = self.rows.len() as f32 * ROW_HEIGHT;
         let root = ui.stack(
@@ -260,14 +260,14 @@ impl TerminalView {
                 .flags(Flags::CLICKABLE.or(Flags::FOCUSABLE).or(Flags::KEEP_TAB).or(Flags::SCROLL).or(Flags::CLIP)),
             |ui| {
                 for (index, row) in self.rows.iter().enumerate() {
-                    ui.view_of(index as u64, &(row.revision, width.to_bits()), |ui| {
+                    ui.view_of(index as u64, &(row.revision, width.to_bits(), read), |ui| {
                         let label = ui.node(
                             "terminal-line",
                             Node::DEFAULT
                                 .w(Size::Grow)
                                 .h_px(ROW_HEIGHT)
                                 .at(0.0, index as f32 * ROW_HEIGHT)
-                                .role(Role::Label),
+                                .role(if read { Role::Label } else { Role::Unknown }),
                         );
                         let text = if row.spans.is_empty() {
                             row.text.trim_end_matches(' ')
@@ -275,7 +275,7 @@ impl TerminalView {
                             &row.text
                         };
                         let _ = ui.text_line_box(&label, text, ROW, &row.spans);
-                        ui.a11y_name(&label, text.trim_end_matches(' '));
+                        if read { ui.a11y_name(&label, text.trim_end_matches(' ')); }
                     });
                     if let Some((start, end)) = self.selection_in_row(index) {
                         let ink = Rgba {
@@ -392,7 +392,7 @@ fn terminal_requests_native_paste_and_paints_marked_text_at_the_cursor() {
     terminal.apply(&ui, &damage);
     terminal.set_selection(Some((0, 6)));
     let mut build = |ui: &mut Ui| {
-        let root = terminal.draw_fit(ui, true);
+        let root = terminal.draw_fit(ui, true, true);
         ui.focus_box(&root);
         terminal.platform_input(ui, &root, true);
     };

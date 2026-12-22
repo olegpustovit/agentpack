@@ -7,6 +7,8 @@ use ureq::http::Method;
 pub struct Settings {
     pub running: bool,
     pub platform: Box<str>,
+    /// Only a gateway that says no refuses.
+    #[serde(default = "yes")]
     pub can_manage: bool,
     pub sharing_enabled: bool,
     pub allowed_peers: Option<Vec<Box<str>>>,
@@ -69,6 +71,8 @@ impl AgentDefaults {
         }
     }
 }
+
+fn yes() -> bool { true }
 
 impl Client {
     pub fn settings(&mut self) -> Result<Settings, Error> {

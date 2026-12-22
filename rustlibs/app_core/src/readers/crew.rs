@@ -54,6 +54,7 @@ pub struct Memory {
     pub pinned: bool,
     pub recorded_at: Box<str>,
     pub stated: bool,
+    pub author: Box<str>,
     pub source_thread: Box<str>,
     pub source_seq: u64,
     pub source_quote: Box<str>,
