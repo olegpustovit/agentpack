@@ -45,7 +45,7 @@ impl TerminalTarget {
             None | Some("/")
         ) || authority.as_str().contains('@')
             || !valid_id(session)
-            || node.is_some_and(|id| !valid_id(id))
+            || node.is_some_and(|id| !crate::conversation::valid_id(id))
             || token.is_empty()
         {
             return Err(TerminalError::InvalidTarget);
@@ -221,6 +221,28 @@ fn terminal_request_keeps_credentials_out_of_the_url() {
     assert!(
         TerminalTarget::new("https://fixture.invalid", "../hidden", None, "synthetic").is_err()
     );
+}
+
+#[test]
+fn terminal_request_accepts_a_standalone_gateway_node() {
+    let target = TerminalTarget::new(
+        "http://127.0.0.1:8080",
+        "session-fixture",
+        Some("site:0123456789abcdef0123456789abcdef"),
+        "synthetic",
+    )
+    .unwrap();
+    assert_eq!(
+        target.request(0).unwrap().uri().query(),
+        Some("since=0&node=site:0123456789abcdef0123456789abcdef")
+    );
+    assert!(TerminalTarget::new(
+        "http://127.0.0.1:8080",
+        "session-fixture",
+        Some("site:0123&node=peer"),
+        "synthetic",
+    )
+    .is_err());
 }
 
 #[test]
