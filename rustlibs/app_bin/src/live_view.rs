@@ -1356,7 +1356,7 @@ fn crew_timeline_draws_build_wake_handoff_and_saved_skill() {
     let feed = crate::system_data::crew_timeline_fixture();
     let mut store = Store::default();
     store.sessions.push(app_core::store::SessionRow {
-        node_id: "desk".into(), id: "build-a".into(), directory: "/work/agentpack".into(),
+        node_id: "desk".into(), id: "build-a".into(), name: "Check tests".into(), directory: "/work/agentpack".into(),
         conversation_state: "working".into(), reachable: true, ..Default::default()
     });
     let mut view = LiveView::default();

@@ -590,7 +590,7 @@ fn native_crew_contract_creates_a_thread_and_deduplicates_a_post() {
     let mut queue = Queue::open(&root).unwrap();
     let text = "Synthetic Crew post";
     let id = queue
-        .enqueue_crew_post(&client, EMAIL, Some(&thread.id), text, &[app_core::images::Attachment::Bytes { name: "note.txt".into(), contents: std::sync::Arc::new(b"synthetic".to_vec()) }], Some(&agent.id), &[])
+        .enqueue_crew_post(&client, EMAIL, Some(&thread.id), text, &[], Some(&agent.id), &[])
         .unwrap();
     queue.dispatch(&mut client, EMAIL, id).unwrap();
     assert!(queue.pending().is_empty());
@@ -602,9 +602,13 @@ fn native_crew_contract_creates_a_thread_and_deduplicates_a_post() {
         .post_crew_item(&thread.id, &operation, text, Some(&agent.id))
         .unwrap();
     let items = client.crew_items(&thread.id, None).unwrap().items.unwrap();
-    let posted: Vec<_> = items.iter().filter(|item| item.author_kind.as_ref() == "owner").collect();
-    assert_eq!(posted.len(), 1);
-    assert_eq!(posted[0].body["images"][0]["name"], "note.txt");
+    assert_eq!(items.iter().filter(|item| item.author_kind.as_ref() == "owner").count(), 1);
+    let note = app_core::images::Attachment::Bytes { name: "note.txt".into(), contents: std::sync::Arc::new(b"synthetic".to_vec()) };
+    let id = queue.enqueue_crew_post(&client, EMAIL, Some(&thread.id), "With a file", &[note], Some(&agent.id), &[]).unwrap();
+    queue.dispatch(&mut client, EMAIL, id).unwrap();
+    let items = client.crew_items(&thread.id, None).unwrap().items.unwrap();
+    let posted = items.iter().find(|item| item.body["text"] == "With a file").unwrap();
+    assert_eq!(posted.body["images"][0]["name"], "note.txt");
 
     let id = queue.enqueue_crew_post(&client, EMAIL, None, text, &[], Some(&agent.id), &[agent.id.clone(), second.id.clone()]).unwrap();
     let stable = queue.crew_target(id).unwrap();
