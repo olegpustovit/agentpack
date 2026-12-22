@@ -1,6 +1,6 @@
 use super::{serve, HttpObservation};
 use crate::{
-    db::{db_value, init_db, open_db, sql},
+    db::{db_value, init_db, open_db, restore_v75, sql},
     fixture, fs, Deserialize, Replay, Sha256,
 };
 use serde_json::Value;
@@ -144,9 +144,7 @@ fn recorded_browser_startup_previous_schema() {
         return;
     };
     let fixture = startup();
-    let mut db = init_db(&replay, &library);
-    sql(&mut db, &format!("DROP INDEX crew_tell_posts_pending; DROP TABLE crew_tell_posts; UPDATE schema_meta SET version={}", fixture.schema_version - 1));
-    drop(db);
+    restore_v75(&replay.home);
     state(&replay, "init");
     let mut db = open_db(&library, &replay.home.join("state.db"));
     let mut objects = Vec::new();

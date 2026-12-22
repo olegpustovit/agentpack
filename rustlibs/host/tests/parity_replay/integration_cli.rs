@@ -600,7 +600,7 @@ fn pack_checkout() -> Option<(Cli, PathBuf, PathBuf)> {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, BASE64_STANDARD.decode(data).unwrap()).unwrap();
     }
-    super::restore_gateway_schema(&cli.replay.home);
+    super::restore_v75(&cli.replay.home);
     let bin = super::moves::git_bin(&cli.replay);
     Some((cli, checkout, bin))
 }

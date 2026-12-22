@@ -1,4 +1,38 @@
-use super::{libraries, Path, Replay};
+use super::{libraries, Path, PathBuf, Replay};
+
+pub(super) fn restore_v75(home: &Path) -> PathBuf {
+    use std::fs;
+    let path = home.join("state.db");
+    let mut options = fs::OpenOptions::new();
+    options.create_new(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .recursive(true)
+            .create(home)
+            .unwrap();
+        options.mode(0o600);
+    }
+    #[cfg(windows)]
+    crate::platform::private_directory(home).unwrap();
+    let mut file = options.open(&path).unwrap();
+    let schema = include_bytes!(
+        "../../../../testdata/parity/TestRustMoveSourceGoParity/fresh-state-v75.db.gz"
+    );
+    std::io::copy(
+        &mut flate2::read::GzDecoder::new(schema.as_slice()),
+        &mut file,
+    )
+    .unwrap();
+    #[cfg(windows)]
+    {
+        drop(file);
+        crate::platform::private_file(&path, false).unwrap();
+    }
+    path
+}
 
 pub(super) fn open_db(library: &Path, path: &Path) -> libraries::Handle {
     let mut db = libraries::open_test_lib(library, "libap_db")

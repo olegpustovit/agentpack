@@ -76,6 +76,6 @@
     }
   ],
   "page": "\u003c!doctype html\u003e\u003cscript type=\"module\" src=\"/assets/index-bootstrap.js\"\u003e\u003c/script\u003e",
-  "schema_sha256": "5bd04adee0e31e571d00f7aefd74827d3edd13375ce662a146946d892e033775",
-  "schema_version": 75
+  "schema_sha256": "d3515dfe9a8f819e7d9765366c4a5203d5cdcba777935c928fe2835a0c885887",
+  "schema_version": 76
 }

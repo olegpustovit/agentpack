@@ -2,7 +2,7 @@
   "sql": "SELECT json_array((SELECT quick_check FROM pragma_quick_check),(SELECT version FROM schema_meta),\n (SELECT title FROM sessions WHERE id='old'),(SELECT body FROM conversation_events WHERE session_id='old'),\n (SELECT id FROM archive_edits),(SELECT hex(pk) FROM archive_event_clocks),\n (SELECT count(*) FROM sqlite_schema WHERE name GLOB '*crsql*'),(SELECT count(*) FROM sync_log WHERE \"table\"='users' AND op='seed_delete'))",
   "value": [
     "ok",
-    75,
+    76,
     "preserved",
     "{\"seq\":1}",
     "229e5d6ce049aacdecd407fc747a8300f4dfcafddbee0242fb3102eb7da437b0",
