@@ -320,11 +320,15 @@ fn crew_thread_opens_a_source_outside_the_list_and_restores_a_rejected_delete() 
     assert!(crew.threads.is_empty());
     crew.replace(Vec::new(), crew_fixture().threads);
     assert!(crew.threads.is_empty());
-    crew.finish_delete_thread(&id, false);
+    crew.finish_delete_thread(&id, Err(&app_core::client::ErrorKind::Unreachable.into()));
     ui.frame(&FrameIn::new(740.0, 960.0).time(3.0), &mut |ui| { crew.draw(ui, &store, &route); }).unwrap();
-    assert!(testing::find(&ui, Role::Button, "Retry deleting thread").is_some());
+    let button = testing::find(&ui, Role::Button, "Check thread deletion").unwrap();
+    click_thread_menu_item(&mut ui, &FrameIn::new(740.0, 960.0).time(3.1), button, &mut |ui| {
+        crew.draw(ui, &store, &route);
+    });
+    assert!(matches!(crew.take_action(), Some(Action::CheckThreadDeletion(checked)) if checked == id));
     assert!(crew.begin_delete_thread(&id));
-    crew.finish_delete_thread(&id, true);
+    crew.finish_delete_thread(&id, Ok(()));
     assert!(crew.threads.is_empty());
 }
 

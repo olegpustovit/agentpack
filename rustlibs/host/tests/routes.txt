@@ -94,6 +94,7 @@ GET /api/projects/apps
 GET /api/projects/apps/{name}/instance
 GET /api/projects/apps/{name}/logs
 GET /api/projects/artifacts
+GET /api/projects/artifacts/put-back
 GET /api/projects/files
 GET /api/projects/mcp-command
 GET /api/push/key
@@ -119,6 +120,7 @@ GET /api/ui-usage
 GET /api/usage
 GET /api/version/latest
 GET /api/worktrees
+GET /api/worktrees/remove
 GET /api/worktrees/settings
 GET /healthz
 GET /login
@@ -238,6 +240,7 @@ POST /oauth/register
 POST /oauth/revoke
 POST /oauth/token
 PUT /api/agents/defaults
+PUT /api/crew/threads/{id}
 PUT /api/git-identities/default
 PUT /api/git-identities/{id}/github
 PUT /api/git-identities/{id}/github/aliases

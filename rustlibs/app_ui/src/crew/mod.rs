@@ -151,6 +151,7 @@ pub enum Action {
     SaveWake(WakeDraft),
     DeleteWake(Box<str>, u64),
     DeleteThread(Box<str>),
+    CheckThreadDeletion(Box<str>),
     RunWake(WakeRun),
     ChangeConnectors { agent: Box<str>, rev: u64, ids: Vec<Box<str>> },
     ReadConnections,
@@ -282,11 +283,13 @@ impl Crew {
         true
     }
 
-    pub fn finish_delete_thread(&mut self, id: &str, accepted: bool) {
+    pub fn finish_delete_thread(&mut self, id: &str, result: Result<(), &app_core::client::Error>) {
         if self.deleting.as_ref().is_some_and(|(_, row)| row.id.as_ref() == id) {
             let (index, row) = self.deleting.take().unwrap();
-            if !accepted {
-                self.delete_failed = Some(row.id.clone());
+            if let Err(error) = result {
+                if error.kind != app_core::client::ErrorKind::ReviewRequired {
+                    self.delete_failed = Some(row.id.clone());
+                }
                 self.threads.insert(index.min(self.threads.len()), row);
                 self.filter_threads();
             }
@@ -609,8 +612,8 @@ impl Crew {
                 return;
             }
             if self.delete_failed.as_deref() == Some(id) {
-                if ui.button("retry-delete-thread", "Retry deleting thread", &Button::DEFAULT).clicked {
-                    self.action = Some(Action::DeleteThread(thread.id.clone()));
+                if ui.button("retry-delete-thread", "Check thread deletion", &Button::DEFAULT).clicked {
+                    self.action = Some(Action::CheckThreadDeletion(thread.id.clone()));
                 }
             } else if ui.button("delete-thread", "Delete thread…", &Button::DEFAULT.disabled(self.deleting.is_some())).clicked {
                 self.delete_thread = Some(thread.id.clone());

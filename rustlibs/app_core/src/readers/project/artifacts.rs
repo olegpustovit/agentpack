@@ -1,4 +1,4 @@
-use super::{Target, decode};
+use super::{Target, decode, encode};
 use crate::client::{Client, Error, ErrorKind, Timeout};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -67,6 +67,13 @@ pub struct Selection {
     pub operation: Option<Box<str>>,
 }
 
+#[derive(Clone)]
+pub struct PutBackReview {
+    receipt: Box<str>,
+    operation: Box<str>,
+    digest: Box<str>,
+}
+
 pub enum ArtifactAction {
     List,
     Save(Selection),
@@ -77,6 +84,8 @@ pub enum ArtifactAction {
     },
     RetryMove { selection: Selection, digest: Box<str> },
     PutBack(Box<str>),
+    ApplyPutBack(PutBackReview),
+    RetryPutBack(PutBackReview),
 }
 
 pub enum ArtifactReply {
@@ -89,20 +98,49 @@ pub enum ArtifactReply {
     },
 }
 
+#[derive(Deserialize)]
+struct Preview {
+    preview_digest: Box<str>,
+    paths: Vec<Box<str>>,
+}
+
+const PUT_BACK: &str = "/api/projects/artifacts/put-back";
+
 impl Client {
+    pub fn preview_put_back(&mut self, place: &Target, receipt: &str) -> Result<PutBackReview, Error> {
+        let operation = crate::intents::new_id().map_err(|_| ErrorKind::Storage)?;
+        let operation = crate::intents::id_hex(operation);
+        let body = json!({"directory":place.directory,"receipt":receipt,"operation_id":operation});
+        let preview: Preview = decode(self.project_request(place, Method::POST, PUT_BACK, body)?)?;
+        if preview.preview_digest.is_empty() {
+            return Err(ErrorKind::InvalidResponse.into());
+        }
+        Ok(PutBackReview { receipt: receipt.into(), operation: operation.into(), digest: preview.preview_digest })
+    }
+
+    fn put_back_committed(&mut self, place: &Target, review: &PutBackReview) -> Result<bool, Error> {
+        #[derive(Deserialize)]
+        struct Outcome { restored: bool }
+
+        let path = place.path(&format!("{PUT_BACK}?receipt={}&operation_id={}&preview_digest={}",
+            encode(&review.receipt), encode(&review.operation), encode(&review.digest)));
+        let body = self.read(&path, Some(&place.machine), Timeout::Default)?;
+        Ok(decode::<Outcome>(body)?.restored)
+    }
+
     pub fn project_artifacts(
         &mut self,
         place: &Target,
         action: ArtifactAction,
     ) -> Result<ArtifactReply, Error> {
-        #[derive(Deserialize)]
-        struct Preview {
-            preview_digest: Box<str>,
-            paths: Vec<Box<str>>,
-        }
+        let action = match action {
+            ArtifactAction::PutBack(receipt) => ArtifactAction::ApplyPutBack(self.preview_put_back(place, &receipt)?),
+            action => action,
+        };
         let extract = "/api/projects/artifacts/extract";
         let wrote = !matches!(&action, ArtifactAction::List);
         let retrying_move = matches!(&action, ArtifactAction::RetryMove { .. });
+        let retrying_put_back = matches!(&action, ArtifactAction::RetryPutBack(_));
         match action {
             ArtifactAction::List => {}
             ArtifactAction::Save(mut selection) => {
@@ -145,17 +183,22 @@ impl Client {
                     return Err(error);
                 }
             }
-            ArtifactAction::PutBack(receipt) => {
-                let path = "/api/projects/artifacts/put-back";
-                let operation = crate::intents::new_id().map_err(|_| ErrorKind::Storage)?;
-                let mut body = json!({"directory":place.directory,"receipt":receipt,"operation_id":crate::intents::id_hex(operation)});
-                let preview: Preview =
-                    decode(self.project_request(place, Method::POST, path, body.clone())?)?;
-                if preview.preview_digest.is_empty() {
-                    return Err(ErrorKind::InvalidResponse.into());
+            ArtifactAction::PutBack(_) => unreachable!("Put back was prepared above"),
+            ArtifactAction::ApplyPutBack(review) | ArtifactAction::RetryPutBack(review) => {
+                if !retrying_put_back || !self.put_back_committed(place, &review)? {
+                    let body = json!({"directory":place.directory,"receipt":review.receipt,
+                        "operation_id":review.operation,"preview_digest":review.digest});
+                    if let Err(error) = self.project_write(place, Method::POST, PUT_BACK, body) {
+                        if !matches!(error.kind, ErrorKind::Unreachable | ErrorKind::InvalidResponse | ErrorKind::Status(500..=599)) {
+                            return Err(error);
+                        }
+                        match self.put_back_committed(place, &review) {
+                            Ok(true) => (),
+                            Err(read) if read.kind == ErrorKind::SignedOut => return Err(read),
+                            _ => return Err(error),
+                        }
+                    }
                 }
-                body["preview_digest"] = json!(preview.preview_digest);
-                self.project_write(place, Method::POST, path, body)?;
             }
         }
         match self.artifact_inventory(place) {

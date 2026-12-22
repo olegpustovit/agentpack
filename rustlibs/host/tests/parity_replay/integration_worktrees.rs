@@ -278,6 +278,8 @@ fn recorded_integration_worktrees_remove() {
         test.response(address, step);
     }
     let path = test.parent.join("go-clean");
+    let outcome = format!("/api/worktrees/remove?path={}", url::form_urlencoded::byte_serialize(path.as_os_str().as_encoded_bytes()).collect::<String>());
+    assert_eq!(browser("GET", &outcome, "", address, 200), b"{\"removed\":false}\n");
     let present_at_stop = path.clone();
     let secret = "a".repeat(64);
     let authorization = format!("Bearer {secret}");
@@ -325,6 +327,7 @@ fn recorded_integration_worktrees_remove() {
     );
     assert!(stopped.try_recv().is_err(), "app received a duplicate stop");
     assert!(!path.exists());
+    assert_eq!(browser("GET", &outcome, "", address, 200), b"{\"removed\":true}\n");
     assert!(test.parent.join("busy").is_dir() && test.parent.join("dirty").is_dir());
     drop(gateway);
     drop(app);

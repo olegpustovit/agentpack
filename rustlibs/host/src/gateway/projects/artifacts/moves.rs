@@ -271,6 +271,33 @@ fn preview(g: &mut Gateway, input: Extract) -> Result<Value, Failure> {
     })
 }
 
+pub(in crate::gateway) fn put_back_outcome(
+    g: &mut Gateway,
+    _: &mut Request,
+    call: &Call,
+) -> Result<Reply, Failure> {
+    if !account(g.db, call)?.owner {
+        return Err((404, "404 page not found"));
+    }
+    #[cfg(unix)]
+    {
+        let directory = known_checkout(g.db, call.arg("directory").ok_or(INVALID)?)?;
+        let receipt = operation(call.arg("receipt").ok_or(INVALID)?).ok_or(INVALID)?;
+        let id = operation(call.arg("operation_id").ok_or(INVALID)?)
+            .filter(|id| id != &receipt)
+            .ok_or(INVALID)?;
+        let review = call.arg("preview_digest").ok_or(INVALID)?;
+        let restored = match transaction::read_receipt(g.archive.home, &directory, &id)? {
+            Some(record) if record.returning && record.closing_receipt == receipt && record.review == review => record.committed(),
+            Some(_) => return Err(STALE),
+            None => false,
+        };
+        json(serde_json::json!({"restored": restored}))
+    }
+    #[cfg(not(unix))]
+    Err(BLOCKED)
+}
+
 pub(in crate::gateway) fn put_back(
     g: &mut Gateway,
     request: &mut Request,

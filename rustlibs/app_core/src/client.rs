@@ -58,6 +58,8 @@ pub enum ErrorKind {
     Status(u16),
     StopBeforeClose,
     GitMergeConflict,
+    WorktreeStillPresent,
+    ReviewRequired,
 }
 
 impl ErrorKind {

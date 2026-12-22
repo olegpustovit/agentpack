@@ -7,6 +7,8 @@ pub(super) struct Diff {
     pub update: Vec<String>,
     pub remove: Vec<String>,
     mode: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    checkout_matches: bool,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub(super) preview_digest: String,
 }
@@ -54,6 +56,12 @@ pub(super) fn preview(
         _ => BTreeMap::new(),
     };
     let mut diff = diff(&old, &new);
+    diff.checkout_matches = current.lock.is_some()
+        && diff.add.is_empty() && diff.update.is_empty() && diff.remove.is_empty()
+        && current.manifest.as_deref()
+            .and_then(|bytes| normalize::document(bytes, "manifest:", &mut BTreeMap::new()).ok())
+            .zip(view["manifest"].as_str())
+            .is_some_and(|(actual, saved)| capture::same_document(&actual, saved));
     diff.mode = view["mode"].as_str().unwrap_or_default().into();
     diff.preview_digest = current.digest(definition, &format!("restore:{id}:{revision}"));
     Ok(diff)

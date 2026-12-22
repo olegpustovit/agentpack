@@ -194,7 +194,10 @@ impl FactEditor {
                     .button("retry-receipt-fact", "Retry", &Button::DEFAULT)
                     .clicked
             {
-                change = Some(failed.clone());
+                change = Some(match failed {
+                    MemoryChange::Forget | MemoryChange::CheckForgotten => MemoryChange::CheckForgotten,
+                    other => other.clone(),
+                });
             }
         }
         change.map(|change| {
@@ -213,7 +216,7 @@ impl Crew {
             .as_ref()
             .is_some_and(|(active, _)| active.as_ref() == id)
         {
-            self.receipt_editor.failure = result.err();
+            self.receipt_editor.failure = result.err().filter(|error| error.kind != app_core::client::ErrorKind::ReviewRequired);
             if self.receipt_editor.failure.is_none() {
                 self.receipt_editor.pending = None;
             }

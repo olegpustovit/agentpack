@@ -607,7 +607,8 @@ impl Runtime {
             }
         }
         let Some(mut command) = shell.take_session_action() else { return false; };
-        if !store.session(&command.node, &command.id).is_some_and(|row| command.change.allowed(row)) {
+        if !store.session(&command.node, &command.id).is_some_and(|row| row.archived_at.is_none()
+            && (command.checks_outcome() || command.change.allowed(row))) {
             return false;
         }
         if let Err(error) = command.prepare() {
@@ -635,7 +636,8 @@ impl Runtime {
             Err(error) if error.kind == ErrorKind::SignedOut => self.sign_out(store, shell),
             Err(error) => {
                 pending.rollback(store);
-                self.show_error(error, command.change.failure());
+                let message = if error.kind == ErrorKind::ReviewRequired { "Review the current session before trying again." } else { command.change.failure() };
+                self.show_error(error, message);
             }
             Ok(ActionResult::Updated(Some(row))) if matches!(command.change, SessionChange::Move(_)) => {
                 store.sessions.retain(|original| !command.matches(original));
@@ -1053,13 +1055,17 @@ impl Runtime {
                         self.show_error(ErrorKind::Unreachable.into(), "Couldn't change MCP access");
                     }
                 }
-                crew::Action::DeleteThread(id) => {
-                    if shell.crew.begin_delete_thread(&id) {
-                        if self.net.command(Command::System(SystemRequest::DeleteThread(id.clone()))) {
+                crew::Action::DeleteThread(ref id) | crew::Action::CheckThreadDeletion(ref id) => {
+                    if shell.crew.begin_delete_thread(id) {
+                        let command = SystemRequest::DeleteThread(id.clone());
+                        let checking = matches!(action, crew::Action::CheckThreadDeletion(_));
+                        let request = if checking { SystemRequest::CheckRemoval(Box::new(command)) } else { command };
+                        if self.net.command(Command::System(request)) {
                             shell.navigate(Route::Agents);
                         } else {
-                            shell.crew.finish_delete_thread(&id, false);
-                            self.show_error(ErrorKind::Unreachable.into(), "Couldn't delete thread");
+                            let error = ErrorKind::Unreachable.into();
+                            shell.crew.finish_delete_thread(id, Err(&error));
+                            self.show_error(error, "Couldn't delete thread");
                         }
                     }
                 }
@@ -1314,6 +1320,7 @@ impl Runtime {
                     }
                 }
             }
+            SystemData::Project(_, Err(error), failure) => self.show_system_error(error, failure, retry.take()),
             SystemData::Project(..) => {}
             SystemData::Usage(report) => shell.system.set_usage(report),
             SystemData::Machines(rows) => shell.system.machines.replace(rows),
@@ -1340,6 +1347,10 @@ impl Runtime {
                     Ok(rows) if matches!(&shell.route, Route::Machine { id } if id == &node) => shell.system.machines.replace(rows),
                     Ok(_) => (),
                     Err(error) if error.kind == ErrorKind::SignedOut => self.sign_out(store, shell),
+                    Err(error) if error.kind == ErrorKind::WorktreeStillPresent => {
+                        self.reload_system();
+                        self.show_error(error, "The worktree is still present. Review it before removing it again.");
+                    }
                     Err(error) => self.show_system_error(error, "Couldn't update the worktrees", retry.take()),
                 }
             }
@@ -1383,7 +1394,11 @@ impl Runtime {
             SystemData::Memory(rows) => shell.system.settings.panes.load_memory(rows),
             SystemData::MemoryChanged(id, result) => {
                 if result.is_ok() { self.reload_system(); }
+                let refresh = result.as_ref().err().filter(|error| error.kind == ErrorKind::ReviewRequired).cloned();
                 shell.system.settings.panes.finish_memory(&id, result);
+                if let Some(error) = refresh {
+                    self.show_system_error(error, "Couldn't verify forgotten memory", None);
+                }
             }
             SystemData::Crew(agents, threads) => {
                 shell.system.memory_available = true;
@@ -1437,7 +1452,11 @@ impl Runtime {
                     self.sign_out(store, shell);
                 } else {
                     if result.is_ok() { self.reload_system(); }
+                    let refresh = result.as_ref().err().filter(|error| error.kind == ErrorKind::ReviewRequired).cloned();
                     shell.crew.finish_receipt_fact(&id, result);
+                    if let Some(error) = refresh {
+                        self.show_system_error(error, "Couldn't verify forgotten memory", None);
+                    }
                 }
             }
             SystemData::ThreadAnswered(answer, result) => {
@@ -1581,7 +1600,7 @@ impl Runtime {
                 }
             }
             SystemData::ThreadDeleted(id, result) => {
-                shell.crew.finish_delete_thread(&id, result.is_ok());
+                shell.crew.finish_delete_thread(&id, result.as_ref().map(|_| ()));
                 match result {
                     Ok(()) => {
                         if self.crew_items.as_ref().is_some_and(|(thread, _)| *thread == id) {
@@ -1590,7 +1609,7 @@ impl Runtime {
                         self.reload_system();
                     }
                     Err(error) if error.kind == ErrorKind::SignedOut => self.sign_out(store, shell),
-                    Err(error) => self.show_error(error, "Couldn't delete thread"),
+                    Err(error) => self.show_system_error(error, "Couldn't delete thread", None),
                 }
             }
             SystemData::CrewHarness(id, harness, result) => match result {
@@ -2023,7 +2042,12 @@ impl Runtime {
     }
 
     fn show_system_error(&mut self, error: Error, text: &'static str, retry: Option<Box<SystemRequest>>) {
-        if matches!(error.kind, ErrorKind::Unreachable | ErrorKind::Status(500..=599)) {
+        if error.kind == ErrorKind::ReviewRequired {
+            self.reload_system();
+            self.show_error(error, "Review the current state before trying again.");
+            return;
+        }
+        if matches!(error.kind, ErrorKind::Unreachable | ErrorKind::InvalidResponse | ErrorKind::Status(500..=599)) {
             if let Some(request) = retry {
                 self.failure = Some((error, text, Some(FailureRetry::System(request))));
                 return;

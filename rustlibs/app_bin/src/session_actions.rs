@@ -25,7 +25,7 @@ impl Pending {
     }
 
     fn apply(&mut self, row: &mut SessionRow) {
-        if row.archived_at.is_some() {
+        if row.archived_at.is_some() || self.command.checks_outcome() {
             return;
         }
         self.previous = row.clone();
@@ -46,6 +46,7 @@ impl Pending {
     }
 
     pub fn rollback(self, store: &mut Store) {
+        if self.command.checks_outcome() { return; }
         let Some(row) = selected(store, &self.command).filter(|row| row.archived_at.is_none())
         else {
             return;

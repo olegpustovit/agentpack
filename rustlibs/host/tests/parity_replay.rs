@@ -124,7 +124,10 @@ impl Replay {
             fs::create_dir(&path).unwrap();
             env.push((key, path));
         }
-        let binary = PathBuf::from(env!("CARGO_BIN_EXE_ap-host"));
+        // A shared Cargo target can relink the default host while replays are running.
+        let binary = std::env::var_os("AP_NATIVE_TEST_HOST")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_ap-host")));
         Self {
             scratch,
             home,
@@ -139,7 +142,7 @@ impl Replay {
     }
 
     fn command(&self) -> Command {
-        // The absolute Cargo-provided binary and an empty PATH also isolate host subprocesses.
+        // The explicit host path and an empty PATH also isolate host subprocesses.
         let mut command = Command::new(&self.binary);
         command
             .env_clear()

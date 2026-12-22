@@ -75,6 +75,7 @@ pub struct SessionCommand {
     pub id: Box<str>,
     pub change: SessionChange,
     pub operation: Box<str>,
+    read_before_retry: bool,
 }
 
 impl SessionCommand {
@@ -84,6 +85,7 @@ impl SessionCommand {
             id: row.id.clone(),
             change,
             operation: Box::default(),
+            read_before_retry: false,
         }
     }
 
@@ -99,10 +101,13 @@ impl SessionCommand {
     }
 
     pub fn retry(&mut self, error: &Error) {
+        self.read_before_retry = matches!(error.kind, ErrorKind::Unreachable | ErrorKind::InvalidResponse | ErrorKind::Status(500..=599));
         if matches!(error.kind, ErrorKind::Status(400..=499)) {
             self.operation = Box::default();
         }
     }
+
+    pub fn checks_outcome(&self) -> bool { self.read_before_retry }
 }
 
 pub enum ActionResult {
@@ -208,6 +213,32 @@ impl Client {
         } else {
             String::new()
         };
+        if command.read_before_retry {
+            if matches!(command.change, Fork) {
+                if let Some(row) = self.session_row(Some(node), &fork_id)? {
+                    return Ok(ActionResult::Forked(row));
+                }
+            }
+            if let Move(to) = &command.change {
+                if let Some(row) = self.sessions()?.into_iter().find(|row| row.id == command.id && row.node_id == *to) {
+                    return Ok(ActionResult::Updated(Some(row)));
+                }
+            }
+            let row = self.session_row(Some(node), &command.id)?.filter(|row| row.node_id.as_ref() == node && row.archived_at.is_none())
+                .ok_or(ErrorKind::ReviewRequired)?;
+            let applied = match &command.change {
+                Rename(name) => row.name == *name,
+                Tools(enabled) => row.tools == *enabled,
+                Stop => !row.running || row.ended_at.is_some(),
+                Restart => false,
+                Resume => row.ended_at.is_none(),
+                Fork | Move(_) => false,
+            };
+            if applied { return Ok(ActionResult::Updated(Some(row))); }
+            if matches!(command.change, Stop | Move(_)) || !command.change.allowed(&row) {
+                return Err(ErrorKind::ReviewRequired.into());
+            }
+        }
         let mut since = None;
         let (method, tail, value) = match &command.change {
             Rename(name) => (Method::PATCH, "", Some(json!({"name": name}))),

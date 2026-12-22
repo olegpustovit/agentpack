@@ -125,6 +125,7 @@ pub enum MemoryChange {
     Edit(String),
     Pin(bool),
     Forget,
+    CheckForgotten,
     Restore,
 }
 
@@ -234,7 +235,9 @@ impl Panes {
         }
         if let Err(error) = result {
             let (id, change) = self.memory_pending.take().unwrap();
-            self.memory_failure = Some((id, change, error));
+            if error.kind != ErrorKind::ReviewRequired {
+                self.memory_failure = Some((id, change, error));
+            }
         } else {
             self.memory_saved = true;
         }
@@ -991,9 +994,13 @@ impl Panes {
                     }
                     if let Some((id, change, error)) = self.memory_failure.as_ref().filter(|(id, _, _)| id == &row.id) {
                         ui.label("Couldn't update this fact", Label::CAPTION);
-                        if let Some(trace) = &error.trace { ui.label(trace, Label::MONO); }
+                        crate::shell::copy_trace(ui, error.trace.as_deref());
                         if ui.button("retry-memory-write", "Retry", &button).clicked {
-                            self.action = Some(PaneAction::Memory(id.clone(), change.clone()));
+                            let change = match change {
+                                MemoryChange::Forget | MemoryChange::Dismiss | MemoryChange::CheckForgotten => MemoryChange::CheckForgotten,
+                                other => other.clone(),
+                            };
+                            self.action = Some(PaneAction::Memory(id.clone(), change));
                         }
                     }
                     ui.row(Node::row().gap(12.0), |ui| match row.state {

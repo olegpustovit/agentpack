@@ -112,6 +112,7 @@ pub(super) struct CrewFeed {
 
 pub(super) enum Request {
     Read(Option<Page>),
+    CheckRemoval(Box<Request>),
     Settings(settings::Action),
     ConnectionStatus(Box<str>),
     Problems(system::problems::Action),
@@ -141,6 +142,7 @@ impl Request {
         match self {
             Self::Read(_) => "Couldn't load the gateway view",
             Self::MovePreview(..) => "Couldn't check the destination checkout",
+            Self::CheckRemoval(_) => "Couldn't verify the removal",
             Self::ConnectionStatus(_) => "Couldn't check the connection",
             Self::Problems(system::problems::Action::Read(_)) => "Couldn't load problems",
             Self::Problems(system::problems::Action::Change(..)) => "Couldn't update the issue",
@@ -181,6 +183,7 @@ impl Request {
         use settings::{Action, PaneAction};
         Some(match self {
             Self::Read(page) => Self::Read(page.clone()),
+            Self::CheckRemoval(request) => return request.retry(),
             Self::LoginStatus(target, id, identity) => Self::LoginStatus(target.clone(), id.clone(), identity.clone()),
             Self::ConnectionStatus(id) => Self::ConnectionStatus(id.clone()),
             Self::Problems(system::problems::Action::Read(query)) => {
@@ -188,38 +191,66 @@ impl Request {
             }
             Self::Settings(action) => Self::Settings(match action {
                 Action::SignOut => Action::SignOut,
-                Action::SignOutEverywhere => Action::SignOutEverywhere,
+                Action::SignOutEverywhere => return Some(Self::CheckRemoval(Box::new(Self::Settings(Action::SignOutEverywhere)))),
                 Action::CheckAgents => Action::CheckAgents,
-                Action::AgentSignOut(target) => Action::AgentSignOut(target.clone()),
+                Action::AgentSignOut(target) => return Some(Self::CheckRemoval(Box::new(Self::Settings(Action::AgentSignOut(target.clone()))))),
                 Action::Sharing(enabled) => Action::Sharing(*enabled),
                 Action::Public(action) => Action::Public(action.clone()),
                 Action::ReadDefaults => Action::ReadDefaults,
                 Action::ChangeDefault(setting, on) => Action::ChangeDefault(*setting, *on),
                 Action::Pane(PaneAction::DefaultGit(id)) => Action::Pane(PaneAction::DefaultGit(id.clone())),
+                Action::Pane(PaneAction::DeleteGit(id)) => return Some(Self::CheckRemoval(Box::new(Self::Settings(Action::Pane(PaneAction::DeleteGit(id.clone())))))),
+                Action::Pane(PaneAction::DisconnectGitHub(id)) => return Some(Self::CheckRemoval(Box::new(Self::Settings(Action::Pane(PaneAction::DisconnectGitHub(id.clone())))))),
+                Action::Pane(PaneAction::RemoveConnection(id)) => return Some(Self::CheckRemoval(Box::new(Self::Settings(Action::Pane(PaneAction::RemoveConnection(id.clone())))))),
                 _ => return None,
             }),
             Self::ChangePeer(node, true) => Self::ChangePeer(node.clone(), true),
+            Self::ChangePeer(node, false) => Self::CheckRemoval(Box::new(Self::ChangePeer(node.clone(), false))),
+            Self::RetireAgent(id) => Self::CheckRemoval(Box::new(Self::RetireAgent(id.clone()))),
+            Self::DeleteWake(id, rev) => Self::CheckRemoval(Box::new(Self::DeleteWake(id.clone(), *rev))),
+            Self::DeleteThread(id) => Self::CheckRemoval(Box::new(Self::DeleteThread(id.clone()))),
             Self::Machine(system::MachineAction::Worktrees(node, action)) => {
                 let action = match action {
                     WorktreeAction::SetFolder(path) => WorktreeAction::SetFolder(path.clone()),
                     WorktreeAction::SetCleanup(policy) => WorktreeAction::SetCleanup(policy),
+                    WorktreeAction::Remove { path, .. } | WorktreeAction::CheckRemoval(path) => WorktreeAction::CheckRemoval(path.clone()),
+                    WorktreeAction::Clean => return Some(Self::CheckRemoval(Box::new(Self::Machine(system::MachineAction::Worktrees(node.clone(), WorktreeAction::Clean))))),
                     _ => return None,
                 };
                 Self::Machine(system::MachineAction::Worktrees(node.clone(), action))
             }
             Self::CrewHarness { thread, rev, harness } => Self::CrewHarness { thread: thread.clone(), rev: *rev, harness },
             Self::Project(target, action) => Self::Project(target.clone(), match action {
+                ProjectAction::Env(change @ app_core::readers::project::EnvChange::Remove(_)) => {
+                    return Some(Self::CheckRemoval(Box::new(Self::Project(target.clone(), ProjectAction::Env(change.clone())))));
+                }
                 ProjectAction::Env(change) => ProjectAction::Env(change.clone()),
                 ProjectAction::App(AppAction::Logs { name, directory, run_id }) => ProjectAction::App(AppAction::Logs {
                     name: name.clone(), directory: directory.clone(), run_id: run_id.clone(),
                 }),
                 ProjectAction::Snapshot(action @ (SnapshotAction::List | SnapshotAction::History(_) | SnapshotAction::Preview { .. })) =>
                     ProjectAction::Snapshot(action.clone()),
+                ProjectAction::Snapshot(SnapshotAction::Restore { pack, revision, .. } | SnapshotAction::CheckRestore { pack, revision }) =>
+                    ProjectAction::Snapshot(SnapshotAction::CheckRestore { pack: pack.clone(), revision: revision.clone() }),
                 ProjectAction::Artifact(ArtifactAction::List) => ProjectAction::Artifact(ArtifactAction::List),
+                ProjectAction::Artifact(ArtifactAction::PutBack(id)) => ProjectAction::Artifact(ArtifactAction::PutBack(id.clone())),
+                ProjectAction::Artifact(ArtifactAction::ApplyPutBack(review) | ArtifactAction::RetryPutBack(review)) => {
+                    ProjectAction::Artifact(ArtifactAction::RetryPutBack(review.clone()))
+                }
                 ProjectAction::Artifact(ArtifactAction::Move { selection, digest } | ArtifactAction::RetryMove { selection, digest }) => {
                     ProjectAction::Artifact(ArtifactAction::RetryMove { selection: selection.clone(), digest: digest.clone() })
                 }
                 ProjectAction::Package(PackageAction::Search(query)) => ProjectAction::Package(PackageAction::Search(query.clone())),
+                ProjectAction::Package(PackageAction::Remove(id) | PackageAction::RemoveServer(id)) => {
+                    let change = if matches!(action, ProjectAction::Package(PackageAction::Remove(_))) {
+                        PackageAction::Remove(id.clone())
+                    } else { PackageAction::RemoveServer(id.clone()) };
+                    return Some(Self::CheckRemoval(Box::new(Self::Project(target.clone(), ProjectAction::Package(change)))));
+                }
+                ProjectAction::App(AppAction::Edit { name, spec: None }) => {
+                    let change = AppAction::Edit { name: name.clone(), spec: None };
+                    return Some(Self::CheckRemoval(Box::new(Self::Project(target.clone(), ProjectAction::App(change)))));
+                }
                 _ => return None,
             }),
             // A lost response cannot tell us whether a create or destructive action committed.
@@ -227,10 +258,23 @@ impl Request {
         })
     }
 
+    pub fn prepare(&mut self, client: &mut Client) -> Option<Data> {
+        if let Self::Project(target, ProjectAction::Artifact(action)) = self {
+            if let app_core::readers::project::artifacts::ArtifactAction::PutBack(receipt) = action {
+                match client.preview_put_back(target, receipt) {
+                    Ok(review) => *action = app_core::readers::project::artifacts::ArtifactAction::ApplyPutBack(review),
+                    Err(error) => return Some(Data::Project(target.clone(), Err(error), "Couldn't update local items")),
+                }
+            }
+        }
+        None
+    }
+
     pub fn run(self, client: &mut Client) -> Result<Vec<Data>, Error> {
         use system_actions::AgentLogin;
         use system_panes::GitHubLogin;
         let rows = match self {
+            Self::CheckRemoval(request) => return request.check_removal(client),
             Self::ThreadProgress(id, turn) => {
                 let update = client.crew_progress(&id);
                 vec![Data::ThreadProgress(id, turn, update)]
@@ -523,6 +567,109 @@ impl Request {
             },
         };
         Ok(rows)
+    }
+}
+
+impl Request {
+    fn check_removal(self, client: &mut Client) -> Result<Vec<Data>, Error> {
+        use app_core::readers::project::{EnvChange, apps::{AppAction, AppReply}, packages::{PackageAction, PackageReply}};
+        use settings::{Action, PaneAction};
+
+        match self {
+            Self::ChangePeer(id, false) => {
+                if !client.removed_peers()?.iter().any(|peer| peer.id == id) {
+                    return Err(ErrorKind::ReviewRequired.into());
+                }
+                collect(client, &Page::Machine(id))
+            }
+            Self::RetireAgent(id) => {
+                let rows = client.crew_agents()?.agents.ok_or(ErrorKind::InvalidResponse)?;
+                if !rows.iter().any(|agent| agent.id == id && agent.retired_at.is_some()) {
+                    return Err(ErrorKind::ReviewRequired.into());
+                }
+                Ok(vec![Data::CrewRetired(id)])
+            }
+            Self::DeleteWake(id, _) => {
+                let rows = client.crew_wakes()?.wakes.ok_or(ErrorKind::InvalidResponse)?;
+                if rows.iter().any(|wake| wake.id == id) {
+                    return Err(ErrorKind::ReviewRequired.into());
+                }
+                Ok(vec![Data::WakeDeleted(id)])
+            }
+            Self::DeleteThread(id) => {
+                let result = (|| {
+                    let rows = client.crew_threads()?.threads.ok_or(ErrorKind::InvalidResponse)?;
+                    if !rows.iter().any(|thread| thread.id == id && thread.archived_at.is_some()) {
+                        return Err(ErrorKind::ReviewRequired.into());
+                    }
+                    Ok(())
+                })();
+                Ok(vec![Data::ThreadDeleted(id, result)])
+            }
+            Self::Machine(system::MachineAction::Worktrees(node, machine_read::WorktreeAction::Clean)) => {
+                let result = machines(client, Some(&node));
+                Ok(vec![Data::WorktreesChanged(node, result)])
+            }
+            Self::Settings(Action::SignOutEverywhere) => {
+                if client.status()?.authenticated { return Err(ErrorKind::ReviewRequired.into()); }
+                Ok(vec![Data::SignedOut])
+            }
+            Self::Settings(Action::AgentSignOut(target)) => {
+                let rows = client.agents(target.node.as_deref(), true)?;
+                let row = rows.iter().find(|row| row.harness == target.harness && row.installed && !row.check_required && row.error.is_none())
+                    .ok_or(ErrorKind::InvalidResponse)?;
+                if row.signed_in { return Err(ErrorKind::ReviewRequired.into()); }
+                Ok(vec![settings(client, false)?, shared_agents(client)])
+            }
+            Self::Project(target, ProjectAction::Package(change)) => {
+                let result = (|| {
+                    let row = client.project(&target)?.ok_or(ErrorKind::InvalidResponse)?;
+                    let still_present = match change {
+                        PackageAction::Remove(module) => row.packages.as_ref().ok_or(ErrorKind::NeedsUpdate)?.iter().any(|package| package.module == module),
+                        PackageAction::RemoveServer(name) => row.mcp.as_ref().ok_or(ErrorKind::NeedsUpdate)?.iter().any(|server| server.name == name),
+                        _ => return Err(ErrorKind::InvalidResponse.into()),
+                    };
+                    if still_present { return Err(ErrorKind::ReviewRequired.into()); }
+                    Ok(ProjectReply::Package(PackageReply::Project(Some(row))))
+                })();
+                Ok(vec![Data::Project(target, result, "Couldn't verify the removal")])
+            }
+            Self::Project(target, change @ (ProjectAction::App(AppAction::Edit { spec: None, .. }) | ProjectAction::Env(EnvChange::Remove(_)))) => {
+                let result = (|| {
+                    let rows = client.project_apps(&target)?;
+                    if rows.read_only() { return Err(ErrorKind::Unreachable.into()); }
+                    match change {
+                        ProjectAction::App(AppAction::Edit { name, .. }) => {
+                            if rows.apps.iter().any(|app| app.name == name) { return Err(ErrorKind::ReviewRequired.into()); }
+                            Ok(ProjectReply::App(AppReply::Changed(rows)))
+                        }
+                        ProjectAction::Env(EnvChange::Remove(name)) => {
+                            if rows.env.iter().any(|entry| entry.name == name) { return Err(ErrorKind::ReviewRequired.into()); }
+                            project(client, &target).map(|data| ProjectReply::Details(data, false))
+                        }
+                        _ => unreachable!(),
+                    }
+                })();
+                Ok(vec![Data::Project(target, result, "Couldn't verify the removal")])
+            }
+            Self::Settings(Action::Pane(action @ (PaneAction::DeleteGit(_) | PaneAction::DisconnectGitHub(_)))) => {
+                let deleting = matches!(&action, PaneAction::DeleteGit(_));
+                let (PaneAction::DeleteGit(id) | PaneAction::DisconnectGitHub(id)) = action else { unreachable!() };
+                let data = git(client)?;
+                if matches!(&data, Data::Git(rows) if rows.iter().any(|row| row.id == id && (deleting || row.github.as_ref().is_some_and(|github| github.connected)))) {
+                    return Err(ErrorKind::ReviewRequired.into());
+                }
+                Ok(vec![data])
+            }
+            Self::Settings(Action::Pane(PaneAction::RemoveConnection(id))) => {
+                let data = connections(client)?;
+                if matches!(&data, Data::Connections(rows) if rows.iter().any(|row| row.id == id)) {
+                    return Err(ErrorKind::ReviewRequired.into());
+                }
+                Ok(vec![data])
+            }
+            _ => Err(ErrorKind::InvalidResponse.into()),
+        }
     }
 }
 
@@ -995,6 +1142,13 @@ fn change_memory(client: &mut Client, id: &str, change: &settings::MemoryChange)
         Pin(true) => ("pin", None),
         Pin(false) => ("unpin", None),
         Forget => ("forget", None),
+        CheckForgotten => {
+            let rows = client.crew_memories()?.memories.ok_or(ErrorKind::InvalidResponse)?;
+            if rows.iter().any(|row| row.id.as_ref() == id && row.status.as_ref() == "forgotten") {
+                return Ok(());
+            }
+            return Err(ErrorKind::ReviewRequired.into());
+        }
         Restore => ("restore", None),
     };
     client.edit_memory(id, op, text)

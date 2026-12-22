@@ -509,10 +509,15 @@ impl Network {
                     )));
                 }
             }
-            Command::System(request) => {
+            Command::System(mut request) => {
+                let failed = request.prepare(&mut self.client);
                 let retry = request.retry().map(Box::new);
                 let failure = request.failure();
-                publish(Message::SystemAction(request.run(&mut self.client), failure, retry));
+                let result = match failed {
+                    Some(failed) => Ok(vec![failed]),
+                    None => request.run(&mut self.client),
+                };
+                publish(Message::SystemAction(result, failure, retry));
             }
             Command::Terminal(tag, request, wake) => {
                 publish(Message::Terminal(tag, request.run(&mut self.client, tag, wake)))
@@ -963,6 +968,181 @@ mod tests {
     }
 
     #[test]
+    fn ambiguous_put_back_retry_reads_the_exact_outcome_before_resending() {
+        use app_core::readers::project::{Target, artifacts::{ArtifactAction, ArtifactReply}};
+        use app_ui::shell::project::{Action, Reply};
+
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let gateway = Gateway::new(&format!("http://{}", server.local_addr().unwrap()), "", "test").unwrap();
+        let worker = thread::spawn(move || {
+            let path = "/api/projects/artifacts/put-back?node=peer";
+            let (wire, _, preview) = incoming_method(&server, path, Some("POST"));
+            let operation = preview.split_once(r#""operation_id":""#).unwrap().1.split('"').next().unwrap();
+            assert_ne!(operation, TRACE);
+            assert!(preview.contains(&format!(r#""receipt":"{TRACE}""#)));
+            assert!(!preview.contains("preview_digest"));
+            answer(wire, "200 OK", r#"{"preview_digest":"reviewed","paths":["SKILL.md"]}"#);
+
+            let (wire, _, first) = incoming(&server, path);
+            assert!(first.contains(&format!(r#""operation_id":"{operation}""#)));
+            assert!(first.contains(r#""preview_digest":"reviewed""#));
+            answer(wire, "503 Service Unavailable", "{}");
+
+            let outcome = format!("/api/projects/artifacts/put-back?receipt={TRACE}&operation_id={operation}&preview_digest=reviewed&directory=%2Ffixture&node=peer");
+            for _ in 0..2 {
+                let (wire, _, body) = incoming_method(&server, &outcome, Some("GET"));
+                assert!(body.is_empty());
+                answer(wire, "503 Service Unavailable", "{}");
+            }
+            answer(incoming(&server, &outcome).0, "200 OK", r#"{"restored":false}"#);
+            let (wire, _, repeated) = incoming(&server, path);
+            assert_eq!(repeated, first);
+            answer(wire, "503 Service Unavailable", "{}");
+            let inventory = "/api/projects/artifacts?directory=%2Ffixture&node=peer";
+            for _ in 0..2 {
+                answer(incoming(&server, &outcome).0, "200 OK", r#"{"restored":true}"#);
+                answer(incoming(&server, inventory).0, "200 OK", "{}");
+            }
+        });
+        let mut client = Client::new(gateway, TokenStorage {
+            save: |_, _| Ok(()), load: |_| Ok(Some(format!("app-{}", "a".repeat(64)))),
+        }).unwrap();
+        let target = Target { machine: "peer".into(), directory: "/fixture".into() };
+        let mut request = SystemRequest::Project(target, Action::Artifact(ArtifactAction::PutBack(TRACE.into())));
+        assert!(request.prepare(&mut client).is_none());
+        let retry = request.retry().unwrap();
+        let repeat = retry.retry().unwrap();
+        let reconcile = repeat.retry().unwrap();
+        for attempt in [request, retry] {
+            let reply = attempt.run(&mut client).unwrap();
+            assert!(matches!(reply.as_slice(), [SystemData::Project(_, Err(error), _)] if error.kind == ErrorKind::Status(503)));
+        }
+        for attempt in [repeat, reconcile] {
+            let reply = attempt.run(&mut client).unwrap();
+            assert!(matches!(reply.as_slice(), [SystemData::Project(_, Ok(Reply::Artifact(ArtifactReply::List(_))), _)]));
+        }
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn ambiguous_worktree_removal_retry_reads_outcome_without_replaying_discard() {
+        use app_core::readers::machines::WorktreeAction;
+        use app_ui::system::MachineAction;
+
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let gateway = Gateway::new(&format!("http://{}", server.local_addr().unwrap()), "", "test").unwrap();
+        let worker = thread::spawn(move || {
+            let (wire, _, body) = incoming_method(&server, "/api/worktrees/remove?node=peer", Some("POST"));
+            assert!(body.contains(r#""discard":true"#));
+            answer(wire, "503 Service Unavailable", "{}");
+            let outcome = "/api/worktrees/remove?path=%2Fwork%2Ftree&node=peer";
+            answer(incoming_method(&server, outcome, Some("GET")).0, "503 Service Unavailable", "{}");
+            answer(incoming_method(&server, outcome, Some("GET")).0, "200 OK", r#"{"removed":false}"#);
+            answer(incoming_method(&server, outcome, Some("GET")).0, "200 OK", r#"{"removed":true}"#);
+        });
+        let mut client = Client::new(gateway, TokenStorage {
+            save: |_, _| Ok(()), load: |_| Ok(Some(format!("app-{}", "a".repeat(64)))),
+        }).unwrap();
+        let action = WorktreeAction::Remove { path: "/work/tree".into(), discard: true };
+        let request = SystemRequest::Machine(MachineAction::Worktrees("peer".into(), action));
+        let retry = request.retry().unwrap();
+        let repeated = retry.retry().unwrap();
+        let result = request.run(&mut client).unwrap();
+        assert!(matches!(result.as_slice(), [SystemData::WorktreesChanged(_, Err(error))] if error.kind == ErrorKind::Status(503)));
+        let result = retry.run(&mut client).unwrap();
+        assert!(matches!(result.as_slice(), [SystemData::WorktreesChanged(_, Err(error))] if error.kind == ErrorKind::WorktreeStillPresent));
+        let SystemRequest::Machine(MachineAction::Worktrees(node, action)) = repeated else { panic!("expected a worktree read") };
+        client.change_worktrees(&node, action).unwrap();
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn ambiguous_stop_reads_the_session_and_leaves_a_running_agent_alone() {
+        use app_core::readers::session_actions::SessionChange;
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let gateway = Gateway::new(&format!("http://{}", server.local_addr().unwrap()), "", "test").unwrap();
+        let worker = thread::spawn(move || {
+            let path = "/api/sessions/chat?node=peer";
+            answer(incoming_method(&server, path, Some("GET")).0, "200 OK", r#"{"id":"chat","node_id":"peer","state":{"running":true}}"#);
+            answer(incoming_method(&server, path, Some("GET")).0, "200 OK", r#"{"id":"chat","node_id":"peer","ended_at":"stopped","state":{"running":false}}"#);
+        });
+        let mut client = Client::new(gateway, TokenStorage {
+            save: |_, _| Ok(()), load: |_| Ok(Some(format!("app-{}", "a".repeat(64)))),
+        }).unwrap();
+        let mut command = SessionCommand::new(&SessionRow { id: "chat".into(), node_id: "peer".into(), ..SessionRow::default() }, SessionChange::Stop);
+        command.operation = TRACE.into();
+        command.retry(&ErrorKind::Unreachable.into());
+        assert!(matches!(client.session_action(&command), Err(error) if error.kind == ErrorKind::ReviewRequired));
+        assert!(matches!(client.session_action(&command), Ok(ActionResult::Updated(Some(row))) if row.ended_at.is_some()));
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn crew_and_memory_removal_retry_only_checks_the_current_outcome() {
+        use app_ui::settings::{Action, MemoryChange, PaneAction};
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let gateway = Gateway::new(&format!("http://{}", server.local_addr().unwrap()), "", "test").unwrap();
+        let worker = thread::spawn(move || {
+            for (path, bytes) in [
+                ("/api/crew/threads", r#"{"threads":[{"id":"thread"}]}"#),
+                ("/api/crew/threads", r#"{"threads":[{"id":"thread","archived_at":"2026-01-01"}]}"#),
+                ("/api/crew/agents", r#"{"agents":[{"id":"agent","retired_at":"2026-01-01"}]}"#),
+                ("/api/crew/wakes", r#"{"wakes":[]}"#),
+                ("/api/crew/memories", r#"{"memories":[{"id":"fact","status":"active"}]}"#),
+                ("/api/crew/memories", r#"{"memories":[{"id":"fact","status":"forgotten"}]}"#),
+            ] {
+                answer(incoming_method(&server, path, Some("GET")).0, "200 OK", bytes);
+            }
+        });
+        let mut client = Client::new(gateway, TokenStorage {
+            save: |_, _| Ok(()), load: |_| Ok(Some(format!("app-{}", "a".repeat(64)))),
+        }).unwrap();
+        let thread = SystemRequest::DeleteThread("thread".into());
+        let run = |client: &mut Client, action: &SystemRequest| action.retry().unwrap().run(client).unwrap();
+        assert!(matches!(run(&mut client, &thread).as_slice(), [SystemData::ThreadDeleted(_, Err(error))] if error.kind == ErrorKind::ReviewRequired));
+        assert!(matches!(run(&mut client, &thread).as_slice(), [SystemData::ThreadDeleted(_, Ok(()))]));
+        assert!(matches!(run(&mut client, &SystemRequest::RetireAgent("agent".into())).as_slice(), [SystemData::CrewRetired(_)]));
+        assert!(matches!(run(&mut client, &SystemRequest::DeleteWake("wake".into(), 1)).as_slice(), [SystemData::WakeDeleted(_)]));
+        let check_memory = || SystemRequest::Settings(Action::Pane(PaneAction::Memory("fact".into(), MemoryChange::CheckForgotten)));
+        assert!(matches!(check_memory().run(&mut client).unwrap().as_slice(), [SystemData::MemoryChanged(_, Err(error))] if error.kind == ErrorKind::ReviewRequired));
+        assert!(matches!(check_memory().run(&mut client).unwrap().as_slice(), [SystemData::MemoryChanged(_, Ok(()))]));
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn destructive_project_retry_checks_current_removals_and_refreshes_restore_preview() {
+        use app_core::readers::project::{Target, packages::PackageAction, snapshots::{SnapshotAction, SnapshotReply}};
+        use app_ui::shell::project::{Action, Reply};
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let gateway = Gateway::new(&format!("http://{}", server.local_addr().unwrap()), "", "test").unwrap();
+        let worker = thread::spawn(move || {
+            let project = "/api/projects?directory=%2Ffixture&node=peer";
+            answer(incoming_method(&server, project, Some("GET")).0, "200 OK", r#"[{"directory":"/fixture","packages":[{"module":"owner/tool"}]}]"#);
+            answer(incoming_method(&server, project, Some("GET")).0, "200 OK", r#"[{"directory":"/fixture","packages":[]}]"#);
+            let preview = "/api/library/agentpacks/p/revisions/r/restore-preview?directory=%2Ffixture&node=peer";
+            answer(incoming_method(&server, preview, Some("GET")).0, "200 OK", r#"{"preview_digest":"new","checkout_matches":false,"remove":["new-work"]}"#);
+            answer(incoming_method(&server, preview, Some("GET")).0, "200 OK", r#"{"preview_digest":"after","checkout_matches":true}"#);
+        });
+        let mut client = Client::new(gateway, TokenStorage {
+            save: |_, _| Ok(()), load: |_| Ok(Some(format!("app-{}", "a".repeat(64)))),
+        }).unwrap();
+        let target = Target { machine: "peer".into(), directory: "/fixture".into() };
+        let remove = SystemRequest::Project(target.clone(), Action::Package(PackageAction::Remove("owner/tool".into())));
+        let check = remove.retry().unwrap();
+        let second = check.retry().unwrap();
+        assert!(matches!(check.run(&mut client).unwrap().as_slice(), [SystemData::Project(_, Err(error), _)] if error.kind == ErrorKind::ReviewRequired));
+        assert!(matches!(second.run(&mut client).unwrap().as_slice(), [SystemData::Project(_, Ok(Reply::Package(_)), _)]));
+
+        let restore = SystemRequest::Project(target.clone(), Action::Snapshot(SnapshotAction::Restore {
+            pack: "p".into(), revision: "r".into(), digest: "old".into(),
+        }));
+        let SystemRequest::Project(_, Action::Snapshot(check)) = restore.retry().unwrap() else { panic!("expected a snapshot read") };
+        assert!(matches!(client.project_snapshots(&target, check.clone()), Ok(SnapshotReply::Preview { diff, .. }) if diff.preview_digest.as_ref() == "new"));
+        assert!(matches!(client.project_snapshots(&target, check), Ok(SnapshotReply::Restored)));
+        worker.join().unwrap();
+    }
+
+    #[test]
     fn ambiguous_launch_retry_reads_the_assigned_session_before_any_post() {
         use app_core::readers::launch::Start;
         let server = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1099,6 +1279,11 @@ mod tests {
         let operation = restart.operation.clone();
         let server = thread::spawn(move || {
             for status in ["503 Fixture retry", "200 OK"] {
+                if status == "200 OK" {
+                    let (wire, _, body) = incoming_method(&server, "/api/sessions/chat?node=peer", Some("GET"));
+                    assert!(body.is_empty());
+                    answer(wire, "200 OK", r#"{"id":"chat","node_id":"peer","reachable":true,"transport":"acp","state":{"running":true}}"#);
+                }
                 let (wire, key, body) = incoming(&server, "/api/sessions/chat/restart?node=peer");
                 assert_eq!(key.as_deref(), Some(operation.as_ref()));
                 assert_eq!(body, format!(r#"{{"operation_id":"{operation}"}}"#));

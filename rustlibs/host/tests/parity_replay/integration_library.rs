@@ -475,6 +475,57 @@ fn recorded_integration_library_go_receipt() {
     library.check_budget();
 }
 
+#[test]
+fn native_put_back_outcome_requires_the_exact_receipt_and_digest() {
+    use sha2::{Digest, Sha256};
+    let Some(mut library) = Library::new() else { return };
+    fs::create_dir(library.test.root.join("return-checkout")).unwrap();
+    let checkout = library.artifact_checkout("return-checkout");
+    let path = checkout.to_str().unwrap();
+    let directory = url::form_urlencoded::byte_serialize(path.as_bytes()).collect::<String>();
+    let digest = |text: &str| Sha256::digest(text).iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let fixture = recording::<String>(LIBRARY, "save_project_artifacts/go_receipt_put_back_preview/receipt.json");
+    let mut record: Value = serde_json::from_str(&fixture[0]).unwrap();
+    let receipt = record["Receipt"].as_str().unwrap().to_owned();
+    let operation = "0000000000000000000000000000001e";
+    let review = digest("fixture Put back review");
+    record["Directory"]["Root"] = json!(path);
+    record["Directory"]["Checkout"] = json!(path);
+    record["Directory"]["Identity"] = json!(digest(&format!("{path}\0{}", library.test.identity(&checkout))));
+    record["Directory"]["Folded"] = json!(false);
+    record["Operation"] = json!(operation);
+    record["ClosingReceipt"] = json!(receipt);
+    record["Returning"] = json!(true);
+    record["Request"] = json!(digest("fixture Put back request"));
+    record["Head"] = json!("");
+    record["Modes"] = json!([]);
+    record["IndexAfter"] = json!("");
+    record["Before"] = json!([{"bytes":null,"mode":0},{"bytes":null,"mode":0}]);
+    record["Review"] = json!(review);
+    let journal = library.test.replay.home.join("registry/transactions/artifacts").join(digest(path));
+    let receipt_path = journal.join(format!("{operation}.json"));
+    let (_server, address) = library.server();
+    let request = |receipt: &str, review: &str| {
+        let url = format!("/api/projects/artifacts/put-back?directory={directory}&receipt={receipt}&operation_id={operation}&preview_digest={review}");
+        peer_http("GET", &url, json!({"Cookie":"agentpack_session=owner","Origin":"$ORIGIN"}), "").request(address)
+    };
+    let restored = || {
+        let reply = request(&receipt, &review);
+        assert_eq!(reply.status, 200);
+        serde_json::from_slice::<Value>(&reply.body).unwrap()["restored"].as_bool().unwrap()
+    };
+    assert!(!restored());
+    fs::create_dir_all(&journal).unwrap();
+    record["Phase"] = json!("prepared");
+    fs::write(&receipt_path, record.to_string()).unwrap();
+    assert!(!restored());
+    record["Phase"] = json!("done");
+    fs::write(&receipt_path, record.to_string()).unwrap();
+    assert!(restored());
+    assert_eq!(request(&receipt, &digest("another preview")).status, 409);
+    assert_eq!(request("ffffffffffffffffffffffffffffffff", &review).status, 409);
+}
+
 const MOVE_SKILL: &str = ".agents/skills/build/SKILL.md";
 const MOVE_AGENT: &str = ".agents/agents/team/check-fixture.md";
 const MOVE_COMMAND: &str = ".agents/commands/team/review-fixture.md";

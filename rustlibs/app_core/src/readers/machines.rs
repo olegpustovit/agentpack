@@ -1,4 +1,4 @@
-use crate::client::{Client, Error, Options, Timeout};
+use crate::client::{Client, Error, ErrorKind, Options, Timeout};
 use crate::store::Gateway;
 use serde::Deserialize;
 use std::time::Duration;
@@ -77,6 +77,7 @@ pub struct WorktreeSettings {
 pub enum WorktreeAction {
     Clean,
     Remove { path: Box<str>, discard: bool },
+    CheckRemoval(Box<str>),
     Push(Box<str>),
     SetFolder(Box<str>),
     SetCleanup(&'static str),
@@ -132,13 +133,15 @@ impl Client {
 
     pub fn change_worktrees(&mut self, node: &str, action: WorktreeAction) -> Result<(), Error> {
         use serde_json::json;
+        let mut removing = None;
         let (method, path, body) = match action {
             WorktreeAction::Clean => (Method::POST, "/api/worktrees/clean", None),
-            WorktreeAction::Remove { path, discard } => (
-                Method::POST,
-                "/api/worktrees/remove",
-                Some(json!({"path":path,"discard":discard})),
-            ),
+            WorktreeAction::Remove { path, discard } => {
+                let body = json!({"path":path,"discard":discard});
+                removing = Some(path);
+                (Method::POST, "/api/worktrees/remove", Some(body))
+            }
+            WorktreeAction::CheckRemoval(path) => return self.check_worktree_removal(node, &path),
             WorktreeAction::Push(path) => (
                 Method::POST,
                 "/api/worktrees/push",
@@ -156,7 +159,7 @@ impl Client {
             ),
         };
         let body = body.map(|body| body.to_string());
-        self.request(
+        let result = self.request(
             method,
             path,
             body.as_deref().map(str::as_bytes),
@@ -165,7 +168,25 @@ impl Client {
                 timeout: Some(Timeout::Long.duration()),
                 ..Options::default()
             },
-        )?;
-        Ok(())
+        ).map(|_| ());
+        if let (Some(path), Err(error)) = (removing, &result) {
+            if matches!(error.kind, ErrorKind::Unreachable | ErrorKind::Status(500..=599)) {
+                match self.check_worktree_removal(node, &path) {
+                    Ok(()) => return Ok(()),
+                    Err(read) if read.kind == ErrorKind::SignedOut => return Err(read),
+                    _ => (),
+                }
+            }
+        }
+        result
+    }
+
+    fn check_worktree_removal(&mut self, node: &str, path: &str) -> Result<(), Error> {
+        #[derive(Deserialize)]
+        struct Outcome { removed: bool }
+
+        let endpoint = format!("/api/worktrees/remove?path={}", super::query_value(path));
+        let row: Outcome = super::decode(self.read(&endpoint, Some(node), Timeout::Default)?)?;
+        if row.removed { Ok(()) } else { Err(ErrorKind::WorktreeStillPresent.into()) }
     }
 }

@@ -47,6 +47,7 @@ pub struct Diff {
     pub update: Vec<Box<str>>,
     pub remove: Vec<Box<str>>,
     pub preview_digest: Box<str>,
+    pub checkout_matches: bool,
 }
 
 #[derive(Deserialize)]
@@ -74,6 +75,7 @@ pub enum SnapshotAction {
         pack: Box<str>,
         revision: Box<str>,
     },
+    CheckRestore { pack: Box<str>, revision: Box<str> },
     Restore {
         pack: Box<str>,
         revision: Box<str>,
@@ -123,6 +125,7 @@ impl Client {
                 .sort_by(|a, b| b.created_at.cmp(&a.created_at));
             Ok(SnapshotReply::History(rows))
         };
+        let checking_restore = matches!(&action, SnapshotAction::CheckRestore { .. });
         Ok(match action {
             SnapshotAction::List => {
                 SnapshotReply::List(decode(self.read(root, node, Timeout::Default)?)?)
@@ -165,7 +168,7 @@ impl Client {
                     decode(self.project_request(place, Method::POST, root, body)?)?;
                 return history(self, &saved.agentpack.id);
             }
-            SnapshotAction::Preview { pack, revision } => {
+            SnapshotAction::Preview { pack, revision } | SnapshotAction::CheckRestore { pack, revision } => {
                 let path = format!(
                     "{root}/{}/revisions/{}/restore-preview",
                     component(&pack)?,
@@ -175,10 +178,10 @@ impl Client {
                 if diff.preview_digest.is_empty() {
                     return Err(ErrorKind::InvalidResponse.into());
                 }
-                SnapshotReply::Preview {
-                    pack,
-                    revision,
-                    diff,
+                if checking_restore && diff.checkout_matches {
+                    SnapshotReply::Restored
+                } else {
+                    SnapshotReply::Preview { pack, revision, diff }
                 }
             }
             SnapshotAction::Restore {

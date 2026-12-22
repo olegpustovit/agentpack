@@ -560,6 +560,28 @@ fn parked(main: &str, reference: &str, path: &str) -> Row {
     row
 }
 
+fn removal_folder<'a>(roots: &'a [String], path: &str) -> Result<&'a str, Failure> {
+    workspace_for(roots, path)
+        .filter(|folder| {
+            Path::new(path).is_absolute()
+                && Path::new(path).parent().and_then(Path::parent)
+                    == Some(Path::new(&git::worktrees_root(folder)))
+        })
+        .ok_or((400, "choose a worktree from this machine"))
+}
+
+pub(super) fn remove_outcome(g: &mut Gateway, _: &mut Request, call: &Call) -> Result<Reply, Failure> {
+    let path = paths::clean(call.arg("path").unwrap_or_default());
+    let roots = transaction(g.db, false, |db| Ok(trusted_workspaces(db, g.archive.home)))?;
+    removal_folder(&roots, &path)?;
+    let removed = match std::fs::symlink_metadata(&path) {
+        Ok(_) => false,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+        Err(_) => return Err((503, "Worktree outcome unavailable")),
+    };
+    Ok(json_response(format!("{{\"removed\":{removed}}}\n")))
+}
+
 // POST /api/worktrees/remove
 pub(super) fn remove(g: &mut Gateway, request: Request, call: &Call) {
     let mut request = request;
@@ -582,14 +604,7 @@ pub(super) fn remove(g: &mut Gateway, request: Request, call: &Call) {
         let (open, roots) = transaction(g.db, false, |db| {
             Ok((local_sessions(db)?, trusted_workspaces(db, &home)))
         })?;
-        let folder = workspace_for(&roots, &path)
-            .filter(|folder| {
-                Path::new(&path).is_absolute()
-                    && Path::new(&path).parent().and_then(Path::parent)
-                        == Some(Path::new(&git::worktrees_root(folder)))
-            })
-            .ok_or((400, "choose a worktree from this machine"))?
-            .to_owned();
+        let folder = removal_folder(&roots, &path)?.to_owned();
         if open
             .iter()
             .any(|s| !s.closed && !s.ended && git::within(&path, &s.directory))

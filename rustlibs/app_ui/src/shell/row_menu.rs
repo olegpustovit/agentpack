@@ -359,8 +359,10 @@ impl RowMenu {
     pub fn finish(&mut self, mut command: SessionCommand, result: Result<(), &Error>) {
         self.pending = false;
         if let Err(error) = result {
-            command.retry(error);
-            self.retry = Some(command);
+            if error.kind != app_core::client::ErrorKind::ReviewRequired {
+                command.retry(error);
+                self.retry = Some(command);
+            }
         }
     }
 
