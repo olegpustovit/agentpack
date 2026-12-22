@@ -87,6 +87,48 @@ impl Markdown {
     }
 }
 
+/// A sent message with its chat tags ("[name](/sessions/node/session-id)") as links, if it has any. The rest stays as typed.
+pub fn tagged(source: &str) -> Option<Markdown> {
+    let (mut text, mut spans, mut rest) = (String::new(), Vec::new(), source);
+    let push = |text: &mut String, spans: &mut Vec<Span>, value: &str, link| {
+        if value.is_empty() { return; }
+        let start = text.len();
+        text.push_str(value);
+        spans.push(Span { range: start..text.len(), flags: 0, link });
+    };
+    while let Some(at) = rest.find("](/sessions/") {
+        let (before, target) = (&rest[..at], &rest[at + "](/sessions/".len()..]);
+        let tag = before.rfind('[').filter(|&open| open + 1 < at && !before[open..].contains(['\n', ']'])).and_then(|open| {
+            let (path, _) = target.split_once(')')?;
+            let (node, id) = path.split_once('/')?;
+            let name = |text: &str, signs: &str| !text.is_empty() && text.chars().all(|char| char.is_ascii_alphanumeric() || signs.contains(char));
+            (name(node, "_.:-") && id.strip_prefix("session-").is_some_and(|id| name(id, ""))).then_some((open, node, id, path.len() + 1))
+        });
+        let Some((open, node, id, length)) = tag else {
+            push(&mut text, &mut spans, &rest[..at + 2], None);
+            rest = &rest[at + 2..];
+            continue;
+        };
+        push(&mut text, &mut spans, &before[..open], None);
+        push(&mut text, &mut spans, &before[open + 1..], Some(Link::Session { node: node.into(), id: id.into() }));
+        rest = &target[length..];
+    }
+    spans.iter().any(|span: &Span| span.link.is_some()).then_some(())?;
+    push(&mut text, &mut spans, rest, None);
+    Some(Markdown { text, blocks: vec![Block::Paragraph(spans)] })
+}
+
+#[cfg(test)]
+#[test]
+fn a_sent_message_turns_only_chat_tags_into_links() {
+    let sent = tagged("See [Fix *it*](/sessions/peer-1/session-ab12) and [x](/sessions/a/other) now").unwrap();
+    assert_eq!(sent.text, "See Fix *it* and [x](/sessions/a/other) now");
+    let Block::Paragraph(spans) = &sent.blocks[0] else { unreachable!() };
+    let links: Vec<_> = spans.iter().filter(|span| span.link.is_some()).map(|span| &sent.text[span.range.clone()]).collect();
+    assert_eq!(links, ["Fix *it*"]);
+    assert!(tagged("plain **text**").is_none());
+}
+
 struct Reader<'a> {
     text: String,
     source: &'a str,

@@ -314,16 +314,6 @@ pub fn waits(call: &Row) -> bool {
     call.title == "wait_cell" || call.tool().and_then(|tool| tool.mcp(&call.title)).is_some_and(|call| call.server == "agentpack" && call.tool == "wait_cell")
 }
 
-/// "9s", "1m 52s", "2h 05m".
-pub fn clock(ms: i64) -> String {
-    let seconds = ms.max(0) / 1000;
-    match seconds {
-        0..60 => format!("{seconds}s"),
-        60..3600 => format!("{}m {:02}s", seconds / 60, seconds % 60),
-        _ => format!("{}h {:02}m", seconds / 3600, seconds / 60 % 60),
-    }
-}
-
 /// "14.2k", "84k", "912".
 pub fn compact(count: i64) -> String {
     match count {
@@ -420,6 +410,22 @@ impl ScriptCell {
         }
         labels.join(", ")
     }
+}
+
+/// Where a started app answers, or what a failed start says on its row.
+pub fn started_app(output: &str) -> (Option<Box<str>>, String) {
+    let app: Value = serde_json::from_str(output).unwrap_or_default();
+    if app["state"] == "running" { return (app["url"].as_str().map(Into::into), String::new()); }
+    if app["state"] != "failed" { return (None, String::new()); }
+    let step = match field(&app, "error_code") {
+        code if code.starts_with("prepare") => "Prepare failed".into(),
+        "timeout" => "Timed out".into(),
+        "port_busy" => format!("Port {} is busy", plain(&app["port"])),
+        _ => String::from("Failed"),
+    };
+    let exit = (!app["exit_code"].is_null()).then(|| format!("exit {}", app["exit_code"]));
+    let trace = app["trace_id"].as_str().map(|trace| format!("Trace {trace}"));
+    (None, [Some(step), exit, trace].into_iter().flatten().collect::<Vec<_>>().join(" · "))
 }
 
 /// What a tool under way is doing, for the Working line.
@@ -556,7 +562,6 @@ mod tests {
         assert_eq!(thought_gist("**Checking logs**\n\n**Reading code**"), "Reading code");
         assert_eq!(thought_gist("> The client redials. It starts at 0."), "The client redials.");
         assert_eq!(thought_gist("1. First\n2. Second"), "First");
-        assert_eq!((clock(9_000), clock(112_000), clock(7_500_000)), ("9s".into(), "1m 52s".into(), "2h 05m".into()));
         assert_eq!((compact(912), compact(4_520), compact(84_200)), ("912".into(), "4.5k".into(), "84k".into()));
     }
 }

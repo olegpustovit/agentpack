@@ -13,6 +13,7 @@ mod requests;
 mod review;
 mod rows;
 mod state;
+mod work;
 pub use state::working;
 pub(crate) use state::working_detail;
 
@@ -81,6 +82,12 @@ fn context_meter_renders_the_prepared_usage_label() {
 }
 pub use requests::{Answer, Dock, RequestAction, Value};
 pub use review::{Review, ReviewAction};
+
+/// Reply text, `.md` on the web: 15 px on 24, a phone's 17 on 27.2.
+fn reply_text() -> Label { crate::kit::CHAT.line_height(if crate::kit::phone() { 27.2 } else { 24.0 }).wrap().grow() }
+
+/// Code and tool output, 12 px on 19.2, a phone's 14 on 22.4.
+fn code_text() -> Label { crate::kit::META.color(crate::theme::TEXT).font(crate::theme::MONO).line_height(if crate::kit::phone() { 22.4 } else { 19.2 }) }
 
 const REPLY_LINE_HEIGHT: f32 = 16.8;
 const ROW_PADDING_Y: f32 = 5.0;
