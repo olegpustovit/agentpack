@@ -244,6 +244,25 @@ class PushCapabilityTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "must enable production APNs"):
                 ios.verify_push_environment(Path("Agentpack.app"), "production")
 
+    def test_wait_exits_nonzero_for_rejected_builds(self):
+        for state in ("VALID", "FAILED", "INVALID"):
+            build = {"attributes": {"processingState": state}}
+            with self.subTest(state=state), patch.object(asc, "find_build", return_value=(build, "1.2.3")), patch.object(asc.sys, "argv", ["asc.py", "wait", "IOS", "7"]), contextlib.redirect_stdout(io.StringIO()):
+                if state == "VALID":
+                    asc.main()
+                else:
+                    with self.assertRaisesRegex(SystemExit, state):
+                        asc.main()
+
+    def test_testflight_rejects_unprocessed_builds_and_missing_internal_groups(self):
+        for state in ("PROCESSING", "FAILED", "INVALID", "VALID"):
+            build = {"id": "build", "attributes": {"processingState": state}}
+            external_group = {"attributes": {"isInternalGroup": False}}
+            with self.subTest(state=state), patch.object(asc, "find_build", return_value=(build, "1.2.3")), patch.object(asc, "app_id", return_value="app"), patch.object(asc.Path, "read_text", return_value="Notes"), patch.object(asc, "call", side_effect=lambda method, path, *args, **kwargs: {"data": [external_group] if path == "betaGroups" else []}) as call:
+                with self.assertRaisesRegex(SystemExit, state if state != "VALID" else "internal beta group"):
+                    asc.testflight("IOS", "7", "notes.txt")
+                self.assertEqual(call.call_args_list, [] if state != "VALID" else [unittest.mock.call("GET", "betaGroups", query={"filter[app]": "app"})])
+
     def test_enable_push_upserts_the_exact_bundle(self):
         bundle = {"id": "bundle", "attributes": {"identifier": asc.BUNDLE_ID}}
         capability = {"attributes": {"capabilityType": "PUSH_NOTIFICATIONS"}}

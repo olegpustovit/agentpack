@@ -179,8 +179,10 @@ def wait(platform, number):
         build, marketing = find_build(platform, number)
         state = build["attributes"]["processingState"] if build else "NOT_FOUND"
         print(f"{platform} {marketing} ({number}): {state}", flush=True)
-        if state in ("VALID", "FAILED", "INVALID"):
-            return state == "VALID"
+        if state == "VALID":
+            return
+        if state in ("FAILED", "INVALID"):
+            sys.exit(f"Build processing ended with {state}")
         time.sleep(60)
     sys.exit("Timed out waiting for processing")
 
@@ -189,6 +191,12 @@ def testflight(platform, number, notes_file):
     build, _ = find_build(platform, number)
     if not build:
         sys.exit("Build not found")
+    state = build["attributes"]["processingState"]
+    if state != "VALID":
+        sys.exit(f"Build is {state}; assignment requires VALID")
+    groups = [g for g in call("GET", "betaGroups", query={"filter[app]": app_id()})["data"] if g["attributes"]["isInternalGroup"]]
+    if not groups:
+        sys.exit("No internal beta group found")
     notes = Path(notes_file).read_text().strip()
     existing = call("GET", f"builds/{build['id']}/betaBuildLocalizations")["data"]
     english = [item for item in existing if item["attributes"]["locale"].startswith("en")]
@@ -198,12 +206,9 @@ def testflight(platform, number, notes_file):
     else:
         call("POST", "betaBuildLocalizations", {"data": {"type": "betaBuildLocalizations", "attributes": {"locale": "en-US", "whatsNew": notes},
                                                          "relationships": {"build": {"data": {"type": "builds", "id": build["id"]}}}}})
-    groups = [g for g in call("GET", "betaGroups", query={"filter[app]": app_id()})["data"] if g["attributes"]["isInternalGroup"]]
     for group in groups:
         call("POST", f"betaGroups/{group['id']}/relationships/builds", {"data": [{"type": "builds", "id": build["id"]}]})
         print(f"added {platform} ({number}) to internal group {group['attributes']['name']}")
-    if not groups:
-        print("no internal beta group found")
 
 
 def self_test():
