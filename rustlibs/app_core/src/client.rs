@@ -43,6 +43,7 @@ pub struct Client {
     pub(crate) gateway: Gateway,
     pub(crate) agent: ureq::Agent,
     buffer: Vec<u8>,
+    used_connection: bool,
     next_request_key: Option<Box<str>>,
     pub(crate) token: Option<crate::auth::Token>,
     pub(crate) storage: TokenStorage,
@@ -114,6 +115,7 @@ impl Client {
             gateway,
             agent,
             buffer: Vec::new(),
+            used_connection: false,
             next_request_key: None,
             token,
             storage,
@@ -137,12 +139,20 @@ impl Client {
         self.token.as_ref() == Some(token)
     }
 
+    /// Release completed request connections at the end of a worker batch.
+    pub fn close_idle_connections(&mut self) {
+        if std::mem::take(&mut self.used_connection) {
+            self.agent = self.agent.config().clone().new_agent();
+        }
+    }
+
     pub(crate) fn for_stream(&self) -> Self {
         Self {
             gateway: self.gateway.clone(),
             // Pausing closes this pool and interrupts a blocked read without touching NetWorker.
             agent: ureq::Agent::new_with_config(self.agent.config().clone()),
             buffer: Vec::new(),
+            used_connection: false,
             next_request_key: None,
             token: self.token.clone(),
             storage: self.storage,
@@ -297,6 +307,7 @@ impl Client {
                 options.timeout
             })
             .build();
+        self.used_connection = true;
         let response = self
             .agent
             .run(request)
@@ -363,6 +374,31 @@ mod tests {
     use super::*;
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
+
+    #[test]
+    fn closing_idle_connections_releases_the_completed_reader() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let gateway = Gateway::new(&format!("http://{}", server.local_addr().unwrap()), "", "test").unwrap();
+        let mut client = Client::new(gateway, TokenStorage {
+            save: |_, _| Ok(()), load: |_| Ok(None),
+        }).unwrap();
+        let worker = std::thread::spawn(move || {
+            let (mut wire, _) = server.accept().unwrap();
+            wire.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let mut reader = BufReader::new(&wire);
+            let mut line = String::new();
+            while reader.read_line(&mut line).unwrap() > 0 && line != "\r\n" {
+                line.clear();
+            }
+            wire.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}").unwrap();
+            assert_eq!(wire.read(&mut [0]).unwrap(), 0);
+        });
+        assert_eq!(client.read("/api/status", None, Timeout::Default).unwrap().bytes, b"{}");
+        client.close_idle_connections();
+        // Keep the client alive while the server checks that the socket closed.
+        worker.join().unwrap();
+        drop(client);
+    }
 
     #[test]
     fn oversized_response_scratch_is_released() {

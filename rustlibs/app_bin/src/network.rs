@@ -219,6 +219,7 @@ impl NetWorker {
                         );
                     }
                     network.process(&publish);
+                network.client.close_idle_connections();
                     let due = [network.snapshot_at, network.notice_at, network.moving.as_ref().map(|moving| moving.next)]
                         .into_iter()
                         .flatten()
