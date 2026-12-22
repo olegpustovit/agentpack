@@ -237,7 +237,7 @@ impl LiveRows {
                     if let Some(next) = self.row(ui, at(i), images, store, sub) {
                         route = Some(next);
                     }
-                    if i == 0 { draw_progress(ui, self.progress); }
+                    if i + 1 == count { draw_progress(ui, self.progress); }
                 }
                 SectionPart::Trailing => {
                     if count == 0 { draw_progress(ui, self.progress); }
@@ -674,6 +674,29 @@ fn earlier_and_live_rows_share_the_keyed_transcript() {
     let ui = pxui::doc::frames(2, &mut build);
     assert!(testing::find(&ui, pxui::Role::Label, "Earlier reply").is_some());
     assert!(testing::find(&ui, pxui::Role::Label, "Live prompt").is_some());
+}
+
+#[cfg(test)]
+#[test]
+fn live_progress_follows_the_last_message() {
+    use pxui::{testing, Role, Size};
+    let rows = [
+        Row { id: 1, kind: Kind::User, text: "First prompt".into(), ..Row::default() },
+        Row { id: 2, kind: Kind::Agent, text: "Latest reply".into(), ..Row::default() },
+    ];
+    let mut view = LiveRows::default();
+    view.prepare(&[], &rows, "");
+    view.set_progress(Some((0.0, "Working")));
+    let images = Images::default();
+    let store = Store::default();
+    let ui = pxui::doc::frames(2, &mut |ui| {
+        ui.column(Node::column().h(Size::Grow), |ui| {
+            view.draw(ui, &[], &rows, &images, &store, None);
+        });
+    });
+    let reply = testing::find(&ui, Role::Label, "Latest reply").unwrap();
+    let progress = testing::find(&ui, Role::Label, "Working").unwrap();
+    assert!(progress.y >= reply.y + reply.h);
 }
 
 #[cfg(test)]
