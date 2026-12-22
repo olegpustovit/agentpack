@@ -341,6 +341,9 @@ jobs:
           CARGO_TARGET_DIR: ${{ github.workspace }}/rustlibs/target-linux
         run: |
           make APP_PROFILE=app app-build
+          sudo install -m 755 "$CARGO_TARGET_DIR/app/libpxui.so.2" /usr/local/lib/libpxui.so.2
+          trap 'sudo rm -f /usr/local/lib/libpxui.so.2 && sudo ldconfig' EXIT
+          sudo ldconfig
           bash scripts/linux-app-verify.sh
           bash scripts/check-app-deps.sh
           strip rustlibs/target-linux/app/agentpack-app

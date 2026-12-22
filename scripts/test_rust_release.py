@@ -170,6 +170,12 @@ class RustReleaseTest(unittest.TestCase):
         self.assertIn(prefix + 'libpxui.so.2-linux-arm64', notes)
         self.assertIn('d=~/.local/share/agentpack-app', notes)
 
+    def test_linux_desktop_release_notes_state_the_runtime_floor(self):
+        notes = builder['release_notes']('1.2.3', 'example/agentpack')
+        self.assertIn('glibc 2.39 or newer', notes)
+        for dependency in ('Vulkan', 'Wayland', 'libxkbcommon'):
+            self.assertIn(dependency, notes)
+
     def test_cli_build_can_write_checksums_without_desktop_assets(self):
         output = self.root / 'cli-dist'
         output.mkdir()
