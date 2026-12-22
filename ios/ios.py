@@ -269,27 +269,31 @@ def archive(bundle_id, version, build_number, upload):
                            f"CURRENT_PROJECT_VERSION={build_number}", "-allowProvisioningUpdates"] + auth + ["archive"])
     app = path / "Products/Applications/Agentpack.app"
     verify_bundle(app, binary, "iphoneos", bundle_id, signed=True)
-    verify_push_environment(app, "production")
     with (app / "Info.plist").open("rb") as stream:
         info = plistlib.load(stream)
     if (info["CFBundleShortVersionString"], info["CFBundleVersion"]) != (version, build_number):
         raise ValueError("The archived app does not carry the requested version and build number.")
     with tempfile.TemporaryDirectory(prefix="agentpack-app-export-") as directory:
         options = Path(directory) / "ExportOptions.plist"
-        options.write_bytes(plistlib.dumps({"method": "app-store-connect", "teamID": team, "signingStyle": "automatic",
-                                            "destination": "upload" if upload else "export", "uploadSymbols": True,
-                                            "manageAppVersionAndBuildNumber": False}))
         export = target_root() / "ios" / f"Agentpack-{version}-{build_number}-export"
         # Xcode packages the IPA with rsync from PATH; Homebrew's rsync 3.x rejects its options ("Copy failed").
         system_first = "/usr/bin:/bin:/usr/sbin:/sbin:" + os.environ.get("PATH", "")
-        subprocess.check_call(["xcodebuild", "-exportArchive", "-archivePath", str(path), "-exportPath", str(export),
-                               "-exportOptionsPlist", str(options), "-allowProvisioningUpdates"] + auth,
-                              env=dict(os.environ, PATH=system_first))
+        # The archive is signed for development; exporting signs it for the store, so the exported app is checked before the upload.
+        for destination in ("export", "upload") if upload else ("export",):
+            options.write_bytes(plistlib.dumps({"method": "app-store-connect", "teamID": team, "signingStyle": "automatic",
+                                                "destination": destination, "uploadSymbols": True,
+                                                "manageAppVersionAndBuildNumber": False}))
+            subprocess.check_call(["xcodebuild", "-exportArchive", "-archivePath", str(path), "-exportPath", str(export),
+                                   "-exportOptionsPlist", str(options), "-allowProvisioningUpdates"] + auth,
+                                  env=dict(os.environ, PATH=system_first))
+            if destination == "export":
+                subprocess.check_call(["ditto", "-x", "-k", str(export / "Agentpack.ipa"), directory])
+                verify_push_environment(Path(directory) / "Payload/Agentpack.app", "production")
     print(f"{'Uploaded' if upload else 'Exported'} {bundle_id} {version} ({build_number}): {export}", flush=True)
 
 
 def verify_push_environment(bundle, expected):
-    signature = plistlib.loads(subprocess.check_output(["codesign", "-d", "--entitlements", "-", str(bundle)]))
+    signature = plistlib.loads(subprocess.check_output(["codesign", "-d", "--entitlements", "-", "--xml", str(bundle)]))
     profile = plistlib.loads(subprocess.check_output(["security", "cms", "-D", "-i", str(bundle / "embedded.mobileprovision")]))
     if signature.get("aps-environment") != expected or profile["Entitlements"].get("aps-environment") != expected:
         raise ValueError(f"The signed app and embedded profile must enable {expected} APNs.")

@@ -240,8 +240,9 @@ class IOSCommandTests(unittest.TestCase):
             env = {"ASC_KEY_ID": "TESTKEY123", "ASC_ISSUER_ID": "issuer-uuid", "ASC_KEY_PATH": str(key)}
             with patch.dict(ios.os.environ, env), patch.object(ios, "ROOT", root), patch.object(ios, "PROJECT", root / "ios/Agentpack.xcodeproj"), patch.object(ios, "target_root", return_value=root), patch.object(ios, "rust_executable", return_value=root / "agentpack-app"), patch.object(ios, "verify_bundle") as verify, patch.object(ios, "verify_push_environment") as push, patch.object(ios.subprocess, "check_call", side_effect=call) as calls, contextlib.redirect_stdout(io.StringIO()):
                 ios.archive(ios.BUNDLE_ID, "1.2.3", "7", upload=True)
-            archive, export = [entry.args[0] for entry in calls.call_args_list]
-            for command in (archive, export):
+            archive, export, unpack, send = [entry.args[0] for entry in calls.call_args_list]
+            self.assertEqual(unpack[0], "ditto")
+            for command in (archive, export, send):
                 self.assertEqual(command[command.index("-authenticationKeyID") + 1], "TESTKEY123")
                 self.assertEqual(command[command.index("-authenticationKeyIssuerID") + 1], "issuer-uuid")
                 self.assertIn("-allowProvisioningUpdates", command)
@@ -252,7 +253,8 @@ class IOSCommandTests(unittest.TestCase):
             self.assertTrue(verify.call_args.kwargs["signed"])
             self.assertIn("AGENTPACK_APS_ENVIRONMENT=production", archive)
             self.assertEqual(push.call_args.args[1], "production")
-            self.assertEqual((options[0]["method"], options[0]["destination"], options[0]["teamID"]), ("app-store-connect", "upload", "ABCDEFGHIJ"))
+            self.assertEqual(push.call_args.args[0].parent.name, "Payload")
+            self.assertEqual([(row["method"], row["destination"], row["teamID"]) for row in options], [("app-store-connect", step, "ABCDEFGHIJ") for step in ("export", "upload")])
             self.assertTrue(calls.call_args_list[1].kwargs["env"]["PATH"].startswith("/usr/bin:/bin:"))
             with patch.dict(ios.os.environ, {"ASC_KEY_ID": "", "ASC_ISSUER_ID": ""}), self.assertRaisesRegex(ValueError, "ASC_KEY_ID"):
                 ios.archive(ios.BUNDLE_ID, "1.2.3", "7", upload=False)
