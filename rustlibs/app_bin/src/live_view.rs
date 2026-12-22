@@ -932,13 +932,18 @@ fn crew_timeline_draws_build_wake_handoff_and_saved_skill() {
     use pxui::{FrameIn, Role, testing};
 
     let rows = crate::system_data::crew_timeline_fixture();
+    let mut store = Store::default();
+    store.sessions.push(app_core::store::SessionRow {
+        node_id: "desk".into(), id: "build-a".into(), directory: "/work/agentpack".into(),
+        conversation_state: "working".into(), ..Default::default()
+    });
     let mut view = LiveView::default();
     let mut ui = Ui::new(&app_ui::Theme::ui_desc()).unwrap();
     ui.set_a11y(true);
     let image = Images::default();
     for i in 0..3 {
         ui.frame(&FrameIn::new(740.0, 960.0).time(f64::from(i + 1)), &mut |ui| {
-            view.draw_crew(ui, &rows, &[], &Store::default(), None, false, None, &image);
+            view.draw_crew(ui, &rows, &[], &store, None, false, None, &image);
         }).unwrap();
         view.rows.finish(&ui);
     }
@@ -946,6 +951,7 @@ fn crew_timeline_draws_build_wake_handoff_and_saved_skill() {
         assert!(ui.a11y_nodes().iter().any(|node| ui.a11y_name_of(node).contains(text)), "{text}");
     }
     assert!(testing::find(&ui, Role::Button, "Check tests").is_some());
+    assert!(testing::find(&ui, Role::Label, "Build · working · agentpack · desk").is_some());
 }
 
 #[cfg(test)]

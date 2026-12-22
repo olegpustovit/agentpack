@@ -453,6 +453,12 @@ impl App {
             });
             shell.crew.preview_addressing("fixture-thread", "@Dana review this with @Visitor");
             self.crew_fixture_rows = crate::system_data::crew_timeline_fixture();
+            if let (Some(session), Some(card)) = (self.store.sessions.first(), self.crew_fixture_rows[0].markdown.as_mut()) {
+                if let Some(app_core::markdown::Block::SessionCard { node, id, .. }) = card.blocks.first_mut() {
+                    *node = session.node_id.clone();
+                    *id = session.id.clone();
+                }
+            }
             let mut reply = app_core::conversation::Row {
                 id: 6,
                 title: "Dana".into(),

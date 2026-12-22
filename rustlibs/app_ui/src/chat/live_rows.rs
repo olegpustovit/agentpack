@@ -273,7 +273,8 @@ impl LiveRows {
                             ui.label(&row.title, Label::CAPTION.bold());
                         }
                         if let Some(text) = &row.markdown {
-                            route = markdown::draw(ui, text, store);
+                            let card_label = if row.kind == Kind::Rich { "Build" } else { "Session" };
+                            route = markdown::draw(ui, text, store, card_label);
                         } else if !row.text.is_empty() {
                             self.text = Some(ui.label(&row.text, REPLY_TEXT));
                         }
