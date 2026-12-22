@@ -55,6 +55,9 @@ fn open_waits(row: &SessionRow, now: u64) -> impl Iterator<Item = &app_core::sto
 }
 
 /// Why an idle chat will go on by itself: work still running, then an asked chat, then a timer.
+/// Chats of this machine come first, then each peer's in turn.
+pub(super) fn machine_rank(store: &Store, row: &SessionRow) -> usize { store.gateways.iter().position(|peer| peer.id == row.node_id).map_or(0, |at| at + 1) }
+
 fn waiting_word(row: &SessionRow, now: u64) -> Option<String> {
     let running = open_waits(row, now).filter(|item| !matches!(item.kind.as_ref(), "reply" | "wake")).count();
     if running > 0 { return Some(format!("{running} running")); }
@@ -266,6 +269,8 @@ pub struct BuildList {
     selected: Option<(Box<str>, Box<str>)>,
     dirty: bool,
     rows_revision: u64,
+    /// The peers the rows were built with: they order, name and gray them.
+    machines: Vec<(Box<str>, Box<str>, bool)>,
     history: Paging,
     query_changed: bool,
     pub(super) pending_open: Option<usize>,
@@ -293,6 +298,7 @@ impl BuildList {
             selected: None,
             dirty: true,
             rows_revision: 0,
+            machines: Vec::new(),
             history: Paging::default(),
             query_changed: false,
             pending_open: None,
@@ -366,6 +372,10 @@ impl BuildList {
     }
 
     fn rebuild(&mut self, store: &Store, now: u64) {
+        if !store.gateways.iter().map(|peer| (&peer.id, &peer.name, peer.online)).eq(self.machines.iter().map(|(id, name, online)| (id, name, *online))) {
+            self.machines = store.gateways.iter().map(|peer| (peer.id.clone(), peer.name.clone(), peer.online)).collect();
+            self.dirty = true;
+        }
         if !std::mem::take(&mut self.dirty) { return; }
         self.rows_revision = self.rows_revision.wrapping_add(1);
         self.rows.clear();
@@ -412,7 +422,7 @@ impl BuildList {
         if find.is_empty() {
             // This machine's chats come first, then each peer's.
             let mut waiting: Vec<usize> = (0..sessions.len()).filter(|&index| listed(&sessions[index]) && state(index) == Glyph::NeedsYou).collect();
-            waiting.sort_by_key(|&index| store.gateways.iter().position(|peer| peer.id == sessions[index].node_id).map_or(0, |at| at + 1));
+            waiting.sort_by_key(|&index| machine_rank(store, &sessions[index]));
             if !waiting.is_empty() { rows.push(Listed::Heading { text: "Needs you".into(), fold: None }); }
             rows.extend(waiting.into_iter().map(|index| Listed::Chat(Row { index, title: families.title(index), child: None, needs_below: false, family: None, waiting: true })));
         }
@@ -468,9 +478,8 @@ impl BuildList {
         let mut action = None;
         let mut asked = false;
         if self.finding().is_empty() && self.rename.is_none() {
-            let machines: Vec<_> = store.gateways.iter().map(|peer| (&peer.id, &peer.name, peer.online)).collect();
             let owners: Vec<_> = crew.build_owners().collect();
-            ui.view_of("build-rows", &(self.rows_revision, shown, kit::phone(), machines, owners), |ui| self.draw_rows(ui, store, crew, shown, None, &mut |picked| action = Some(picked)));
+            ui.view_of("build-rows", &(self.rows_revision, shown, kit::phone(), owners), |ui| self.draw_rows(ui, store, crew, shown, None, &mut |picked| action = Some(picked)));
         } else {
             let mut paging = |ui: &mut Ui| asked |= history.draw(ui);
             self.draw_rows(ui, store, crew, shown, Some(&mut paging), &mut |picked| action = Some(picked));
@@ -967,6 +976,21 @@ mod tests {
         list.invalidate();
         for _ in 0..4 { testing::frame(&mut ui, &[], &mut |ui| { list.draw(ui, &store, &Crew::default()); }); }
         assert!(testing::find(&ui, Role::Label, "Needs you").is_none());
+    }
+
+    #[test]
+    fn a_late_peer_list_puts_this_machines_waiting_chats_first() {
+        let mut store = Store::default();
+        for (id, node) in [("Theirs", "peer"), ("Ours", "gateway")] {
+            store.sessions.push(SessionRow { id: id.into(), node_id: node.into(), name: id.into(), directory: "/work/app".into(), transport: "acp".into(), conversation_state: "needs_you".into(), running: true, reachable: true, ..Default::default() });
+        }
+        let mut list = BuildList::new(SessionQuery::default());
+        let waiting = |list: &BuildList| list.rows.iter().filter_map(|row| match row { Listed::Chat(row) if row.waiting => Some(row.index), _ => None }).collect::<Vec<_>>();
+        list.rebuild(&store, 0);
+        assert_eq!(waiting(&list), [0, 1]);
+        store.gateways.push(app_core::store::Gateway { id: "peer".into(), name: "mac-mini".into(), online: true, ..Default::default() });
+        list.rebuild(&store, 0);
+        assert_eq!(waiting(&list), [1, 0]);
     }
 
     #[test]

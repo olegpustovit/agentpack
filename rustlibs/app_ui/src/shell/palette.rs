@@ -5,7 +5,7 @@ use pxui::{KeyCode, Mods, Overlay, PickRow, Picker, Point, Presentation, Ui};
 use app_core::readers::session_actions::SessionChange;
 
 use super::Shell;
-use super::build_list::{harness_name, machine_name, session_label};
+use super::build_list::{harness_name, machine_name, machine_rank, session_label};
 use crate::kit::{self, BODY, KEYS, META, S};
 use crate::{Route, SessionQuery};
 
@@ -100,8 +100,10 @@ fn current(route: &Route, row: &SessionRow) -> bool {
     matches!(route, Route::Session { machine, id, .. } if machine == &row.node_id && id == &row.id)
 }
 
-pub(super) fn next_needs_you<'a>(route: &Route, rows: &'a [SessionRow]) -> Option<&'a SessionRow> {
-    let mut waiting = rows.iter().filter(|row| needs_you(row));
+pub(super) fn next_needs_you<'a>(route: &Route, store: &'a Store) -> Option<&'a SessionRow> {
+    let mut waiting: Vec<_> = store.sessions.iter().filter(|row| needs_you(row)).collect();
+    waiting.sort_by_key(|row| machine_rank(store, row));
+    let mut waiting = waiting.into_iter();
     let first = waiting.next()?;
     if current(route, first) || waiting.by_ref().any(|row| current(route, row)) {
         waiting.next().or(Some(first))
@@ -162,8 +164,10 @@ impl Palette {
                 self.entries.push(Entry { target, label: label.into(), note: note.into(), group, score: rank });
             }
         };
+        let mut sessions: Vec<_> = store.sessions.iter().enumerate().collect();
+        sessions.sort_by_key(|(_, row)| machine_rank(store, row));
         let mut chats = |group, closed: &str, include: &dyn Fn(&SessionRow) -> bool| {
-            for (index, row) in store.sessions.iter().enumerate().filter(|(_, row)| include(row)) {
+            for &(index, row) in sessions.iter().filter(|(_, row)| include(row)) {
                 let folder = row.directory.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or_default();
                 let (agent, machine) = (harness_name(&row.harness), machine_name(store, row));
                 let words = format!("{agent} · {} · {} · {machine}", row.mode, row.directory);
@@ -186,7 +190,8 @@ impl Palette {
             if row.reachable && !row.directory.is_empty() { push(Target::Install, HERE, "Install package…", "", ""); }
             if live && row.closed_at.is_none() { push(Target::Close, HERE, if super::build_list::busy(store, row) { "Close session…" } else { "Close session" }, "", ""); }
             if SessionChange::Fork.allowed(row) { push(Target::Fork, HERE, "Fork conversation", "", ""); }
-            push(Target::CopyLink, HERE, "Copy link", "", "");
+            // The web has no such command, so it shows only when asked for.
+            if !query.is_empty() { push(Target::CopyLink, HERE, "Copy link", "", ""); }
         }
         if let Some(label) = self.context.git { push(Target::PullRequest, HERE, label, "", ""); }
         if self.context.compact { push(Target::Compact, HERE, "Compact context", "", ""); }
@@ -274,7 +279,7 @@ impl Shell {
             self.palette.invalidate();
         }
         self.palette
-            .prepare(store, &self.route, self.crew.available());
+            .prepare(store, &self.route, self.crew.has_agents());
     }
 
     pub(super) fn palette_frame(&mut self, ui: &mut Ui, store: &Store) -> bool {
@@ -396,6 +401,21 @@ mod tests {
         assert_eq!(score("open rebuild", "codex", "build"), 2);
         assert_eq!(score("build server", "codex", "codex build"), 1);
         assert_eq!(score("build server", "codex", "claude build"), 0);
+    }
+
+    #[test]
+    fn a_moving_pointer_takes_the_highlight_that_enter_runs() {
+        use pxui::testing;
+        let store = app_core::fixtures::store();
+        let mut shell = Shell::new(Route::Machine { id: "gateway".into() });
+        shell.open_palette();
+        shell.prepare_palette(&store, false);
+        let mut draw = |ui: &mut Ui| { shell.palette_frame(ui, &store); };
+        let mut ui = pxui::doc::frames(3, &mut draw);
+        let row = testing::find(&ui, pxui::ui::Role::ListItem, "Build").expect("the row");
+        testing::frame(&mut ui, &[pxui::Event::pointer(pxui::Event::POINTER_MOVED, 0, f64::from(row.x + 20.0), f64::from(row.y + row.h / 2.0))], &mut draw);
+        testing::key(&mut ui, KeyCode::Enter, &mut draw);
+        assert!(matches!(shell.route, Route::Sessions { .. }));
     }
 
     #[test]

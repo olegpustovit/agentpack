@@ -238,6 +238,8 @@ pub enum StreamState {
     Disconnected,
     Connected,
     NeedsUpdate,
+    /// The gateway itself does not answer.
+    Unreachable,
 }
 
 struct Pending {
@@ -283,6 +285,7 @@ impl Updates {
         match self.0.stream.load(Ordering::Acquire) {
             value if value == StreamState::Connected as u8 => StreamState::Connected,
             value if value == StreamState::NeedsUpdate as u8 => StreamState::NeedsUpdate,
+            value if value == StreamState::Unreachable as u8 => StreamState::Unreachable,
             _ => StreamState::Disconnected,
         }
     }
@@ -335,6 +338,9 @@ impl EventsWorker {
                         }
                         Err(error) if error.kind == ErrorKind::NeedsUpdate => {
                             updates.set_stream_state(StreamState::NeedsUpdate);
+                        }
+                        Err(error) if error.kind == ErrorKind::Unreachable => {
+                            updates.set_stream_state(StreamState::Unreachable);
                         }
                         Err(_) => updates.set_stream_state(StreamState::Disconnected),
                     }
