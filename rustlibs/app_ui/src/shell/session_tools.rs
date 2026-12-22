@@ -1,4 +1,5 @@
 //! Git and app controls for the checkout backing the selected chat.
+use super::copy_trace;
 use app_core::client::{Error, ErrorKind};
 use app_core::readers::session_git::{web_url, AppLink, GitAction, GitResult, GitStatus};
 use app_core::store::SessionRow;
@@ -28,10 +29,12 @@ pub struct SessionTools {
     links: Vec<AppLink>,
     error: Option<Error>,
     previous: Option<GitAction>,
+    rechecking: bool,
     action: Option<Action>,
     pending: bool,
     branch_line: Box<str>,
     git_line: Box<str>,
+    review_status: Box<str>,
     review: Option<(Box<str>, Box<str>)>,
     detail: bool,
     inspected: bool,
@@ -89,6 +92,13 @@ impl SessionTools {
         });
         if unchanged {
             self.load |= self.read_only && !read_only;
+            if read_only {
+                self.action = None;
+                self.dialog = None;
+                self.previous = None;
+                self.rechecking = false;
+                self.pending = false;
+            }
             self.read_only = read_only;
             return;
         }
@@ -137,8 +147,25 @@ impl SessionTools {
             return;
         }
         self.links = links;
+        let rechecking = std::mem::take(&mut self.rechecking);
         match result {
             Ok(git) => {
+                if rechecking {
+                    self.error = None;
+                    let eligible = git.writable_worktree();
+                    self.dialog = match self.previous.take() {
+                        Some(GitAction::Commit(message)) if eligible && git.dirty + git.untracked > 0 => {
+                            self.message.clear();
+                            self.message.push_str(&message);
+                            Some(Confirmation::Commit)
+                        }
+                        Some(GitAction::PullRequest(branch)) if eligible && git.branch == branch
+                            && git.ahead > 0 && git.pr.as_ref().is_none_or(|pr| pr.state.as_ref() != "OPEN")
+                            && git.saved_review.is_none() => Some(Confirmation::PullRequest),
+                        Some(GitAction::Merge) if eligible && git.ahead > 0 && !git.merged => Some(Confirmation::Merge),
+                        _ => None,
+                    };
+                }
                 if self.previous.is_none() {
                     self.error = None;
                 }
@@ -159,6 +186,18 @@ impl SessionTools {
                     format!("⑂ {} ↑{}", git.branch, git.ahead).into_boxed_str()
                 };
                 let changed = git.dirty + git.untracked;
+                self.review_status = match &git.pr {
+                    Some(pr) => {
+                        let checks = &pr.checks;
+                        let outcome = if checks.failed > 0 { format!("{} failed of {}", checks.failed, checks.total) }
+                            else if checks.pending > 0 { format!("{} running of {}", checks.pending, checks.total) }
+                            else if checks.total > 0 { format!("All {} passed", checks.total) }
+                            else { "No checks".into() };
+                        format!("Pull request #{} · {} · {outcome}", pr.number, pr.state.to_ascii_lowercase()).into()
+                    }
+                    None if git.gh => "Checks run after the pull request opens".into(),
+                    None => "Install gh to see checks".into(),
+                };
                 self.git_line = if git.parked {
                     "Parked · Restored when you send".into()
                 } else if git.removed {
@@ -177,22 +216,7 @@ impl SessionTools {
                     .as_ref()
                     .filter(|pr| pr.state.as_ref() == "OPEN" && web_url(&pr.url))
                 {
-                    let label = if pr.checks.failed > 0 {
-                        format!(
-                            "Pull request #{} · {} checks failed",
-                            pr.number, pr.checks.failed
-                        )
-                    } else if pr.checks.pending > 0 {
-                        format!(
-                            "Pull request #{} · {} checks running",
-                            pr.number, pr.checks.pending
-                        )
-                    } else if pr.checks.total > 0 {
-                        format!("Pull request #{} · Checks passed", pr.number)
-                    } else {
-                        format!("Pull request #{}", pr.number)
-                    };
-                    self.review = Some((label.into_boxed_str(), pr.url.clone()));
+                    self.review = Some(("Open pull request".into(), pr.url.clone()));
                 }
                 if self.review.is_none() {
                     if let Some(saved) = &git.saved_review {
@@ -211,7 +235,7 @@ impl SessionTools {
         action: GitAction,
         result: Result<GitResult, Error>,
     ) -> Option<&'static str> {
-        if self.target.as_ref() != Some(target) {
+        if self.target.as_ref() != Some(target) || self.read_only {
             return None;
         }
         self.pending = false;
@@ -289,6 +313,9 @@ impl SessionTools {
         if self.detail {
             if let Some(git) = &self.git {
                 ui.label(&self.git_line, Label::CAPTION);
+                if !git.branch.is_empty() && !git.removed && !git.parked {
+                    ui.label(&self.review_status, Label::CAPTION);
+                }
                 if !git.path.is_empty() {
                     ui.row(Node::row().gap(8.0), |ui| {
                         ui.label(&git.path, Label::CAPTION);
@@ -305,6 +332,11 @@ impl SessionTools {
                         self.action = Some(Action::Open(url.clone()));
                         dirty = true;
                     }
+                } else if let Some(pr) = git.pr.as_ref().filter(|pr| web_url(&pr.url)) {
+                    if ui.button("open-pr", "Open pull request", &Button::DEFAULT).clicked {
+                        self.action = Some(Action::Open(pr.url.clone()));
+                        dirty = true;
+                    }
                 }
                 if !self.read_only && git.writable_worktree() {
                     let branches = !git.branch.is_empty() && git.ahead > 0;
@@ -318,7 +350,7 @@ impl SessionTools {
                                 } else {
                                     "Nothing to commit"
                                 },
-                                &Button::DEFAULT.disabled(!changed || self.pending),
+                                &Button::DEFAULT.disabled(!changed || self.pending || self.rechecking),
                             )
                             .clicked
                         {
@@ -332,7 +364,7 @@ impl SessionTools {
                                 .button(
                                     "create-pr",
                                     "Create pull request…",
-                                    &Button::DEFAULT.disabled(!branches || self.pending),
+                                    &Button::DEFAULT.disabled(!branches || self.pending || self.rechecking),
                                 )
                                 .clicked
                         {
@@ -343,7 +375,7 @@ impl SessionTools {
                             .button(
                                 "merge",
                                 "Merge…",
-                                &Button::DEFAULT.disabled(!branches || self.pending),
+                                    &Button::DEFAULT.disabled(!branches || self.pending || self.rechecking),
                             )
                             .clicked
                         {
@@ -354,7 +386,7 @@ impl SessionTools {
                 }
             }
         }
-        if self.pending {
+        if self.pending || self.rechecking {
             ui.label("Pending", Label::CAPTION);
         }
         if let Some(error) = &self.error {
@@ -370,9 +402,7 @@ impl SessionTools {
                 }
             };
             ui.label(message, Label::CAPTION);
-            if let Some(trace) = &error.trace {
-                ui.label(trace, Label::CAPTION);
-            }
+            copy_trace(ui, error.trace.as_deref());
             if error.kind == ErrorKind::GitMergeConflict && !self.read_only {
                 if let Some(git) = &self.git {
                     if ui
@@ -391,16 +421,12 @@ impl SessionTools {
                     }
                 }
             }
-            if !missing
+            if !missing && !self.rechecking
                 && !self.read_only
                 && ui.button("retry-git", "Retry", &Button::DEFAULT).clicked
             {
-                if let Some(action) = self.previous.clone() {
-                    self.action = Some(Action::Change(target.clone(), action));
-                    self.pending = true;
-                } else {
-                    self.action = Some(Action::Load(target.clone(), self.detail));
-                }
+                self.rechecking = self.previous.is_some();
+                self.action = Some(Action::Load(target.clone(), self.rechecking || self.detail));
                 self.error = None;
                 dirty = true;
             }
@@ -435,6 +461,7 @@ impl SessionTools {
                 &choices,
                 &Dialog::DEFAULT,
                 &mut |ui| {
+                    ui.label(&self.branch_line, Label::CAPTION);
                     ui.label(body, Label::BODY);
                     if matches!(dialog, Confirmation::Commit) {
                         let response = ui.text_area(
@@ -593,6 +620,50 @@ pub fn conflict_fixture(session: &SessionRow) -> SessionTools {
         Err(ErrorKind::GitMergeConflict.into()),
     );
     tools
+}
+
+#[test]
+fn git_retry_reads_the_checkout_before_offering_another_commit() {
+    use app_core::readers::session_git::{Checks, PullRequest};
+    use pxui::{FrameIn, Role, doc, testing};
+    let session = SessionRow { id: "chat".into(), node_id: "peer".into(), directory: "/work/fixture".into(), transport: "acp".into(), ..SessionRow::default() };
+    let mut tools = fixture(&session);
+    let target = tools.target.clone().unwrap();
+    tools.load = false;
+    let git = tools.git.take().unwrap();
+    let failure = Error { kind: ErrorKind::Unreachable, trace: Some("fixture-trace".into()) };
+    let pr = PullRequest {
+        state: "CLOSED".into(),
+        url: "https://github.com/fixture/project/pull/42".into(),
+        number: 42,
+        checks: Checks { total: 3, failed: 1, pending: 0 },
+    };
+    tools.loaded(&target, Ok(GitStatus { pr: Some(pr), ..git }), Vec::new());
+    tools.changed(&target, GitAction::Commit("Reviewed commit".into()), Err(failure.clone()));
+    let mut ui = doc::frames(3, &mut |ui| { tools.draw(ui); });
+    let retry = |ui: &mut Ui, tools: &mut SessionTools| {
+        let node = ui.a11y_nodes().iter().find(|row| row.is_role(Role::Button) && ui.a11y_name_of(row) == "Retry").unwrap().id;
+        ui.inject_a11y(&[pxui::A11yAction { id: node, action_code: 1, ..Default::default() }]);
+        ui.frame(&FrameIn::new(1200., 800.).time(ui.now() + 0.1), &mut |ui| { tools.draw(ui); }).unwrap();
+        assert!(matches!(tools.take_action(), Some(Action::Load(_, true))));
+    };
+    assert!(testing::find(&ui, Role::Button, "Copy trace").is_some());
+    assert!(testing::find(&ui, Role::Label, "Pull request #42 · closed · 1 failed of 3").is_some());
+    assert!(testing::find(&ui, Role::Button, "Open pull request").is_some());
+    retry(&mut ui, &mut tools);
+    let git = tools.git.take().unwrap();
+    tools.loaded(&target, Ok(GitStatus { dirty: 0, ..git }), Vec::new());
+    assert!(tools.dialog.is_none());
+    assert!(tools.take_action().is_none());
+
+    tools.changed(&target, GitAction::Commit("Reviewed commit".into()), Err(failure));
+    ui.frame(&FrameIn::new(1200., 800.).time(ui.now() + 0.1), &mut |ui| { tools.draw(ui); }).unwrap();
+    retry(&mut ui, &mut tools);
+    let git = tools.git.take().unwrap();
+    tools.loaded(&target, Ok(GitStatus { dirty: 1, ..git }), Vec::new());
+    assert!(matches!(tools.dialog, Some(Confirmation::Commit)));
+    assert_eq!(tools.message, "Reviewed commit");
+    assert!(tools.take_action().is_none());
 }
 
 #[cfg(test)]
