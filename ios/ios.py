@@ -140,7 +140,7 @@ def resolve_device(requested):
         return "iphoneos", choose_phone(json.loads(output.read_text()), requested)
 
 
-def rust_executable(sdk, profile, aps_environment="development"):
+def rust_executable(sdk, profile, aps_environment="development", counting=False):
     if not (ROOT / "pxui/Cargo.toml").is_file():
         subprocess.check_call(["git", "submodule", "update", "--init", "pxui"])
     target = TARGETS[sdk]
@@ -155,6 +155,8 @@ def rust_executable(sdk, profile, aps_environment="development"):
         subprocess.check_call([str(inputs[0]), sdk, str(build_root)])
     print(f"Building full Rust Agentpack ({profile}, {sdk})", flush=True)
     features = "pxui/static,fixtures" if profile == "debug" else "pxui/static"
+    if counting:
+        features += ",counting"
     subprocess.check_call(["cargo", "build", "--locked", "--manifest-path", str(ROOT / "rustlibs/Cargo.toml"), "-p", "app_bin", "--bin", "agentpack-app", "--features", features,
                            "--target", target] + (["--release"] if profile == "release" else []),
                           env=dict(os.environ, SDL3_DIR=str(sdl), IPHONEOS_DEPLOYMENT_TARGET="18.0", CARGO_TARGET_DIR=str(build_root),
@@ -184,8 +186,8 @@ def verify_executable_size(binary):
         print(f"Stripped iOS executable size {size} / {budget} bytes (ios-arm64)", flush=True)
 
 
-def build(sdk, profile, bundle_id, device=None, team=None):
-    binary = rust_executable(sdk, profile)
+def build(sdk, profile, bundle_id, device=None, team=None, counting=False):
+    binary = rust_executable(sdk, profile, counting=counting)
     configuration = "Release" if profile == "release" else "Debug"
     derived = target_root() / "ios"
     command = ["xcodebuild", "-project", str(PROJECT), "-scheme", "Agentpack", "-configuration", configuration,
@@ -308,9 +310,12 @@ def main():
     parser.add_argument("--distribution", choices=("app-store",), help="Release mode for archive: App Store Connect signing")
     parser.add_argument("--marketing-version", help="CFBundleShortVersionString for archive")
     parser.add_argument("--build-number", help="CFBundleVersion for archive; above every uploaded build")
+    parser.add_argument("--counting", action="store_true", help="Build the development long-chat performance probe")
     parser.add_argument("--upload", action="store_true", help="Upload the exported archive to App Store Connect")
     args = parser.parse_args(before)
     release = args.action == "archive"
+    if release and args.counting:
+        parser.error("--counting is only available for development builds.")
     if release != (args.distribution == "app-store"):
         parser.error("archive requires --distribution app-store, and --distribution applies only to archive.")
     if release and not (args.marketing_version and args.build_number):
@@ -335,11 +340,12 @@ def main():
             configured = re.search(r"^DEVELOPMENT_TEAM\s*=\s*([A-Z0-9]{10})\s*$", (ROOT / "ios/Agentpack.xcconfig").read_text(), re.M)
             team = choose_team(development_teams(), args.team, configured[1] if configured else None)
             print(f"Signing for team {team}; destination {device}", flush=True)
-    bundle = build(sdk, args.profile, args.bundle_id, device, team)
+    bundle = build(sdk, args.profile, args.bundle_id, device, team, counting=args.counting)
     if args.action == "run":
         if sdk == "iphonesimulator":
             subprocess.check_call(simctl_argv() + [ "install", device, str(bundle)])
-            subprocess.check_call(simctl_argv() + [ "launch", "--terminate-running-process", device, args.bundle_id] + application_args)
+            console = ["--console-pty"] if args.counting else []
+            subprocess.check_call(simctl_argv() + ["launch", "--terminate-running-process"] + console + [device, args.bundle_id] + application_args)
         else:
             subprocess.check_call(["xcrun", "devicectl", "device", "install", "app", "--device", device, "--timeout", "60", str(bundle)])
             subprocess.check_call(["xcrun", "devicectl", "device", "process", "launch", "--device", device, "--timeout", "30", "--terminate-existing", args.bundle_id, "--"] + application_args)

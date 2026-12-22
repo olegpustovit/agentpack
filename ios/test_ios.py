@@ -96,7 +96,7 @@ class IOSCommandTests(unittest.TestCase):
             certificates.assert_not_called()
 
     def test_build_commands_use_the_full_static_rust_app_and_xcode_automatic_signing(self):
-        for sdk, team, profile in (("iphoneos", "ABCDEFGHIJ", "release"), ("iphoneos", None, "debug"), ("iphonesimulator", None, "debug")):
+        for sdk, team, profile, counting in (("iphoneos", "ABCDEFGHIJ", "release", False), ("iphoneos", None, "debug", False), ("iphonesimulator", None, "debug", False), ("iphonesimulator", None, "release", True)):
             with tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 shared = root / "shared"
@@ -107,8 +107,8 @@ class IOSCommandTests(unittest.TestCase):
                     path.parent.mkdir(parents=True, exist_ok=True)
                     path.touch()
                 with patch.object(ios, "ROOT", root), patch.object(ios, "target_root", return_value=shared.resolve()), patch.object(ios.subprocess, "check_call") as call, patch.object(ios.subprocess, "check_output", return_value="\n".join(ios.TARGETS.values())), patch.object(ios, "verify_bundle"), patch.object(ios, "verify_executable_size") as size, patch.object(ios, "verify_push_environment") as push, contextlib.redirect_stdout(io.StringIO()):
-                    bundle = ios.build(sdk, profile, ios.BUNDLE_ID, "phone-1" if team else None, team)
-                if profile == "release":
+                    bundle = ios.build(sdk, profile, ios.BUNDLE_ID, "phone-1" if team else None, team, counting=counting)
+                if sdk == "iphoneos" and profile == "release":
                     size.assert_called_once_with(shared.resolve() / ios.TARGETS[sdk] / profile / "agentpack-app")
                 else:
                     size.assert_not_called()
@@ -119,7 +119,7 @@ class IOSCommandTests(unittest.TestCase):
                 self.assertIn("app_bin", cargo)
                 self.assertEqual(cargo[cargo.index("--bin") + 1], "agentpack-app")
                 features = "pxui/static,fixtures" if profile == "debug" else "pxui/static"
-                self.assertEqual(cargo[cargo.index("--features") + 1], features)
+                self.assertEqual(cargo[cargo.index("--features") + 1], features + (",counting" if counting else ""))
                 self.assertEqual(cargo[cargo.index("--target") + 1], ios.TARGETS[sdk])
                 self.assertEqual("--release" in cargo, profile == "release")
                 self.assertEqual(call.call_args_list[0].kwargs["env"]["CARGO_TARGET_DIR"], str(shared.resolve()))
@@ -198,7 +198,7 @@ class IOSCommandTests(unittest.TestCase):
             (["archive", "--distribution", "app-store", "--marketing-version", "1.2.3", "--build-number", "7"], True),
         )
         for argv, accepted in cases:
-            with patch.object(ios.sys, "argv", ["ios.py"] + argv), patch.object(ios, "archive") as archive, patch.object(ios, "build") as build, contextlib.redirect_stderr(io.StringIO()):
+            with patch.object(ios.sys, "argv", ["ios.py"] + argv), patch.object(ios.sys, "platform", "darwin"), patch.object(ios, "archive") as archive, patch.object(ios, "build") as build, contextlib.redirect_stderr(io.StringIO()):
                 if accepted:
                     with patch.object(ios.sys, "platform", "darwin"):
                         ios.main()
@@ -261,6 +261,15 @@ class IOSCommandTests(unittest.TestCase):
             self.assertIn("launch", commands[1])
             self.assertEqual(commands[1][-2:], ["--smoke-test", "literal$(value)"])
             self.assertIn(ios.BUNDLE_ID, commands[1])
+
+    def test_run_counting_chat_probe_opens_the_simulator_console(self):
+        argv = ["ios.py", "run", "--counting", "--", "--performance-long-chat"]
+        with patch.object(ios.sys, "argv", argv), patch.object(ios.sys, "platform", "darwin"), patch.object(ios.os, "chdir"), patch.object(ios, "resolve_device", return_value=("iphonesimulator", "device-id")), patch.object(ios, "build", return_value=Path("Agentpack.app")) as build, patch.object(ios.subprocess, "check_call") as call:
+            ios.main()
+        self.assertTrue(build.call_args.kwargs["counting"])
+        launch = call.call_args.args[0]
+        self.assertIn("--console-pty", launch)
+        self.assertEqual(launch[-1], "--performance-long-chat")
 
 
 class PushCapabilityTests(unittest.TestCase):

@@ -16,6 +16,8 @@ mod linux_links;
 mod live_view;
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "linux"))]
 mod network;
+#[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "counting"))]
+mod perf_chat;
 #[cfg(all(target_os = "macos", feature = "counting"))]
 mod perf;
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "linux"))]
@@ -58,6 +60,8 @@ fn run() -> Result<(), String> {
             Some("--fixtures") => {
                 return Err("Fixtures require a development build: run make app-build APP_FEATURES=fixtures".into());
             }
+            #[cfg(all(target_os = "ios", feature = "counting"))]
+            Some("--performance-long-chat") => return perf_chat::run_ios(),
             Some(flag) if flag.starts_with("--performance-") => {
                 #[cfg(all(target_os = "macos", feature = "counting"))]
                 {
@@ -150,7 +154,11 @@ fn run() -> Result<(), String> {
                 }
                 #[cfg(not(all(target_os = "macos", feature = "counting")))]
                 return Err(
-                    "Performance checks require a counting build: run make app-perf".into(),
+                    if cfg!(target_os = "ios") {
+                        "The iOS long-chat probe requires an iOS counting build".into()
+                    } else {
+                        "Performance checks require a counting build: run make app-perf".into()
+                    },
                 );
             }
             _ => {}

@@ -6,17 +6,15 @@ mod idle;
 mod terminal;
 
 use crate::desktop::App;
-use app_core::store::{ChatItem, Store};
+use app_core::store::Store;
+use crate::perf_chat::{self, LONG_CHAT_RSS_LIMIT, MEASURED_FRAMES, WARMUP_FRAMES};
 use input::{Event, Key, MouseButton};
 use mem_sys::profile::thread_cpu_time_ns;
 use pxui::ui::Role;
 use pxui_host::Window;
 
-const WARMUP_FRAMES: usize = 82;
-const MEASURED_FRAMES: usize = 100;
 const MIB: i64 = 1 << 20;
 const IDLE_RSS_LIMIT: i64 = 45 * MIB;
-const LONG_CHAT_RSS_LIMIT: i64 = 80 * MIB;
 
 fn check_rss(name: &str, rss: i64, limit: i64) -> Result<(), String> {
     if rss > limit {
@@ -549,11 +547,7 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
         {
             match scenario {
                 Scenario::LongChat => {
-                    let chat = app.app.shell().chat.as_ref().expect("long chat fixture");
-                    chat.scroll_fraction(
-                        &mut app.ui,
-                        index as f32 / (WARMUP_FRAMES + MEASURED_FRAMES - 1) as f32,
-                    );
+                    perf_chat::scroll(&mut app, index);
                 }
                 Scenario::Fling => {
                     app.events.push(Event::PointerMoved((600.0, 400.0)));
@@ -923,18 +917,7 @@ impl Scenario {
         } else {
             1
         };
-        store.chats[0].items = (1..=count)
-            .map(|seq| ChatItem {
-                seq,
-                ts: 0,
-                kind: "agent_message_chunk".into(),
-                text: Some("Fixture message".into()),
-                subagent: None,
-                status: None,
-                detail: None,
-                target: None,
-            })
-            .collect();
+        perf_chat::messages(&mut store, count);
         store
     }
 }

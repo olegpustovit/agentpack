@@ -1,0 +1,103 @@
+use crate::desktop::App;
+use app_core::store::{ChatItem, Store};
+
+pub(super) const WARMUP_FRAMES: usize = 82;
+pub(super) const MEASURED_FRAMES: usize = 100;
+pub(super) const LONG_CHAT_RSS_LIMIT: i64 = 80 << 20;
+
+pub(super) fn messages(store: &mut Store, count: u64) {
+    store.chats[0].items = (1..=count)
+        .map(|seq| ChatItem {
+            seq,
+            ts: 0,
+            kind: "agent_message_chunk".into(),
+            text: Some("Fixture message".into()),
+            subagent: None,
+            status: None,
+            detail: None,
+            target: None,
+        })
+        .collect();
+}
+
+pub(super) fn scroll(app: &mut App, index: usize) {
+    if let Some(chat) = app.app.shell().chat.as_ref().filter(|chat| chat.scroll_handle().is_some()) {
+        chat.scroll_fraction(&mut app.ui, index as f32 / (WARMUP_FRAMES + MEASURED_FRAMES - 1) as f32);
+    }
+}
+
+#[cfg(target_os = "ios")]
+pub(super) fn run_ios() -> Result<(), String> {
+    use mem_sys::profile::thread_cpu_time_ns;
+    use pxui_sdl::ios::{Schedule, Signal};
+    use std::time::Instant;
+
+    let mut store = app_core::fixtures::store();
+    store.chats[0].requests.clear();
+    messages(&mut store, 10_000);
+    let mut store = Some(store);
+    let mut app = None;
+    let mut index = 0;
+    let mut frames = 0;
+    let mut allocations = 0;
+    let mut build = [0; MEASURED_FRAMES];
+    let mut cpu = [0; MEASURED_FRAMES];
+    let mut wall = [0; MEASURED_FRAMES];
+    // The Rust global allocator counts both crates when pxui is statically linked.
+    pxui_sdl::ios::run("Agentpack", 1200, 800, Box::new(move |window, signal| {
+        match signal {
+            Signal::Initialize => {
+                let mut fixture = App::open(window, store.take().unwrap(), None)?;
+                fixture.open_first_chat()?;
+                app = Some(fixture);
+                return Ok(Schedule::NextFrame);
+            }
+            Signal::Finish => return Ok(Schedule::Exit),
+            Signal::Frame => (),
+            _ => return Ok(Schedule::NextFrame),
+        }
+        let app = app.as_mut().expect("initialized long-chat fixture");
+        let started = Instant::now();
+        mem_sys::local_reset();
+        let cpu_start = thread_cpu_time_ns().map_err(|error| error.to_string())?;
+        if !app.pump(window)? {
+            return Err("The long-chat window closed before measurement finished".into());
+        }
+        app.events.clear();
+        scroll(app, index);
+        let now = window.time();
+        let frame = app.frame(window, now, true)?.ok_or("Missing forced long-chat frame")?;
+        if index >= WARMUP_FRAMES {
+            let measured = index - WARMUP_FRAMES;
+            cpu[measured] = thread_cpu_time_ns().map_err(|error| error.to_string())? - cpu_start;
+            wall[measured] = started.elapsed().as_nanos() as u64;
+            build[measured] = frame.build_ns;
+            frames += usize::from(frame.presented);
+            allocations += mem_sys::local_alloc_count();
+        }
+        index += 1;
+        if index < WARMUP_FRAMES + MEASURED_FRAMES {
+            return Ok(Schedule::NextFrame);
+        }
+        build.sort_unstable();
+        cpu.sort_unstable();
+        wall.sort_unstable();
+        let (build, cpu, wall) = (build[98], cpu[98], wall[98]);
+        let rss = mem_sys::resident_size().ok_or("RSS is unavailable")?;
+        let rss_mib = rss as f64 / (1 << 20) as f64;
+        println!("PERF long-chat frames={frames} allocs={allocations} build_p99_ms={:.3} frame_p99_ms={:.3} frame_wall_p99_ms={:.3} rss_mib={rss_mib:.1}", build as f64 / 1e6, cpu as f64 / 1e6, wall as f64 / 1e6);
+        if !app.app.shell().chat.as_ref().is_some_and(|chat| chat.reaches_last_row()) {
+            return Err("The long-chat workload did not reach row 10,000".into());
+        }
+        if frames != MEASURED_FRAMES || allocations != 0 {
+            return Err("The long-chat workload requires 100 presented frames and zero allocations".into());
+        }
+        if build >= 1_500_000 || cpu >= 2_500_000 || wall >= 8_000_000 {
+            return Err("The long-chat workload exceeded its frame budget".into());
+        }
+        if rss > LONG_CHAT_RSS_LIMIT {
+            return Err(format!("RSS {rss_mib:.1} MiB exceeds the 80 MiB long-chat budget"));
+        }
+        Ok(Schedule::Exit)
+    }))
+}

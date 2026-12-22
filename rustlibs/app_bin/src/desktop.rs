@@ -75,7 +75,7 @@ pub(super) struct Frame {
     pub(super) presented: bool,
     #[cfg(all(target_os = "macos", feature = "counting"))]
     pub(super) acquire_ns: u64,
-    #[cfg(all(target_os = "macos", feature = "counting"))]
+    #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "counting"))]
     pub(super) build_ns: u64,
     #[cfg(all(target_os = "macos", feature = "counting"))]
     pub(super) build_passes: usize,
@@ -142,7 +142,7 @@ impl App {
         })
     }
 
-    #[cfg(all(target_os = "macos", feature = "counting"))]
+    #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "counting"))]
     pub(super) fn open_first_chat(&mut self) -> Result<(), String> {
         let first = self.store.chats.first();
         if let Some(row) = first.and_then(|chat| {
@@ -1072,7 +1072,7 @@ impl App {
             return Ok(None);
         }
 
-        #[cfg(all(target_os = "macos", feature = "counting"))]
+        #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "counting"))]
         let build_started = thread_cpu_time_ns()?;
         let mut redraw = false;
         let mut action = None;
@@ -1211,7 +1211,7 @@ impl App {
                 };
             })
             .map_err(|error| error.to_string())?;
-        #[cfg(all(target_os = "macos", feature = "counting"))]
+        #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "counting"))]
         let build_ns = thread_cpu_time_ns()? - build_started;
         let presented = if force {
             self.graphics.draw_forced(window, &self.ui, None)
@@ -1390,7 +1390,7 @@ impl App {
             presented,
             #[cfg(all(target_os = "macos", feature = "counting"))]
             acquire_ns: self.graphics.acquire_wall().as_nanos() as u64,
-            #[cfg(all(target_os = "macos", feature = "counting"))]
+            #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "counting"))]
             build_ns,
             #[cfg(all(target_os = "macos", feature = "counting"))]
             build_passes,
@@ -1533,7 +1533,7 @@ fn system_theme_matches_appearance_in_the_frame_that_reports_it() {
     }
 }
 
-#[cfg(all(target_os = "macos", feature = "counting"))]
+#[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "counting"))]
 fn thread_cpu_time_ns() -> Result<u64, String> {
     mem_sys::profile::thread_cpu_time_ns().map_err(|error| error.to_string())
 }
