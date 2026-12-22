@@ -665,7 +665,9 @@ pub struct ConversationWorker<T> {
 
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
-const STREAM_BATCH: usize = 4;
+// A slow frame can leave more than one 60 Hz window queued. Catch up in one layout
+// while the usual time limit still flushes a lone or steadily arriving delta.
+const STREAM_BATCH: usize = 8;
 const STREAM_WAIT: Duration = Duration::from_nanos(1_000_000_000 / 60);
 
 pub struct RowDelivery<T> {
@@ -713,7 +715,8 @@ pub fn row_channel<T: Send + 'static>(
                         Patch::Append { .. } => true,
                         _ => false,
                     };
-                    let mut changes = [Some(change), None, None, None];
+                    let mut changes = std::array::from_fn(|_| None);
+                    changes[0] = Some(change);
                     if streaming {
                         // Bound the delay even if the gateway stops sending mid-paragraph.
                         let deadline = Instant::now() + STREAM_WAIT;

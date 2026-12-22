@@ -313,7 +313,7 @@ mod tests {
             if seq > 2 * ROW_BATCH {
                 ingest += mem_sys::local_alloc_count();
             }
-            if seq % 4 == 0 {
+            if seq % 8 == 0 {
                 while stream.seen < seq {
                     layout += stream.consume(&mut ui);
                 }
