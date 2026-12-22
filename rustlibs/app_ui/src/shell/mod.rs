@@ -173,13 +173,13 @@ impl Shell {
                         && !ui.key_pressed(key, Mods::CTRL.with(Mods::ALT))))
         };
         ['1', '2', '3'].into_iter()
-            .find(|&number| (number != '1' || self.crew.available()) && pressed(number))
+            .find(|&number| (number != '1' || self.crew.has_agents()) && pressed(number))
             .is_some_and(|number| self.switch_view(number))
     }
 
     fn switch_view(&mut self, number: char) -> bool {
         let route = match number {
-            '1' if self.crew.available() => Route::Agents,
+            '1' if self.crew.has_agents() => Route::Agents,
             '2' => Route::Sessions { filters: SessionQuery::default() },
             '3' => Route::System { query: Default::default(), anchor: Some("usage".into()) },
             _ => return false,
@@ -481,7 +481,7 @@ impl Shell {
 
     /// The left column, a phone's whole first page: the view words, the list, then where else there is to go.
     fn list_column(&mut self, ui: &mut Ui, store: &Store) -> bool {
-        let agents = self.list == ListSwitch::Agents && self.crew.available();
+        let agents = self.list == ListSwitch::Agents && self.crew.has_agents();
         let system = matches!(self.route, Route::System { .. } | Route::Machine { .. });
         let mut dirty = self.alerts.draw_connection(ui) | self.column_head(ui, !system);
         ui.column(Node::column().w(Size::Grow).h(Size::Grow), |ui| {
@@ -523,7 +523,7 @@ impl Shell {
         let mut go = None;
         let mut dirty = false;
         let phone = kit::phone();
-        let crew = self.crew.available();
+        let crew = self.crew.has_agents();
         let system = matches!(self.route, Route::System { .. } | Route::Machine { .. });
         let agents = self.list == ListSwitch::Agents && crew;
         let find = if agents { self.crew.find.clone() } else { self.build.query.find.clone() };
@@ -569,7 +569,7 @@ impl Shell {
 
     /// A phone's way back from a page without its own head.
     fn back_word(&mut self, ui: &mut Ui) -> bool {
-        let text = if self.list == ListSwitch::Agents && self.crew.available() { "‹ Agents" } else { "‹ Build" };
+        let text = if self.list == ListSwitch::Agents && self.crew.has_agents() { "‹ Agents" } else { "‹ Build" };
         let mut back = false;
         ui.row(Node::row().w(Size::Grow).pad_x(*kit::MARGIN), |ui| back = kit::text_button(ui, "back", text, kit::BODY.weight(700), kit::TEXT, *CTL, true).clicked);
         back && self.compact_back()

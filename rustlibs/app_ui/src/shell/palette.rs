@@ -279,7 +279,7 @@ impl Shell {
             self.palette.invalidate();
         }
         self.palette
-            .prepare(store, &self.route, self.crew.available());
+            .prepare(store, &self.route, self.crew.has_agents());
     }
 
     pub(super) fn palette_frame(&mut self, ui: &mut Ui, store: &Store) -> bool {
