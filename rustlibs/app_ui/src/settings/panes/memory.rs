@@ -55,16 +55,17 @@ impl Panes {
         if matches!(pending, Some(MemoryChange::Forget | MemoryChange::Dismiss)) { return; }
         let pinned = match pending { Some(MemoryChange::Pin(on)) => on, _ => row.pinned };
         let proposed = row.state == MemoryState::Proposed;
-        let wide = wide();
+        let wide = wide(ui);
+        let stacked = kit::phone() && !wide;
         ui.id(key_of(0, &row.id), |ui| {
             // The bar stands in the margin; the text stays on the column.
             let edge = if proposed { S[5] } else { 0.0 };
-            let node = if wide { Node::row().pad_y(S[2]) } else { Node::column().pad_y(S[1]).min_h(*kit::ROW_LIST) };
-            let item = ui.node("fact", node.w(Size::Grow).gap(if wide { S[4] } else { 0.0 }).margin(Edges::ZERO.l(-edge)).role(Role::ListItem));
+            let node = if wide { Node::row().pad_y(S[2]) } else { if stacked { Node::column() } else { Node::row().align(Align::Center) }.pad_y(S[1]).min_h(*kit::ROW_LIST) };
+            let item = ui.node("fact", node.w(Size::Grow).gap(if stacked { 0.0 } else { S[4] }).margin(Edges::ZERO.l(-edge)).role(Role::ListItem));
             ui.within(&item, &mut |ui| {
                 if proposed && wide { ui.node("bar", Node::DEFAULT.w_px(edge - S[4])); }
                 // Its first line stands on the baseline of the actions.
-                let words = if wide { Node::column().w_px(SUBJECT).padding(Edges::ZERO.t(if proposed { 5.0 } else { 3.7 })) } else { Node::column().w(Size::Grow).padding(Edges::ZERO.l(edge)) };
+                let words = if wide { Node::column().w_px(SUBJECT).padding(Edges::ZERO.t(if proposed { 4.5 } else { 3.7 })) } else { Node::column().w(Size::Grow).padding(Edges::ZERO.l(edge)) };
                 ui.column(words, |ui| {
                     if let Some(lead) = &row.lead { ui.label(lead, META.weight(600).color(kit::TEXT).line_height(20.0).grow().wrap()); }
                     if self.memory_edit.as_ref().is_some_and(|edit| edit.id == row.id) {
@@ -88,7 +89,7 @@ impl Panes {
                         }
                     });
                 });
-                ui.row(kit::FIT.gap(S[4]).padding(Edges::ZERO.l(if wide { 0.0 } else { edge })), |ui| self.draw_fact_actions(ui, row, pinned));
+                ui.row(kit::FIT.gap(S[4]).padding(Edges::ZERO.l(if stacked { edge } else { 0.0 })), |ui| self.draw_fact_actions(ui, row, pinned));
             });
             if proposed { kit::left_bar(ui, &item, 6.0, kit::SIGNAL, 0.0); }
             let failure = self.memory_failure.as_ref().filter(|(id, _, _)| *id == row.id).map(|(_, change, error)| (change.clone(), error.trace.clone()));
