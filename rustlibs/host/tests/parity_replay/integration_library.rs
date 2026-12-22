@@ -560,6 +560,9 @@ impl ArtifactMove {
     fn new() -> Option<Self> {
         let mut library = Library::with_db(super::snapshot_gateway_db)?;
         all_harnesses(&library.test.replay.home)?;
+        // Keep the Codex socket path short enough to stage on the checkout's filesystem.
+        library.test.replay.env.iter_mut()
+            .find(|(name, _)| *name == "AGENTPACK_STAGING_ROOT").unwrap().1 = library.test.root.clone();
         unpack(
             &library.test.root,
             &recording(LIBRARY, "artifact_move_apply/go/files.json"),
@@ -781,7 +784,7 @@ fn verify_artifact_stage(library: &Library, checkout: &std::path::Path, state: &
         .test
         .replay
         .root()
-        .join("AGENTPACK_STAGING_ROOT/projects")
+        .join("projects")
         .join(&key)
         .join("modes");
     let codex = library
