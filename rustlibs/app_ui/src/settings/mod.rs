@@ -1,106 +1,153 @@
+//! System > Settings: one page of groups, as the web's `features/settings/settings-view.tsx`. Menus, sheets and confirmations open over it.
+use crate::kit::{self, *};
+use crate::{Route, SystemQuery};
 use app_core::client::{Error, ErrorKind};
 use app_core::preferences::ThemePreference;
-use app_core::readers::agents::{SharedSignIn, SharedSignInState};
+use app_core::readers::agents::SharedSignInState;
 use app_core::readers::settings::DefaultSetting;
-use app_core::readers::system_panes::{GitHubIdentityDraft, GitHubProfile};
-use pxui::ui::{Node, Size};
-use pxui::{Appearance, Button, Label, Segment, Segmented, TextField, Toggle, Ui};
+use app_core::readers::{settings::PublicAccess, system_actions::PublicReport, system_panes::GitHubProfile};
+use ledger::{First, Ledger, Slot};
+use pxui::geom::{Edges, Rect};
+use pxui::ui::Node;
+use pxui::{Handle, MenuItem, Ui};
+use std::fmt;
 
 mod defaults;
+mod git;
+mod ledger;
+mod login;
 mod omp;
 mod panes;
 mod public_access;
 mod vault;
-pub use vault::ConnectState;
+pub use git::{GitHub, GitIdentity};
+pub use login::{Agent, AgentTarget, GitHubLoginPurpose, Login, LoginInput, LoginState};
+pub use omp::{OmpChange, OmpSetting};
+pub use panes::{Connect, Fact, MemoryChange, MemoryState, Pane, PaneAction, Panes};
 pub use public_access::PublicAction;
-use app_core::readers::{settings::PublicAccess, system_actions::PublicReport};
-pub use panes::{
-    Connection, ConnectionKind, Fact, GitHub, GitIdentity, MemoryChange, MemoryState, OmpChange,
-    OmpSetting, Pane, PaneAction, Panes,
-};
+pub use vault::{ConnectState, Connection, ConnectionKind, Installed, SharedAgent};
 
 #[cfg(any(test, feature = "fixtures"))]
 mod fixtures;
 #[cfg(any(test, feature = "fixtures"))]
 pub use fixtures::{panes_fixture, settings_fixture, shared_agents_fixture};
 
-#[derive(Default)]
 pub struct Settings {
     pub account: Option<Box<str>>,
+    /// The machine this page's gateway runs on.
+    pub machine: Option<Machine>,
     pub theme: ThemePreference,
     theme_change: Option<ThemePreference>,
+    /// Whether terminals read their lines to a screen reader.
+    pub terminal_reader: bool,
     pub agents: Option<Vec<Agent>>,
-    pub shared_agents: Option<Result<Vec<(Box<str>, SharedSignIn)>, Error>>,
+    pub shared_agents: Option<Result<Vec<SharedAgent>, Error>>,
     pub notifications: Option<Notifications>,
     pub network: Option<Network>,
     pub network_needs_update: bool,
     pub login: Option<Login>,
-    github_create: Option<GitHubCreate>,
     pub defaults: defaults::Defaults,
     login_check: Option<Error>,
     chat_login: Option<(Box<str>, AgentTarget)>,
+    /// The agent no online machine has.
+    missing_agent: Option<Box<str>>,
     pub panes: Panes,
     pasted: String,
     public_form: public_access::PublicForm,
     action: Option<Action>,
+    /// A question the shell asks for Memory.
     confirmation: Option<Action>,
+    open: Open,
+    more_events: bool,
+    show_problems: bool,
+    show_omp: bool,
+    linked: Option<Box<str>>,
+    revealed: Option<(Box<str>, u8)>,
 }
 
-#[derive(Default)]
-pub(crate) struct SectionHeadings {
-    pub notifications: Option<pxui::Handle>,
-    pub sharing: Option<pxui::Handle>,
-    pub agents: Option<pxui::Handle>,
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            account: None, machine: None, theme: ThemePreference::default(), theme_change: None, terminal_reader: true, agents: None, shared_agents: None,
+            notifications: None, network: None, network_needs_update: false, login: None, defaults: Default::default(), login_check: None, chat_login: None, missing_agent: None,
+            panes: Panes::default(), pasted: String::new(), public_form: Default::default(), action: None, confirmation: None, open: Open::default(),
+            more_events: false, show_problems: false, show_omp: false, linked: None, revealed: None,
+        }
+    }
 }
 
-pub struct Agent {
-    pub harness: Box<str>,
+pub struct Machine {
     pub name: Box<str>,
-    pub node: Option<Box<str>>,
-    pub signed_in: bool,
-    pub check_required: bool,
-    pub methods: Vec<(Box<str>, Box<str>)>,
-    pub sign_out: bool,
+    pub version: Box<str>,
+    pub platform: Box<str>,
+    /// Oh My Pi is installed on it.
+    pub omp: bool,
 }
 
-pub struct Login {
-    pub github_identity: Option<GitHubLoginPurpose>,
-    pub github_account: Option<GitHubProfile>,
-    pub target: AgentTarget,
-    pub id: Box<str>,
-    pub state: LoginState,
-    pub url: Box<str>,
-    pub code: Box<str>,
-    pub input: LoginInput,
-    pub expires: Option<Box<str>>,
+/// What is open over the page: one menu, one sheet, one question.
+#[derive(Default)]
+struct Open {
+    menu: Option<(Menu, Rect)>,
+    sheet: Option<Sheet>,
+    /// The sheet's request is under way.
+    busy: bool,
+    /// Why the sheet's last request was refused.
+    error: Option<Error>,
+    ask: Option<Ask>,
+    /// What was copied last, and when (frame-clock seconds).
+    copied: Option<(Box<str>, f64)>,
 }
 
-#[derive(Clone)]
-pub enum GitHubLoginPurpose {
-    Create,
-    Existing(Box<str>),
+impl Open {
+    fn sheet(&mut self, sheet: Sheet) { (self.sheet, self.busy, self.error) = (Some(sheet), false, None); }
+
+    fn copy(&mut self, ui: &mut Ui, id: &str, text: &str) {
+        let _ = ui.request_clipboard_write(text);
+        self.copied = Some((id.into(), ui.now()));
+    }
+
+    /// Whether `id` was copied within the last two seconds.
+    fn just_copied(&self, ui: &mut Ui, id: &str) -> bool {
+        let Some((_, at)) = self.copied.as_ref().filter(|(copied, _)| copied.as_ref() == id) else { return false };
+        let left = at + 2.0 - ui.now();
+        if left > 0.0 { ui.repaint_after(left); }
+        left > 0.0
+    }
 }
 
-struct GitHubCreate {
-    name: String,
-    label: String,
-    email: usize,
-    create_key: bool,
-    upload: bool,
+enum Menu {
+    Theme,
+    Permissions,
+    Add,
+    Logins,
+    Agent(Box<str>),
+    Git(Box<str>),
+    Connection(Box<str>),
+    /// The choices of a sheet's or a setting's value.
+    Choice(Box<str>),
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum LoginState {
-    Waiting,
-    Done,
-    Failed,
-    Expired,
+enum Sheet {
+    SignIn(Box<str>),
+    Identity(git::IdentityForm),
+    Permissions(git::PermissionsForm),
+    Aliases { identity: Box<str>, text: String },
+    Import(git::ImportForm),
+    Connection(vault::ConnectionForm),
+    Secret(vault::SecretForm),
+    Value(omp::ValueForm),
+    Model(omp::ModelPicker),
 }
 
-pub enum LoginInput {
-    None,
-    Code,
-    Address,
+/// A question before an irreversible action.
+struct Ask {
+    title: String,
+    body: String,
+    action: &'static str,
+    danger: bool,
+    /// The switch of a deleted Git identity: also remove its key from GitHub.
+    remove_key: Option<bool>,
+    then: Action,
 }
 
 pub struct Notifications {
@@ -109,6 +156,8 @@ pub struct Notifications {
     pub changing: bool,
     pub can_test: bool,
     pub status: &'static str,
+    /// The system refuses notifications from this app.
+    pub blocked: bool,
     pub local_preferences: Option<[bool; 2]>,
     pub system_preferences: [bool; 2],
     pub test: NotificationTest,
@@ -134,12 +183,6 @@ pub struct Network {
     pub public: Option<PublicAccess>,
 }
 
-#[derive(Clone, PartialEq, Eq)]
-pub struct AgentTarget {
-    pub harness: Box<str>,
-    pub node: Option<Box<str>>,
-}
-
 pub enum Action {
     SignOut,
     SignOutEverywhere,
@@ -149,9 +192,14 @@ pub enum Action {
     AgentSignOut(AgentTarget),
     CheckAgents,
     CheckLogin,
+    /// Look for a machine that has this agent.
+    FindAgent(Box<str>),
     ReadDefaults,
+    /// Read the whole page again.
+    Read,
     ChangeDefault(DefaultSetting, bool),
     OpenLogin(Box<str>),
+    TerminalReader(bool),
     Notifications(bool),
     NotificationEvent(app_core::notify::Kind, bool),
     SystemNotificationEvent(app_core::notify::SystemKind, bool),
@@ -161,193 +209,34 @@ pub enum Action {
     Pane(PaneAction),
 }
 
+const THEMES: [(ThemePreference, &str); 3] = [(ThemePreference::System, "Auto"), (ThemePreference::Light, "Light"), (ThemePreference::Dark, "Dark")];
+
 impl Settings {
-    pub fn begin_public(&mut self, action: PublicAction) {
-        self.public_form.begin(action);
-    }
+    pub fn begin_public(&mut self, action: PublicAction) { self.public_form.begin(action); }
 
     pub fn finish_public(&mut self, action: PublicAction, result: Result<PublicReport, Error>) {
         if let Some(public) = self.public_form.finish(action, result) {
-            if let Some(network) = &mut self.network {
-                network.public = Some(public);
-            }
+            if let Some(network) = &mut self.network { network.public = Some(public); }
         }
     }
 
-    pub fn take_theme_change(&mut self) -> Option<ThemePreference> {
-        self.theme_change.take()
-    }
+    pub fn take_theme_change(&mut self) -> Option<ThemePreference> { self.theme_change.take() }
 
-    pub fn take_action(&mut self) -> Option<Action> {
-        self.action.take()
-    }
+    pub fn take_action(&mut self) -> Option<Action> { self.action.take() }
 
+    /// The question Memory asks through the shell.
     pub(crate) fn confirmation(&self) -> Option<(&'static str, &'static str)> {
-        match self.confirmation.as_ref()? {
-            Action::SignOutEverywhere => Some(("Sign out everywhere?", "This signs your account out on every device.")),
-            Action::AgentSignOut(_) => Some(("Sign this agent out?", "New chats stop using this sign-in on its machine. Running chats keep their session until they stop.")),
-            Action::Pane(PaneAction::Memory(_, MemoryChange::Forget)) => Some(("Forget this memory?", "The agent stops seeing this memory in future turns.")),
-            Action::Pane(PaneAction::DeleteGit(_)) => Some(("Delete this Git identity?", "Its project bindings are removed. Chats started with the identity keep it until they restart.")),
-            Action::Pane(PaneAction::DisconnectGitHub(_)) => Some(("Disconnect GitHub?", "New chats stop receiving this sign-in after the change syncs. Running chats keep it until they restart.")),
-            Action::Pane(PaneAction::RemoveConnection(_)) => Some(("Remove this Vault entry?", "New agent sessions lose access on every enrolled machine.")),
-            _ => None,
-        }
+        self.confirmation.as_ref().map(|_| ("Forget this memory?", "The agent stops seeing this memory in future turns."))
     }
 
     pub(crate) fn confirm(&mut self, confirmed: bool) {
         let action = self.confirmation.take();
-        if confirmed {
-            self.action = action;
-        }
-    }
-
-    pub fn set_chat_login(&mut self, session: &str, target: &AgentTarget) {
-        self.set_login(None);
-        self.chat_login = Some((session.into(), target.clone()));
-    }
-
-    pub(crate) fn draw_chat_login(&mut self, ui: &mut Ui, node: &str, session: &str) {
-        if self.chat_login.as_ref().is_some_and(|(id, target)| {
-            id.as_ref() == session
-                && target.node.as_deref() == Some(node)
-                && self
-                    .login
-                    .as_ref()
-                    .is_some_and(|login| login.target == *target)
-        }) {
-            self.draw_login(ui);
-        }
-    }
-
-    fn draw_login(&mut self, ui: &mut Ui) {
-        if let Some(login) = &self.login {
-            ui.column(Node::column().w(Size::Grow).gap(8.0), |ui| {
-                login.draw(ui, &mut self.pasted, &mut self.action);
-                if let Some(error) = &self.login_check {
-                    ui.row(Node::row().gap(8.0), |ui| {
-                        ui.label("Couldn't check the sign-in", Label::CAPTION);
-                        if let Some(trace) = &error.trace {
-                            ui.label(trace, Label::MONO);
-                        }
-                        if ui.button("check-login", "Retry", &Button::DEFAULT).clicked {
-                            self.action = Some(Action::CheckLogin);
-                        }
-                    });
-                }
-            });
-        }
-    }
-
-    pub(crate) fn draw_git_login(&mut self, ui: &mut Ui) {
-        if let Some((login, identity)) = self.login.as_ref().and_then(|login| login.github_identity.as_ref().map(|id| (login, id))) {
-            if let Some(account) = login.github_account.as_ref().filter(|_| login.state == LoginState::Done) {
-                ui.label_fmt(format_args!("Signed in to GitHub as @{}", account.login), Label::BODY);
-                if let GitHubLoginPurpose::Existing(identity) = identity {
-                    if ui.button("attach-github", "Use this GitHub sign-in", &Button::DEFAULT).clicked {
-                        self.action = Some(Action::Pane(PaneAction::GitHubAttach { identity: identity.clone(), login: login.id.clone() }));
-                    }
-                } else if let Some(form) = &mut self.github_create {
-                    self.action = form.draw(ui, account, &login.id).map(Action::Pane).or(self.action.take());
-                }
-            }
-            self.draw_login(ui);
-        }
-    }
-
-    pub(crate) fn draw_shared_agents(&mut self, ui: &mut Ui) {
-        if let Some(rows) = self.shared_agents.as_ref() {
-            ui.label("Agent sign-ins", Label::TITLE);
-            let rows = match rows {
-                Ok(rows) => rows,
-                Err(error) => {
-                    let message = match error.kind {
-                        ErrorKind::Status(403) => "Only the gateway owner can see shared sign-ins",
-                        ErrorKind::NeedsUpdate => "Needs update",
-                        _ => "Couldn't load shared sign-ins",
-                    };
-                    ui.label(message, Label::CAPTION);
-                    if !matches!(error.kind, ErrorKind::Status(403) | ErrorKind::NeedsUpdate)
-                        && ui.button("retry-shared-agents", "Retry", &Button::DEFAULT).clicked
-                    {
-                        self.action = Some(Action::CheckAgents);
-                    }
-                    return;
-                }
-            };
-            for (name, row) in rows {
-                ui.id(pxui::ui::key_of(0, &row.harness), |ui| {
-                    ui.label(name, Label::BODY);
-                    ui.label(match row.state {
-                        SharedSignInState::Shared => "Shared with enrolled machines",
-                        SharedSignInState::Expired => "Sign-in expired",
-                        SharedSignInState::Stopped | SharedSignInState::None => "Not signed in",
-                    }, Label::CAPTION);
-                    if let Some(publisher) = &row.publisher_node {
-                        ui.label_fmt(format_args!("Shared by {publisher}"), Label::CAPTION);
-                    }
-                    if matches!(row.state, SharedSignInState::Shared | SharedSignInState::Expired) {
-                        if let Some(expires) = &row.expires_at {
-                            ui.label_fmt(format_args!("Expiry {expires}"), Label::CAPTION);
-                        }
-                    }
-                    if let Some(agent) = self.agents.as_ref().and_then(|agents| agents.iter().find(|agent| agent.harness == row.harness)) {
-                        for (method, label) in &agent.methods {
-                            if ui.button(pxui::ui::key_of(0, method), label, &Button::DEFAULT).clicked {
-                                self.chat_login = None;
-                                self.action = Some(Action::Start(agent.target(), method.clone()));
-                            }
-                        }
-                        if row.state == SharedSignInState::Shared && agent.sign_out
-                            && ui.button("shared-sign-out", "Sign out", &Button::DEFAULT).clicked
-                        {
-                            self.confirmation = Some(Action::AgentSignOut(agent.target()));
-                        }
-                    }
-                });
-            }
-            if self.login.as_ref().is_some_and(|login| login.github_identity.is_none()) {
-                self.draw_login(ui);
-            }
-        }
-    }
-
-    pub fn set_login(&mut self, login: Option<Login>) {
-        if self.login.as_ref().map(|login| &login.id) != login.as_ref().map(|login| &login.id)
-            || login
-                .as_ref()
-                .is_some_and(|login| login.state != LoginState::Waiting)
-        {
-            self.pasted.clear();
-            self.github_create = login.as_ref().filter(|login| matches!(login.github_identity, Some(GitHubLoginPurpose::Create)))
-                .and_then(|login| login.github_account.as_ref()).map(GitHubCreate::new);
-        }
-        self.login = login;
-        self.login_check = None;
-    }
-
-    pub fn login_check_failed(&mut self, error: Error) {
-        if matches!(error.kind, ErrorKind::NeedsUpdate | ErrorKind::Status(404 | 410)) {
-            if let Some(mut login) = self.login.take() {
-                login.state = LoginState::Expired;
-                login.code = Box::default();
-                login.url = Box::default();
-                login.expires = None;
-                self.set_login(Some(login));
-            }
-        } else {
-            self.login_check = Some(error);
-        }
+        if confirmed { self.action = action; }
     }
 
     pub(crate) fn collect_pane_action(&mut self) {
         if let Some(action) = self.panes.take_action() {
-            if matches!(
-                action,
-                PaneAction::Memory(_, MemoryChange::Forget)
-                    | PaneAction::DeleteGit(_)
-                    | PaneAction::DisconnectGitHub(_)
-                    | PaneAction::RemoveConnection(_)
-            ) {
+            if matches!(action, PaneAction::Memory(_, MemoryChange::Forget)) {
                 self.confirmation = Some(Action::Pane(action));
             } else {
                 self.action = Some(Action::Pane(action));
@@ -355,379 +244,348 @@ impl Settings {
         }
     }
 
-    fn draw_appearance(&mut self, ui: &mut Ui) {
-        const VALUES: [ThemePreference; 3] = [ThemePreference::System, ThemePreference::Light, ThemePreference::Dark];
-        const LABELS: [Segment; 3] = [Segment::new("System"), Segment::new("Light"), Segment::new("Dark")];
-        let selected = VALUES.iter().position(|choice| *choice == self.theme);
-        let chosen = ui.segmented("appearance", &LABELS, selected, &Segmented::DEFAULT.name("Appearance")).chosen;
-        if let Some(chosen) = chosen.filter(|chosen| Some(*chosen) != selected) {
-            self.theme_change = Some(VALUES[chosen]);
+    /// The open sheet's request ended: a success closes it, a refusal keeps it with the reason. Whether a sheet was waiting.
+    pub fn finish_sheet(&mut self, result: Result<(), Error>) -> bool {
+        if !std::mem::take(&mut self.open.busy) { return false; }
+        match result {
+            Ok(()) => self.open.sheet = None,
+            Err(error) => self.open.error = Some(error),
         }
-        if self.theme == ThemePreference::System && ui.system_appearance() == Appearance::Unknown {
-            ui.label("System appearance unavailable. Using Light.", Label::CAPTION);
-        }
+        true
     }
 
-    pub(crate) fn draw(&mut self, ui: &mut Ui) -> SectionHeadings {
-        let mut headings = SectionHeadings::default();
-        ui.label("Settings", Label::TITLE);
-        if self.account.is_none()
-            && self.agents.is_none()
-            && self.notifications.is_none()
-            && self.network.is_none()
-        {
-            ui.label("Settings are unavailable", Label::BODY);
-        }
-        if let Some(email) = &self.account {
-            ui.label("Account", Label::TITLE);
-            ui.label(email, Label::BODY);
-            ui.row(Node::row().gap(12.0), |ui| {
-                if ui.button("sign-out", "Sign out", &Button::DEFAULT).clicked {
-                    self.action = Some(Action::SignOut);
-                }
-                if ui
-                    .button("sign-out-all", "Sign out everywhere", &Button::DEFAULT)
-                    .clicked
-                {
-                    self.confirmation = Some(Action::SignOutEverywhere);
+    /// How a sign-in to an MCP server goes. An open sheet shows its own refusal.
+    pub fn connection_state(&mut self, state: ConnectState) {
+        let kept = match &state {
+            ConnectState::Failed(error) => self.finish_sheet(Err(error.clone())),
+            ConnectState::Waiting => { self.finish_sheet(Ok(())); false }
+            _ => false,
+        };
+        if kept { self.panes.stop_connection_wait(); } else { self.panes.connection_state(state); }
+    }
+
+    fn reset_views(&mut self, anchor: Option<&str>) {
+        if self.linked.as_deref() == anchor { return; }
+        self.linked = anchor.map(Into::into);
+        self.show_problems |= anchor == Some("problems");
+        self.show_omp |= anchor == Some("omp");
+    }
+
+    /// The whole page. Returns where it leads.
+    pub(crate) fn draw(&mut self, ui: &mut Ui, query: &SystemQuery, anchor: Option<&str>, problems: &mut crate::system::problems::Problems) -> Option<Route> {
+        self.reset_views(anchor);
+        let mut next = None;
+        let mut target = None;
+        let page = kit::page(ui, "settings", |ui| {
+            let width = ui.content_rect().w;
+            let ledger = Ledger { wide: ui.box_of_key("ledger").map_or(width >= crate::shell::COMPACT_WIDTH, |b| ui.rect(&b).w >= 600.0) };
+            ui.label("Settings", HERO.role(pxui::Role::Heading));
+            let column = ui.node("ledger", Node::column().w(pxui::Size::Grow));
+            ui.within(&column, &mut |ui| {
+                self.draw_browser(ui, ledger);
+                let chats = self.draw_defaults(ui, ledger);
+                let notifications = self.draw_notifications(ui, ledger);
+                let vault = self.draw_vault(ui, ledger, query, &mut next);
+                let network = self.draw_network(ui, ledger);
+                let trouble = self.draw_problems(ui, ledger, query, problems, &mut next);
+                self.draw_account(ui, ledger);
+                target = match anchor {
+                    Some("agents" | "omp") => Some(chats),
+                    Some("notifications") => Some(notifications),
+                    Some("vault" | "git-identities" | "connections") => Some(vault),
+                    Some("sharing") => Some(network),
+                    Some("problems") => Some(trouble),
+                    _ => None,
+                };
+            });
+        });
+        self.reveal(ui, &page, anchor, target, problems);
+        self.draw_open(ui);
+        next
+    }
+
+    // Scrolls the linked group to the top, again while what is above it is still arriving.
+    fn reveal(&mut self, ui: &mut Ui, page: &Handle, anchor: Option<&str>, target: Option<Handle>, problems: &crate::system::problems::Problems) {
+        let (Some(anchor), Some(target)) = (anchor, target) else { return self.revealed = None };
+        let ready = [self.defaults.ready(), self.notifications.is_some(), self.shared_agents.is_some(), self.panes.git.is_some(), self.panes.connections.is_some(),
+            self.network.is_some(), problems.open_count().is_some(), self.machine.is_some()];
+        let state = ready.iter().enumerate().fold(0u8, |bits, (i, on)| bits | u8::from(*on) << i);
+        if self.revealed.as_ref().is_some_and(|(done, at)| done.as_ref() == anchor && *at == state) { return; }
+        let (view, at) = (ui.rect(page), ui.rect(&target));
+        if at.h == 0.0 { return ui.request_frame(); }
+        let offset = ui.scroll(page).offset + at.y - view.y - S[4];
+        ui.set_scroll_offset(page, offset.max(0.0));
+        self.revealed = Some((anchor.into(), state));
+    }
+
+    fn draw_browser(&mut self, ui: &mut Ui, ledger: Ledger) {
+        ledger.group(ui, "This browser", First::Word, |_| {}, |ui| {
+            let current = THEMES.iter().find(|(theme, _)| *theme == self.theme).map_or("", |(_, name)| name);
+            let unknown = self.theme == ThemePreference::System && ui.system_appearance() == pxui::Appearance::Unknown;
+            ledger.lead(ui, "Theme", unknown.then_some(&"The system doesn't say. Using Light." as &dyn fmt::Display), false, First::Word, |ui| {
+                if let Some(at) = ledger::value(ui, "theme", "Theme", current) { self.open.menu = Some((Menu::Theme, at)); }
+            });
+            ledger.lead(ui, "Screen reader terminal", None, false, First::Switch, |ui| {
+                if ledger::toggle(ui, ledger, "terminal-reader", "Screen reader terminal", self.terminal_reader, true) {
+                    self.terminal_reader = !self.terminal_reader;
+                    self.action = Some(Action::TerminalReader(self.terminal_reader));
                 }
             });
-        }
-        ui.label("Appearance", Label::TITLE);
-        self.draw_appearance(ui);
-        if let Some(agents) = &self.agents {
-            ui.label("Agent sign-ins", Label::TITLE);
-            if agents.iter().any(|agent| agent.check_required)
-                && ui
-                    .button("check-agents", "Check sign-ins", &Button::DEFAULT)
-                    .clicked
-            {
-                self.action = Some(Action::CheckAgents);
+        });
+    }
+
+    fn draw_defaults(&mut self, ui: &mut Ui, ledger: Ledger) -> Handle {
+        let mine = self.network.as_ref().is_none_or(|network| network.can_manage);
+        ledger.group(ui, "New chats", First::Word, |_| {}, |ui| {
+            if let Some(at) = self.defaults.draw(ui, ledger, mine, &mut self.action) { self.open.menu = Some((Menu::Permissions, at)); }
+            if self.show_omp || self.machine.as_ref().is_some_and(|machine| machine.omp) {
+                ledger.plain(ui, "Oh My Pi", |ui| {
+                    if kit::word(ui, "omp", if self.show_omp { "Hide" } else { "Models" }).clicked {
+                        self.show_omp = !self.show_omp;
+                        if self.show_omp { self.panes.read_omp(); }
+                    }
+                });
+                if self.show_omp { self.panes.draw_omp(ui, ledger, &mut self.open); }
             }
-            for agent in agents {
-                let key = pxui::ui::key_of(0, agent.node.as_deref().unwrap_or(""));
-                ui.id(pxui::ui::key_of(key, &agent.harness), |ui| {
-                    ui.row(Node::row().gap(12.0), |ui| {
-                        ui.label(&agent.name, Label::BODY);
-                        ui.label(
-                            if agent.signed_in {
-                                "Signed in"
-                            } else if agent.check_required {
-                                "Not checked"
-                            } else {
-                                "Not signed in"
-                            },
-                            Label::CAPTION,
-                        );
-                        for (method, label) in &agent.methods {
-                            if ui
-                                .button(pxui::ui::key_of(0, method), label, &Button::DEFAULT)
-                                .clicked
-                            {
-                                self.chat_login = None;
-                                self.action = Some(Action::Start(agent.target(), method.clone()));
-                            }
-                        }
-                        if agent.signed_in
-                            && agent.sign_out
-                            && ui
-                                .button("agent-sign-out", "Sign out", &Button::DEFAULT)
-                                .clicked
-                        {
-                            self.confirmation = Some(Action::AgentSignOut(agent.target()));
-                        }
-                    });
+        })
+    }
+
+    fn draw_notifications(&mut self, ui: &mut Ui, ledger: Ledger) -> Handle {
+        ledger.group(ui, "Notifications", First::Switch, |_| {}, |ui| {
+            if let Some(notifications) = &self.notifications { notifications.draw(ui, ledger, &mut self.more_events, &mut self.action); }
+        })
+    }
+
+    fn draw_network(&mut self, ui: &mut Ui, ledger: Ledger) -> Handle {
+        ledger.group(ui, "Network", First::Switch, |_| {}, |ui| {
+            let Some(network) = &self.network else {
+                if self.network_needs_update { ledger.row(ui, "sharing", "Update this gateway to change these.", None, Slot::None, ""); }
+                return;
+            };
+            let peers = Joined(&network.allowed_peers, "No additional machines or tags");
+            ledger.lead(ui, "Tailscale", network.sharing.then_some(&peers as &dyn fmt::Display), false, First::Switch, |ui| {
+                if ledger::toggle(ui, ledger, "tailscale", "Tailscale sharing", network.sharing, network.can_manage) {
+                    self.action = Some(Action::Sharing(!network.sharing));
+                }
+            });
+            if let Some(public) = &network.public {
+                self.public_form.draw(ui, ledger, public, network.can_manage, &mut self.open, &mut self.action);
+            }
+        })
+    }
+
+    fn draw_problems(&mut self, ui: &mut Ui, ledger: Ledger, query: &SystemQuery, problems: &mut crate::system::problems::Problems, next: &mut Option<Route>) -> Handle {
+        ledger.group(ui, "Problems", First::Word, |_| {}, |ui| {
+            match problems.open_count() {
+                Some(0) => { ledger.row(ui, "count", "None", None, Slot::None, ""); }
+                Some(count) => {
+                    let mut bytes = [0; 32];
+                    let shown = if self.show_problems { "Hide" } else { "Show" };
+                    if ledger.row(ui, "count", crate::shell::write_label(&mut bytes, format_args!("{count} open")), None, Slot::Shown(shown), "").word {
+                        self.show_problems = !self.show_problems;
+                    }
+                }
+                None => {}
+            }
+            if self.show_problems {
+                if let Some(query) = problems.draw(ui, query) { *next = Some(Route::System { query, anchor: Some("problems".into()) }); }
+            }
+        })
+    }
+
+    fn draw_account(&mut self, ui: &mut Ui, ledger: Ledger) {
+        ledger.group(ui, "Account", First::Word, |_| {}, |ui| {
+            let email = self.account.as_deref().filter(|email| !email.is_empty()).unwrap_or("Signed in");
+            let machine = self.machine.as_ref().map(|machine| machine as &dyn fmt::Display);
+            if ledger.row(ui, "account", email, machine, Slot::Shown("Sign out"), "").word { self.action = Some(Action::SignOut); }
+            if kit::word(ui, "sign-out-all", "Sign out everywhere…").clicked {
+                let account = self.account.as_deref().unwrap_or("this account");
+                self.open.ask = Some(Ask {
+                    title: "Sign out everywhere?".into(),
+                    body: format!("End every login for {account} on every browser, including connected assistants. Agents keep running."),
+                    action: "Sign out everywhere", danger: true, remove_key: None, then: Action::SignOutEverywhere,
                 });
             }
-        } else if self.network.as_ref().is_some_and(|network| network.can_manage) {
-            ui.label("Agent sign-ins", Label::TITLE);
-            ui.label("Needs update", Label::BODY);
+        });
+    }
+
+    // Menus, sheets and questions, over everything.
+    fn draw_open(&mut self, ui: &mut Ui) {
+        self.draw_sheet(ui);
+        if let Some((kind, at)) = self.open.menu.take() {
+            if self.draw_menu(ui, &kind, at) { self.open.menu = self.open.menu.take().or(Some((kind, at))); }
         }
-        if self.login.as_ref().is_some_and(|login| login.github_identity.is_none()) {
-            self.draw_login(ui);
-        }
-        if let Some(notifications) = &self.notifications {
-            headings.notifications = Some(notifications.draw(ui, &mut self.action));
-        }
-        if let Some(network) = &self.network {
-            headings.sharing = Some(ui.label("Network", Label::TITLE));
-            let toggle = Toggle::DEFAULT.disabled(!network.can_manage);
-            if ui
-                .toggle("tailscale", "Tailscale sharing", network.sharing, &toggle)
-                .changed
-            {
-                self.action = Some(Action::Sharing(!network.sharing));
-            }
-            if network.sharing {
-                if network.allowed_peers.is_empty() {
-                    ui.label("No additional machines or tags", Label::CAPTION);
-                }
-                for peer in &network.allowed_peers {
-                    ui.label(peer, Label::CAPTION);
+        if let Some(ask) = &mut self.open.ask {
+            let answer = match &mut ask.remove_key {
+                Some(on) => ledger::ask_with(ui, &ask.title, &ask.body, ask.action, "Also remove the key from GitHub", on),
+                None => kit::confirm(ui, "settings-ask", &ask.title, &ask.body, ask.action, ask.danger),
+            };
+            if answer != Answer::Open {
+                let ask = self.open.ask.take().expect("an open question");
+                ui.request_frame();
+                if answer == Answer::Confirmed {
+                    self.action = Some(match (ask.then, ask.remove_key) {
+                        (Action::Pane(PaneAction::DeleteGit { id, .. }), Some(remove_key)) => Action::Pane(PaneAction::DeleteGit { id, remove_key }),
+                        (then, _) => then,
+                    });
                 }
             }
-            if let Some(public) = &network.public {
-                self.public_form.draw(ui, public, network.can_manage, &mut self.action);
-            } else if network.can_manage {
-                ui.label("Public access", Label::BODY);
-                ui.label("Needs update", Label::CAPTION);
-            }
-        } else if self.network_needs_update {
-            headings.sharing = Some(ui.label("Network", Label::TITLE));
-            ui.label("Needs update", Label::BODY);
         }
-        let can_manage = self.network.as_ref().is_some_and(|network| network.can_manage);
-        headings.agents = self.defaults.draw(ui, can_manage, &mut self.action);
-        headings
+    }
+
+    fn draw_sheet(&mut self, ui: &mut Ui) {
+        let Some(mut sheet) = self.open.sheet.take() else { return };
+        let (name, width) = match &sheet {
+            Sheet::SignIn(_) => ("Sign in", 520.0),
+            Sheet::Identity(_) => ("Add git identity", 520.0),
+            Sheet::Permissions(_) => ("GitHub permissions", 520.0),
+            Sheet::Aliases { .. } => ("GitHub SSH aliases", 520.0),
+            Sheet::Import(_) => ("Import from machines", 640.0),
+            Sheet::Connection(_) => ("Add connection", 520.0),
+            Sheet::Secret(_) => ("Secret", 520.0),
+            Sheet::Value(_) => ("Oh My Pi setting", 480.0),
+            Sheet::Model(_) => ("Oh My Pi model", 760.0),
+        };
+        let mut close = false;
+        let open = kit::sheet(ui, "settings-sheet", name, width, |ui| {
+            close |= match &mut sheet {
+                Sheet::SignIn(harness) => self.sign_in_sheet(ui, harness),
+                Sheet::Identity(form) => self.identity_sheet(ui, form),
+                Sheet::Permissions(form) => self.permissions_sheet(ui, form),
+                Sheet::Aliases { identity, text } => self.aliases_sheet(ui, identity, text),
+                Sheet::Import(form) => self.import_sheet(ui, form),
+                Sheet::Connection(form) => self.connection_sheet(ui, form),
+                Sheet::Secret(form) => self.secret_sheet(ui, form),
+                Sheet::Value(form) => self.value_sheet(ui, form),
+                Sheet::Model(form) => self.model_sheet(ui, form),
+            };
+        });
+        if open && !close {
+            self.open.sheet = Some(sheet);
+            return;
+        }
+        // A menu's own press or Escape is not the sheet's.
+        if matches!(self.open.menu, Some((Menu::Choice(_), _))) && !close {
+            self.open.sheet = Some(sheet);
+            return;
+        }
+        (self.open.busy, self.open.error) = (false, None);
+        if matches!(sheet, Sheet::SignIn(_) | Sheet::Identity(_) | Sheet::Permissions(_)) && self.action.is_none() { self.drop_login(); }
+        ui.request_frame();
+    }
+
+    // Draws the open menu and acts on its choice. Whether it stays open.
+    fn draw_menu(&mut self, ui: &mut Ui, kind: &Menu, at: Rect) -> bool {
+        let chosen = match kind {
+            Menu::Theme => {
+                let items = THEMES.map(|(theme, name)| MenuItem::new(name).selected(theme == self.theme));
+                let result = ledger::menu(ui, "theme-menu", at, true, "Theme", &items, S[1]);
+                if let Some(index) = result.chosen { self.theme_change = Some(THEMES[index].0).filter(|theme| *theme != self.theme); }
+                result
+            }
+            Menu::Permissions => {
+                let never = self.defaults.never_asks();
+                let items = [MenuItem::new("Ask first").selected(!never), MenuItem::new("Never ask").selected(never)];
+                let result = ledger::menu(ui, "permissions-menu", at, true, "Permissions", &items, S[1]);
+                if let Some(index) = result.chosen.filter(|index| (*index == 1) != never) {
+                    self.action = Some(Action::ChangeDefault(DefaultSetting::Permissions, index == 1));
+                }
+                result
+            }
+            Menu::Add | Menu::Logins | Menu::Agent(_) | Menu::Connection(_) => return self.vault_menu(ui, kind, at),
+            Menu::Git(id) => return self.git_menu(ui, id, at),
+            Menu::Choice(key) => return self.choice_menu(ui, key, at),
+        };
+        if chosen.chosen.is_some() || chosen.dismissed { ui.request_frame(); }
+        chosen.chosen.is_none() && !chosen.dismissed
     }
 }
 
-impl GitHubCreate {
-    fn new(profile: &GitHubProfile) -> Self {
-        Self {
-            name: if profile.name.is_empty() { profile.login.to_string() } else { profile.name.to_string() },
-            label: format!("@{}", profile.login), email: 0, create_key: true, upload: false,
-        }
-    }
-
-    fn draw(&mut self, ui: &mut Ui, account: &GitHubProfile, login: &str) -> Option<PaneAction> {
-        for (id, name, value) in [("github-identity-label", "Name in Vault", &mut self.label), ("github-identity-author", "Author name", &mut self.name)] {
-            ui.label(name, Label::BODY);
-            if let Some(text) = ui.text_field(id, value, &TextField::DEFAULT.name(name)).changed {
-                value.clear();
-                value.push_str(text);
-            }
-        }
-        ui.label("Commit email", Label::BODY);
-        let addresses = std::iter::once(account.noreply.as_ref()).chain(account.verified_emails.iter().map(AsRef::as_ref))
-            .filter(|address| !address.is_empty());
-        let mut email = None;
-        for (index, address) in addresses.enumerate() {
-            if ui.button(index as u64, address, &Button::DEFAULT.selected(index == self.email)).clicked { self.email = index; }
-            if index == self.email { email = Some(address); }
-        }
-        if email.is_none() { ui.label("Add a verified email on GitHub", Label::CAPTION); }
-        if ui.toggle("github-create-key", "Create a signing key", self.create_key, &Toggle::DEFAULT).changed { self.create_key = !self.create_key; }
-        if self.create_key && ui.toggle("github-upload-key", "Add the public key to GitHub", self.upload, &Toggle::DEFAULT).changed { self.upload = !self.upload; }
-        if !ui.button("github-create-identity", "Create identity", &Button::DEFAULT.disabled(email.is_none() || self.name.trim().is_empty())).clicked { return None; }
-        Some(PaneAction::GitHubCreate(GitHubIdentityDraft {
-            login: login.into(), name: self.name.trim().into(), email: email?.into(), label: self.label.trim().into(),
-            create_key: self.create_key, upload: self.upload,
-        }))
-    }
+impl fmt::Display for Machine {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, "agentpack {} · {}", self.version, self.platform) }
 }
 
-#[test]
-fn settings_creates_a_github_identity_from_the_confirmed_profile() {
-    use pxui::{Event, FrameIn, Role, testing};
-    let profile = GitHubProfile {
-        login: "fixture".into(), name: "Fixture Author".into(),
-        noreply: "fixture@users.noreply.github.com".into(),
-        verified_emails: vec!["author@example.invalid".into()],
-    };
-    let mut form = GitHubCreate::new(&profile);
-    let mut action = None;
-    let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
-    ui.set_a11y(true);
-    let mut draw = |ui: &mut Ui| {
-        if let Some(result) = form.draw(ui, &profile, "approved-login") { action = Some(result); }
-    };
-    ui.frame(&FrameIn::new(700.0, 700.0), &mut draw).unwrap();
-    let at = testing::find(&ui, Role::Button, "Create identity").unwrap();
-    for kind in [Event::POINTER_PRESSED, Event::POINTER_RELEASED] {
-        let events = [Event::pointer(kind, 0, f64::from(at.x + at.w / 2.0), f64::from(at.y + at.h / 2.0))];
-        ui.frame(&FrameIn::new(700.0, 700.0).events(&events), &mut draw).unwrap();
+/// Names joined by commas, or a sentence when there are none.
+struct Joined<'a>(&'a [Box<str>], &'static str);
+
+impl fmt::Display for Joined<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.0.is_empty() { return f.write_str(self.1); }
+        for (index, name) in self.0.iter().enumerate() {
+            write!(f, "{}{name}", if index == 0 { "" } else { ", " })?;
+        }
+        Ok(())
     }
-    let Some(PaneAction::GitHubCreate(draft)) = action else { panic!("expected a confirmed GitHub identity") };
-    assert_eq!(draft.login.as_ref(), "approved-login");
-    assert_eq!(draft.name.as_ref(), "Fixture Author");
-    assert_eq!(draft.email, profile.noreply);
-    assert!(draft.create_key && !draft.upload);
 }
 
 impl Notifications {
-    fn draw(&self, ui: &mut Ui, action: &mut Option<Action>) -> pxui::Handle {
+    fn draw(&self, ui: &mut Ui, ledger: Ledger, more: &mut bool, action: &mut Option<Action>) {
         use app_core::notify::{Kind, SystemKind};
-
-        let heading = ui.label("Notifications", Label::TITLE);
-        let label = match self.kind {
-            NotificationKind::Local => "Local notifications",
-            NotificationKind::Push => {
-                ui.label("Get notified when a chat needs you or finishes, even when the app is closed.", Label::CAPTION.wrap().grow());
-                "Push notifications"
-            }
+        if self.blocked {
+            ledger.row(ui, "blocked", "Notifications are blocked", Some(&self.status), Slot::None, "");
+            return;
+        }
+        ledger.lead(ui, "Notify this device", (!self.status.is_empty()).then_some(&self.status as &dyn fmt::Display), false, First::Switch, |ui| {
+            if ledger::toggle(ui, ledger, "notify", "Notify this device", self.enabled, !self.changing) { *action = Some(Action::Notifications(!self.enabled)); }
+        });
+        if !self.enabled { return; }
+        let mut event = |ui: &mut Ui, key: &'static str, name: &str, on: bool, change: fn(bool) -> Action| {
+            ledger.lead(ui, name, None, true, First::Switch, |ui| {
+                if ledger::toggle(ui, ledger, key, name, on, !self.changing) { *action = Some(change(!on)); }
+            });
         };
-        if ui.toggle("notify", label, self.enabled, &Toggle::DEFAULT.disabled(self.changing)).changed {
-            *action = Some(Action::Notifications(!self.enabled));
+        if let Some([needs, finished]) = self.local_preferences {
+            event(ui, "notify-needs", "Needs you", needs, |on| Action::NotificationEvent(Kind::NeedsYou, on));
+            event(ui, "notify-finished", "Turn finishes", finished, |on| Action::NotificationEvent(Kind::Finished, on));
         }
-        ui.label(self.status, Label::CAPTION);
-        if self.enabled {
-            if let Some([needs, finished]) = self.local_preferences {
-                for (id, label, kind, on) in [
-                    ("notify-needs", "Needs you", Kind::NeedsYou, needs),
-                    ("notify-finished", "Turn finishes", Kind::Finished, finished),
-                ] {
-                    if ui.toggle(id, label, on, &Toggle::DEFAULT.disabled(self.changing)).changed {
-                        *action = Some(Action::NotificationEvent(kind, !on));
-                    }
-                }
+        if *more {
+            event(ui, "notify-limit", "A limit drops below 20%", self.system_preferences[SystemKind::Limit as usize], |on| Action::SystemNotificationEvent(SystemKind::Limit, on));
+            event(ui, "notify-offline", "A machine goes offline", self.system_preferences[SystemKind::Offline as usize], |on| Action::SystemNotificationEvent(SystemKind::Offline, on));
+        }
+        ledger.after(ui, |ui| {
+            if kit::word(ui, "notify-more", if *more { "Less" } else { "More" }).clicked { *more = !*more; }
+            if self.can_test {
+                let text = match self.test { NotificationTest::Idle => "Send test", NotificationTest::Pending => "Sending test", NotificationTest::Sent => "Test sent" };
+                if kit::word(ui, "notify-test", text).clicked && self.test != NotificationTest::Pending { *action = Some(Action::TestNotification); }
             }
-            for (id, label, kind) in [
-                ("notify-limit", "A limit drops below 20%", SystemKind::Limit),
-                ("notify-offline", "A machine goes offline", SystemKind::Offline),
-            ] {
-                let on = self.system_preferences[kind as usize];
-                if ui.toggle(id, label, on, &Toggle::DEFAULT.disabled(self.changing)).changed {
-                    *action = Some(Action::SystemNotificationEvent(kind, !on));
-                }
-            }
-        }
-        if self.can_test && ui.button("notify-test", "Send a test notification",
-            &Button::DEFAULT.disabled(self.test == NotificationTest::Pending)).clicked
-        {
-            *action = Some(Action::TestNotification);
-        }
-        match self.test {
-            NotificationTest::Idle => {}
-            NotificationTest::Pending => { ui.label("Sending test notification", Label::CAPTION); }
-            NotificationTest::Sent => { ui.label("Test notification sent", Label::CAPTION); }
-        }
-        heading
+        });
     }
 }
 
-#[test]
-fn settings_explains_push_before_the_enable_control() {
-    use pxui::{doc, testing, Role};
-    let notifications = Notifications {
-        kind: NotificationKind::Push, enabled: false, changing: false, can_test: false,
-        status: "Off on this device", local_preferences: None,
-        system_preferences: [true, false], test: NotificationTest::Idle,
-    };
-    let ui = doc::frames(2, &mut |ui| { notifications.draw(ui, &mut None); });
-    let explanation = testing::find(&ui, Role::Label, "Get notified when a chat needs you or finishes, even when the app is closed.").unwrap();
-    let toggle = testing::find(&ui, Role::Toggle, "Push notifications").unwrap();
-    assert!(explanation.y + explanation.h <= toggle.y);
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pxui::testing::{click, find};
+    use pxui::{FrameIn, Role};
 
-#[test]
-fn settings_push_filters_send_the_selected_event_without_changing_the_other() {
-    use pxui::{Event, FrameIn, Role, testing};
-    let notifications = Notifications {
-        kind: NotificationKind::Push, enabled: true, changing: false, can_test: true,
-        status: "Push notifications are active", local_preferences: Some([true, false]),
-        system_preferences: [true, false],
-        test: NotificationTest::Idle,
-    };
-    let mut action = None;
-    let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
-    ui.set_a11y(true);
-    let mut draw = |ui: &mut Ui| {
-        notifications.draw(ui, &mut action);
-    };
-    ui.frame(&FrameIn::new(393.0, 500.0), &mut draw).unwrap();
-    let at = testing::find(&ui, Role::Toggle, "Needs you").unwrap();
-    assert!(testing::find(&ui, Role::Toggle, "Turn finishes").is_some());
-    for kind in [Event::POINTER_PRESSED, Event::POINTER_RELEASED] {
-        let events = [Event::pointer(kind, 0, f64::from(at.x + at.w - 24.0), f64::from(at.y + at.h / 2.0))];
-        ui.frame(&FrameIn::new(393.0, 500.0).events(&events), &mut draw).unwrap();
+    fn notifications(kind: NotificationKind) -> Notifications {
+        Notifications { kind, enabled: true, changing: false, can_test: false, status: "", blocked: false, local_preferences: Some([true, false]), system_preferences: [true, false], test: NotificationTest::Idle }
     }
-    assert!(matches!(action, Some(Action::NotificationEvent(app_core::notify::Kind::NeedsYou, false))));
-    assert_eq!(notifications.local_preferences, Some([true, false]));
-    assert!(testing::find(&ui, Role::Toggle, "A limit drops below 20%").is_some());
-    let offline = testing::find(&ui, Role::Toggle, "A machine goes offline").unwrap();
-    let mut draw = |ui: &mut Ui| {
-        notifications.draw(ui, &mut action);
-    };
-    for kind in [Event::POINTER_PRESSED, Event::POINTER_RELEASED] {
-        let events = [Event::pointer(kind, 0, f64::from(offline.x + offline.w - 24.0), f64::from(offline.y + offline.h / 2.0))];
-        ui.frame(&FrameIn::new(393.0, 500.0).events(&events), &mut draw).unwrap();
-    }
-    assert!(matches!(action, Some(Action::SystemNotificationEvent(app_core::notify::SystemKind::Offline, true))));
-    assert_eq!(notifications.local_preferences, Some([true, false]));
-}
 
-impl Agent {
-    fn target(&self) -> AgentTarget {
-        AgentTarget {
-            harness: self.harness.clone(),
-            node: self.node.clone(),
-        }
+    #[test]
+    fn settings_notification_switches_change_only_their_own_event() {
+        let notifications = notifications(NotificationKind::Push);
+        let (mut more, mut action) = (true, None);
+        let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
+        ui.set_a11y(true);
+        let mut draw = |ui: &mut Ui| notifications.draw(ui, Ledger { wide: true }, &mut more, &mut action);
+        ui.frame(&FrameIn::new(700.0, 500.0), &mut draw).unwrap();
+        let at = find(&ui, Role::Toggle, "A machine goes offline").unwrap();
+        click(&mut ui, f64::from(at.x + 10.0), f64::from(at.y + at.h / 2.0), &mut draw);
+        assert!(matches!(action, Some(Action::SystemNotificationEvent(app_core::notify::SystemKind::Offline, true))));
+        assert_eq!(notifications.local_preferences, Some([true, false]));
     }
-}
 
-impl Login {
-    fn draw(&self, ui: &mut Ui, pasted: &mut String, action: &mut Option<Action>) {
-        match self.state {
-            LoginState::Done => {
-                ui.label("Signed in", Label::BODY);
-            }
-            LoginState::Failed => {
-                ui.label("Sign-in failed. Start a new attempt.", Label::BODY);
-            }
-            LoginState::Expired => {
-                ui.label("Sign-in expired. Start a new attempt.", Label::BODY);
-            }
-            LoginState::Waiting => {
-                ui.label("Waiting for sign-in", Label::BODY);
-                if let Some(expires) = &self.expires {
-                    ui.label_fmt(format_args!("Expires at {expires} UTC"), Label::CAPTION);
-                }
-                if !self.url.is_empty()
-                    && ui
-                        .button("open-login", "Open sign-in page", &Button::DEFAULT)
-                        .clicked
-                {
-                    *action = Some(Action::OpenLogin(self.url.clone()));
-                }
-                if !self.code.is_empty() {
-                    ui.row(Node::row().gap(12.0), |ui| {
-                        ui.label(&self.code, Label::MONO);
-                        if ui
-                            .button("copy-code", "Copy code", &Button::DEFAULT)
-                            .clicked
-                        {
-                            let _ = ui.request_clipboard_write(&self.code);
-                        }
-                    });
-                }
-                let name = match self.input {
-                    LoginInput::None => "",
-                    LoginInput::Code => "Paste the code after approving",
-                    LoginInput::Address => "Paste the address after approving",
-                };
-                if !name.is_empty() {
-                    ui.label(name, Label::BODY);
-                    let field = TextField::SEARCH.name(name).secure(true);
-                    if let Some(value) = ui.text_field("paste-login", pasted, &field).changed {
-                        pasted.clear();
-                        pasted.push_str(value);
-                    }
-                    let value = pasted.trim();
-                    if ui
-                        .button(
-                            "submit-login",
-                            "Continue",
-                            &Button::DEFAULT.disabled(value.is_empty()),
-                        )
-                        .clicked
-                    {
-                        *action = Some(Action::Paste(
-                            self.target.clone(),
-                            self.id.clone(),
-                            value.to_owned(),
-                        ));
-                        pasted.clear();
-                    }
-                }
-                if ui
-                    .button("cancel-login", "Cancel sign-in", &Button::DEFAULT)
-                    .clicked
-                {
-                    *action = Some(Action::Cancel(self.target.clone(), self.id.clone()));
-                    pasted.clear();
-                }
-            }
-        }
+    #[test]
+    fn settings_sheet_keeps_a_refusal_and_closes_on_success() {
+        let mut settings = Settings::default();
+        assert!(!settings.finish_sheet(Ok(())));
+        settings.open.sheet(Sheet::Aliases { identity: "id".into(), text: String::new() });
+        settings.send(PaneAction::GitAliases("id".into(), Vec::new()));
+        assert!(settings.finish_sheet(Err(ErrorKind::Status(400).into())));
+        assert!(settings.open.sheet.is_some() && settings.open.error.is_some());
+        settings.send(PaneAction::GitAliases("id".into(), Vec::new()));
+        assert!(settings.finish_sheet(Ok(())));
+        assert!(settings.open.sheet.is_none());
     }
 }

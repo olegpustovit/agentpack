@@ -1,10 +1,9 @@
-use super::Action;
-use app_core::client::{Error, ErrorKind};
+//! The Public access row and its setup: the web's `features/settings/public-access.tsx`.
+use super::*;
 use app_core::readers::{
-    settings::PublicAccess,
     system_actions::{PublicChange, PublicReport, PublicResult},
 };
-use pxui::{Button, Label, TextField, Toggle, Ui};
+use pxui::ui::Size;
 
 #[derive(Clone, PartialEq, Eq)]
 pub enum PublicAction {
@@ -38,6 +37,7 @@ impl PublicAction {
 
 #[derive(Default)]
 pub(super) struct PublicForm {
+    open: bool,
     address: String,
     checked: Option<(Box<str>, Box<str>)>,
     pending: Option<PublicAction>,
@@ -84,153 +84,81 @@ impl PublicForm {
         }
     }
 
-    pub(super) fn draw(
-        &mut self,
-        ui: &mut Ui,
-        public: &PublicAccess,
-        can_manage: bool,
-        action: &mut Option<Action>,
-    ) {
-        let pending = self.pending.is_some();
+    pub(super) fn draw(&mut self, ui: &mut Ui, ledger: Ledger, public: &PublicAccess, can_manage: bool, open: &mut Open, action: &mut Option<Action>) {
         let locked = public.pinned || !can_manage;
-        if public.enabled {
-            if ui
-                .toggle(
-                    "public",
-                    "Public access",
-                    true,
-                    &Toggle::DEFAULT.disabled(locked || pending),
-                )
-                .changed
-            {
-                *action = Some(Action::Public(PublicAction::Disable));
+        let on = public.enabled && !matches!(self.pending, Some(PublicAction::Disable));
+        let host = self.address.trim().trim_start_matches("https://").trim_start_matches("http://").trim_end_matches('/');
+        let candidate = match &public.candidate { Some(candidate) => candidate.to_string(), None if public.catch_all && !host.is_empty() => format!("https://{host}"), None => String::new() };
+        let checked = self.checked.clone().filter(|(requested, _)| **requested == *candidate);
+        let note: &dyn fmt::Display = if public.pinned { &"AGENTPACK_PUBLIC_URL manages this setting." }
+            else if !can_manage { &"Only the gateway owner can change public access." }
+            else if let Some(origin) = public.origin.as_ref().filter(|_| public.enabled) { origin }
+            else if let Some((_, origin)) = &checked { &format!("{} passed its checks", origin.trim_start_matches("https://")) }
+            else if public.candidate.is_some() { &"A proxy forwards here: check the address" }
+            else { &"Only this machine and your tailnet can reach it" };
+        ledger.lead(ui, "Public access", Some(note), false, First::Switch, |ui| {
+            // Turning on needs a checked address first, so Off opens the setup instead of switching.
+            if ledger::toggle(ui, ledger, "public", "Public access", on, !locked) && self.pending.is_none() {
+                if public.enabled { *action = Some(Action::Public(PublicAction::Disable)); } else { self.open = !self.open; }
             }
-            if let Some(origin) = &public.origin {
-                ui.label(origin, Label::CAPTION);
-                if ui
-                    .button("copy-mcp", "Copy MCP address", &Button::DEFAULT)
-                    .clicked
-                {
-                    let _ = ui.request_clipboard_write(&format!("{origin}/mcp"));
-                }
+        });
+        let checking = matches!(self.pending, Some(PublicAction::Check(_) | PublicAction::Enable { .. }));
+        let last = self.last.as_ref().filter(|(attempt, _)| self.pending.is_none() && attempt.applies_to(&candidate));
+        let failure = last.and_then(|(attempt, report)| match report {
+            Ok(report) => report.result.is_none().then_some(("Couldn't verify public access.", report.trace.as_deref())),
+            Err(error) if error.kind == ErrorKind::InvalidResponse && matches!(attempt, PublicAction::Check(_)) => Some(("Enter a host name or HTTPS origin without a path.", error.trace.as_deref())),
+            Err(error) => Some(("Couldn't change public access.", error.trace.as_deref())),
+        });
+        let setup = !public.enabled && !locked && (self.open || self.pending.is_some() || last.is_some());
+        if !setup && failure.is_none() {
+            if let Some(origin) = public.origin.as_ref().filter(|_| public.enabled) {
+                ledger.inset(ui, |ui| {
+                    let address = format!("{origin}/mcp");
+                    ledger::form_row(ui, Some(ledger), "MCP address", Some(&address), |ui| {
+                        let copied = open.just_copied(ui, "mcp-address");
+                        if kit::word(ui, "copy-mcp", if copied { "Copied" } else { "Copy" }).clicked { open.copy(ui, "mcp-address", &address); }
+                    });
+                });
             }
-        } else {
-            ui.label("Public access", Label::BODY);
-        }
-        if locked {
-            ui.label(
-                if public.pinned {
-                    "Managed by AGENTPACK_PUBLIC_URL"
-                } else {
-                    "Only the gateway owner can change public access"
-                },
-                Label::CAPTION,
-            );
             return;
         }
-        if !public.enabled && public.catch_all && public.candidate.is_none() {
-            let field = TextField::SEARCH.name("Public address");
-            ui.disabled(pending, |ui| {
-                if let Some(value) = ui
-                    .text_field("public-address", &self.address, &field)
-                    .changed
-                {
-                    self.address.clear();
-                    self.address.push_str(value);
-                }
-            });
-        }
-        let candidate = public.candidate.as_deref().unwrap_or(self.address.trim());
-        if let Some(pending) = &self.pending {
-            ui.label(
-                match pending {
-                    PublicAction::Disable => "Turning off public access",
-                    PublicAction::Check(_) | PublicAction::Enable { .. } => "Checking HTTPS",
-                },
-                Label::CAPTION,
-            );
-            return;
-        }
-        if !public.enabled {
-            if let Some((requested, origin)) = self
-                .checked
-                .as_ref()
-                .filter(|(requested, _)| requested.as_ref() == candidate)
-            {
-                ui.label("Address passed the public access checks", Label::CAPTION);
-                ui.label(origin, Label::CAPTION);
-                if ui
-                    .button("enable-public", "Enable access", &Button::DEFAULT)
-                    .clicked
-                {
-                    *action = Some(Action::Public(PublicAction::Enable {
-                        requested: requested.clone(),
-                        origin: origin.clone(),
-                    }));
-                }
-            } else if candidate.is_empty() {
-                ui.label(
-                    "Only this machine and your tailnet can reach the gateway",
-                    Label::CAPTION,
-                );
-            } else if ui
-                .button("check-public", "Check address", &Button::DEFAULT)
-                .clicked
-            {
-                *action = Some(Action::Public(PublicAction::Check(candidate.into())));
+        ledger.inset(ui, |ui| ui.column(Node::column().w(Size::Grow).gap(S[2]).pad_y(S[2]), |ui| {
+            if setup && public.catch_all {
+                ui.row(Node::row().w_px(256.0), |ui| {
+                    if let Some(text) = kit::field(ui, "public-address", &self.address, &Field { name: "Public address", placeholder: "agentpack.example.com", ..Field::default() }).changed { self.address = text; }
+                });
             }
-        }
-        if let Some((attempt, report)) = self
-            .last
-            .as_ref()
-            .filter(|(attempt, _)| attempt.applies_to(candidate))
-        {
-            let (failure, trace) = match report {
-                Ok(report) => {
-                    for check in &report.checks {
-                        let label = match check.check.as_ref() {
-                            "reachable" => "Reachable",
-                            "sign_in" => "Sign-in required",
-                            "cookies" => "Secure cookies",
-                            "mcp" => "MCP sign-in",
-                            _ => continue,
-                        };
-                        ui.label_fmt(
-                            format_args!(
-                                "{label} · {}",
-                                if check.ok { "Passed" } else { "Failed" }
-                            ),
-                            Label::BODY,
-                        );
-                        ui.label(&check.detail, Label::CAPTION);
-                    }
-                    (
-                        report
-                            .result
-                            .is_none()
-                            .then_some("Couldn't verify public access"),
-                        report.trace.as_deref(),
-                    )
-                }
-                Err(error) => (
-                    Some(match (&error.kind, attempt) {
-                        (ErrorKind::InvalidResponse, PublicAction::Check(_)) => {
-                            "Enter a host name or HTTPS origin without a path"
-                        }
-                        _ => "Couldn't change public access",
-                    }),
-                    error.trace.as_deref(),
-                ),
-            };
-            if let Some(failure) = failure {
-                ui.label(failure, Label::BODY);
-                if let Some(trace) = trace {
-                    ui.label(trace, Label::MONO);
-                }
-                if ui.button("retry-public", "Retry", &Button::DEFAULT).clicked {
-                    *action = Some(Action::Public(attempt.clone()));
-                }
+            if setup && !candidate.is_empty() && checked.is_none() && kit::button(ui, "check-public", "Check address", Level::Edge).clicked && !checking {
+                *action = Some(Action::Public(PublicAction::Check(candidate.as_str().into())));
             }
-        }
+            if let Some((requested, origin)) = checked.as_ref().filter(|_| setup) {
+                ledger::note(ui, format_args!("Enable access to make the sign-in page and MCP endpoint at {} reachable from the internet. Gateway data and MCP operations still require sign-in.", origin.trim_start_matches("https://")));
+                if kit::button(ui, "enable-public", "Enable access", Level::Primary).clicked && !checking { *action = Some(Action::Public(PublicAction::Enable { requested: requested.clone(), origin: origin.clone() })); }
+            }
+            if checking { kit::working_line(ui, "public-checking", "Checking HTTPS", ""); }
+            let checks = last.and_then(|(_, report)| report.as_ref().ok()).map_or(&[][..], |report| &report.checks);
+            if !checks.is_empty() {
+                ui.column(Node::column().gap(S[1]), |ui| for (id, title) in [("reachable", "Reachable"), ("sign_in", "Sign-in required"), ("cookies", "Secure cookies"), ("mcp", "MCP sign-in works")] {
+                    let Some(check) = checks.iter().find(|check| check.check.as_ref() == id) else { continue };
+                    ui.row(Node::row().gap(S[2]).center(), |ui| {
+                        ledger::mark(ui, check.ok);
+                        ui.label(title, META.color(TEXT));
+                        ui.label(&check.detail, *META);
+                    });
+                });
+            }
+            if setup && !checking && checks.is_empty() && checked.is_none() {
+                ui.row(Node::row().max_w(430.0), |ui| ledger::note(ui, format_args!("{}",
+                    if public.candidate.is_some() { "Check the detected address before opening the sign-in page and MCP endpoint to the internet." }
+                    else if public.catch_all { "Your proxy forwards any host name, so the address isn't suggested. Type your own; it is checked before anything opens." }
+                    else { "Put an HTTPS proxy or Tailscale Funnel in front of this gateway and open its address once; it appears here." })));
+            }
+            if let (Some((text, trace)), Some((attempt, _))) = (failure, last) {
+                ui.row(Node::row().gap(S[2]).center(), |ui| {
+                    ui.label_fmt(format_args!("{text} {}", trace.unwrap_or("")), META.color(DANGER).wrap());
+                    if ledger::small(ui, "retry-public", "Retry", Level::Edge, false).clicked { *action = Some(Action::Public(attempt.clone())); }
+                });
+            }
+        }));
     }
 }
