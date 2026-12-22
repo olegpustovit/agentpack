@@ -264,17 +264,15 @@ fn crew_dispatch_frame_opens_the_builds_source_thread() {
         filters: Default::default(),
     });
     shell.crew = super::crew_fixture();
-    let mut draw = |ui: &mut pxui::Ui| {
-        shell.frame(ui, &store);
+    let mut ui = doc::frames(1, &mut |_| {});
+    let mut frame = |ui: &mut pxui::Ui, events: &[pxui::Event]| {
+        ui.frame(&pxui::FrameIn::new(1200.0, 800.0).events(events), &mut |ui| { shell.frame(ui, &store); }).unwrap();
     };
-    let mut ui = doc::frames(3, &mut draw);
+    for _ in 0..3 { frame(&mut ui, &[]); }
     let link = testing::find(&ui, Role::Button, "from Build review").unwrap();
-    testing::click(
-        &mut ui,
-        (link.x + link.w / 2.) as f64,
-        (link.y + link.h / 2.) as f64,
-        &mut draw,
-    );
+    for kind in [pxui::Event::POINTER_PRESSED, pxui::Event::POINTER_RELEASED] {
+        frame(&mut ui, &[pxui::Event::pointer(kind, 0, (link.x + link.w / 2.0).into(), (link.y + link.h / 2.0).into())]);
+    }
     assert!(
         matches!(shell.route, crate::Route::Thread { id, .. } if id.as_ref() == "fixture-thread")
     );

@@ -956,7 +956,8 @@ mod tests {
         assert!(list.rows.iter().any(|row| matches!(row, Listed::Chat(Row { index: 1, child: Some(_), .. }))));
         store.sessions.swap(0, 1);
         list.invalidate();
-        list.rebuild(&store, 0);
+        assert_eq!(list.root_of(&store, &store.sessions[0]).map(|(root, title)| (&*root.id, title)), Some(("chat-b", "chat-b".into())));
+        assert!(list.root_of(&store, &store.sessions[1]).is_none(), "a root has no root of its own");
         assert!(list.rows.iter().any(|row| matches!(row, Listed::Chat(Row { index: 0, child: Some(_), .. }))));
     }
 

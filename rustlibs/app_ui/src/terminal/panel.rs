@@ -718,7 +718,11 @@ fn compact_terminal_key_bar_latches_control_and_emits_keys() {
     let frame = |pane: &mut TerminalPane, ui: &mut Ui, events: &[Event]| {
         ui.frame(&FrameIn::new(390.0, 500.0).events(events), &mut |ui| { crate::kit::fit(ui); pane.draw_session(ui, "Shell", "", false); }).unwrap();
     };
-    frame(&mut pane, &mut ui, &[]);
+    for _ in 0..2 { frame(&mut pane, &mut ui, &[]); }
+    assert!(testing::find(&ui, Role::Button, "Escape").is_none(), "the keys wait for the terminal to be tapped");
+    let root = pane.root.clone().unwrap();
+    ui.focus_box(&root);
+    for _ in 0..2 { frame(&mut pane, &mut ui, &[]); }
     for (name, key) in [("Control", None), ("Escape", Some(Key::Escape)), ("Tab", Some(Key::Tab)), ("Left arrow", Some(Key::Left)), ("Up arrow", Some(Key::Up)), ("Down arrow", Some(Key::Down)), ("Right arrow", Some(Key::Right))] {
         let target = testing::find(&ui, Role::Button, name).unwrap();
         for kind in [Event::POINTER_PRESSED, Event::POINTER_RELEASED] {
