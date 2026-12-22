@@ -12,6 +12,7 @@ pub(super) struct LocalItems {
     preview: Option<(Selection, Box<str>, Vec<Box<str>>)>,
     problem: Option<&'static str>,
     intent: Option<Intent>,
+    confirmed_move: Option<ArtifactAction>,
     pending: Option<Pending>,
     started_at: Option<f64>,
     awaiting_inventory: bool,
@@ -29,7 +30,6 @@ enum Intent {
     Select(usize),
     Save(bool),
     Revise(usize, usize),
-    Apply,
     PutBack(usize),
 }
 
@@ -68,8 +68,34 @@ impl LocalItems {
     }
 
     pub fn draw(&mut self, ui: &mut Ui, enabled: bool, busy: bool) -> bool {
-        let write = enabled && !busy && !self.awaiting_inventory;
+        let write = enabled && !busy && !self.awaiting_inventory && self.confirmed_move.is_none();
         let mut redraw = false;
+        if let Some((_, _, paths)) = &self.preview {
+            let buttons = [
+                DialogButton::new("Cancel").cancel(),
+                DialogButton::new("Move out").danger(),
+            ];
+            let dialog = ui.dialog(
+                "review-move",
+                "Move these files out of the repo?",
+                &buttons,
+                &Dialog::DEFAULT,
+                &mut |ui: &mut Ui| {
+                    for path in paths {
+                        ui.label(path, Label::MONO);
+                    }
+                },
+            );
+            if let Some(chosen) = dialog.chosen {
+                if let Some((selection, digest, _)) = self.preview.take().filter(|_| chosen == 1 && write) {
+                    let action = ArtifactAction::Move { selection, digest };
+                    self.begin(&action);
+                    self.confirmed_move = Some(action);
+                }
+                redraw = true;
+            }
+        }
+        let write = write && self.confirmed_move.is_none();
         ui.label("In this repo", Label::TITLE);
         if ui
             .button(
@@ -227,33 +253,13 @@ impl LocalItems {
                 });
             }
         }
-        if let Some((_, _, paths)) = &self.preview {
-            let buttons = [
-                DialogButton::new("Cancel").cancel(),
-                DialogButton::new("Move out").danger(),
-            ];
-            let dialog = ui.dialog(
-                "review-move",
-                "Move these files out of the repo?",
-                &buttons,
-                &Dialog::DEFAULT,
-                &mut |ui: &mut Ui| {
-                    for path in paths {
-                        ui.label(path, Label::MONO);
-                    }
-                },
-            );
-            if dialog.chosen == Some(1) && write {
-                self.intent = Some(Intent::Apply);
-            } else if dialog.chosen.is_some() {
-                self.preview = None;
-                redraw = true;
-            }
-        }
         redraw || self.intent.is_some()
     }
 
     pub fn take(&mut self) -> Option<ArtifactAction> {
+        if self.confirmed_move.is_some() {
+            return self.confirmed_move.take();
+        }
         let intent = self.intent.take()?;
         if matches!(intent, Intent::List) {
             return Some(ArtifactAction::List);
@@ -301,10 +307,6 @@ impl LocalItems {
                         return None;
                     }
                 }
-            }
-            Intent::Apply => {
-                let (selection, digest, _) = self.preview.take()?;
-                ArtifactAction::Move { selection, digest }
             }
             Intent::PutBack(i) => ArtifactAction::PutBack(rows.extracted.get(i)?.id.clone()),
         };
@@ -510,10 +512,30 @@ fn project_local_items_show_pending_save_and_restore_a_failed_move() {
     assert!(testing::find(&ui, Role::Label, "Saved").is_some());
     assert!(testing::find(&ui, Role::Label, "Saving").is_some());
     assert!(testing::find(&ui, Role::Toggle, "Original skill").is_some());
-    pane.begin(&ArtifactAction::Move { selection: selection(), digest: "fixture".into() });
-    ui.frame(&frame, &mut |ui| { pane.draw_activity(ui); pane.draw(ui, true, true); }).unwrap();
+    pane.replace(ArtifactReply::Review {
+        selection: selection(), digest: "fixture".into(), paths: vec!["skills/original/SKILL.md".into()],
+    });
+    let mut draw = |ui: &mut Ui| { pane.draw(ui, true, false); };
+    for time in [1.1, 1.4, 1.7] {
+        ui.frame(&frame.time(time), &mut draw).unwrap();
+    }
+    let confirm = ui.a11y_nodes().iter().find(|node| {
+        node.is_role(Role::Button) && ui.a11y_name_of(node) == "Move out"
+            && node.states & pxui::A11yStates::ENABLED.bits() != 0 && node.rect.w > 0.0 && node.rect.h > 0.0
+    }).expect("enabled confirmation button").rect;
+    let x = f64::from(confirm.x + confirm.w / 2.0);
+    let y = f64::from(confirm.y + confirm.h / 2.0);
+    let press = [pxui::Event::pointer(pxui::Event::POINTER_PRESSED, 0, x, y)];
+    ui.frame(&frame.time(1.8).events(&press), &mut draw).unwrap();
+    assert!(testing::find(&ui, Role::Label, "Library · moved out of this repo").is_none());
+    let release = [pxui::Event::pointer(pxui::Event::POINTER_RELEASED, 0, x, y)];
+    ui.frame(&frame.time(1.9).events(&release), &mut draw).unwrap();
     assert!(testing::find(&ui, Role::Toggle, "Original skill").is_none());
     assert!(testing::find(&ui, Role::Label, "Library · moved out of this repo").is_some());
+    assert!(testing::find(&ui, Role::Label, "Pending").is_some());
+    assert!(matches!(pane.take(), Some(ArtifactAction::Move { .. })));
+    assert!(pane.take().is_none());
+    ui.frame(&frame, &mut |ui| { pane.draw_activity(ui); pane.draw(ui, true, true); }).unwrap();
     assert!(testing::find(&ui, Role::Label, "Moving").is_some());
     pane.fail();
     ui.frame(&frame, &mut |ui| { pane.draw_activity(ui); pane.draw(ui, true, false); }).unwrap();
