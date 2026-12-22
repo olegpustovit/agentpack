@@ -77,3 +77,63 @@ Five adjacent pairs per density compared release counting builds of `a8910ebca` 
 | 2× | 97.8–98.2 MiB | 96.7–96.9 MiB | −1.2 MiB | −1.0 MiB | 8.50–8.98 |
 
 The first 1× baseline sample was the low outlier at 88.7 MiB. All samples exceeded the 45 MiB RSS ceiling. The pxui allocator held 770,112 fewer live bytes in every pair at both densities. The app allocator held 641,789 bytes in every sample. `--performance-build-history` and `--performance-session-list` each passed with 100 warm frames and zero allocations. The simulated idle probe also passed with zero frames and allocations and verified that a worker woke the window.
+
+## Focused AppKit window control on December 22, 2026
+
+The Mac mini ran macOS 27.0.1 (26A434). The window was 1200×800 at 1×. The reference screen did not supply a 2× drawable during these runs. The baseline was Agentpack `757fa5f6` with pxui `4190d598`. The paired comparison used Agentpack `a1fc905c` with pxui `37d5620a`. Final pxui `124addce` also releases a texture if its first upload fails. Both were counting release builds. The session list and 10,000-row chat used synthetic data. Each process had a temporary home. Sample order alternated for three before-and-after pairs.
+
+| Metric | Baseline median (range) | Revised median (range) | Budget |
+| --- | ---: | ---: | ---: |
+| Idle list RSS, MiB | 93.3 (88.6–93.6) | 93.8 (93.2–93.9) | ≤45 |
+| 10,000-row RSS, MiB | 89.7 (88.9–98.3) | 90.5 (86.1–98.2) | ≤80 |
+| 10,000-row build CPU p99, ms | 0.697 (0.511–0.768) | 0.587 (0.536–0.611) | <1.5 |
+| 10,000-row frame CPU p99, ms | 1.199 (1.019–1.333) | 1.043 (1.032–1.123) | <2.5 |
+| 10,000-row work wall p99, ms | 3.656 (2.536–12.925) | 4.650 (4.389–4.858) | <8 in current probe |
+| 10,000-row full wall p99, ms | 16.790 (16.496–31.120) | 19.146 (14.911–26.375) | <8 in plan |
+| Cold first snapshot paint, ms | 295.325 (212.390–394.564) | 387.581 (182.526–714.892) | ≤120 |
+| Cold live loopback paint, ms | 217.686 (201.272–548.699) | 256.983 (247.268–456.597) | ≤300 |
+| Terminal parse, MB/s | 94.1 (72.4–137.5) | 99.3 (74.8–140.9) | ≥50 |
+
+Every paired list, chat, and terminal run reported zero warm allocations. The list also presented zero measured idle frames. Full wall includes drawable acquisition. Snapshot cold start failed in all pairs, and live cold start failed in one of three runs of each build. Terminal work wall exceeded 8 ms in one baseline run and passed in all three revised runs. Timing varied across runs on the shared machine. The revised `make app-perf` exited 2 after 80 frame reports with zero allocations. It failed on both RSS limits, first snapshot paint at 151.461 ms, and fixture long-chat-stream build CPU p99 at 1.556 ms. On that run live cold paint took 129.270 ms and the terminal parsed 169.5 MB/s.
+
+These are the separate runs held for `vmmap -summary`, `vmmap -wide -noCoalesce`, `footprint -w -f bytes`, and `heap -z -s`. All values are MiB. Footprint categories report dirty charges, including any compressed charge shown separately as swapped. The tools sampled the held process after its own report, so the numbers can move. The rows overlap. For example, atlas textures contribute to graphics, Rust allocations contribute to malloc, and the shared mappings include pages resident due to other processes.
+
+| Category | Empty AppKit + Metal | Empty SDL + Metal | Idle list, baseline → final | 10,000-row chat, baseline → final |
+| --- | ---: | ---: | ---: | ---: |
+| Process RSS | 79.34 | 83.38 | 85.6 → 89.9 | 94.8 → 82.6 |
+| Process physical footprint | 28.00 | 32.99 | 33.8 → 33.8 | 38.3 → 37.7 |
+| System library text resident in vmmap | 192.67 | 153.79 | 158.79 → 195.49 | 198.10 → 195.89 |
+| Agentpack executable text resident | 0 | 0 | 3.48 → 3.50 | 3.92 → 3.94 |
+| libpxui text resident | 0 | 0 | 3.31 → 3.31 | 3.59 → 3.59 |
+| IOSurface charged | 7.47 | 7.47 | 7.47 → 7.47 | 7.47 → 7.47 |
+| IOAccelerator graphics charged | 0.64 | 0.64 | 3.41 → 3.41 | 3.53 → 3.53 |
+| GPU atlas texels | 0 | 0 | 2.00 → 2.00 | 2.00 → 2.00 |
+| CPU atlas texels | 0 | 0 | 0.125 → 0.125 | 0.125 → 0.125 |
+| System fonts mapped and resident | 1.08 | 1.14 | 0.625 → 0.625 | 0.625 → 0.625 |
+| Stack resident in vmmap | 0.23 | 0.19 | 0.33 → 0.33 | 0.25 → 0.25 |
+| Malloc Small charged | 8.39 | 12.11 | 11.06 → 11.19 | 14.17 → 13.72 |
+| Live blocks across malloc zones | 4.89 | 8.37 | 8.54 → 8.54 | 14.63 → 14.50 |
+| App Rust live allocations | 0 | 0 | 0.61 → 0.61 | 2.16 → 2.16 |
+| pxui Rust live allocations | 0 | 0 | 1.96 → 1.96 | 6.15 → 6.15 |
+
+The focused regular AppKit window measured **79.34–83.84 MiB RSS** without SDL, Agentpack, or pxui. The accessory AppKit/Metal control measured **47.72–51.42 MiB** and uses a different activation and focus configuration. The regular control measures the floor observed for Agentpack's window configuration on this machine. A 2× accessory sample measured 48.03 MiB RSS and 56.24 MiB physical footprint. That sample shows the surface cost at higher density. It cannot establish the 2× regular-window RSS. The SDL and regular AppKit controls overlapped, so the experiment cannot assign their RSS difference to SDL.
+
+Agentpack already uses the two-drawable direct path on macOS, with no retained canvas. Both app samples allocated 7.32 MiB for those drawable texels. The embedded Source Sans 3 collection already borrows its process-lifetime bytes. The two fixes leave the measured fixtures' allocator totals unchanged. The list fixture has no authenticated runtime, and the chat fits in its primary atlas. A real gateway connection now waits for chat selection to fork the text service, including its receiving cache. In three fresh counting processes, constructing that service on the app’s actual font descriptor raised live Rust allocation by 2.92 MiB, RSS by 0.25–0.30 MiB, and physical footprint by 0.11–0.16 MiB. The secondary-page regression saved 1.00 MiB in CPU atlas backing and still presented the same glyphs with zero warm allocations. The paired fixture RSS did not show a repeatable reduction. Both RSS budgets remain unmet, and the measurement method and limits are unchanged.
+
+Build both revisions with `make APP_PROFILE=release COUNTING=1 APP_FEATURES=fixtures app-build`. Set `AGENTPACK_APP_MEMORY_PROBE_WAIT=1` when running `--performance-memory` or `--performance-long-chat`. For the empty window, build and run the [AppKit control](native-memory-control.m). Its `metal` argument presents two clear passes and uses the same `proc_pid_rusage` RSS field as Agentpack. Run the profilers against its PID before pressing Enter.
+
+~~~sh
+clang -fobjc-arc -framework AppKit -framework Metal -framework QuartzCore \
+    docs/app/native-memory-control.m -o "$CARGO_TARGET_DIR/native-memory-control"
+"$CARGO_TARGET_DIR/native-memory-control" metal
+~~~
+
+The Linux integration script reported exit 0 for `app_core`, `app_ui`, and `app_bin`. The two secondary-atlas tests passed on Vulkan, and the atlas suite passed three tests on Metal without skips. The secondary-page regression failed against the original renderer when the CPU mirror grew from 3 MiB to 4 MiB during upload. The pxui dependency and ABI gates passed at ABI 2.36.
+
+The 600-second idle check, 2× regular-window attribution, and iOS before-and-after run remain open. On an isolated booted simulator, use the same release counting build for each revision and run the existing RSS and frame workload.
+
+~~~sh
+CARGO_BUILD_JOBS=6 CARGO_TARGET_DIR="$PWD/rustlibs/target-ios-memory" \
+    python3 ios/ios.py run --device simulator --bundle-id space.microapps.agentpack.memoryprobe \
+    --profile release --counting -- --performance-long-chat
+~~~
