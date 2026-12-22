@@ -32,7 +32,7 @@ pub(super) struct Packages {
     draft_review: Option<Review>,
     draft_changed: bool,
     draft_notice: &'static str,
-    package_detail: Option<Box<str>>,
+    drafts_asked: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -46,7 +46,6 @@ enum Intent {
     Search,
     Source,
     Catalog(usize),
-    Revisions(usize),
     AddServer,
     Enable(usize),
     SignIn(usize),
@@ -56,7 +55,6 @@ enum Intent {
     ReadServer,
     SaveServer,
     ListDrafts,
-    SaveDraft(usize),
     ReviewDraft(usize),
     ApplyDraft,
     DiscardDraft(usize),
@@ -168,6 +166,17 @@ impl Packages {
             });
         }
         redraw |= self.draw_servers(ui, row, vault, write);
+        if enabled && !self.drafts_asked && self.login.is_none() && self.intent.is_none() && self.find.is_empty() {
+            (self.drafts_asked, self.intent) = (true, Some(Intent::ListDrafts));
+        }
+        for (i, draft) in self.drafts.iter().flatten().enumerate() {
+            ui.id(key_of(3, &draft.id), |ui| super::line(ui, &draft.item, &format!("Pending change · {}", draft.reason), false, |_| {}, |ui, hot| {
+                if !enabled { return; }
+                if kit::word(ui, "review-draft", "Review again").clicked { self.intent = Some(Intent::ReviewDraft(i)); }
+                if super::rare(ui, "discard-draft", "Discard", &format!("Discard {}", draft.item), hot) { self.intent = Some(Intent::DiscardDraft(i)); }
+            }));
+        }
+        if !self.draft_notice.is_empty() { ui.label(self.draft_notice, META.grow().wrap()); }
         ui.row(Node::row().w(Size::Grow).padding(Edges::ZERO.t(S[2])), |ui| {
             let search = kit::field(ui, "catalog-search", &self.find, &kit::Field {
                 name: "Add a package or MCP server", placeholder: "Add a package or MCP server", literal: true, near: true, h: Some(*kit::ROW_LIST), grab: self.focus_search, ..Default::default()
@@ -243,7 +252,11 @@ impl Packages {
                     url.starts_with("https://") || url.starts_with("http://")
                 });
                 ui.row(Node::row().gap(8.0), |ui| {
-                    cancel = ui.button("cancel-edit-mcp", "Cancel", &Button::DEFAULT).clicked;
+                    if ui.button("remove-edit-mcp", "Remove", &Button::DEFAULT.disabled(!write)).clicked {
+                        self.remove = row.mcp.iter().flatten().position(|server| server.name == editor.previous).map(Removal::Server);
+                        cancel = true;
+                    }
+                    cancel |= ui.button("cancel-edit-mcp", "Cancel", &Button::DEFAULT).clicked;
                     if ui.button("save-edit-mcp", "Save", &Button::DEFAULT.disabled(!write || !editor.loaded || !name_valid || !source_valid)).clicked {
                         self.intent = Some(Intent::SaveServer);
                     }
@@ -382,12 +395,6 @@ impl Packages {
             return Some(PackageAction::Search(self.find.trim().into()));
         }
         match intent {
-            Intent::Revisions(index) => {
-                let module = &row.packages.as_ref()?.get(index)?.module;
-                self.find.clear();
-                self.find.push_str(module);
-                return Some(PackageAction::Search(module.clone()));
-            }
             Intent::ListDrafts => return Some(PackageAction::Draft(drafts::Action::List)),
             Intent::ReviewDraft(index) => return Some(PackageAction::Draft(drafts::Action::Review(self.drafts.as_ref()?.get(index)?.id.clone()))),
             Intent::DiscardDraft(index) => return Some(PackageAction::Draft(drafts::Action::Discard(self.drafts.as_ref()?.get(index)?.id.clone()))),
@@ -454,13 +461,8 @@ impl Packages {
                 }
                 PackageAction::EditServer { previous: editor.previous.clone(), spec }
             }
-            Intent::SaveDraft(index) => {
-                let item = self.catalog.as_ref()?.items.get(index)?;
-                if already_installed(row, item) { return None; }
-                PackageAction::Draft(drafts::Action::Save(item.spec.clone()?))
-            }
             Intent::ApplyDraft => PackageAction::Draft(drafts::Action::Apply(self.draft_review.take()?)),
-            Intent::Revisions(_) | Intent::ListDrafts | Intent::ReviewDraft(_) | Intent::DiscardDraft(_) => unreachable!(),
+            Intent::ListDrafts | Intent::ReviewDraft(_) | Intent::DiscardDraft(_) => unreachable!(),
         })
     }
 }

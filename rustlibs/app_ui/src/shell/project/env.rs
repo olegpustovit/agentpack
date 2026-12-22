@@ -48,7 +48,7 @@ impl Env {
                         if !write { ui.label(text, kit::KEYS.color(kit::TEXT)); }
                         else if kit::value(ui, "edit-var", text, kit::KEYS.color(kit::TEXT), *kit::CTL).clicked { self.intent = Some(Intent::Edit(i)); }
                     } else if row.bound {
-                        ui.label("set", *META);
+                        ui.row(kit::FIT.padding(Edges::ZERO.t(if kit::phone() { 0.0 } else { S[2] })), |ui| { ui.label("set", *META); });
                     } else if !write {
                         ui.label("Not set", *META);
                     } else {

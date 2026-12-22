@@ -9,10 +9,9 @@ use app_core::readers::{
     system_panes::GitIdentity,
 };
 use app_core::store::{ConfigKind, ConfigSetting, Store};
-use pxui::ui::{Node, Presentation, Size};
+use pxui::ui::{Node, Size};
 use pxui::{
-    AreaCallbacks, Button, Label, Overlay, PickRow, Picker, Segment, Segmented, TextArea,
-    TextField, Ui,
+    Label, Overlay, Picker, Ui,
 };
 
 use crate::chat::{ChatConfig, ConfigAction, ConfigView};
@@ -282,7 +281,7 @@ impl NewSheet {
         std::mem::take(&mut self.dismissed)
     }
 
-    pub fn next_read(&mut self, store: &Store) -> Option<(u64, Box<str>, Read)> {
+    pub fn next_read(&mut self, _store: &Store) -> Option<(u64, Box<str>, Read)> {
         if !self.open {
             return None;
         }
@@ -633,7 +632,7 @@ impl NewSheet {
         if !self.terminal { dirty |= self.draw_message(ui); }
         let packages = self.show_packages(store);
         ui.row(Node::row().w(Size::Grow).gap(S[4]).align(Align::Start).padding(Edges::ZERO.t(S[3])), |ui| {
-            ui.row(Node::row().w(Size::Grow).gap(S[4]).wrap(), |ui| {
+            ui.row(Node::row().w(Size::Grow).gap(S[4]).wrap().align(Align::Center), |ui| {
                 if !self.terminal && kit::quiet(ui, "attach-first-files", "Attach").clicked && self.images.len() < 32 { self.attach = true; dirty = true; }
                 dirty |= self.draw_controls(ui, &mut picking);
             });

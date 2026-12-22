@@ -35,7 +35,6 @@ enum Intent {
     List,
     Select(usize),
     Save(bool),
-    Revise(usize, usize),
     PutBack(usize),
 }
 
@@ -216,20 +215,6 @@ impl LocalItems {
                     }
                 }
             }
-            Intent::Revise(i, saved) => {
-                let target = rows.items.get(i)?.saved.get(saved)?;
-                let members = rows
-                    .items
-                    .iter()
-                    .filter(|item| belongs_to(item, Some(target)));
-                match selection(members, "", Some(target), false) {
-                    Ok(selection) => ArtifactAction::Save(selection),
-                    Err(problem) => {
-                        self.problem = Some(problem);
-                        return None;
-                    }
-                }
-            }
             Intent::PutBack(i) => ArtifactAction::PutBack(rows.extracted.get(i)?.id.clone()),
         };
         self.begin(&action);
@@ -392,7 +377,7 @@ fn project_local_items_frame_shows_blockers_and_moved_receipts() {
     };
     assert_eq!(move_items.items.len(), 2);
     assert_eq!(move_items.saved.unwrap().revision.as_ref(), "old");
-    pane.intent = Some(Intent::Revise(1, 0));
+    pane.intent = Some(Intent::Save(false));
     let Some(ArtifactAction::Save(revision)) = pane.take() else {
         panic!("expected a saved revision");
     };
@@ -473,6 +458,6 @@ fn project_local_items_show_pending_save_and_restore_a_failed_move() {
     assert!(testing::find(&ui, Role::Label, "Refresh needed").is_some());
     assert!(testing::find(&ui, Role::Label, "Moving").is_none());
     pane.replace(ArtifactReply::List(Artifacts::default()));
-    ui.frame(&frame, &mut |ui| { pane.draw_activity(ui); pane.draw_moving_package(ui); pane.draw(ui, true, false); }).unwrap();
+    ui.frame(&frame, &mut |ui| { ui.label("Page", *BODY); pane.draw_activity(ui); pane.draw_moving_package(ui); pane.draw(ui, true, false); }).unwrap();
     assert!(testing::find(&ui, Role::Label, "Refresh needed").is_none());
 }

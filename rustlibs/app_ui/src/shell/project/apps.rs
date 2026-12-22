@@ -8,7 +8,7 @@ use pxui::{
 };
 use crate::kit::{self, Level, META, S};
 use crate::settings::ledger::more_button;
-use pxui::ui::{Align, Justify};
+use pxui::ui::Justify;
 use pxui::{MenuItem, Rect};
 use std::time::{Duration, Instant};
 

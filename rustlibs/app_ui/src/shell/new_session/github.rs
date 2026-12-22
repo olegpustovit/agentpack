@@ -1,5 +1,5 @@
 use app_core::readers::github::{Account, Branches, Checkout, RepoPage, Repository};
-use pxui::{Button, Label, PickRow, SearchField, Ui};
+use pxui::{PickRow, SearchField, Ui};
 
 use super::choose;
 

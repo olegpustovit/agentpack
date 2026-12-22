@@ -159,7 +159,7 @@ impl Panes {
                     let title = row.from.as_ref().map_or("", |(_, title)| title);
                     let line = format!("{before}{pin}{after}{title}");
                     let from = (line.len() - title.len()) as u32;
-                    let mut words = |ui: &mut Ui, hovered: bool| {
+                    let words = |ui: &mut Ui, hovered: bool| {
                         let style = meta.grow().wrap();
                         let text = ui.label(&line, style);
                         let pin = pxui::TextSpan::new(before.len() as u32, (before.len() + pin.len()) as u32).color(kit::ink(if over { kit::TEXT } else { TEXT2 }));

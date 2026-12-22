@@ -460,7 +460,7 @@ impl ProjectPage {
         let ready = row.is_some_and(|row| row.available && row.error.is_empty());
         let chats = self.places.chats(store, target, row);
         let (mut dirty, mut open) = (false, None);
-        ui.column(Node::column().w(Size::Grow).gap(S[2]).padding(Edges::ZERO.b(11.0)), |ui| {
+        ui.column(Node::column().w(Size::Grow).gap(S[2]).margin(Edges::ZERO.t(if kit::phone() { -S[4] } else { 0.0 })).padding(Edges::ZERO.b(11.0)), |ui| {
             ui.label(name, HERO.role(Role::Heading));
             ui.label_fmt(format_args!("{machine} · {}", target.directory), META.grow().wrap());
             if let Some(row) = row { self.snapshots.draw_pack(ui, row, self.busy); }

@@ -79,6 +79,7 @@ impl Client {
             }
         };
         let matches = |draft: &Draft| draft.directory == *directory && draft.node.as_ref() == machine;
+        let listing = matches!(action, Action::List);
         match action {
             Action::List => {}
             Action::Save(spec) => {
@@ -125,7 +126,10 @@ impl Client {
                 return Ok(Reply::Applied { id, cleanup: error, project: self.project(place) });
             }
         }
-        let mut rows: Vec<Draft> = decode(self.read(BASE, None, Timeout::Default)?)?;
+        let rows = self.read(BASE, None, Timeout::Default);
+        // A gateway without drafts has none.
+        if listing && matches!(&rows, Err(error) if error.kind == ErrorKind::NeedsUpdate) { return Ok(Reply::List(Vec::new())); }
+        let mut rows: Vec<Draft> = decode(rows?)?;
         rows.retain(matches);
         Ok(Reply::List(rows))
     }

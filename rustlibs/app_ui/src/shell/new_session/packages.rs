@@ -3,7 +3,7 @@ use app_core::readers::{
     start_packages::Item,
     system_panes::{Connection, McpLogin, McpLoginState},
 };
-use pxui::{ui::int_key, Button, Label, PickRow, SearchField, Ui};
+use pxui::{ui::int_key, PickRow, SearchField, Ui};
 
 use super::choose;
 
