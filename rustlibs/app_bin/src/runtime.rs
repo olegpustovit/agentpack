@@ -515,6 +515,7 @@ pub(super) struct Runtime {
     system_route: Option<Route>,
     crew_requested: bool,
     pub crew_items: Option<(Box<str>, crate::system_data::CrewFeed)>,
+    crew_earlier: bool,
     crew_answer: Option<(app_core::readers::threads::ThreadAnswer, bool)>,
     crew_poll: Option<(Box<str>, Option<Instant>)>,
     event_state: app_core::events::StreamState,
@@ -600,6 +601,7 @@ impl Runtime {
             system_route: None,
             crew_requested: false,
             crew_items: None,
+            crew_earlier: false,
             crew_answer: None,
             crew_poll: None,
             event_state: app_core::events::StreamState::Disconnected,
@@ -1297,7 +1299,11 @@ impl Runtime {
         let answer = self.crew_answer.as_ref().filter(|(answer, _)| answer.thread.as_ref() == thread);
         let asks = feed.filter(|_| answer.is_none_or(|(_, waiting)| !waiting)).map_or(&[][..], |feed| &feed.asks);
         let ask_failed = answer.is_some_and(|(answer, _)| asks.first().is_some_and(|ask| ask.seq == answer.seq));
-        crate::live_view::CrewLog { feed, asks, ask_failed, sends: &self.sends }
+        crate::live_view::CrewLog { feed, asks, ask_failed, sends: &self.sends, earlier_pending: self.crew_earlier }
+    }
+
+    pub fn load_crew_earlier(&mut self, thread: &str, before: u64) {
+        self.crew_earlier |= self.net.command(Command::System(SystemRequest::EarlierThread(thread.into(), before)));
     }
 
     pub fn answer_crew(&mut self, thread: &str, seq: u64, value: Box<str>) {
@@ -1494,6 +1500,7 @@ impl Runtime {
                     row.replied = row.members.iter().filter(|id| items.replied.contains(id)).cloned().collect();
                 }
                 shell.crew.latest = items.latest.take();
+                if let Some((_, old)) = self.crew_items.take().filter(|(thread, _)| *thread == id) { items.follow(old); }
                 self.crew_items = Some((id, items));
             }
             SystemData::ThreadProgress(id, expected, result) => match result {
@@ -1533,6 +1540,14 @@ impl Runtime {
                         self.crew_answer = Some((answer, false));
                         self.show_error(error, "Couldn't answer the Crew request");
                     }
+                }
+            }
+            SystemData::ThreadEarlier(id, page) => {
+                self.crew_earlier = false;
+                match page {
+                    Err(error) if error.kind == ErrorKind::SignedOut => self.sign_out(store, shell),
+                    Err(error) => self.show_system_error(error, "Couldn't load earlier messages", retry.take()),
+                    Ok(older) => if let Some((_, feed)) = self.crew_items.as_mut().filter(|(thread, _)| *thread == id) { feed.follow(older); },
                 }
             }
             SystemData::ThreadError(id, error) => {

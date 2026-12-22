@@ -20,7 +20,7 @@ use app_core::store::Store;
 use face::Look;
 use pxui::{Label, Ui};
 
-pub use thread::{Ask, AskKind, Body, Post, PostKind, Saved};
+pub use thread::{Ask, AskKind, Body, Post, PostKind, Saved, CHARTER};
 
 #[cfg(any(test, feature = "fixtures"))]
 mod fixtures;

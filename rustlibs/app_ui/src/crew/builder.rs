@@ -251,7 +251,9 @@ fn character(ui: &mut Ui, pick: &mut super::pick::Open, draft: &mut Draft) {
 
 fn choose(ui: &mut Ui, pick: &mut super::pick::Open, label: &str, names: &[&str], current: usize) -> Option<usize> {
     let mut chosen = None;
-    row(ui, label, |ui| chosen = picker(ui, "pick", pick, label, names[current], PICK.weight(650), names.iter().map(|name| Choice::new(name)), Some(current)));
+    row(ui, label, |ui| { ui.column(Node::column().w(Size::Fit).padding(Edges::ZERO.t(0.5)), |ui| {
+        chosen = picker(ui, "pick", pick, label, names[current], PICK.weight(650), names.iter().map(|name| Choice::new(name)), Some(current));
+    }); });
     chosen
 }
 

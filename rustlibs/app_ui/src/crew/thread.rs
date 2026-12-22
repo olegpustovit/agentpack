@@ -3,7 +3,7 @@ use super::face::{face, Mood};
 use super::field::{area, Area};
 use super::list::{landing, primary};
 use super::pick::{picker, Choice};
-use super::{harness_name, Action, Confirming, Crew, Thread, TurnActivity};
+use super::{harness_name, Action, Agent, Confirming, Crew, Draft, Thread, TurnActivity};
 use crate::kit::{self, BODY, CTL, HERO, META, S, SMALL, TEXT2};
 use crate::settings::{MemoryChange, Panes};
 use crate::shell::build_list::{self, Glyph};
@@ -40,7 +40,8 @@ pub enum PostKind {
     Settled(Box<str>),
     Used(Vec<Box<str>>),
     Memory { id: Box<str>, change: Saved, text: Box<str> },
-    Notice { text: Box<str>, can_continue: bool },
+    /// `previous`: the parts of the author's charter this change replaced, by key.
+    Notice { text: Box<str>, can_continue: bool, previous: Vec<(&'static str, Box<str>)> },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -56,6 +57,20 @@ pub struct Ask {
 pub enum AskKind {
     Build { objective: Box<str>, scope: Box<str>, project: Box<str>, machine: Box<str>, harness: Box<str>, done_when: Box<str> },
     Question { text: Box<str>, options: Vec<Box<str>> },
+}
+
+/// The parts of a charter an agent may change itself; `handles` has one per line.
+pub const CHARTER: [&str; 6] = ["name", "job", "instructions", "handles", "hands_off", "done_when"];
+
+fn charter_says(agent: &Agent, key: &str, old: &str) -> bool {
+    match key {
+        "name" => &*agent.name == old,
+        "job" => &*agent.job == old,
+        "instructions" => &*agent.instructions == old,
+        "handles" => agent.handles.iter().map(|line| &**line).eq(old.lines()),
+        "hands_off" => &*agent.hands_off == old,
+        _ => &*agent.done_when == old,
+    }
 }
 
 impl Crew {
@@ -192,12 +207,22 @@ impl Crew {
                 }
             }
             PostKind::Memory { id, change, text } => self.draw_saved(ui, post, id, *change, text, panes, writable),
-            PostKind::Notice { text, can_continue } => {
-                let mut go = false;
+            PostKind::Notice { text, can_continue, previous } => {
+                let (mut go, mut undo) = (false, false);
+                let agent = self.agent(&post.by).filter(|agent| !agent.retired && previous.iter().any(|(key, old)| !charter_says(agent, key, old)));
                 one_line(ui, 0.0, |ui| {
                     ui.label(text, SMALL.color(TEXT2).wrap());
                     if *can_continue && writable && self.continued != Some(post.id) { go = kit::word(ui, "continue", "Continue").clicked; }
+                    if agent.is_some() { undo = kit::word(ui, "undo", "Undo").clicked; }
                 });
+                if let Some(agent) = agent.filter(|_| undo) {
+                    let mut draft = Draft::from(agent);
+                    for (key, old) in previous {
+                        let field = match *key { "name" => &mut draft.name, "job" => &mut draft.job, "instructions" => &mut draft.instructions, "handles" => &mut draft.handles, "hands_off" => &mut draft.hands_off, _ => &mut draft.done_when };
+                        *field = old.to_string();
+                    }
+                    self.action = Some(Action::SaveAgent(draft));
+                }
                 if go {
                     self.continued = Some(post.id);
                     self.action = Some(Action::ContinueThread(thread.into()));

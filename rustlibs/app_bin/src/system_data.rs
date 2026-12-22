@@ -86,6 +86,7 @@ pub(super) enum Data {
     Crew(Vec<crew::Agent>, Vec<crew::Thread>),
     CrewUnavailable,
     Thread(Box<str>, Option<crew::Context>, CrewFeed),
+    ThreadEarlier(Box<str>, Result<CrewFeed, Error>),
     ThreadAnswered(threads::ThreadAnswer, Result<(), Error>),
     ThreadProgress(Box<str>, Box<str>, Result<Option<threads::Progress>, Error>),
     ThreadError(Box<str>, Error),
@@ -123,6 +124,9 @@ pub(super) struct CrewFeed {
     pub replied: Vec<Box<str>>,
     pub latest: Option<(Box<str>, u64)>,
     pub activity: Option<crew::TurnActivity>,
+    /// The first and last post read, and how many of the rows are older than the latest page.
+    pub span: (u64, u64),
+    pub older: usize,
 }
 
 #[derive(Clone)]
@@ -156,6 +160,8 @@ pub(super) enum Request {
     StopThread(Box<str>),
     ContinueThread(Box<str>),
     AnswerThread(threads::ThreadAnswer),
+    /// The page of a thread that ends before this post.
+    EarlierThread(Box<str>, u64),
     ThreadProgress(Box<str>, Box<str>),
     CrewHarness { thread: Box<str>, rev: u64, harness: &'static str },
     Project(Target, ProjectAction),
@@ -208,6 +214,7 @@ impl Request {
             Self::StopThread(_) => "Couldn't stop thread",
             Self::ContinueThread(_) => "Couldn't continue thread",
             Self::AnswerThread(_) => "Couldn't send the answer",
+            Self::EarlierThread(..) => "Couldn't load earlier messages",
             Self::ThreadProgress(..) => "Couldn't load the Crew step",
             Self::CrewHarness { .. } => "Couldn't change coding agent",
             Self::Project(..) => "Couldn't update the project",
@@ -246,6 +253,7 @@ impl Request {
             Self::RetireAgent(id) => Self::CheckRemoval(Box::new(Self::RetireAgent(id.clone()))),
             Self::DeleteWake(id, rev) => Self::CheckRemoval(Box::new(Self::DeleteWake(id.clone(), *rev))),
             Self::StopThread(id) => Self::StopThread(id.clone()),
+            Self::EarlierThread(id, before) => Self::EarlierThread(id.clone(), *before),
             Self::DeleteThread(id) => Self::CheckRemoval(Box::new(Self::DeleteThread(id.clone()))),
             Self::Machine(system::MachineAction::Worktrees(node, action)) => {
                 let action = match action {
@@ -555,6 +563,10 @@ impl Request {
             Self::AnswerThread(mut answer) => {
                 let result = client.answer_crew_thread(&mut answer);
                 vec![Data::ThreadAnswered(answer, result)]
+            }
+            Self::EarlierThread(id, before) => {
+                let page = earlier_thread(client, &id, before);
+                vec![Data::ThreadEarlier(id, page)]
             }
             Self::StopThread(id) => {
                 client.change_crew_thread(&id, "stop")?;
@@ -1266,7 +1278,27 @@ fn thread(
     Ok(Data::Thread(id.into(), receipt, CrewFeed { activity, ..crew_feed(items, agents) }))
 }
 
+fn earlier_thread(client: &mut Client, id: &str, before: u64) -> Result<CrewFeed, Error> {
+    let Data::Crew(agents, _) = crew(client)? else { return Err(ErrorKind::NeedsUpdate.into()) };
+    let mut items = client.crew_items(id, Some(before.saturating_sub(201)))?.items.unwrap_or_default();
+    items.retain(|item| item.seq < before);
+    Ok(crew_feed(&items, &agents))
+}
+
 impl CrewFeed {
+    /// Puts the older posts of `old` before its own, unless posts between the two were never read.
+    // shortcut: older posts are not read again, so a build that ends there keeps its old state until the thread is reopened.
+    pub fn follow(&mut self, mut old: CrewFeed) {
+        let first = self.span.0;
+        if old.span.0 >= first || old.span.1 + 1 < first { return; }
+        old.rows.retain(|row| row.id < first);
+        old.posts.retain(|post| post.id < first);
+        self.span.0 = old.span.0;
+        self.older += old.rows.len();
+        self.rows.splice(0..0, old.rows);
+        self.posts.splice(0..0, old.posts);
+    }
+
     /// Keeps the person's message in its place until the log is read again.
     pub fn posted(&mut self, text: &str) {
         if self.rows.iter().rfind(|row| row.kind == RowKind::User).is_some_and(|row| row.text == text) { return; }
@@ -1314,7 +1346,7 @@ fn crew_activity(turns: &[threads::Turn], now: u64) -> Option<crew::TurnActivity
 /// A thread's items as its log shows them.
 fn crew_feed(items: &[threads::Item], agents: &[crew::Agent]) -> CrewFeed {
     use crew::{Ask, AskKind, Post, PostKind, Saved};
-    let mut feed = CrewFeed::default();
+    let mut feed = CrewFeed { span: (items.first().map_or(0, |item| item.seq), items.last().map_or(0, |item| item.seq)), ..CrewFeed::default() };
     let words = |value: Option<&threads::Value>| Box::<str>::from(value.and_then(|value| value.as_str()).unwrap_or_default());
     let list = |value: Option<&threads::Value>| value.and_then(|value| value.as_array()).into_iter().flatten().filter_map(|value| Some(Box::<str>::from(value.as_str()?))).collect::<Vec<_>>();
     let answers: HashMap<u64, &threads::Item> = items.iter().filter(|item| item.kind.as_ref() == "answer")
@@ -1420,14 +1452,19 @@ fn crew_feed(items: &[threads::Item], agents: &[crew::Agent]) -> CrewFeed {
                 let stopped = item.body.get("can_continue").and_then(|value| value.as_bool()) == Some(true) || text.to_ascii_lowercase().contains("stopped after");
                 let continued = items.iter().any(|row| row.kind.as_ref() == "handoff" && row.reply_to == Some(item.seq) && row.op_id.as_deref().is_some_and(|id| id.starts_with("continue:")));
                 row.text = text.into();
-                PostKind::Notice { text: text.into(), can_continue: stopped && !continued }
+                let previous = crew::CHARTER.into_iter().filter_map(|key| {
+                    let old = item.body.get("previous")?.get(key)?;
+                    Some((key, if old.is_array() { list(Some(old)).join("\n").into() } else { words(Some(old)) }))
+                }).collect();
+                PostKind::Notice { text: text.into(), can_continue: stopped && !continued, previous }
             }
             _ => continue,
         };
         row.prepare_markdown(false);
         if row.kind == RowKind::User { crew::dispatch::link_mentions(agents, &mut row); }
         feed.rows.push(row);
-        feed.posts.push(Post { id: item.seq, by: item.author_id.clone(), kind });
+        let named = if matches!(kind, PostKind::Notice { .. }) { field("agent_id") } else { Box::default() };
+        feed.posts.push(Post { id: item.seq, by: if named.is_empty() { item.author_id.clone() } else { named }, kind });
     }
     feed
 }
@@ -1458,6 +1495,23 @@ fn crew_hides_when_the_peer_has_no_crew_route() {
     }).unwrap();
     assert!(matches!(collect(&mut client, &Page::Crew).unwrap().as_slice(), [Data::CrewUnavailable]));
     worker.join().unwrap();
+}
+
+#[test]
+fn earlier_crew_posts_stay_when_the_latest_page_is_read_again() {
+    let page = |seqs: std::ops::RangeInclusive<u64>| crew_feed(&seqs.map(|seq| threads::Item {
+        seq, kind: "message".into(), author_kind: "owner".into(), body: r#"{"text":"Post"}"#.parse().unwrap(), ..Default::default()
+    }).collect::<Vec<_>>(), &[]);
+    let ids = |feed: &CrewFeed| feed.rows.iter().map(|row| row.id).collect::<Vec<_>>();
+    let mut feed = page(4..=6);
+    feed.follow(page(1..=3));
+    assert_eq!((ids(&feed), feed.span, feed.older), ((1..=6).collect(), (1, 6), 3));
+    let mut again = page(5..=7);
+    again.follow(feed);
+    assert_eq!((ids(&again), again.posts.len(), again.span, again.older), ((1..=7).collect(), 7, (1, 7), 4));
+    let mut far = page(20..=21);
+    far.follow(again);
+    assert_eq!((ids(&far), far.span.0), (vec![20, 21], 20));
 }
 
 #[cfg(any(test, all(target_os = "macos", feature = "counting")))]

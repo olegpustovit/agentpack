@@ -94,7 +94,7 @@ impl Crew {
                     ui.row(Node::row().w(Size::Grow).gap(S[1]), |ui| {
                         let meta = META.line_height(17.0);
                         let age = utc_time_ms(&thread.updated_at).map(|at| format!("· {}", short_age(at, now)));
-                        let age_w = age.as_ref().map_or(0.0, |age| ui.text_service().width(age, meta, None).unwrap_or(0.0).ceil() + S[1]);
+                        let age_w = age.as_ref().map_or(0.0, |age| ui.text_service().width(age, meta, None).unwrap_or(0.0) + S[1]);
                         let status = match mood {
                             Mood::Needs => "asks you".into(),
                             _ if builds > 0 => format!("working on {builds} {}", if builds == 1 { "build" } else { "builds" }),

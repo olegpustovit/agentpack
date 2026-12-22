@@ -12,9 +12,9 @@ fn rule(ui: &mut Ui, node: &Handle, focused: bool) {
 /// One line `w` wide. Returns whether Enter was pressed in it.
 pub(super) fn line(ui: &mut Ui, key: &'static str, name: &str, placeholder: &str, value: &mut String, w: Size, grab: bool) -> bool {
     let mut focused = false;
-    let node = Node::row().w(w).h_px(*CTL).padding(Edges::new(S[3], 0.0, S[3], 2.0)).align(Align::Center).look(Look::NONE.fill(kit::ink(kit::SURFACE)));
+    let node = Node::row().w(w).h_px(*CTL).pad_x(S[3]).align(Align::End).look(Look::NONE.fill(kit::ink(kit::SURFACE)));
     let line = ui.row(node, |ui| {
-        let field = kit::field(ui, key, value, &kit::Field { name, placeholder, underlined: true, grab, ..Default::default() });
+        let field = kit::field(ui, key, value, &kit::Field { name, placeholder, underlined: true, grab, h: Some(*CTL + 2.0), ..Default::default() });
         if let Some(text) = field.changed { *value = text; }
         focused = field.focused;
     });

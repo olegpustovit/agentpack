@@ -26,6 +26,7 @@ pub(super) struct CrewLog<'a> {
     pub asks: &'a [crew::Ask],
     pub ask_failed: bool,
     pub sends: &'a [Sending],
+    pub earlier_pending: bool,
 }
 
 #[derive(Default)]
@@ -259,11 +260,15 @@ impl LiveView {
                     }
                     crew.draw_working(ui, id);
                 };
-                let around = Around { row: Some(&mut post), sending: Some(&mut end), ..Around::default() };
-                self.rows.prepare(&[], &feed.rows, "");
+                let (mut load, loading) = (None, &mut self.earlier_loading);
+                let reads = crate::runtime::ChatReads { earlier_pending: log.earlier_pending, ..Default::default() };
+                let mut offer = |ui: &mut Ui| load = draw_earlier(ui, loading, feed.span.0, &reads).or(load.take());
+                let around = Around { row: Some(&mut post), sending: Some(&mut end), earlier: (feed.span.0 > 1).then_some(&mut offer) };
+                let (older, rows) = feed.rows.split_at(feed.older);
+                self.rows.prepare(older, rows, "");
                 self.rows.allow_message_actions(writable, false, false, false);
-                action = self.rows.draw_with(ui, &[], &feed.rows, images, store, None, around).map(Action::Navigate);
-                action = action.take().or(retry.map(Action::Retry)).or(self.rows.take_message_action().map(Action::Message));
+                action = self.rows.draw_with(ui, older, rows, images, store, None, around).map(Action::Navigate);
+                action = action.take().or(load).or(retry.map(Action::Retry)).or(self.rows.take_message_action().map(Action::Message));
             }
             crew.draw_unavailable(ui, id);
             if !writable { return; }
@@ -324,6 +329,7 @@ impl LiveView {
                 }
             }
             Action::Retry(tag) => runtime.retry(tag),
+            Action::Earlier(before) => if let Some(thread) = thread { runtime.load_crew_earlier(thread, before); },
             _ => {}
         }
     }
