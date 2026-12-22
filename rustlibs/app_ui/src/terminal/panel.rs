@@ -1,7 +1,7 @@
 use super::TerminalView;
 use app_core::store::SessionRow;
 use app_core::terminal::{GridSize, TermDamage, TerminalError, TerminalStatus};
-use pxui::{Button, Handle, KeyCode, Mods, Ui, ui::Node};
+use pxui::{Button, Dialog, DialogButton, Handle, KeyCode, Label, Mods, Size, Split, Ui, ui::{Axis, Node}};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PanelIntent {
@@ -9,6 +9,7 @@ pub enum PanelIntent {
     /// Start a shell with the active chat as its parent.
     OpenChild,
     SelectChild(usize),
+    CloseChild(usize),
     /// Detach the active child shell and navigate to its full terminal view.
     OpenAsSession,
     Retry,
@@ -29,6 +30,9 @@ pub struct TerminalPane {
     child: bool,
     children: Vec<SessionRow>,
     child_index: Option<usize>,
+    closing: Option<usize>,
+    maximized: bool,
+    ratio: Option<f32>,
 }
 
 impl TerminalPane {
@@ -62,6 +66,13 @@ impl TerminalPane {
     pub fn set_children(&mut self, children: Vec<SessionRow>, selected: Option<usize>) {
         self.children = children;
         self.child_index = selected;
+        self.closing = None;
+    }
+
+    pub fn hide(&mut self) {
+        self.open = false;
+        self.maximized = false;
+        self.closing = None;
     }
 
     pub fn clear_view(&mut self) {
@@ -88,14 +99,35 @@ impl TerminalPane {
             self.open = true;
             self.intent = Some(PanelIntent::OpenChild);
         } else {
-            self.open = !self.open;
+            if self.open { self.hide(); } else { self.open = true; }
             self.intent = Some(PanelIntent::Toggle);
         }
+    }
+
+    pub(crate) fn draw_chat(&mut self, ui: &mut Ui, chat: &mut dyn FnMut(&mut Ui)) -> bool {
+        if !self.open {
+            chat(ui);
+            return self.draw(ui, false);
+        }
+        if self.maximized {
+            return self.draw(ui, false);
+        }
+        const SPLIT: Split = Split::DEFAULT.axis(Axis::Column).min_a(140.0).min_b(120.0);
+        let mut dirty = false;
+        let result = ui.split("chat-terminal-split", self.ratio.unwrap_or(0.61), &SPLIT, chat, &mut |ui| {
+            dirty = self.draw(ui, false);
+        });
+        if let Some(ratio) = result.ratio {
+            self.ratio = Some(ratio);
+        }
+        dirty || result.ratio.is_some()
     }
 
     pub(crate) fn draw(&mut self, ui: &mut Ui, full: bool) -> bool {
         let mut retry = None;
         let mut select = None;
+        let mut changed_layout = false;
+        let can_close = self.live_status.is_none_or(|status| !matches!(status, TerminalStatus::ReadOnly | TerminalStatus::Failed(_)));
         if !full && self.open && !self.children.is_empty() {
             ui.row(Node::row().gap(6.0).wrap(), |ui| {
                 for (index, row) in self.children.iter().enumerate() {
@@ -117,8 +149,29 @@ impl TerminalPane {
                     {
                         select = Some(PanelIntent::SelectChild(index));
                     }
+                    ui.id(pxui::ui::key_of(0, &row.id), |ui| {
+                        if ui.button("close-terminal", "Close", &Button::DEFAULT.name("Close terminal tab").disabled(!can_close)).clicked {
+                            self.closing = Some(index);
+                            changed_layout = true;
+                        }
+                    });
                 }
             });
+        }
+        if let Some(index) = self.closing.filter(|index| *index < self.children.len()) {
+            const BUTTONS: [DialogButton; 2] = [DialogButton::new("Cancel").cancel(), DialogButton::new("Close terminal").primary().danger()];
+            let result = ui.dialog("terminal-close-confirm", "Close this terminal?", &BUTTONS, &Dialog::DEFAULT, &mut |ui| {
+                ui.label("This ends the shell and any command still running in it.", Label::BODY);
+            });
+            if result.dismissed || result.chosen.is_some() {
+                self.closing = None;
+                changed_layout = true;
+                if result.chosen == Some(1) { select = Some(PanelIntent::CloseChild(index)); }
+            }
+        }
+        if !full && self.open && ui.button("maximize-terminal", if self.maximized { "Restore terminal size" } else { "Maximize terminal" }, &Button::DEFAULT).clicked {
+            self.maximized = !self.maximized;
+            changed_layout = true;
         }
         if full || self.open {
             match self.live_status {
@@ -185,8 +238,7 @@ impl TerminalPane {
         self.root = panel.terminal;
         match retry.or(select).or(panel.intent) {
             Some(PanelIntent::Toggle) => {
-                self.open = !self.open;
-                self.intent = Some(PanelIntent::Toggle);
+                self.command(false);
                 true
             }
             Some(intent) => {
@@ -194,7 +246,7 @@ impl TerminalPane {
                 self.open = true;
                 true
             }
-            None => redraw,
+            None => redraw || changed_layout,
         }
     }
 }
@@ -217,7 +269,7 @@ pub fn chat_panel(
     let mut root = None;
     if open {
         ui.id("chat-terminal", |ui| {
-            ui.column(Node::column(), |ui| {
+            ui.column(Node::column().h(Size::Grow), |ui| {
                 ui.row(Node::row(), |ui| {
                     if ui.button("terminal-new", "New", &Button::DEFAULT).clicked {
                         intent = Some(PanelIntent::OpenChild);
@@ -234,7 +286,7 @@ pub fn chat_panel(
                     }
                 });
                 if let Some(terminal) = terminal {
-                    ui.column(Node::column().w(pxui::Size::Grow).h_px(304.0), |ui| {
+                    ui.column(Node::column().w(Size::Grow).h(Size::Grow), |ui| {
                         root = Some(terminal.draw_fit(ui, true));
                     });
                 }
@@ -321,6 +373,42 @@ fn terminal_panel_selects_an_existing_child() {
         draw,
     );
     assert_eq!(panel.take_intent(), Some(PanelIntent::SelectChild(1)));
+}
+
+#[test]
+fn terminal_panel_resizes_maximizes_and_confirms_a_tab_close() {
+    use pxui::{Event, FrameIn, Role, testing};
+    let mut panel = TerminalPane::default();
+    panel.command(false);
+    let _ = panel.take_intent();
+    panel.set_children(vec![SessionRow { id: "fixture-shell".into(), name: "Project shell".into(), ..Default::default() }], Some(0));
+    let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
+    ui.set_a11y(true);
+    let mut frame = |ui: &mut Ui, events: &[Event]| {
+        ui.frame(&FrameIn::new(900.0, 800.0).events(events), &mut |ui| {
+            panel.draw_chat(ui, &mut |ui| { ui.label("Chat transcript", Label::BODY); });
+        }).unwrap();
+    };
+    let locate = |ui: &Ui, role: Role| ui.a11y_nodes().iter().find(|node| node.is_role(role)).unwrap().rect;
+    frame(&mut ui, &[]);
+    let before = locate(&ui, Role::Splitter);
+    let x = f64::from(before.x + before.w / 2.0);
+    let y = f64::from(before.y + before.h / 2.0);
+    frame(&mut ui, &[Event::pointer(Event::POINTER_PRESSED, 0, x, y)]);
+    frame(&mut ui, &[Event::pointer(Event::POINTER_MOVED, 0, x, y - 100.0)]);
+    frame(&mut ui, &[Event::pointer(Event::POINTER_RELEASED, 0, x, y - 100.0)]);
+    frame(&mut ui, &[]);
+    assert!(locate(&ui, Role::Splitter).y < before.y);
+    for (name, chat_visible) in [("Maximize terminal", false), ("Restore terminal size", true), ("Close terminal tab", true), ("Close terminal", true)] {
+        let rect = testing::find(&ui, Role::Button, name).unwrap();
+        let (x, y) = (f64::from(rect.x + rect.w / 2.0), f64::from(rect.y + rect.h / 2.0));
+        for kind in [Event::POINTER_PRESSED, Event::POINTER_RELEASED] {
+            frame(&mut ui, &[Event::pointer(kind, 0, x, y)]);
+        }
+        frame(&mut ui, &[]);
+        assert_eq!(testing::find(&ui, Role::Label, "Chat transcript").is_some(), chat_visible);
+    }
+    assert_eq!(panel.take_intent(), Some(PanelIntent::CloseChild(0)));
 }
 
 #[test]

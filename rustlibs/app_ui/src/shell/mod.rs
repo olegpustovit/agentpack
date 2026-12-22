@@ -543,31 +543,28 @@ impl Shell {
                     ui.label("Terminal", pxui::Label::TITLE);
                     return self.terminal.draw(ui, true) | dirty;
                 }
-                dirty |= self.session_tools.draw(ui);
-                if let Some(draw) = chat.as_mut() {
-                    draw(ui, &self.route);
-                    self.system.settings.draw_chat_login(ui, machine, id);
-                    return self.terminal.draw(ui, false) | dirty;
-                }
-                #[cfg(any(test, feature = "fixtures"))]
-                if let Some(index) =
-                    session.and_then(|_| store.chats.iter().position(|chat| chat.session_id == *id))
-                {
-                    if self.chat.is_none() {
-                        self.chat = ChatView::new(store);
+                let mut draw_chat = |ui: &mut Ui| {
+                    dirty |= self.session_tools.draw(ui);
+                    if let Some(draw) = chat.as_mut() {
+                        draw(ui, &self.route);
+                        self.system.settings.draw_chat_login(ui, machine, id);
+                        return;
                     }
-                    if let Some(chat) = &mut self.chat {
-                        chat.sync_route(store, index, filters);
-                        ui.id(index as u64, |ui| self.chat_action = chat.frame(ui, store));
-                        self.chat_drawn = true;
+                    #[cfg(any(test, feature = "fixtures"))]
+                    if let Some(index) = session.and_then(|_| store.chats.iter().position(|chat| chat.session_id == *id)) {
+                        if self.chat.is_none() {
+                            self.chat = ChatView::new(store);
+                        }
+                        if let Some(chat) = &mut self.chat {
+                            chat.sync_route(store, index, filters);
+                            ui.id(index as u64, |ui| self.chat_action = chat.frame(ui, store));
+                            self.chat_drawn = true;
+                        }
+                        return;
                     }
-                    return self.terminal.draw(ui, false) | dirty;
-                }
-                ui.label(
-                    session.map_or(id.as_ref(), |row| row.name.as_ref()),
-                    pxui::Label::TITLE,
-                );
-                self.terminal.draw(ui, false) | dirty
+                    ui.label(session.map_or(id.as_ref(), |row| row.name.as_ref()), pxui::Label::TITLE);
+                };
+                self.terminal.draw_chat(ui, &mut draw_chat) | dirty
             }
             Route::Project { .. } => self.project.draw(ui),
             Route::System { query, anchor } => {

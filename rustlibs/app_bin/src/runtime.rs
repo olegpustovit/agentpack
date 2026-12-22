@@ -2208,7 +2208,7 @@ impl Runtime {
                 }
                 Message::History(_) => {}
                 Message::Terminal(tag, result) => {
-                    if let Some(error) = self.terminal.accept(tag, result, store, shell) {
+                    if let Some(error) = self.terminal.accept(tag, result, store, shell, &self.net) {
                         if error.kind == ErrorKind::SignedOut {
                             self.sign_out(store, shell);
                         } else {

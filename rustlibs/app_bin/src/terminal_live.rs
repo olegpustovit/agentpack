@@ -17,12 +17,14 @@ pub(super) enum Request {
     Existing(SessionRow),
     Child(ChatKey),
     Promote(SessionRow),
+    Close(SessionRow),
 }
 
 pub(super) enum Reply {
     Attached(TermWorker, Option<SessionRow>),
     Children(Vec<SessionRow>, TermWorker),
     Promoted(SessionRow),
+    Closed(Box<str>),
 }
 
 impl Request {
@@ -48,6 +50,10 @@ impl Request {
                 child.parent_id = "".into();
                 child.running = true;
                 return Ok(Reply::Promoted(child));
+            }
+            Self::Close(child) => {
+                client.stop_session(&child.node_id, &child.id)?;
+                return Ok(Reply::Closed(child.id));
             }
         };
         Ok(Reply::Attached(attach(client, &key, tag, wake)?, child))
@@ -170,6 +176,13 @@ impl LiveTerminal {
             PanelIntent::SelectChild(index) if selected.reachable => {
                 Request::Existing(self.children.get(index)?.clone())
             }
+            PanelIntent::CloseChild(index) if selected.reachable => {
+                let child = self.children.get(index)?;
+                if child.parent_id != selected.id || child.node_id != selected.node_id {
+                    return Some(ErrorKind::InvalidResponse.into());
+                }
+                Request::Close(child.clone())
+            }
             PanelIntent::OpenChild
                 if selected.transport.as_ref() == "acp"
                     && selected.reachable
@@ -191,7 +204,7 @@ impl LiveTerminal {
         if self.in_flight {
             return None;
         }
-        let attaching = !matches!(request, Request::Promote(_));
+        let attaching = !matches!(request, Request::Promote(_) | Request::Close(_));
         if !self.enqueue(net, request) {
             return Some(ErrorKind::Unreachable.into());
         }
@@ -210,6 +223,7 @@ impl LiveTerminal {
         result: Result<Reply, Error>,
         store: &mut Store,
         shell: &mut Shell,
+        net: &NetWorker,
     ) -> Option<Error> {
         if tag != self.tag {
             return None;
@@ -262,6 +276,31 @@ impl LiveTerminal {
                     filters: Default::default(),
                 });
                 shell.terminal = pane;
+            }
+            Ok(Reply::Closed(id)) => {
+                let index = self.children.iter().position(|row| row.id == id)?;
+                self.children.remove(index);
+                if self.child.as_ref().is_some_and(|row| row.id == id) {
+                    self.worker = None;
+                    self.child = None;
+                    self.grid = None;
+                    shell.terminal.clear_view();
+                    shell.terminal.set_child(false);
+                    if let Some(next) = self.children.get(index.min(self.children.len().saturating_sub(1))) {
+                        if !self.enqueue(net, Request::Existing(next.clone())) {
+                            self.status = TerminalStatus::Failed(TerminalError::Unavailable);
+                            shell.terminal.set_live_status(Some(self.status));
+                            shell.terminal.set_children(self.children.clone(), None);
+                            return Some(ErrorKind::Unreachable.into());
+                        }
+                        self.status = TerminalStatus::Connecting;
+                        shell.terminal.set_live_status(Some(self.status));
+                    } else {
+                        shell.terminal.hide();
+                    }
+                }
+                let active = self.child.as_ref().and_then(|row| self.children.iter().position(|child| child.id == row.id));
+                shell.terminal.set_children(self.children.clone(), active);
             }
             Err(error) => {
                 if self.worker.is_none() || self.status == TerminalStatus::Connecting {

@@ -260,7 +260,7 @@ impl TerminalView {
                         let label = ui.node(
                             "terminal-line",
                             Node::DEFAULT
-                                .w_px(width)
+                                .w(Size::Grow)
                                 .h_px(ROW_HEIGHT)
                                 .at(0.0, index as f32 * ROW_HEIGHT)
                                 .role(Role::Label),

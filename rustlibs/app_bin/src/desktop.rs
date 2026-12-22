@@ -603,7 +603,7 @@ impl App {
             #[cfg(feature = "fixtures")]
             Some(PanelIntent::OpenAsSession) if _fixtures => self.show_fixture_terminal(true),
             Some(
-                intent @ (PanelIntent::Toggle | PanelIntent::OpenChild | PanelIntent::SelectChild(_) | PanelIntent::OpenAsSession | PanelIntent::Retry),
+                intent @ (PanelIntent::Toggle | PanelIntent::OpenChild | PanelIntent::SelectChild(_) | PanelIntent::CloseChild(_) | PanelIntent::OpenAsSession | PanelIntent::Retry),
             ) => {
                 if let Some(runtime) = &mut self.runtime {
                     runtime.sync_terminal(&self.store, self.app.shell_mut());
