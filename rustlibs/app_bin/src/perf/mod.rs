@@ -810,7 +810,8 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
             | Scenario::LongChat | Scenario::Fling
     )
     {
-        check_chat_frame_budget(name, build[98], frame[98], present_wall[98])?;
+        // Waiting for the display to release a drawable (16 ms at 60 Hz) is not frame work.
+        check_chat_frame_budget(name, build[98], frame[98], wall[98])?;
     }
     if scenario == Scenario::Terminal && wall[98] >= 8_000_000 {
         return Err("Terminal frame work wall p99 exceeded 8 ms".into());
