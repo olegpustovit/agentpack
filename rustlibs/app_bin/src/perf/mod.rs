@@ -410,6 +410,9 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
     let mut terminal = (scenario == Scenario::Terminal)
         .then(terminal::Burst::start)
         .transpose()?;
+    if terminal.is_some() {
+        terminal::check_throughput()?;
+    }
     for index in 0..WARMUP_FRAMES + MEASURED_FRAMES {
         if index == WARMUP_FRAMES
             && matches!(
