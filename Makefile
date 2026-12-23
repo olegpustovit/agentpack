@@ -15,6 +15,8 @@ APP_COUNTING = $(if $(filter 1,$(COUNTING)),--features counting)
 APP_BIN_FEATURES = $(strip $(if $(filter 1,$(COUNTING)),counting) $(if $(filter debug,$(APP_PROFILE)),fixtures) $(APP_FEATURES))
 APP_BIN_FEATURES_FLAG = $(if $(APP_BIN_FEATURES),--features "$(APP_BIN_FEATURES)")
 APP_BUILD_CMD = build
+# The shipped app names its sources without the folders of the machine that built it.
+APP_PATHS_ENV = $(if $(filter app,$(APP_PROFILE)),RUSTFLAGS="$$RUSTFLAGS --remap-path-prefix=$${CARGO_HOME:-$$HOME/.cargo}/registry/src/index.crates.io-1949cf8c6b5b557f/= --remap-path-prefix=$(CURDIR)/=")
 APP_BUNDLE_DIR = $(abspath $(CARGO_TARGET_DIR))/bundle
 MACOS_APP_INSTALL_DIR ?= /Applications
 MACOS_ARCHIVES ?= dist
@@ -90,7 +92,7 @@ $(APP_SDL): scripts/build-sdl-macos.sh pxui/packaging/sdl3.lock
 endif
 
 app-build: app-lib $(APP_SDL)
-	cd rustlibs && $(SLOT) env PXUI_CONSUMER_DEFAULT_STACK=1 $(APP_SDL_ENV) $(CARGO) $(APP_BUILD_CMD) --locked -p app_bin --bin agentpack-app $(APP_CARGO_PROFILE) $(APP_BIN_FEATURES_FLAG) --target-dir "$(abspath $(CARGO_TARGET_DIR))" $(APP_LINK_FLAGS)
+	cd rustlibs && $(SLOT) env PXUI_CONSUMER_DEFAULT_STACK=1 $(APP_PATHS_ENV) $(APP_SDL_ENV) $(CARGO) $(APP_BUILD_CMD) --locked -p app_bin --bin agentpack-app $(APP_CARGO_PROFILE) $(APP_BIN_FEATURES_FLAG) --target-dir "$(abspath $(CARGO_TARGET_DIR))" $(APP_LINK_FLAGS)
 	$(APP_STRIP)
 
 app-run: app-build
