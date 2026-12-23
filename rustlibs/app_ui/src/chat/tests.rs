@@ -345,3 +345,26 @@ fn sign_in_card_offers_the_gateway_methods_and_selects_one() {
     assert!(ui.a11y_nodes().iter().any(|node| ui.a11y_name_of(node).starts_with("Couldn't sign Claude in.")));
     assert!(testing::find(&ui, Role::Button, "Claude account").is_some());
 }
+
+#[test]
+fn queue_editor_follows_the_message_after_an_earlier_delivery() {
+    let mut composer = Composer::default();
+    let delivered = std::cell::Cell::new(false);
+    let mut saved = None;
+    let mut build = |ui: &mut Ui| {
+        ui.column(pxui::ui::Node::column(), |ui| {
+            for &id in if delivered.get() { &["second"][..] } else { &["first", "second"][..] } {
+                let row = Queued { key: id, text: id, images: 0, steering: false, editable: true };
+                if let Some(QueueEdit::Save(text)) = composer.queue_row(ui, &row) { saved = Some((id, text)); }
+            }
+        });
+    };
+    let mut ui = crate::doc::frames(2, &mut build);
+    let second = ui.a11y_nodes().iter().filter(|node| ui.a11y_name_of(node) == "Edit queued message").nth(1).unwrap().rect;
+    testing::click(&mut ui, (second.x + second.w / 2.0).into(), (second.y + second.h / 2.0).into(), &mut build);
+    delivered.set(true);
+    testing::frame(&mut ui, &[], &mut build);
+    let save = testing::find(&ui, Role::Button, "Save").unwrap();
+    testing::click(&mut ui, (save.x + save.w / 2.0).into(), (save.y + save.h / 2.0).into(), &mut build);
+    assert_eq!(saved, Some(("second", "second".into())));
+}

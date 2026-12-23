@@ -5,6 +5,7 @@ use app_core::images::Attachment;
 use pxui::ui::{Align, Edges, Look, Node, Overlay, Size};
 use pxui::{KeyCode, Mods, ProseArea, ProseMark, TextSpan, Ui};
 use std::collections::VecDeque;
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 // The gateway runs these itself, at the start of a line only: name, argument, what it does.
 const GATEWAY: &[(&str, &str, &str)] = &[
@@ -55,7 +56,7 @@ pub struct Reference {
 
 /// One waiting message over the field.
 pub struct Queued<'a> {
-    pub key: u64,
+    pub key: &'a str,
     pub text: &'a str,
     pub images: usize,
     pub steering: bool,
@@ -108,7 +109,7 @@ pub struct Composer {
     width: f32,
     asked: bool,
     marks: Vec<ProseMark>,
-    editing: Option<(u64, String)>,
+    editing: Option<(Box<str>, String)>,
     files: Vec<Attachment>,
     pub(super) queue: VecDeque<Prompt>,
     pub(super) sent: Vec<Prompt>,
@@ -413,9 +414,11 @@ impl Composer {
     /// A message waiting for the turn, with what can still be done to it.
     pub fn queue_row(&mut self, ui: &mut Ui, row: &Queued<'_>) -> Option<QueueEdit> {
         let mut out = None;
-        ui.id(row.key, |ui| {
+        let mut key = DefaultHasher::new();
+        row.key.hash(&mut key);
+        ui.id(key.finish(), |ui| {
             ui.row(Node::row().w(Size::Grow).min_h(*CTL).align(Align::Center).gap(S[4]), |ui| {
-                if let Some((_, text)) = self.editing.as_mut().filter(|(key, _)| *key == row.key) {
+                if let Some((_, text)) = self.editing.as_mut().filter(|(key, _)| key.as_ref() == row.key) {
                     let field = kit::field(ui, "edit", text, &kit::Field { name: "Edit queued message", ..Default::default() });
                     let save = field.focused && ui.key_pressed(KeyCode::Enter, Mods::NONE);
                     if let Some(next) = field.changed { *text = next; }
@@ -447,7 +450,7 @@ impl Composer {
                 if !row.steering && small(ui, "send-now", "Send now").clicked { out = Some(QueueEdit::SendNow); }
                 let edit = small(ui, "edit", "Edit");
                 ui.a11y_name(&edit.handle, "Edit queued message");
-                if edit.clicked { self.editing = Some((row.key, row.text.into())); }
+                if edit.clicked { self.editing = Some((row.key.into(), row.text.into())); }
                 let remove = small(ui, "remove", "Remove");
                 ui.a11y_name(&remove.handle, "Remove queued message");
                 if remove.clicked { out = Some(QueueEdit::Remove); }

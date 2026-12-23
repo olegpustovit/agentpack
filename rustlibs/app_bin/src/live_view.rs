@@ -84,7 +84,7 @@ impl DraftSlot {
 pub(super) enum Action {
     Compose(ComposerAction),
     Configure(ConfigAction),
-    Queue(usize, QueueEdit),
+    Queue(Box<str>, QueueEdit),
     Answer(RequestAction),
     /// Signs the open chat's agent in this way.
     SignIn(Box<str>),
@@ -682,10 +682,10 @@ impl LiveView {
         let mut next = false;
         if let Some(controls) = live.controls() {
             app_ui::chat::column(ui, pxui::ui::Edges::ZERO, |ui| { ui.column(pxui::ui::Node::column().w(pxui::Size::Grow).gap(4.0), |ui| {
-                for (i, queued) in controls.queue.iter().enumerate().filter(|(_, row)| !row.from_agent && !queue_changing(live, row)) {
+                for queued in controls.queue.iter().filter(|row| !row.from_agent && !queue_changing(live, row)) {
                     next |= !queued.steering;
-                    let row = Queued { key: i as u64, text: &queued.text, images: queued.files.len(), steering: queued.steering, editable };
-                    if let Some(edit) = composer.queue_row(ui, &row) { action = Some(Action::Queue(i, edit)); }
+                    let row = Queued { key: &queued.id, text: &queued.text, images: queued.files.len(), steering: queued.steering, editable };
+                    if let Some(edit) = composer.queue_row(ui, &row) { action = Some(Action::Queue(queued.id.clone(), edit)); }
                 }
                 // Replies of helpers reach the agent by themselves: how many are waiting is all there is to know.
                 let waiting = controls.queue.iter().filter(|row| row.from_agent).count();
@@ -988,8 +988,8 @@ impl LiveView {
                     }
                 }
             }
-            Action::Queue(index, edit) => {
-                if let Some(id) = runtime.controls().and_then(|controls| controls.queue.get(index)).map(|row| row.id.clone()) {
+            Action::Queue(id, edit) => {
+                if writable(store, runtime) {
                     runtime.send(match edit {
                         QueueEdit::Save(text) => Operation::EditQueue { id, text: text.into() },
                         edit => Operation::Queue { id, send_now: matches!(edit, QueueEdit::SendNow) },
