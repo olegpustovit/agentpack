@@ -307,7 +307,7 @@ pub(super) fn pending(ui: &mut Ui, busy: bool, h: f32, mut f: impl FnMut(&mut Ui
 }
 
 /// The web's look of what waits for an answer.
-pub(super) fn fade(ui: &mut Ui, view: &Handle, busy: bool) { ui.set_view(view, &pxui::ui::ViewTransform::DEFAULT.opacity(if busy { 0.6 } else { 1.0 })); }
+pub(crate) fn fade(ui: &mut Ui, view: &Handle, busy: bool) { ui.set_view(view, &pxui::ui::ViewTransform::DEFAULT.opacity(if busy { 0.6 } else { 1.0 })); }
 
 /// The height of a small button: `size="sm"`.
 pub(super) static SMALL_CTL: kit::Fit<f32> = kit::Fit(24.0, 44.0);

@@ -155,8 +155,9 @@ impl GatewayForm {
             }
         });
         if !changed { self.error = failure; }
-        ui.column(Node::column().w(Size::Grow).look(if busy { Look::NONE.opacity(0.6) } else { Look::NONE }), |ui| {
-            submit |= wide(ui, "gateway-submit", if claim { "Claim gateway" } else { "Sign in" }, Level::Primary, false);
+        ui.column(Node::column().w(Size::Grow).align(Align::Stretch), |ui| {
+            let view = ui.view_of("pending", &ui.now().to_bits(), |ui| submit |= wide(ui, "gateway-submit", if claim { "Claim gateway" } else { "Sign in" }, Level::Primary, false));
+            crate::settings::ledger::fade(ui, &view, busy);
         });
         if busy || !(submit || retry) { return changed.then_some(GatewayAction::Redraw); }
         self.refused = login_errors(claim, legacy, &self.email, &self.password, &self.confirm);
@@ -361,6 +362,8 @@ fn enter_in_the_password_signs_in() {
     };
     for _ in 0..2 { frame(&mut ui, &[]); }
     let field = testing::find(&ui, Role::TextField, "Password").unwrap();
+    let button = testing::find(&ui, Role::Button, "Sign in").unwrap();
+    assert_eq!((button.x, button.w), (field.x, field.w));
     for kind in [Event::POINTER_PRESSED, Event::POINTER_RELEASED] { frame(&mut ui, &[Event::pointer(kind, 0, f64::from(field.x) + 20.0, f64::from(field.y) + 9.0)]); }
     assert!(matches!(frame(&mut ui, &[Event::key(Event::KEY_PRESSED, input::Key::Enter.code())]), Some(GatewayAction::Authenticate { .. })));
 }

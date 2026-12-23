@@ -271,6 +271,8 @@ pub struct Field<'a> {
     pub number: Option<f32>,
     /// Takes the keyboard this frame.
     pub grab: bool,
+    /// With `grab`: selects the text, which typing then replaces.
+    pub select: bool,
     /// A page's search row: its text starts 8 px in.
     pub near: bool,
     /// Its height in place of a control's: an edit in a line of text.
@@ -301,7 +303,7 @@ pub fn field<K: Into<Key>>(ui: &mut Ui, key: K, value: &str, field: &Field<'_>) 
     let lead = field.number.map_or(0, |w| (w - 2.0 * S[4] - 4.0 - ui.text_service().width(value, *BODY, None).unwrap_or(0.0)).max(0.0) as u16);
     let mut options = TextField::DEFAULT.name(field.name).secure(field.secure).email_keyboard(field.email).variant(if field.underlined { 1 } else if field.near { NEAR } else if field.invalid { 2 } else if field.quiet { QUIET + lead } else { 0 });
     if field.email || field.literal { options = options.autocorrect(false).capitalization(Capitalize::None); }
-    if field.grab { options = options.grab(false); }
+    if field.grab { options = options.grab(field.select); }
     let mut out = None;
     let key = key.into();
     let handle = ui.stack(Node::stack().w(Size::Grow).h_px(field.h.unwrap_or(*CTL)), |ui| {

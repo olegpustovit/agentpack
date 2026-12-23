@@ -971,7 +971,7 @@ fn draw_chat(ui: &mut Ui, store: &Store, crew: &Crew, row: &Row, selected: bool,
 fn draw_rename(ui: &mut Ui, rename: &Rename, child: bool, act: &mut dyn FnMut(RowAction)) {
     let (h, inset) = if child { (*ROW, child_inset()) } else { (*ROW_LIST, *LIST_PAD) };
     ui.row(Node::row().w(Size::Grow).h_px(h).padding(Edges::ZERO.l(inset).r(*LIST_PAD)).align(Align::Center), |ui| {
-        let field = kit::field(ui, "session-name", &rename.text, &kit::Field { name: "Session name", grab: rename.grab, ..Default::default() });
+        let field = kit::field(ui, "session-name", &rename.text, &kit::Field { name: "Session name", grab: rename.grab, select: true, ..Default::default() });
         let done = field.focused && ui.key_pressed(pxui::KeyCode::Enter, pxui::Mods::NONE) || !field.focused && !rename.grab;
         if field.focused && ui.key_pressed(pxui::KeyCode::Escape, pxui::Mods::NONE) {
             act(RowAction::RenameEnd { save: false });
