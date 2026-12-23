@@ -446,7 +446,7 @@ impl LiveRows {
             &|i| keys.borrow()[i].id as i64,
             &mut |ui, part, _| match part {
                 SectionPart::Leading => if let Some(draw) = &mut around.earlier {
-                    super::column(ui, Edges::ZERO.t(12.0), |ui| {
+                    super::column(ui, "row", Edges::ZERO.t(12.0), |ui| {
                         ui.row(Node::row().w(Size::Grow).min_h(*ROW).gap(6.0).align(Align::Center).justify(Justify::Center), |ui| draw(ui));
                     });
                 },
@@ -537,7 +537,7 @@ impl LiveRows {
 
     // A thread with nothing in it yet.
     fn draw_empty(&mut self, ui: &mut Ui, source: &Source<'_>, around: &mut Around<'_>) {
-        ui.column(Node::column().w(Size::Grow).h(Size::Grow), |ui| super::column(ui, Edges::ZERO.t(12.0), |ui| {
+        ui.column(Node::column().w(Size::Grow).h(Size::Grow), |ui| super::column(ui, "empty", Edges::ZERO.t(12.0), |ui| {
             self.draw_end(ui, source, around);
             if around.card.is_none() && around.sending.is_none() && self.progress_since.is_none() && source.approval(&self.subagent).is_none() {
                 let words = if self.subagent.is_empty() { "No messages yet." } else { "This subagent isn't in the loaded part of the conversation." };
@@ -1028,7 +1028,7 @@ pub fn helper_of<'a>(mut rows: impl Iterator<Item = &'a Row>, id: &str) -> Optio
 /// Under a running subagent's thread: whose helper it is, and the word that stops it. True when that was pressed.
 pub fn helper_foot(ui: &mut Ui, agent: &str) -> bool {
     let mut stop = false;
-    super::column(ui, Edges::ZERO.b(12.0), |ui| {
+    super::column(ui, "row", Edges::ZERO.b(12.0), |ui| {
         ui.node("edge", Node::row().w(Size::Grow).h_px(2.0).look(Look::NONE.fill(ink(TEXT))));
         ui.row(Node::row().w(Size::Grow).padding(Edges::ZERO.t(4.0)).align(Align::Center).justify(Justify::SpaceBetween), |ui| {
             ui.label_fmt(format_args!("{agent}'s helper"), *META);

@@ -248,7 +248,7 @@ impl Dock {
             }));
         };
         // The slab runs from edge to edge on a phone.
-        if kit::phone() { slab(ui, &mut body); } else { super::column(ui, Edges::ZERO, |ui| slab(ui, &mut body)); }
+        if kit::phone() { slab(ui, &mut body); } else { super::column(ui, "request", Edges::ZERO, |ui| slab(ui, &mut body)); }
         action
     }
 

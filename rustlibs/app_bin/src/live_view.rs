@@ -360,7 +360,7 @@ impl LiveView {
 
     pub(super) fn draw_loading(&mut self, ui: &mut Ui, pending: bool) -> bool {
         let mut shown = false;
-        app_ui::chat::column(ui, pxui::ui::Edges::ZERO.t(if pending { 12.0 } else { 0.0 }), |ui| shown = self.loading.lines(ui, pending, "Loading conversation", 3));
+        app_ui::chat::column(ui, "loading", pxui::ui::Edges::ZERO.t(if pending { 12.0 } else { 0.0 }), |ui| shown = self.loading.lines(ui, pending, "Loading conversation", 3));
         shown
     }
 
@@ -636,7 +636,7 @@ impl LiveView {
                     ("Needs update", false) => "This peer needs an update to show this conversation.",
                     _ => label,
                 };
-                app_ui::chat::column(ui, pxui::ui::Edges::ZERO.t(12.0), |ui| { 
+                app_ui::chat::column(ui, "unavailable", pxui::ui::Edges::ZERO.t(12.0), |ui| { 
                     if kit::banner(ui, "unavailable", kit::Tone::Warn, text, if label == "Needs update" { "" } else { "Retry" }) { action = Some(Action::Reopen); }
                 });
             }
@@ -724,7 +724,7 @@ impl LiveView {
             else { "Send now interrupts the current turn and sends the queued message." };
         let mut next = false;
         if let Some(controls) = live.controls() {
-            app_ui::chat::column(ui, pxui::ui::Edges::ZERO, |ui| { ui.column(pxui::ui::Node::column().w(pxui::Size::Grow).gap(4.0), |ui| {
+            app_ui::chat::column(ui, "queue", pxui::ui::Edges::ZERO, |ui| { ui.column(pxui::ui::Node::column().w(pxui::Size::Grow).gap(4.0), |ui| {
                 for queued in controls.queue.iter().filter(|row| !row.from_agent && !queue_changing(live, row)) {
                     next |= !queued.steering;
                     let text = live.sends.iter().rev().filter(|send| {
@@ -748,7 +748,7 @@ impl LiveView {
         if let Some(row) = session.filter(|row| &*row.conversation_state == "idle" && !row.waiting.is_empty()) {
             let detail = row.waiting_for(now, &|id| store.sessions.iter().find(|row| *row.id == *id).map(|row| session_label(row).into()));
             if !detail.is_empty() {
-                app_ui::chat::column(ui, pxui::ui::Edges::xy(0.0, 8.0), |ui| {
+                app_ui::chat::column(ui, "waiting", pxui::ui::Edges::xy(0.0, 8.0), |ui| {
                     ui.label_fmt(format_args!("Waiting for {detail} · {agent} wakes by itself"), app_ui::kit::META.ellipsis());
                 });
             }

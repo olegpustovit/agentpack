@@ -168,7 +168,7 @@ impl Goal {
         if goal.is_none() && plan.is_empty() { return None; }
         let mut action = None;
         let done = plan.iter().filter(|step| step.state == StepState::Completed).count();
-        super::column(ui, Edges::ZERO, |ui| {
+        super::column(ui, "goal", Edges::ZERO, |ui| {
             ui.row(Node::row().w(Size::Grow).min_h(*CTL).align(pxui::ui::Align::Center).gap(S[4]), |ui| {
                 let line = kit::press(ui, "goal-details", if goal.is_some() { "Goal" } else { "Plan" }, Node::row().w(Size::Grow).min_h(*CTL).align(pxui::ui::Align::Center).gap(S[2]), &Pressable::DEFAULT, |ui, _| {
                     if let Some(goal) = goal {

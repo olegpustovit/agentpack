@@ -294,7 +294,7 @@ impl Composer {
                 .into_iter().find(|(key, _)| ui.key_pressed(*key, Mods::NONE)).map(|(_, edit)| edit)
         };
         let ready = !self.draft.trim().is_empty() || !self.files.is_empty();
-        super::column(ui, Edges::new(0.0, S[3], 0.0, S[1]), |ui| {
+        super::column(ui, "composer", Edges::new(0.0, S[3], 0.0, S[1]), |ui| {
             if self.failed.is_some() && small(ui, "retry", "Retry").clicked { action = Some(Edit::Retry); }
             for (i, file) in self.files.iter().enumerate() {
                 let thumbnail = ask.images.and_then(|images| thumbnail(images, file));
@@ -834,6 +834,26 @@ mod tests {
             Some(SendMode::Queue)
         );
         assert_eq!(send_mode(true, true, true, true, true, false), None);
+    }
+
+    #[test]
+    fn the_composer_keeps_the_keyboard_while_lines_above_it_come_and_go() {
+        use pxui::{testing, Role};
+        let mut composer = Composer::default();
+        let above = std::cell::Cell::new(false);
+        let mut build = |ui: &mut Ui| {
+            if above.get() { super::super::column(ui, "waiting", Edges::ZERO, |ui| { ui.label("Waiting for a helper", *kit::META); }); }
+            composer.draw(ui, &Ask::default(), &mut |_| {});
+        };
+        let mut ui = crate::doc::frames(2, &mut build);
+        let area = testing::find(&ui, Role::TextArea, "Message").unwrap();
+        testing::click(&mut ui, f64::from(area.x + 3.0), f64::from(area.y + 3.0), &mut build);
+        assert!(ui.text_input_focused());
+        for shown in [true, false] {
+            above.set(shown);
+            for _ in 0..2 { testing::frame(&mut ui, &[], &mut build); }
+            assert!(ui.text_input_focused(), "line above shown: {shown}");
+        }
     }
 
     #[test]

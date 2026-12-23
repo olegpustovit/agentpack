@@ -25,11 +25,13 @@ pub use panels::{Changes, ChangesAction, Goal, GoalAction, Panel};
 use crate::kit;
 use pxui::{Flags, Handle, Label, Point, Ui, ui::context_clicked};
 
-/// "f" in the 760 px page column, "pad" around it.
-pub fn column(ui: &mut Ui, pad: pxui::ui::Edges, mut f: impl FnMut(&mut Ui)) {
+/// "f" in the 760 px page column, "pad" around it. The key keeps what "f" draws the same thing, keyboard focus included,
+/// while other columns come and go above it: containers without one are known by their place.
+pub fn column(ui: &mut Ui, key: &'static str, pad: pxui::ui::Edges, mut f: impl FnMut(&mut Ui)) {
     use pxui::ui::{Justify, Node, Size};
     let pad = pad.l(*kit::ORIGIN).r(*kit::ORIGIN);
-    ui.row(Node::row().w(Size::Grow).padding(pad).justify(Justify::Center), |ui| { ui.column(Node::column().w(Size::Grow).max_w(*kit::MEASURE), |ui| f(ui)); });
+    let row = ui.node(key, Node::row().w(Size::Grow).padding(pad).justify(Justify::Center));
+    ui.within(&row, &mut |ui| { ui.column(Node::column().w(Size::Grow).max_w(*kit::MEASURE), |ui| f(ui)); });
 }
 
 /// A filled multi-line field "rows" lines high; returns the new text when it changed.

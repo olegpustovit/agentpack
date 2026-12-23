@@ -111,7 +111,7 @@ impl Review {
         self.top = self.top.min(files.len().saturating_sub(1));
         let pane = Node::column().w(Size::Grow).h(Size::Grow).look(Look::NONE.fill(ink(kit::BG))).flags(super::CONTEXT_HIT).role(pxui::Role::Group);
         let pane = ui.column(pane, |ui| {
-            super::column(ui, Edges::ZERO, |ui| { ui.row(Node::row().w(Size::Grow).min_h(40.0).align(Align::Center).gap(S[5]), |ui| {
+            super::column(ui, "bar", Edges::ZERO, |ui| { ui.row(Node::row().w(Size::Grow).min_h(40.0).align(Align::Center).gap(S[5]), |ui| {
                 ui.row(Node::row().w(Size::Grow).align(Align::Baseline).gap(S[4]), |ui| {
                     ui.label_fmt(format_args!("{} {} changed", files.len(), if files.len() == 1 { "file" } else { "files" }), kit::HEAD.ellipsis().role(pxui::Role::Heading));
                     if !files.is_empty() {
@@ -161,7 +161,7 @@ impl Review {
                 // The head of the file at the top stays there; its own row would only repeat it.
                 SectionPart::Header => {
                     let node = Node::column().w(Size::Grow).look(Look::NONE.fill(ink(kit::BG)));
-                    ui.column(node, |ui| super::column(ui, Edges::ZERO, |ui| self.head(ui, files, self.top, action)));
+                    ui.column(node, |ui| super::column(ui, "head", Edges::ZERO, |ui| self.head(ui, files, self.top, action)));
                     return;
                 }
                 SectionPart::Row(row) => row,
@@ -173,7 +173,7 @@ impl Review {
             if above.is_none() && rect.y + rect.h > self.edge {
                 above = Some(if matches!(item, Item::Head(_)) && rect.y + 24.0 > self.edge { file.saturating_sub(1) } else { file });
             }
-            super::column(ui, Edges::ZERO, |ui| match item {
+            super::column(ui, "item", Edges::ZERO, |ui| match item {
                 Item::Head(0) => { ui.node("first", Node::DEFAULT.h_px(0.0)); }
                 Item::Head(file) => {
                     // 24 px under the file before.
