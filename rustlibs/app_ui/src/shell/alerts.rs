@@ -2,7 +2,7 @@ use app_core::events::StreamState;
 use pxui::ui::{Align, Node, Role, Size};
 use pxui::{Pressable, Ui};
 
-use crate::kit::{self, CTL, DANGER, MARGIN, META, S, TEXT, TEXT2, WASH};
+use crate::kit::{self, CTL, DANGER, LIST_PAD, META, S, TEXT, TEXT2, WASH};
 
 pub fn copy_trace(ui: &mut Ui, trace: Option<&str>) {
     if let Some(trace) = trace {
@@ -151,7 +151,7 @@ impl Alerts {
             if let Some(since) = self.disconnected_at { ui.repaint_after((since + 10.0 - ui.now()).max(0.0)); }
             return false;
         };
-        ui.row(Node::row().w(Size::Grow).h_px(*CTL).pad_x(*MARGIN).gap(S[0]).align(Align::Center).role(Role::StatusBar), |ui| {
+        ui.row(Node::row().w(Size::Grow).h_px(*CTL).pad_x(*LIST_PAD).gap(S[0]).align(Align::Center).role(Role::StatusBar), |ui| {
             ui.label(label, META.weight(600).color(TEXT));
             // Nothing to try again: the gateway sees the network return by itself.
             if self.stream == Some(StreamState::Connected) { return; }
@@ -201,7 +201,7 @@ pub(super) fn activity(ui: &mut Ui, message: &str, failed: bool, words: &[(&'sta
     let mut pressed = None;
     // One word fits beside the message, which then ends in an ellipsis; more of them wrap under it.
     let single = words.iter().filter(|(_, shown)| *shown).count() < 2;
-    let row = Node::row().w(Size::Grow).pad_x(*MARGIN).gap(S[3]).align(Align::Center).role(Role::StatusBar);
+    let row = Node::row().w(Size::Grow).pad_x(*LIST_PAD).gap(S[3]).align(Align::Center).role(Role::StatusBar);
     // A view fills a column that has a height, so this one gives it none.
     ui.column(Node::column().w(Size::Grow), |ui| { crate::motion::arrive(ui, pxui::ui::key_of(0, message), crate::motion::Move::Set, 0.0, |ui| {
     let line = ui.row(if single { row } else { row.wrap() }, |ui| {
