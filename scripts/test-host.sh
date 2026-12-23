@@ -2,7 +2,7 @@
 # Run every ap-host test through `cargo t` (isolated HOME and agent homes, 5 s per case) in
 # shards of 20 names to fit cargo t's 60 s run limit. Run from rustlibs/.
 set -uo pipefail
-# macOS scans each new fixture executable, so 39 replays exceed their 2 s budget there. Linux requires them all.
+# Replays take about five times longer on macOS, and load pushes some past their 2 s budget there. Linux requires them all.
 [ "$(uname -s)" != Darwin ] || export AP_T_ALLOW_SKIP="${AP_T_ALLOW_SKIP-1}"
 bins=$(cargo test --locked --no-run --message-format=json -p ap-host | python3 -c "import json,sys
 for l in sys.stdin:
