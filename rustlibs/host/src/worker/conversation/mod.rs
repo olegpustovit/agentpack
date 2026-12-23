@@ -207,7 +207,6 @@ pub(super) fn run(
             deferred: None,
             pause: None,
             goal_held: false,
-            cleared_goal: None,
             goal_used: 0,
             goal_cost: 0.,
             sign_in_lost: false,
@@ -219,6 +218,7 @@ pub(super) fn run(
         chat.goal_held = matches!(field(&chat.log.goal, "state"), "blocked" | "paused");
         let interrupted = chat.log.fold.in_turn;
         chat.start(env, false)?;
+        chat.restore_goal()?;
         if interrupted && resume && chat.log.queue.is_empty() {
             chat.log.append("turn_end", json!({"stopReason":"error"}))?;
             chat.continue_interrupted()?;
@@ -486,7 +486,6 @@ struct Chat<'a> {
     deferred: Option<String>,
     pause: Option<(u64, Request, Instant)>,
     goal_held: bool,
-    cleared_goal: Option<Value>,
     goal_used: i64,
     goal_cost: f64,
     sign_in_lost: bool,

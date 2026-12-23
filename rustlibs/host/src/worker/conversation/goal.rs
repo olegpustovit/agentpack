@@ -35,6 +35,44 @@ impl Support {
     }
 }
 
+/// The goal the last clear took, and whether that clear was dropped before the agent read it. Follows the log, so a restart keeps it.
+#[derive(Default)]
+pub(super) struct Clears {
+    last: Value,
+    pub was: Value,
+    queued: Value,
+    lost: bool,
+}
+impl Clears {
+    pub fn apply(&mut self, e: &Value) {
+        let p = &e["payload"];
+        match field(e, "kind") {
+            "goal_update" => {
+                let last = std::mem::take(&mut self.last);
+                *self = if p["state"] == "cleared" {
+                    Self { was: last, ..Self::default() }
+                } else {
+                    Self { last: p.clone(), ..Self::default() }
+                };
+            }
+            "queued_prompt" if p["goal"] == true && p["text"]["text"] == "/goal clear" => {
+                self.queued = p["queueId"].clone();
+            }
+            "dequeued_prompt" if !self.queued.is_null() && p["queueId"] == self.queued => {
+                self.lost = p["reason"] == "removed";
+            }
+            // The agent's own word on its goal settles it.
+            "session_info_update" if p["_meta"]["jetbrains"]["air"].get("goal").is_some() => {
+                self.lost = false;
+            }
+            _ => {}
+        }
+    }
+    fn restores(&self) -> bool {
+        self.lost && !self.was.is_null()
+    }
+}
+
 fn transition(goal: &mut Value, state: &str, reason: &str, time: i64) {
     if state == "active" && goal["state"] != "active" {
         goal["resumed_at"] = json!(time);
@@ -234,18 +272,14 @@ impl Chat<'_> {
     }
     fn publish_goal(&mut self, g: Value) -> Result<()> {
         if g != self.log.goal {
-            if g["state"] == "cleared" {
-                self.cleared_goal = Some(self.log.goal.clone());
-            }
             self.log.append("goal_update", g)?;
         }
         Ok(())
     }
     /// The clear never reached the agent, so it still pursues the goal.
-    pub(super) fn restore_goal(&mut self, removed: &Value) -> Result<()> {
-        let clears = removed["goal"] == true && removed["text"]["text"] == "/goal clear";
-        if let Some(goal) = self.cleared_goal.take_if(|_| clears && self.log.goal.is_null()) {
-            self.log.append("goal_update", goal)?;
+    pub(super) fn restore_goal(&mut self) -> Result<()> {
+        if self.log.goal.is_null() && self.log.clears.restores() {
+            self.log.append("goal_update", self.log.clears.was.clone())?;
         }
         Ok(())
     }
@@ -324,10 +358,8 @@ impl Chat<'_> {
         let objective = field(snapshot, "objective");
         if state == "met"
             && g.is_null()
-            && self
-                .cleared_goal
-                .as_ref()
-                .is_some_and(|last| objective.starts_with(field(last, "objective")) || objective.is_empty())
+            && !self.log.clears.was.is_null()
+            && (objective.is_empty() || objective.starts_with(field(&self.log.clears.was, "objective")))
         {
             return Ok(());
         }
@@ -436,6 +468,27 @@ impl Chat<'_> {
         }
         self.publish_goal(g)
     }
+}
+#[test]
+fn a_clear_dropped_before_the_agent_read_it_gives_the_goal_back() {
+    let goal = json!({"kind":"goal_update","payload":{"state":"active","objective":"Ship it"}});
+    let cleared = json!({"kind":"goal_update","payload":{"state":"cleared","objective":"Ship it"}});
+    let queued = json!({"kind":"queued_prompt","payload":{"goal":true,"queueId":"q","text":{"text":"/goal clear"}}});
+    let removed = |id: &str| json!({"kind":"dequeued_prompt","payload":{"queueId":id,"reason":"removed"}});
+    let read = json!({"kind":"prompt","payload":{"goal":true,"queueId":"q"}});
+    let gone = json!({"kind":"session_info_update","payload":{"_meta":{"jetbrains":{"air":{"goal":null}}}}});
+    let after = |events: &[&Value]| {
+        let mut clears = Clears::default();
+        events.iter().for_each(|e| clears.apply(e));
+        clears.restores().then(|| clears.was["objective"].clone())
+    };
+    let lost = removed("q");
+    assert_eq!(after(&[&goal, &cleared, &queued, &lost]), Some(json!("Ship it")));
+    assert_eq!(after(&[&goal, &cleared, &queued, &removed("other")]), None);
+    assert_eq!(after(&[&goal, &cleared, &queued, &read]), None);
+    assert_eq!(after(&[&goal, &cleared, &queued, &lost, &gone]), None);
+    assert_eq!(after(&[&goal, &cleared, &queued, &lost, &goal]), None, "restored once");
+    assert_eq!(after(&[&goal, &queued, &lost]), None, "a pause sends the same words");
 }
 #[test]
 fn goal_verdict_and_limits() {

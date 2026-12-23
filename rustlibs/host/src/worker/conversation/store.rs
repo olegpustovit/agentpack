@@ -66,6 +66,7 @@ pub(super) struct Log<'a> {
     pub fold: ap_thread::Thread,
     pub queue: VecDeque<Value>,
     pub goal: Value,
+    pub clears: goal::Clears,
     message: [String; 3],
     stored: Value,
     restored: i64,
@@ -90,6 +91,7 @@ impl<'a> Log<'a> {
             fold: Default::default(),
             queue: VecDeque::new(),
             goal: Value::Null,
+            clears: Default::default(),
             message: Default::default(),
             stored: Value::Null,
             restored: 0,
@@ -121,6 +123,7 @@ impl<'a> Log<'a> {
                 }
                 log.fold.apply(&e);
                 log.children.apply(&e);
+                log.clears.apply(&e);
                 if e["kind"] == "session_info_update" && !title(&e["payload"]).is_empty() {
                     log.title = title(&e["payload"]).into();
                 }
@@ -305,6 +308,7 @@ impl<'a> Log<'a> {
             self.title = next_title.into();
         }
         self.children = children;
+        self.clears.apply(&e);
         self.stored = if matches!(kind, "agent_message_chunk" | "agent_thought_chunk")
             && line.len() <= 4250
         {

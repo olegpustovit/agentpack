@@ -425,7 +425,7 @@ impl Chat<'_> {
             self.log
                 .append("dequeued_prompt", json!({"queueId":key,"reason":"removed"}))
                 .map_err(|_| FAILED)?;
-            self.restore_goal(&item).map_err(|_| FAILED)?;
+            self.restore_goal().map_err(|_| FAILED)?;
         } else {
             if method == "POST" {
                 if is_crew_attempt(key) {
