@@ -12,6 +12,15 @@ signing=(--sign "$MACOS_SIGNING_IDENTITY" --timestamp --options runtime --force)
 if [[ -n ${MACOS_SIGNING_KEYCHAIN:-} ]]; then
     signing+=(--keychain "$MACOS_SIGNING_KEYCHAIN")
 fi
-codesign "${signing[@]}" "$1"
+# Apple's timestamp server drops a request now and then.
+sign() {
+    local wait
+    for wait in 5 15 45; do
+        codesign "${signing[@]}" "$@" && return
+        sleep "$wait"
+    done
+    codesign "${signing[@]}" "$@"
+}
+sign "$1"
 requirement="=anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"$MACOS_NOTARY_TEAM_ID\""
 codesign --verify --strict --all-architectures -R "$requirement" "$1"

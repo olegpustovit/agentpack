@@ -24,7 +24,7 @@ if $signed; then
     : "${MACOS_NOTARY_TEAM_ID:?Set MACOS_NOTARY_TEAM_ID to the Developer ID team}"
     [[ $MACOS_NOTARY_TEAM_ID =~ ^[A-Z0-9]{10}$ ]] || fail 'Invalid Developer ID team.'
     developer_id="=anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"$MACOS_NOTARY_TEAM_ID\""
-    signing=(--sign "$MACOS_SIGNING_IDENTITY" --timestamp)
+    signing=(--sign "$MACOS_SIGNING_IDENTITY" --timestamp --force)
     if [[ -n ${MACOS_SIGNING_KEYCHAIN:-} ]]; then
         signing+=(--keychain "$MACOS_SIGNING_KEYCHAIN")
     fi
@@ -39,6 +39,16 @@ if $signed; then
         fi
     fi
 fi
+
+# Apple's timestamp server drops a request now and then.
+sign() {
+    local wait
+    for wait in 5 15 45; do
+        codesign "${signing[@]}" "$@" && return
+        sleep "$wait"
+    done
+    codesign "${signing[@]}" "$@"
+}
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 python=${PYTHON:-python3}
@@ -125,19 +135,19 @@ fi
 
 if $signed; then
     sparkle_code=$framework/Versions/B
-    codesign "${signing[@]}" --force --options runtime "$sparkle_code/XPCServices/Installer.xpc"
-    codesign "${signing[@]}" --force --options runtime --preserve-metadata=entitlements \
+    sign --options runtime "$sparkle_code/XPCServices/Installer.xpc"
+    sign --options runtime --preserve-metadata=entitlements \
         "$sparkle_code/XPCServices/Downloader.xpc"
-    codesign "${signing[@]}" --force --options runtime "$sparkle_code/Autoupdate"
-    codesign "${signing[@]}" --force --options runtime "$sparkle_code/Updater.app"
-    codesign "${signing[@]}" --force --options runtime "$framework"
-    codesign "${signing[@]}" --force --options runtime "$pxui"
+    sign --options runtime "$sparkle_code/Autoupdate"
+    sign --options runtime "$sparkle_code/Updater.app"
+    sign --options runtime "$framework"
+    sign --options runtime "$pxui"
     # Keep the qualified host and library signatures, which are sealed by the archive pins.
     for binary in "$app/Contents/Frameworks/"libap_*.dylib "$app/Contents/MacOS/ap"; do
         codesign --verify --strict --all-architectures -R "$developer_id" "$binary"
     done
-    codesign "${signing[@]}" --force --options runtime "$app_binary"
-    codesign "${signing[@]}" --force --options runtime "$app"
+    sign --options runtime "$app_binary"
+    sign --options runtime "$app"
     codesign --verify --deep --strict --all-architectures -R "$developer_id" "$app"
 else
     codesign --force --sign - "$pxui"
@@ -200,7 +210,7 @@ elif [[ $mode == --signed-snapshot ]]; then
 fi
 hdiutil create -fs HFS+ -format UDZO -volname Agentpack -srcfolder "$work/image" "$dmg"
 if $signed; then
-    codesign "${signing[@]}" --identifier "$bundle_id.dmg" "$dmg"
+    sign --identifier "$bundle_id.dmg" "$dmg"
     codesign --verify --strict -R "$developer_id" "$dmg"
     receipt=$work/notarization.json
     if ! xcrun notarytool submit "$dmg" "${notary[@]}" --wait --timeout 30m --output-format json > "$receipt" ||
