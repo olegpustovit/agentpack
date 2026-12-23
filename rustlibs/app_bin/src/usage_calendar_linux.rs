@@ -1,6 +1,32 @@
 use jiff::{Span, Timestamp, tz::TimeZone};
 use std::ffi::CStr;
 
+/// Whether the locale of the session writes times without AM and PM; no locale keeps them, as the web did.
+pub(super) fn whole_day_clock() -> bool {
+    let name = ["LC_ALL", "LC_TIME", "LANG"].into_iter().filter_map(|key| std::env::var(key).ok()).find(|value| !value.is_empty());
+    name.is_some_and(|name| whole_day_in(&name))
+}
+
+fn whole_day_in(name: &str) -> bool {
+    use std::ffi::{c_char, c_int, c_void, CString};
+    unsafe extern "C" {
+        fn newlocale(mask: c_int, name: *const c_char, base: *mut c_void) -> *mut c_void;
+        fn nl_langinfo_l(item: c_int, locale: *mut c_void) -> *const c_char;
+        fn freelocale(locale: *mut c_void);
+    }
+    const LC_TIME_MASK: c_int = 1 << 2;
+    const T_FMT: c_int = 0x2002A;
+    let Some(name) = CString::new(name).ok().filter(|name| !matches!(name.to_bytes().split(|byte| *byte == b'.').next(), Some(b"C" | b"POSIX"))) else { return false };
+    // SAFETY: the locale is made, read and freed here, and its format is copied before it is freed.
+    unsafe {
+        let locale = newlocale(LC_TIME_MASK, name.as_ptr(), std::ptr::null_mut());
+        if locale.is_null() { return false; }
+        let format = CStr::from_ptr(nl_langinfo_l(T_FMT, locale)).to_string_lossy().into_owned();
+        freelocale(locale);
+        ["%H", "%k", "%T", "%R"].iter().any(|hours| format.contains(hours))
+    }
+}
+
 pub(super) struct Boundaries {
     pub starts: [i64; 33],
     pub marks: [u8; 32],
@@ -54,6 +80,12 @@ pub(super) fn boundaries(range: i32, now: i64, zone: Option<&CStr>) -> Option<Bo
     }
     result.starts[result.count] = end.timestamp().as_second();
     Some(result)
+}
+
+#[cfg(test)]
+#[test]
+fn a_session_without_a_known_locale_keeps_am_and_pm() {
+    assert!(!["C", "C.UTF-8", "POSIX", "no_SUCH.UTF-8"].into_iter().any(whole_day_in));
 }
 
 #[cfg(test)]

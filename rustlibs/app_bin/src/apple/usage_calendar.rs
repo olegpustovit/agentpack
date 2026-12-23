@@ -2,6 +2,7 @@ use std::ffi::CStr;
 use std::os::raw::c_char;
 
 unsafe extern "C" {
+    safe fn ap_usage_whole_day_clock() -> bool;
     fn ap_usage_boundaries(
         range: i32,
         now: i64,
@@ -10,6 +11,8 @@ unsafe extern "C" {
         marks: *mut u8,
     ) -> usize;
 }
+
+pub(crate) fn whole_day_clock() -> bool { ap_usage_whole_day_clock() }
 
 pub(crate) struct Boundaries {
     pub starts: [i64; 33],

@@ -56,16 +56,21 @@ fn local(at: i64) -> Option<Local> {
     })
 }
 
-fn twelve(hour: u8) -> (u8, &'static str) {
-    ((hour + 11) % 12 + 1, if hour < 12 { "AM" } else { "PM" })
+/// An hour as the system's clock writes it: the number, its least width and what follows the time.
+fn written(hour: u8) -> (u8, usize, &'static str) {
+    static WHOLE_DAY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    hour_on(hour, *WHOLE_DAY.get_or_init(|| !cfg!(test) && usage_calendar::whole_day_clock()))
 }
 
-/// The local time of day the web shows beside a reply, "02:32 PM".
-// shortcut: always the 12-hour clock, read the system's time format when a person asks for 24 hours.
+fn hour_on(hour: u8, whole_day: bool) -> (u8, usize, &'static str) {
+    if whole_day { (hour, 2, "") } else { ((hour + 11) % 12 + 1, 1, if hour < 12 { " AM" } else { " PM" }) }
+}
+
+/// The local time of day the web shows beside a reply, "02:32 PM" or "14:32".
 pub(crate) fn time_of_day(ms: i64) -> String {
     let Some(at) = local(ms / 1000) else { return String::new() };
-    let (hour, half) = twelve(at.hour);
-    format!("{hour:02}:{:02} {half}", at.seconds / 60)
+    let (hour, _, half) = written(at.hour);
+    format!("{hour:02}:{:02}{half}", at.seconds / 60)
 }
 
 /// Tells the views what this machine's clock shows.
@@ -74,18 +79,18 @@ pub(crate) fn set_local_time() {
     if let Some(day) = boundaries(0, (now / 1000) as i64, None) { app_core::time::set_local_midnight(day.starts[0] as u64 * 1000); }
 }
 
-/// "9:05 PM"
+/// "9:05 PM" or "21:05"
 pub(super) fn clock(at: i64) -> Option<app_core::text::Text> {
     let time = local(at)?;
-    let (hour, half) = twelve(time.hour);
-    Some(app_core::text!("{hour}:{:02} {half}", time.seconds / 60))
+    let (hour, width, half) = written(time.hour);
+    Some(app_core::text!("{hour:0width$}:{:02}{half}", time.seconds / 60))
 }
 
 /// "12/22/2026, 8:47:25 PM"
 pub(super) fn full_time(at: i64) -> String {
     let Some(time) = local(at) else { return String::new() };
-    let (hour, half) = twelve(time.hour);
-    format!("{}/{}/{}, {hour}:{:02}:{:02} {half}", time.month + 1, time.day, time.year, time.seconds / 60, time.seconds % 60)
+    let (hour, width, half) = written(time.hour);
+    format!("{}/{}/{}, {hour:0width$}:{:02}:{:02}{half}", time.month + 1, time.day, time.year, time.seconds / 60, time.seconds % 60)
 }
 
 fn windows(limit: &read::Limit) -> &[read::Window] {
@@ -134,9 +139,7 @@ fn reset_text(window: &read::Window, now: i64) -> String {
     if ahead < 3_600 {
         return format!("resets in {}", until(ahead));
     }
-    let Some(time) = local(at) else { return String::new() };
-    let (hour, half) = twelve(time.hour);
-    let clock = format!("{hour}:{:02} {half}", time.seconds / 60);
+    let (Some(time), Some(clock)) = (local(at), clock(at)) else { return String::new() };
     if ahead < 86_400 {
         format!("resets {clock}")
     } else if ahead < 6 * 86_400 {
@@ -242,7 +245,7 @@ pub(super) fn usage(client: &mut Client) -> Result<system::UsageReport, Error> {
     let labels = |range: usize, bounds: &Boundaries| -> Vec<(Box<str>, Box<str>)> {
         (0..bounds.count).map(|index| {
             let mark = bounds.marks[index];
-            let hour = |mark| { let (hour, half) = twelve(mark); format!("{hour} {half}") };
+            let hour = |mark| { let (hour, width, half) = written(mark); format!("{hour:0width$}{half}") };
             match range {
                 0 => (
                     if index % 6 == 0 { hour(mark).into() } else { "".into() },
@@ -293,6 +296,14 @@ pub(super) fn usage(client: &mut Client) -> Result<system::UsageReport, Error> {
         reporting,
         offline: (!offline.is_empty()).then(|| format!("May be missing recent turns from {}.", offline.join(", ")).into()),
     })
+}
+
+#[cfg(test)]
+#[test]
+fn hours_follow_the_systems_clock() {
+    let write = |hour, whole_day| { let (hour, width, half) = hour_on(hour, whole_day); format!("{hour:0width$}:05{half}") };
+    assert_eq!([0, 9, 12, 21].map(|hour| write(hour, false)), ["12:05 AM", "9:05 AM", "12:05 PM", "9:05 PM"]);
+    assert_eq!([0, 9, 12, 21].map(|hour| write(hour, true)), ["00:05", "09:05", "12:05", "21:05"]);
 }
 
 #[cfg(test)]

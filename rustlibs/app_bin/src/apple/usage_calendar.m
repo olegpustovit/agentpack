@@ -1,5 +1,13 @@
 #import <Foundation/Foundation.h>
+#include <stdbool.h>
 #include <stdint.h>
+
+// Whether the system writes times without AM and PM.
+bool ap_usage_whole_day_clock(void) {
+    @autoreleasepool {
+        return ![[NSDateFormatter dateFormatFromTemplate:@"j" options:0 locale:NSLocale.currentLocale] containsString:@"a"];
+    }
+}
 
 // Returns the first n boundaries plus the exclusive end at starts[n].
 size_t ap_usage_boundaries(int range, int64_t now, const char *zone, int64_t starts[33], uint8_t marks[32]) {
