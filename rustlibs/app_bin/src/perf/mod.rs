@@ -785,7 +785,12 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
     )
     {
         // Waiting for the display to release a drawable (16 ms at 60 Hz) is not frame work.
-        let (build_limit, cpu_limit) = if scenario == Scenario::SessionList { (2_500_000, 3_500_000) } else { (CHAT_BUILD_LIMIT, CHAT_CPU_LIMIT) };
+        let (build_limit, cpu_limit) = match scenario {
+            Scenario::SessionList => (2_500_000, 3_500_000),
+            // Unpaced: a line is added about every three frames. The owner set these on 2026-12-23.
+            Scenario::FixtureChatStream | Scenario::FixtureLongChatStream | Scenario::MixedChatStream => (2_500_000, 4_000_000),
+            _ => (CHAT_BUILD_LIMIT, CHAT_CPU_LIMIT),
+        };
         check_chat_frame_budget(name, build_limit, cpu_limit, build[98], frame[98], wall[98])?;
     }
     if scenario == Scenario::Terminal && wall[98] >= 8_000_000 {
