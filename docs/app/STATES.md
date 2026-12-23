@@ -33,3 +33,8 @@ Usage and Limits each keep their own read result. A failed read says “Couldn't
 In Browse folders, Up and Down highlight a choice, Tab enters the highlighted child, Enter activates the highlighted choice, and Backspace at the end of a directory path goes up.
 
 Browse folders offers “Show hidden folders” when there are hidden entries, “on NAME” to browse another online machine, and Git branch or project hints beside folder names.
+
+A pending package change asks “Discard the pending change for NAME?” before discarding it.
+The project’s Chats group shows a Loading skeleton on first read and “Couldn’t load chats” with Retry and a trace on failure.
+Pending changes offer “Restart affected agents after install” or “Restart affected agents after restore”, off by default. Restore names affected sessions and shows “Couldn’t check affected sessions” with Retry and a trace if the read fails.
+The Folders group selects checkouts by range or individually. Select All marks worktrees. A removal groups checkouts with uncommitted changes or open chats in one confirmation.

@@ -107,8 +107,14 @@ pub struct Checkout {
 
 impl Client {
     pub fn sessions(&mut self) -> Result<Vec<SessionRow>, Error> {
+        self.sessions_on(None)
+    }
+
+    pub fn sessions_on(&mut self, node: Option<&str>) -> Result<Vec<SessionRow>, Error> {
+        let local = if node == Some("local") { Some(self.identity()?.node.id) } else { None };
+        let node = local.as_deref().or(node);
         let result: Option<Vec<Session>> =
-            super::decode(self.read("/api/sessions", None, Timeout::Default)?)?;
+            super::decode(self.read("/api/sessions", node, Timeout::Default)?)?;
         Ok(result
             .unwrap_or_default()
             .into_iter()

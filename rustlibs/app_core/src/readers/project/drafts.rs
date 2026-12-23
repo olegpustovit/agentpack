@@ -53,7 +53,7 @@ pub enum Action {
     List,
     Save(Box<str>),
     Review(Box<str>),
-    Apply(Review),
+    Apply { review: Review, restart: bool },
     Discard(Box<str>),
 }
 
@@ -100,7 +100,7 @@ impl Client {
                 if !rows.iter().any(|row| row.id == id && matches(row)) { return Err(ErrorKind::InvalidResponse.into()); }
                 self.project_write(&local, Method::DELETE, &format!("{BASE}/{id}"), json!({}))?;
             }
-            Action::Apply(review) => {
+            Action::Apply { review, restart } => {
                 let digest = review.digest().ok_or(ErrorKind::InvalidResponse)?;
                 if !matches(&review.draft) { return Err(ErrorKind::InvalidResponse.into()); }
                 let fresh = self.review_install_draft(&local, &review.draft.id, matches)?;
@@ -108,9 +108,9 @@ impl Client {
                 let (path, body) = if let Some(pack) = fresh.draft.pack_id.as_ref() {
                     let revision = fresh.draft.revision.as_deref().filter(|rev| rev.len() == 64 && rev.bytes().all(|byte| byte.is_ascii_hexdigit())).ok_or(ErrorKind::InvalidResponse)?;
                     if !valid_id(pack) { return Err(ErrorKind::InvalidResponse.into()); }
-                    (format!("/api/library/agentpacks/{pack}/revisions/{revision}/restore"), json!({"directory":directory,"restart":true,"preview_digest":digest}))
+                    (format!("/api/library/agentpacks/{pack}/revisions/{revision}/restore"), json!({"directory":directory,"restart":restart,"preview_digest":digest}))
                 } else {
-                    ("/api/packages".into(), json!({"directory":directory,"spec":fresh.draft.item,"restart":true,"preview_digest":digest}))
+                    ("/api/packages".into(), json!({"directory":directory,"spec":fresh.draft.item,"restart":restart,"preview_digest":digest}))
                 };
                 match self.project_write(place, Method::POST, &path, body) {
                     Ok(()) => {}

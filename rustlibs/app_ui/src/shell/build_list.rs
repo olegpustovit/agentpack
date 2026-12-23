@@ -27,6 +27,11 @@ const FROM_AGENTS: &str = "From agents";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Glyph { Stopped, Offline, Starting, Idle, NeedsYou, Waiting, Running, Restarting }
 
+pub(super) fn selection_range(anchor: Option<usize>, to: usize) -> std::ops::RangeInclusive<usize> {
+    let from = anchor.unwrap_or(to);
+    from.min(to)..=from.max(to)
+}
+
 pub(crate) fn glyph(store: &Store, row: &SessionRow, now: u64) -> Glyph {
     let chat = row.transport.as_ref() == "acp";
     if row.closed_at.is_some() || row.archived_at.is_some() { return Glyph::Stopped; }
@@ -392,9 +397,8 @@ impl BuildList {
         let Some(target) = key(to) else { return };
         // A waiting chat is listed twice: the range follows its place in the projects.
         let from = self.anchor.as_ref().or(self.selected.as_ref()).and_then(|from| (0..self.rows.len()).rev().find(|&at| key(at).as_ref() == Some(from)));
-        let (start, end) = from.map_or((to, to), |from| (from.min(to), from.max(to)));
         let mut picks: Vec<_> = Vec::new();
-        for chat in (start..=end).filter_map(key) { if !picks.contains(&chat) { picks.push(chat); } }
+        for chat in selection_range(from, to).filter_map(key) { if !picks.contains(&chat) { picks.push(chat); } }
         if self.anchor.is_none() || from.is_none() { self.anchor = from.and_then(key).or(Some(target)); }
         self.picks = picks;
         self.step = Some(to);

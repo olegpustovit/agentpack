@@ -130,12 +130,7 @@ The historical web baseline is `523f8887`. Its source paths are retained for com
 
 A source comparison against `523f8887` found behaviors the rows above had missed. The 15 chat gaps are fixed with one test each: queue edits by message ID, Retry after a failed Stop, Stop by prepared turn, helper approvals on their card, review comments kept until sent, older history on scroll, Up Arrow recall, Escape and ⌘., the composer menu, disabled model reasons, Oh My Pi roles, and the Branch pull request.
 
-Open, 14 gaps in lists and System. A row above that covers one of these is **partial** until it is fixed:
-
-- Project: restart choice and affected chats for pending packages, confirmation before Discard, several checkouts at once, Chats section while loading or failing.
-- Lists: Reconnect on the open terminal, New button menu, F2 on the focused row, Left and Right from a family member, older-chat search across machines.
-- New session: folder keys, hidden folders, machine switch and folder hints.
-- System: Usage and Limits failing independently, machine details errors, the cause of a memory read error.
+The 14 gaps in lists and System are fixed the same way: pending packages ask about restarting and name the affected chats, Discard confirms, several checkouts go at once, the project's Chats section stays while loading or failing, Reconnect works on the open terminal, New has its menu, F2 and the arrow keys act on the focused row, older chats are searched on every machine, the folder browser has its keys, hidden folders, machines and hints, and Usage, Limits, machine details and memory each report their own failure.
 
 ## Cutover order
 

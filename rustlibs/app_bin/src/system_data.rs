@@ -462,12 +462,19 @@ impl Request {
                     let details = project(client, &target).map(|details| ProjectReply::Details(details, false));
                     vec![Data::Project(target, details, "Couldn't load project")]
                 }
+                ProjectAction::ReadChats => {
+                    let reply = match client.sessions_on(Some(&target.machine)) {
+                        Err(error) if error.kind == ErrorKind::SignedOut => Err(error),
+                        chats => Ok(ProjectReply::Chats(chats)),
+                    };
+                    vec![Data::Project(target, reply, "Couldn't load chats")]
+                }
                 ProjectAction::Git(binding) => {
                     let git = client.bind_project_git(&target, binding.as_ref()).and_then(|()| client.project_git(&target)).map(ProjectReply::Git);
                     vec![Data::Project(target, git, "Couldn’t change who commits in this project")]
                 }
-                ProjectAction::RemoveCheckout(directory, force) => {
-                    let outcome = client.remove_checkout(&target.machine, &directory, force).map(|outcome| ProjectReply::CheckoutRemoved(directory, outcome));
+                ProjectAction::RemoveCheckouts(directories, force) => {
+                    let outcome = client.remove_checkouts(&target.machine, directories, force).map(ProjectReply::CheckoutsRemoved);
                     vec![Data::Project(target, outcome, "Couldn't remove the checkout")]
                 }
                 ProjectAction::Package(action) => {
