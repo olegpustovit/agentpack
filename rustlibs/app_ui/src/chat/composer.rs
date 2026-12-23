@@ -294,7 +294,8 @@ impl Composer {
                 if attached(ui, i, file.name(), thumbnail.as_ref()) { action = Some(Edit::RemoveFile(i)); }
             }
             // On a phone one line and its rule are lower than a control.
-            ui.column(Node::column().w(Size::Grow).min_h(*CTL), |ui| {
+            let mut input = None;
+            let around = ui.column(Node::column().w(Size::Grow).min_h(*CTL).flags(pxui::ui::Flags::CLICKABLE), |ui| {
             let line = ui.row(Node::row().w(Size::Grow).align(Align::End).gap(S[3]).padding(Edges::ZERO.t(S[0]).b(S[0] + 2.0)), |ui| {
                 let body = CHAT.line_height(24.0);
                 let lines = if self.draft.is_empty() || self.width <= 0.0 { 24.0 } else {
@@ -311,6 +312,7 @@ impl Composer {
                 let node = Node::column().w(Size::Grow).h_px((lines + 4.0).clamp(28.0, 180.0)).pad_y(2.0);
                 let area = ui.text_area_prose("message", &self.draft, node, &options).expect("the composer is laid out");
                 let (handle, focused) = (area.response.handle, area.response.focused);
+                input = Some(handle);
                 self.caret = area.selection[1];
                 if focused && (enter || interrupt || area.submitted) {
                     send = Some(interrupt || area.submitted);
@@ -341,6 +343,8 @@ impl Composer {
             field = Some(line);
             if self.asked && !ready { ui.row(kit::FIT.padding(Edges::ZERO.t(S[1])), |ui| { ui.label("Write a message first.", *META); }); }
             });
+            // One line of text is lower than a finger: a tap just beside it writes too.
+            if let Some(input) = input.filter(|_| ui.signal(&around).clicked) { ui.focus_box(&input); }
             ui.row(Node::row().w(Size::Grow).min_h(*CTL).margin(Edges::ZERO.t(S[1])).align(Align::Center).gap(S[6]), |ui| {
                 if ask.attachments {
                     let attach = kit::quiet(ui, "attach", "Attach");
