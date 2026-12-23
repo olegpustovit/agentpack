@@ -89,14 +89,14 @@ fn space(ui: &mut Ui, h: f32) { if h > 0.0 { ui.row(Node::row().h_px(h), |_| {})
 
 impl Settings {
     fn signable(&self) -> impl Iterator<Item = &'static str> + '_ {
-        AGENTS.into_iter().filter(|harness| !self.shared().iter().any(|row| row.harness.as_ref() == *harness && matches!(row.state, SharedSignInState::Shared | SharedSignInState::Expired)))
+        AGENTS.into_iter().filter(|harness| !self.shared().iter().any(|row| row.harness.as_ref() == *harness && row.visible()))
     }
 
     fn shared(&self) -> &[SharedAgent] { self.shared_agents.as_ref().and_then(|rows| rows.as_ref().ok()).map_or(&[], Vec::as_slice) }
 
     pub(super) fn draw_vault(&mut self, ui: &mut Ui, ledger: Ledger, query: &SystemQuery, next: &mut Option<Route>) -> Handle {
         let rows = |result: Option<bool>| result.unwrap_or(false);
-        let agents = self.shared_agents.as_ref().is_some_and(|rows| rows.is_err()) || self.shared().iter().any(|row| row.state == SharedSignInState::Shared);
+        let agents = self.shared_agents.as_ref().is_some_and(|rows| rows.is_err()) || self.shared().iter().any(|row| row.visible());
         let git = rows(self.panes.git.as_ref().map(|rows| rows.as_ref().map_or(true, |rows| !rows.is_empty())));
         let installed = self.panes.unsigned().next().is_some();
         let stored = rows(self.panes.connections.as_ref().map(|rows| rows.as_ref().map_or(true, |rows| !rows.is_empty())));
@@ -144,10 +144,15 @@ impl Settings {
             Some(Ok(rows)) => rows,
         };
         let mut again = None;
-        for row in rows.iter().filter(|row| row.state == SharedSignInState::Shared) {
+        for row in rows.iter().filter(|row| row.visible()) {
             ui.id(pxui::ui::key_of(0, &row.harness), |ui| {
                 let note = Lasts(row.expires.as_deref());
-                let hit = ledger.row(ui, "agent", harness_name(&row.harness), Some(&note), Slot::Hover("Sign in again"), "actions");
+                let (note, action): (&dyn fmt::Display, _) = if row.state == SharedSignInState::Expired {
+                    (&"Needs sign-in", Slot::Shown("Sign in again"))
+                } else {
+                    (&note, Slot::Hover("Sign in again"))
+                };
+                let hit = ledger.row(ui, "agent", harness_name(&row.harness), Some(note), action, "actions");
                 if hit.word { again = Some(row.harness.clone()); }
                 if let Some(at) = hit.more { self.open.menu = Some((Menu::Agent(row.harness.clone()), at)); }
             });
@@ -380,6 +385,12 @@ impl Settings {
         let (cancel, action) = form.draw(ui, &self.open, taken);
         if let Some(action) = action { self.send(action); }
         cancel
+    }
+}
+
+impl SharedAgent {
+    fn visible(&self) -> bool {
+        matches!(self.state, SharedSignInState::Shared | SharedSignInState::Expired)
     }
 }
 

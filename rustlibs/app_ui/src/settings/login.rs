@@ -155,9 +155,11 @@ impl Settings {
         self.pasted.clear();
     }
 
-    pub fn found_agent(&mut self, harness: &str, found: Result<Option<Agent>, Error>) {
+    pub fn found_agent(&mut self, harness: &str, found: Result<Option<(Agent, bool)>, Error>) {
+        if !matches!(&self.open.sheet, Some(Sheet::SignIn(current)) if current.as_ref() == harness) { return; }
+        self.open.busy = false;
         match found {
-            Ok(Some(agent)) => self.agents.get_or_insert_default().push(agent),
+            Ok(Some(agent)) => self.vault_agent = Some(agent),
             Ok(None) => self.missing_agent = Some(harness.into()),
             Err(error) => (self.open.busy, self.open.error) = (false, Some(error)),
         }
@@ -167,25 +169,31 @@ impl Settings {
         self.chat_login = None;
         self.missing_agent = None;
         self.login = None;
-        if self.agents.as_ref().is_none_or(|agents| agents.iter().all(|agent| agent.harness != harness)) { self.action = Some(Action::FindAgent(harness.clone())); }
+        self.vault_agent = None;
+        self.action = Some(Action::FindAgent(harness.clone()));
         self.open.sheet(Sheet::SignIn(harness));
+        self.open.busy = true;
     }
 
     // The sheet's own steps. Whether it closes.
     pub(super) fn sign_in_sheet(&mut self, ui: &mut Ui, harness: &str) -> bool {
         let name = vault::harness_name(harness);
-        ledger::sheet_head(ui, &text!("Sign in to {name}"), &text!("{name} sign-ins are shared with every enrolled machine. Sign-in links expire if not completed in time."));
+        ledger::sheet_head(ui, &text!("Sign in to {name}"), &text!("Sign in on the selected machine. Sign-in links expire if left open."));
         if self.login.is_some() { return self.draw_login(ui, None); }
-        let agent = self.agents.as_ref().and_then(|agents| agents.iter().find(|agent| agent.harness.as_ref() == harness));
+        let agent = self.vault_agent.as_ref().map(|(agent, _)| agent);
         let mut start = None;
         match agent {
             Some(agent) if !agent.methods.is_empty() => {
+                ledger::note(ui, format_args!("Signing in on {}", agent.machine));
+                if self.vault_agent.as_ref().is_some_and(|(_, shareable)| !shareable) {
+                    ledger::note(ui, format_args!("This sign-in may stay on this machine. A Linux or Windows gateway can share Claude sign-ins through Vault."));
+                }
                 let ways = agent.methods.iter().map(|(id, label)| (&**id, &**label));
                 start = sign_in_ways(ui, self.open.busy, ways).map(|way| Action::Start(agent.target(), way));
             }
             Some(agent) => ledger::note(ui, format_args!("Run {name} in a terminal on {} to sign in.", agent.machine)),
             None if self.missing_agent.as_deref() == Some(harness) => ledger::note(ui, format_args!("No online machine has {name} installed.")),
-            None => {}
+            None => if self.open.busy { ledger::note(ui, format_args!("Finding an online machine…")); },
         }
         if let Some(error) = &self.open.error {
             ledger::refusal(ui, &format!("Couldn't sign {name} in."), error);
@@ -203,7 +211,8 @@ impl Settings {
         let Some(login) = &self.login else { return false };
         let github = login.github_identity.is_some();
         let name = if github { "GitHub" } else { vault::harness_name(&login.target.harness) };
-        let machine = place.or(self.agents.as_ref().and_then(|agents| agents.iter().find(|agent| agent.harness == login.target.harness && agent.node == login.target.node)).map(|agent| agent.machine.as_ref()))
+        let machine = place.or(self.vault_agent.as_ref().map(|(agent, _)| agent).filter(|agent| agent.harness == login.target.harness && agent.node == login.target.node).map(|agent| agent.machine.as_ref()))
+            .or(self.agents.as_ref().and_then(|agents| agents.iter().find(|agent| agent.harness == login.target.harness && agent.node == login.target.node)).map(|agent| agent.machine.as_ref()))
             .or(login.target.node.as_deref()).or(self.machine.as_ref().map(|machine| machine.name.as_ref())).unwrap_or("this machine");
         // The card's words stand in the thread, whose lines are taller than a sheet's.
         let (body, code) = if place.is_some() { (thread_body(), 35.2) } else { (*BODY, 31.9) };

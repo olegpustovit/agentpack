@@ -51,10 +51,11 @@ pub fn panes_fixture() -> Panes {
 
 pub fn settings_fixture() -> Settings {
     let target = AgentTarget { harness: "grok".into(), node: None };
+    let grok = || Agent { harness: target.harness.clone(), name: "Grok".into(), node: None, machine: "Fixture".into(), methods: vec![("grok.com".into(), "Grok".into())], sign_out: true };
     let mut settings = Settings {
         account: Some("owner@example.test".into()),
         machine: Some(Machine { name: "Fixture".into(), version: "0.0.0".into(), platform: "linux".into(), omp: true }),
-        agents: Some(vec![Agent { harness: target.harness.clone(), name: "Grok".into(), node: None, machine: "Fixture".into(), methods: vec![("grok.com".into(), "Grok".into())], sign_out: true }]),
+        agents: Some(vec![grok()]),
         notifications: Some(Notifications { status: "Only while the app is open.", kind: NotificationKind::Local, enabled: true, can_test: true, blocked: false,
             local_preferences: Some([true, false]), system_preferences: [true, false], test: NotificationTest::Idle, changing: false }),
         network: Some(Network {
@@ -64,6 +65,7 @@ pub fn settings_fixture() -> Settings {
         ..Settings::default()
     };
     settings.open.sheet(Sheet::SignIn(target.harness.clone()));
+    settings.found_agent("grok", Ok(Some((grok(), true))));
     settings.set_login(Some(Login { github_identity: None, github_account: None, target, id: "fixture-login".into(), state: LoginState::Waiting,
         url: "https://login.example.test".into(), code: "FIXTURE-123".into(), input: LoginInput::Code, expires: Some("9:05 PM".into()) }));
     settings.defaults.loaded(Ok(app_core::readers::settings::AgentDefaults {
@@ -179,12 +181,29 @@ mod tests {
             "SSH aliases · github-work", "Example · needs sign-in · used by package", "BUILD_TOKEN · MCP servers · agents"] {
             assert!(page.shows(Role::Label, text), "{text}");
         }
-        assert!(!page.shows(Role::Label, "Codex"));
+        assert!(page.shows(Role::Label, "Codex"));
+        assert!(page.shows(Role::Label, "Needs sign-in"));
+        assert!(page.shows(Role::Button, "Sign in again"));
         page.settings.panes.git.as_mut().unwrap().as_mut().unwrap()[0].github.as_mut().unwrap().connected = false;
         page.frame();
         page.settings.open.menu = Some((Menu::Git("fixture-git".into()), Rect::new(500.0, 300.0, 28.0, 28.0)));
         page.frame();
         assert!(page.shows(Role::MenuItem, "Sign in to GitHub…") && !page.shows(Role::MenuItem, "Disconnect GitHub…"));
+    }
+
+    #[test]
+    fn vault_sign_in_uses_the_machine_found_for_the_attempt() {
+        let mut page = page();
+        page.settings.start_sign_in("claude".into());
+        assert!(matches!(page.settings.action.take(), Some(Action::FindAgent(harness)) if harness.as_ref() == "claude"));
+        page.settings.found_agent("claude", Ok(Some((Agent {
+            harness: "claude".into(), name: "Claude".into(), node: Some("linux-peer".into()),
+            machine: "Linux peer".into(), methods: vec![("claudeai".into(), "Claude account".into())], sign_out: true,
+        }, true))));
+        page.frame();
+        assert!(page.shows(Role::Label, "Signing in on Linux peer"));
+        page.press(Role::Button, "Sign in with Claude account");
+        assert!(matches!(page.settings.action.take(), Some(Action::Start(target, method)) if target.node.as_deref() == Some("linux-peer") && method.as_ref() == "claudeai"));
     }
 
     #[test]

@@ -53,19 +53,28 @@ pub(super) fn network(client: &mut Client) -> Result<Data, Error> {
     })))
 }
 
-/// The first online machine that has an agent, this one first.
-pub(super) fn find_agent(client: &mut Client, harness: &str) -> Result<Option<settings::Agent>, Error> {
+/// Prefer the current gateway, or a file-backed Claude sign-in that Vault can share.
+pub(super) fn find_agent(client: &mut Client, harness: &str) -> Result<Option<(settings::Agent, bool)>, Error> {
     let local = machine_name(client)?;
     let mut machines = client.nodes()?;
     machines.retain(|node| node.online && !node.needs_update && node.id != local.id);
     let mut failed = None;
+    let mut fallback = None;
     for (index, node) in std::iter::once(local).chain(machines).enumerate() {
         let target = (index > 0).then_some(node.id);
         match part(client.agents(target.as_deref(), false))? {
-            Ok(rows) => if let Some(row) = rows.into_iter().find(|row| row.harness.as_ref() == harness && row.installed) { return Ok(Some(agent(row, target, &node.name))); },
+            Ok(rows) => if let Some(row) = rows.into_iter().find(|row| row.harness.as_ref() == harness && row.installed) {
+                // A successful macOS login can live solely in Claude's Keychain.
+                let file_backed = harness != "claude" || part(client.machine_info(target.as_deref(), false))?
+                    .is_ok_and(|info| matches!(info.os.as_ref(), "linux" | "windows"));
+                let agent = agent(row, target, &node.name);
+                if file_backed { return Ok(Some((agent, true))); }
+                if fallback.is_none() { fallback = Some((agent, false)); }
+            },
             Err(error) => failed = failed.or(Some(error)),
         }
     }
+    if fallback.is_some() { return Ok(fallback); }
     failed.map_or(Ok(None), Err)
 }
 

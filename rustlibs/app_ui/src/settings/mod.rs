@@ -52,6 +52,7 @@ pub struct Settings {
     chat_login: Option<(Box<str>, AgentTarget)>,
     /// The agent no online machine has.
     missing_agent: Option<Box<str>>,
+    vault_agent: Option<(Agent, bool)>,
     pub panes: Panes,
     pasted: String,
     public_form: public_access::PublicForm,
@@ -68,7 +69,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             account: None, machine: None, theme: ThemePreference::default(), theme_change: None, terminal_reader: true, agents: None, shared_agents: None,
-            notifications: None, network: None, network_needs_update: false, login: None, defaults: Default::default(), login_check: None, chat_login: None, missing_agent: None,
+            notifications: None, network: None, network_needs_update: false, login: None, defaults: Default::default(), login_check: None, chat_login: None, missing_agent: None, vault_agent: None,
             panes: Panes::default(), pasted: String::new(), public_form: Default::default(), action: None, open: Open::default(),
             more_events: false, show_omp: false, linked: None, revealed: None,
         }

@@ -69,7 +69,7 @@ pub(super) enum Data {
     Agents(Vec<ui::Agent>),
     /// How the open sheet's request ended, and what to say when it is gone.
     Sheet(Result<(), Error>, &'static str),
-    FoundAgent(Box<str>, Result<Option<ui::Agent>, Error>),
+    FoundAgent(Box<str>, Result<Option<(ui::Agent, bool)>, Error>),
     Defaults(Result<settings_read::AgentDefaults, Error>),
     DefaultChanged(Result<settings_read::AgentDefaults, Error>),
     Git(Result<Vec<ui::GitIdentity>, Error>),
