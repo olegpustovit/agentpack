@@ -12,11 +12,11 @@ pub(super) fn scalar(db: &mut Handle, sql: &[u8], args: &[&[u8]]) -> Result<Stri
 pub(in crate::gateway) fn node_id(db: &mut Handle) -> Result<String, Failure> {
     scalar(db, b"SELECT node_id FROM local_node WHERE id=1", &[])
 }
-pub(super) fn setting(db: &mut Handle, key: &str) -> Result<String, Failure> {
+pub(in crate::gateway) fn setting(db: &mut Handle, key: &str) -> Result<String, Failure> {
     let sql=b"SELECT value FROM node_settings WHERE node_id=(SELECT node_id FROM local_node WHERE id=1) AND key=?";
     scalar(db, sql, &[&text_param(key)])
 }
-pub(super) fn save(db: &mut Handle, key: &str, value: &str) -> Result<(), Failure> {
+pub(in crate::gateway) fn save(db: &mut Handle, key: &str, value: &str) -> Result<(), Failure> {
     let sql=b"INSERT INTO node_settings(node_id,key,value) VALUES ((SELECT node_id FROM local_node WHERE id=1),?,?)
         ON CONFLICT(node_id,key) DO UPDATE SET value=excluded.value";
     exec(db, &[sql, &text_param(key), &text_param(value)])

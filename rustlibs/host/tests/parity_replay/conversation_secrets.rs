@@ -119,6 +119,8 @@ fn replay_conversation_secrets(group: &str) {
     } else {
         let mention = db_value(&mut db, &format!("SELECT json_group_array(json_extract(body,'$.payload.mentions[0].id')) FROM conversation_events WHERE session_id='{id}' AND kind='prompt'"));
         assert_eq!(mention, json!([recorded.proofs["live_mention"]]));
+        let kept = db_value(&mut db, &format!("SELECT value FROM node_settings WHERE key='chat_secrets:{id}'"));
+        assert_eq!(kept, json!(["mine"]), "a restarted gateway still knows the named secret");
     }
     drop(workers);
     drop(worker);

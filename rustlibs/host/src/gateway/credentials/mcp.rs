@@ -124,7 +124,7 @@ pub(crate) struct McpCredentialRow {
     pub(crate) created_at: i64,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(crate) struct McpCredentialInfo {
     pub(crate) id: String,
     #[serde(rename = "match", default, skip_serializing_if = "String::is_empty")]
@@ -168,8 +168,6 @@ pub(crate) struct PendingMcpLogin {
 
 #[derive(Default)]
 pub(crate) struct McpBroker {
-    // Per-process grants hold connection IDs only. Recheck ownership on each command.
-    chat_secrets: BTreeMap<String, BTreeSet<String>>,
     pub(crate) logins: Arc<Mutex<BTreeMap<String, PendingMcpLogin>>>,
     pub(crate) login_cond: Arc<Condvar>,
     pub(crate) refresh_locks: Arc<Mutex<BTreeMap<String, Arc<Mutex<()>>>>>,
@@ -2063,10 +2061,12 @@ fn secret_words(text: &str) -> Vec<String> {
         .collect()
 }
 
-fn requested_secret(words: &[String], info: &McpCredentialInfo) -> usize {
+/// How many of `words`, which follow "use", name `info`. Inside a message the name must be called a secret.
+fn requested_secret(words: &[String], info: &McpCredentialInfo, inside: bool) -> usize {
     let boundary = |n: usize| {
-        words.get(n).is_none_or(|word| {
-            matches!(word.as_str(), "for" | "to" | "from" | "without" | "please")
+        words.get(n).map_or(!inside, |word| {
+            matches!(word.as_str(), "secret" | "secrets" | "credential" | "credentials")
+                || !inside && matches!(word.as_str(), "for" | "to" | "from" | "without" | "please" | "pls")
         })
     };
     let mut label = secret_words(&info.label);
@@ -2088,12 +2088,8 @@ fn requested_secret(words: &[String], info: &McpCredentialInfo) -> usize {
     )
 }
 
-pub(in crate::gateway) fn note_named_secrets(
-    g: &mut Gateway,
-    id: &str,
-    account: &str,
-    text: &str,
-) -> Result<(), Failure> {
+/// The words after each "use …" by which a person may name a secret, and whether they stand inside the message.
+fn secret_requests(text: &str) -> Vec<(Vec<String>, bool)> {
     use regex_lite::Regex;
     use std::sync::LazyLock;
     static REQUEST: LazyLock<Regex> = LazyLock::new(|| {
@@ -2102,43 +2098,80 @@ pub(in crate::gateway) fn note_named_secrets(
         )
         .unwrap()
     });
+    static INSIDE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?i)(?:[.,;:!?\n]|\b(?:and|then|so|just|now|please|pls)\s)\s*use\s+(?:(?:my|the)\s+)?",
+        )
+        .unwrap()
+    });
     static REFUSAL: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?i)\b(?:do\s+not|don['’]t|never)\s+(?:actually\s+)?use\b").unwrap()
     });
     let text = text.trim();
-    let Some(verb) = REQUEST.find(text) else {
-        return Ok(());
-    };
     if REFUSAL.is_match(text) {
-        return Ok(());
+        return Vec::new();
     }
-    let words = secret_words(text[verb.end()..].split('\n').next().unwrap_or_default());
-    if words.is_empty() {
-        return Ok(());
-    }
+    let start = REQUEST.find(text).map(|verb| (verb.end(), false));
+    let inside = INSIDE.find_iter(text).map(|verb| (verb.end(), true));
+    start
+        .into_iter()
+        .chain(inside)
+        .map(|(at, inside)| (secret_words(text[at..].split('\n').next().unwrap_or_default()), inside))
+        .filter(|(words, _)| !words.is_empty())
+        .collect()
+}
+
+/// The one connection these words name; none when two fit equally.
+fn named_secret<'a>(words: &[String], inside: bool, infos: &'a [McpCredentialInfo]) -> Option<&'a str> {
     let mut selected = None;
     let mut longest = 0;
-    for row in account_rows(g.db, account)?
-        .into_iter()
-        .filter(|row| row.kind == "env")
-    {
-        let n = requested_secret(&words, &info_from_row(g.db, &row)?);
+    for info in infos {
+        let n = requested_secret(words, info, inside);
         if n > longest {
-            selected = Some(row.id);
+            selected = Some(info.id.as_str());
             longest = n;
         } else if n == longest {
             selected = None;
         }
     }
-    if let Some(connection) = selected {
-        g.credentials
-            .mcp
-            .chat_secrets
-            .entry(id.to_owned())
-            .or_default()
-            .insert(connection);
+    selected
+}
+
+pub(in crate::gateway) fn note_named_secrets(
+    g: &mut Gateway,
+    id: &str,
+    account: &str,
+    text: &str,
+) -> Result<(), Failure> {
+    let requests = secret_requests(text);
+    if requests.is_empty() {
+        return Ok(());
+    }
+    let mut infos = Vec::new();
+    for row in account_rows(g.db, account)?
+        .into_iter()
+        .filter(|row| row.kind == "env")
+    {
+        infos.push(info_from_row(g.db, &row)?);
+    }
+    let known = chat_secrets(g.db, id)?;
+    let mut granted = known.clone();
+    granted.extend(requests.iter().filter_map(|(words, inside)| named_secret(words, *inside, &infos)).map(str::to_owned));
+    if granted != known {
+        let ids = serde_json::to_string(&granted).map_err(|_| gateway::UNAVAILABLE)?;
+        gateway::mesh::save(g.db, &chat_secrets_key(id), &ids)?;
     }
     Ok(())
+}
+
+fn chat_secrets_key(id: &str) -> String {
+    format!("chat_secrets:{id}")
+}
+
+/// The connections a person named in this chat: IDs only, kept across restarts. Ownership is rechecked on each command.
+fn chat_secrets(db: &mut Handle, id: &str) -> Result<BTreeSet<String>, Failure> {
+    let ids = gateway::mesh::setting(db, &chat_secrets_key(id))?;
+    Ok(serde_json::from_str(&ids).unwrap_or_default())
 }
 
 /// The session owner's agent approvals and masked chat grants for startup and commands.
@@ -2153,13 +2186,10 @@ pub(in crate::gateway) fn serve_session_agent_env(
     };
     let git_only = call.arg("git") == Some("1");
     let masks_only = call.arg("masks") == Some("1");
-    let grants = if call.arg("masked") == Some("1") {
-        g.credentials.mcp.chat_secrets.get(&session_id).cloned()
-    } else {
-        None
-    };
+    let masked = call.arg("masked") == Some("1");
     call.background(g, request, move |home, _| {
         let mut db = gateway::sessions::connection().map_err(|_| gateway::UNAVAILABLE)?;
+        let grants = if masked { Some(chat_secrets(&mut db, &session_id)?).filter(|ids| !ids.is_empty()) } else { None };
         session_agent_env(&mut db, home, &session_id, git_only, masks_only, grants.as_ref())
     });
 }
@@ -2379,4 +2409,18 @@ pub(crate) fn spawn_mcp_credentials_loop(
             }
         }
     });
+}
+
+#[test]
+fn a_person_names_a_secret_first_or_calls_it_one_later() {
+    let info = |id: &str, label: &str| McpCredentialInfo { id: id.into(), label: label.into(), ..Default::default() };
+    let infos = [info("apple", "Apple"), info("openai", "OpenAI Key (personal)")];
+    let named = |text: &str| secret_requests(text).iter().filter_map(|(words, inside)| named_secret(words, *inside, &infos)).collect::<Vec<_>>();
+    assert_eq!(named("use Apple for release"), ["apple"]);
+    assert_eq!(named("use Apple secret pls fix it"), ["apple"]);
+    assert_eq!(named("this is a bug and use Apple secret pls"), ["apple"]);
+    assert_eq!(named("Use my personal OpenAI key"), ["openai"]);
+    for text in ["and use Apple devices", "use Apple devices", "do not use Apple secret", "how to use Apple secret", "the Apple secret"] {
+        assert!(named(text).is_empty(), "{text}");
+    }
 }

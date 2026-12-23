@@ -63,7 +63,7 @@ pub(super) use public::{set_public, Public};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use state::*;
-pub(super) use state::{enrolled, node_id};
+pub(super) use state::{enrolled, node_id, save, setting};
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::{atomic::AtomicUsize, mpsc, Weak};
