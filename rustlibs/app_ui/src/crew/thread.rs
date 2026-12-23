@@ -388,7 +388,7 @@ impl Crew {
         let step = running.and_then(|turn| turn.step.as_deref());
         let busy = thread.working && !thread.needs_you;
         let mood = if !busy { Mood::Idle } else if let Some(step) = step { Mood::of_step(step) } else if running.is_some() { Mood::Thinking } else { Mood::Idle };
-        let slot = ui.node("landing", Node::DEFAULT);
+        let slot = ui.node("landing", Node::DEFAULT.w(Size::Grow));
         let mood = landing(ui, &slot, mood, 0.7);
         let who = running.or(turn).map(|turn| turn.agent.as_ref()).filter(|id| !id.is_empty()).unwrap_or(&thread.working_agent);
         let size = if kit::phone() { 40.0 } else { 32.0 };
@@ -397,12 +397,15 @@ impl Crew {
         if busy {
             let since = running.and_then(TurnActivity::started_at).or(thread.working_since).unwrap_or(ui.now());
             let name = self.name(who);
+            // The step wraps before the time beside it.
+            let wide = match ui.rect(&slot).w { 0.0 => { ui.repaint_after(0.0); ui.content_rect().w } wide => wide };
             let line = ui.row(row.role(Role::StatusBar), |ui| {
                 shows(ui, mood);
                 ui.row(kit::FIT, |ui| match step {
                     Some(step) => {
+                        let room = (wide - size - 2.0 * S[2] - 64.0 - ui.text_service().width(name, ASIDE.weight(600), None).unwrap_or_default()).max(80.0);
                         ui.label(name, ASIDE.weight(600).color(kit::TEXT));
-                        crate::motion::arrive(ui, key_of(0, step), crate::motion::Move::Fill, 0.0, |ui| crate::motion::sweep(ui, &text!(" · {step}"), *ASIDE));
+                        crate::motion::arrive(ui, key_of(0, step), crate::motion::Move::Fill, 0.0, |ui| crate::motion::sweep(ui, &text!(" · {step}"), *ASIDE, room));
                     }
                     None if running.is_some() => { ui.label_fmt(format_args!("{name} is working"), *ASIDE); }
                     None if !who.is_empty() => { ui.label_fmt(format_args!("Waiting for {name} to start"), *ASIDE); }

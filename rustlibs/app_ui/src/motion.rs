@@ -235,10 +235,12 @@ fn strip(from: f32, to: f32, seconds: f32) -> [(f32, [f32; 4]); 6] {
     stops.map(|middle| ((middle + 0.5) / 2.0 * seconds, [(middle + from).clamp(0.0, 1.0), 0.0, (1.0 - middle - to).clamp(0.0, 1.0), 0.0]))
 }
 
-/// A line of work under way: ink runs through it for as long as it is shown. The painter moves it; nothing is built again.
-pub fn sweep(ui: &mut Ui, text: &str, style: pxui::Label) {
+/// A line of work under way, wrapped at `width`: ink runs through it for as long as it is shown. The painter moves it; nothing is built again.
+pub fn sweep(ui: &mut Ui, text: &str, style: pxui::Label, width: f32) {
+    let style = style.wrap();
+    let size = ui.text_service().measure(text, style, Some(width)).unwrap_or_default();
+    let style = style.w_px(size.width.ceil());
     if still(ui) { ui.label(text, style); return; }
-    let size = ui.text_service().measure(text, style, None).unwrap_or_default();
     ui.stack(Node::stack().w_px(size.width.ceil()).h_px(size.height), |ui| {
         let label = ui.label(text, style);
         // The strips below show it in its place.
@@ -247,7 +249,7 @@ pub fn sweep(ui: &mut Ui, text: &str, style: pxui::Label) {
         // The web's gradient in steps: strips side by side, each in its own ink, so that no letter is drawn over another.
         for (i, (from, to, ink)) in [(-9.0, -0.45, 0.0), (-0.45, -0.27, 0.2), (-0.27, -0.09, 0.6), (-0.09, 0.09, 1.0), (0.09, 0.27, 0.6), (0.27, 0.45, 0.2), (0.45, 9.0, 0.0)].into_iter().enumerate() {
             let ink = rest.blend(lit, ink);
-            let strip_view = ui.view_of(i as u64, &(pxui::ui::key_of(0, text), ui.tokens().dark), |ui| {
+            let strip_view = ui.view_of(i as u64, &(pxui::ui::key_of(0, text), ui.tokens().dark, size.width.to_bits()), |ui| {
                 let node = ui.node("ink", Node::DEFAULT.w_px(size.width.ceil()).h_px(size.height));
                 let text = app_core::text::Text::from(text);
                 ui.canvas(&node, move |paint, rect| { let _ = paint.text_spans(Point::new(rect.x, rect.y), style, rect.w, &text, &[pxui::TextSpan::new(0, text.len() as u32).color(ink)]); });
@@ -344,6 +346,21 @@ mod tests {
             }
             assert!((covered - 1.0).abs() < 1e-4, "{time}: {covered}");
         }
+    }
+
+    #[test]
+    fn a_long_step_wraps_in_its_width() {
+        let mut ui = pxui::doc::frames(1, &mut |_| {});
+        let step = "Running the whole test suite in the workspace";
+        for on in [true, false] {
+            ON.set(on);
+            for time in [1.0, 1.05] {
+                ui.frame(&FrameIn::new(300.0, 200.0).time(time), &mut |ui| { ui.column(Node::column(), |ui| sweep(ui, step, pxui::Label::BODY, 120.0)); }).unwrap();
+            }
+            let at = testing::find(&ui, Role::Label, step).unwrap();
+            assert!(at.w <= 120.0 && at.h > 30.0, "moving {on}: {at:?}");
+        }
+        ON.set(false);
     }
 
     #[test]

@@ -220,6 +220,7 @@ impl ProjectPage {
                 self.reload = false;
                 self.read_chats = true;
                 self.chats_loaded = false;
+                self.chats_loading = Default::default();
                 self.chats_in_flight = false;
                 self.chats_error = None;
                 self.chat_rows = None;
@@ -260,6 +261,7 @@ impl ProjectPage {
         self.read_failure = None;
         self.read_chats = self.target.is_some();
         self.chats_loaded = false;
+        self.chats_loading = Default::default();
         self.chats_in_flight = false;
         self.chats_error = None;
         self.chat_rows = None;
