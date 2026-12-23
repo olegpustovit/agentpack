@@ -410,6 +410,7 @@ impl LiveView {
     pub fn prepare_drafts(&mut self, crew: &mut Self, store: &Store, live: &mut Runtime) -> bool {
         let mut changed = false;
         if !live.draft_receipts.is_empty() {
+            changed |= self.review.record(&live.draft_receipts);
             let mut failed = false;
             for slot in self.drafts.iter_mut().chain(&mut crew.drafts) {
                 if slot.clear_after.is_some_and(|tag| live.draft_receipts.contains(&tag)) {
@@ -821,8 +822,10 @@ impl LiveView {
                 self.review_open,
             ),
             Action::Review(ReviewAction::Send) => {
-                let text = self.review.take_prompt();
-                if !text.is_empty() { runtime.send(Operation::Prompt { text: text.into(), files: Vec::new(), steer: false, image_supported: None }); }
+                let text = self.review.prompt();
+                if !text.is_empty() && runtime.send(Operation::Prompt { text: text.into(), files: Vec::new(), steer: false, image_supported: None }) {
+                    self.review.submitted(runtime.submitted_tag());
+                }
             }
             Action::Review(comment) => {
                 let files = runtime.chat_reads.details.as_ref().map_or(&[][..], |details| details.files.as_slice());
