@@ -39,6 +39,7 @@ pub struct Review {
     reveal: Option<(usize, bool)>,
     context: Option<(usize, Option<usize>, Point)>,
     selection: Option<CopyMenu>,
+    rows: Rows,
 }
 
 struct Comment {
@@ -79,6 +80,7 @@ enum Item {
 }
 
 // How many lines each file shows.
+#[derive(Default)]
 struct Rows(Vec<usize>);
 
 impl Rows {
@@ -144,7 +146,9 @@ impl Review {
     }
 
     fn diffs(&mut self, ui: &mut Ui, files: &[DiffFile], view: &Reviewed<'_>, action: &mut Option<ReviewAction>) {
-        let rows = Rows(files.iter().map(|file| if self.folded.contains(&file.path) { 0 } else { file.lines.len() }).collect());
+        let mut rows = std::mem::take(&mut self.rows);
+        rows.0.clear();
+        rows.0.extend(files.iter().map(|file| if self.folded.contains(&file.path) { 0 } else { file.lines.len() }));
         let count = rows.head(files.len());
         let mut above = None;
         let list = ui.section_list("diff", &SectionList::new(count).row_h(LINE_HEIGHT).header(*CTL).trail(40.0).measured().overlay_scrollbar(), &|i| match rows.item(i) {
@@ -193,6 +197,7 @@ impl Review {
             ui.request_frame();
         }
         self.list = Some(list.handle);
+        self.rows = rows;
     }
 
     // A file's line: its name, folder and counts. Folds the diff under it.
@@ -229,13 +234,13 @@ impl Review {
                 let style = mono.color(text).wrap().grow();
                 let words = selectable_label(ui, content, style, Some(0), &mut self.selection);
                 if !line.marks.is_empty() {
-                    let spans: Vec<_> = line.marks.iter().take(super::markdown::SPANS).map(|mark| super::markdown::diff_span(mark, content.len(), strong)).collect();
+                    let spans: smallvec::SmallVec<[_; 8]> = line.marks.iter().take(super::markdown::SPANS).map(|mark| super::markdown::diff_span(mark, content.len(), strong)).collect();
                     let _ = ui.text_line_box(&words, content, style, &spans);
                 }
             });
             if let Some(point) = super::context_point(ui, &row) { self.context = Some((file, Some(at), point)); }
             if !writable { return; }
-            let add = kit::press(ui, "comment", &format!("Comment on line {}", line.number), kit::FIT.at(0.0, 0.0).w_px(S[4]).h_px(18.0).align(Align::Center).justify(Justify::Center), &Pressable::DEFAULT.look(&ADD_LOOK), |ui, state| {
+            let add = kit::press(ui, "comment", &text!("Comment on line {}", line.number), kit::FIT.at(0.0, 0.0).w_px(S[4]).h_px(18.0).align(Align::Center).justify(Justify::Center), &Pressable::DEFAULT.look(&ADD_LOOK), |ui, state| {
                 if state.hovered || state.focused { ui.label("+", META.color(kit::BG)); }
             });
             if add.clicked { *action = Some(ReviewAction::Comment(file, at)); }

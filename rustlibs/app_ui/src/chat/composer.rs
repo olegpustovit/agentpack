@@ -398,7 +398,7 @@ impl Composer {
     // Where a command holds the letters typed after its slash.
     fn matched(&self, value: &str) -> Option<usize> {
         let query = self.draft.get(self.caret.checked_sub(self.query)?..self.caret).filter(|query| !query.is_empty() && value.starts_with('/'))?;
-        value.to_ascii_lowercase()[1..].find(&query.to_ascii_lowercase()).map(|at| at + 1)
+        (1..value.len()).find(|&at| value.as_bytes()[at..].get(..query.len()).is_some_and(|part| part.eq_ignore_ascii_case(query.as_bytes())))
     }
 
     /// A message waiting for the turn, with what can still be done to it.

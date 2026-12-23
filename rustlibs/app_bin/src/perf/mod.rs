@@ -340,13 +340,16 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
         .then(|| image_cache::load(&mut app, &mut window))
         .transpose()?;
     if scenario == Scenario::Transcript(false) {
-        pxui::testing::find(&app.ui, Role::MenuItem, "Copy row")
+        pxui::testing::find(&app.ui, Role::MenuItem, "Copy")
             .ok_or("The transcript row menu was absent on the initial frame")?;
         app.events.clear();
         app.events.extend([Event::KeyPressed(Key::Escape), Event::KeyReleased(Key::Escape)]);
         let time = window.time();
         app.frame(&mut window, time, true)?;
-        if pxui::testing::find(&app.ui, Role::MenuItem, "Copy row").is_some() {
+        app.events.clear();
+        // The closed menu fades first.
+        app.frame(&mut window, time + 1.0, true)?;
+        if pxui::testing::find(&app.ui, Role::MenuItem, "Copy").is_some() {
             return Err("The transcript row menu did not close before selection".into());
         }
         let label = app.ui.a11y_nodes().iter().find(|node| app.ui.a11y_name_of(node) == "Check the build output")
