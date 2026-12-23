@@ -308,6 +308,10 @@ fn the_working_line_names_the_agent_its_step_and_then_done() {
     stage.now = 20.0;
     stage.frame(&[]);
     assert!(stage.shows("Moss is working") && stage.shows(" · Running tests"));
+    crate::motion::test_on(true);
+    stage.frame(&[]);
+    assert!(stage.shows(" · Running tests"), "the sweep keeps its words readable");
+    crate::motion::test_on(false);
     let since = stage.crew.threads[0].working_since;
     let agents = std::mem::take(&mut stage.crew.agents);
     stage.crew.replace(agents, vec![Thread { activity: None, ..thread(None) }]);

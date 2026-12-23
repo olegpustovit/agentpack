@@ -86,6 +86,8 @@ pub(super) struct Links {
     pub clicked: bool,
     /// Where this text starts in its row's copied text.
     pub offset: usize,
+    /// Set on a message newer than the chat's first picture: whether it is still being written, so that its next block fades in.
+    pub fading: Option<bool>,
 }
 
 pub(super) struct CopyMenu {
@@ -178,9 +180,12 @@ pub(super) fn draw(ui: &mut Ui, markdown: &Markdown, store: &Store, card: &str, 
             let table = matches!(block, Block::Table(_));
             let (top, bottom) = (table && i == 0, table && i + 1 == markdown.blocks.len());
             let edges = Edges::ZERO.t(if top { 8.0 } else { 0.0 }).b(if bottom { 8.0 } else { 0.0 });
-            ui.id(i as u64, |ui| {
-                if top || bottom { ui.column(Node::column().w(Size::Grow).padding(edges), |ui| block_view(ui, view, block, links)); } else { block_view(ui, view, block, links); }
-            });
+            let fading = links.fading;
+            let mut body = |ui: &mut Ui| if top || bottom { ui.column(Node::column().w(Size::Grow).padding(edges), |ui| block_view(ui, view, block, links)); } else { block_view(ui, view, block, links); };
+            match fading {
+                Some(news) => { crate::motion::live(ui, i as u64, crate::motion::Move::Block, news, body); }
+                None => ui.id(i as u64, |ui| body(ui)),
+            }
         }
     });
 }

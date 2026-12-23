@@ -166,6 +166,8 @@ pub struct LiveRows {
     retrying: Option<usize>,
     /// The time of day of a Unix time in milliseconds, where the app is.
     pub time_of_day: Option<fn(i64) -> String>,
+    /// Whether the entry being drawn came after the chat's first picture.
+    fresh: bool,
     meta: (u64, String),
     /// A thread of agents: its replies have no actions under them.
     thread: bool,
@@ -222,6 +224,7 @@ impl Default for LiveRows {
             phase: None,
             retrying: None,
             time_of_day: None,
+            fresh: false,
             meta: (0, String::new()),
             thread: false,
             shown: 0,
@@ -463,6 +466,7 @@ impl LiveRows {
                             let (fresh, mine) = (entry.id > shown, matches!(&entry.body, Body::Row(i) if source.at(*i).kind == Kind::User));
                             let mut body = |ui: &mut Ui| {
                                 let drawn = match (&mut around.row, &entry.body) { (Some(draw), Body::Row(_)) => draw(ui, entry.id), _ => true };
+                                self.fresh = fresh;
                                 if drawn { next = self.entry(ui, entry, &source).or(next.take()); }
                             };
                             if fresh { motion::live(ui, "arriving", Move::Lift, !(mine && taken), body); } else { body(ui); }
@@ -719,6 +723,7 @@ impl LiveRows {
             Kind::User => route = self.user(ui, row, source, &mut links),
             Kind::Agent => {
                 let streaming = self.progress_since.is_some() && self.last_reply == Some(row.id);
+                links.fading = self.fresh.then_some(streaming);
                 // Its actions follow the pointer, so it takes the hover the row leaves out.
                 let body = ui.node("reply", Node::column().w(Size::Grow).flags(Flags::CLICKABLE.or(Flags::CAPTURE_UNCLAIMED)));
                 reply = Some(body);

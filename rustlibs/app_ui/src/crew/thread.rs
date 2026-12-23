@@ -402,7 +402,7 @@ impl Crew {
                 ui.row(kit::FIT, |ui| match step {
                     Some(step) => {
                         ui.label(name, ASIDE.weight(600).color(kit::TEXT));
-                        crate::motion::arrive(ui, key_of(0, step), crate::motion::Move::Fill, 0.0, |ui| { ui.label_fmt(format_args!(" · {step}"), *ASIDE); });
+                        crate::motion::arrive(ui, key_of(0, step), crate::motion::Move::Fill, 0.0, |ui| crate::motion::sweep(ui, &text!(" · {step}"), *ASIDE));
                     }
                     None if running.is_some() => { ui.label_fmt(format_args!("{name} is working"), *ASIDE); }
                     None if !who.is_empty() => { ui.label_fmt(format_args!("Waiting for {name} to start"), *ASIDE); }

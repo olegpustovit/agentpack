@@ -1,8 +1,8 @@
 //! Linecast, Galley's motion (ui/DESIGN.md "Motion"): what appears arrives once, along the reading direction, and then holds still.
 //! Every move is the painter's: a view's table entry changes and nothing is laid out or painted again.
 use pxui::theme::Curve;
-use pxui::ui::{Handle, Key, Keyframe, Target};
-use pxui::{Keyframes, Ui};
+use pxui::ui::{Handle, Key, Keyframe, Node, Target};
+use pxui::{Keyframes, Point, Repeat, Ui};
 use std::cell::Cell;
 
 /// The four lengths, in seconds.
@@ -39,6 +39,8 @@ pub enum Move {
     /// A menu under its word.
     Drop,
     Fade,
+    /// A reply's next block: it never travels, so the reader's line holds.
+    Block,
     /// A chosen word, or a step's next label.
     Fill,
     /// A limit's bar.
@@ -74,6 +76,7 @@ impl Move {
             Move::Over => ((0.0, 4.0), NONE, true, DUR[1], SPRING),
             Move::Drop => ((0.0, -4.0), NONE, true, DUR[1], SPRING),
             Move::Fade => ((0.0, 0.0), NONE, true, DUR[1], EASE),
+            Move::Block => ((0.0, 0.0), NONE, true, DUR[2], EASE),
             Move::Fill => ((0.0, 0.0), [0.0, 0.0, 1.0, 0.0], false, DUR[2], EASE),
             Move::Meter => ((0.0, 0.0), [0.0, 0.0, 1.0, 0.0], false, DUR[3], EASE),
             Move::Rise => ((0.0, 0.0), [0.0, 1.0, 0.0, 0.0], false, DUR[2], EASE),
@@ -224,6 +227,37 @@ pub fn play(ui: &mut Ui, node: &Handle, how: Move, delay: f32) {
     ui.animate_keys(node, &keys[..n], &Keyframes::DEFAULT);
 }
 
+/// The cuts that carry the strip from `from` to `to`, in widths of its line about the sweep's middle, along the line in `seconds`:
+/// the middle runs from half a width before the line to half a width past it.
+fn strip(from: f32, to: f32, seconds: f32) -> [(f32, [f32; 4]); 6] {
+    let mut stops = [-0.5, -to, -from, 1.0 - to, 1.0 - from, 1.5].map(|middle: f32| middle.clamp(-0.5, 1.5));
+    stops.sort_by(f32::total_cmp);
+    stops.map(|middle| ((middle + 0.5) / 2.0 * seconds, [(middle + from).clamp(0.0, 1.0), 0.0, (1.0 - middle - to).clamp(0.0, 1.0), 0.0]))
+}
+
+/// A line of work under way: ink runs through it for as long as it is shown. The painter moves it; nothing is built again.
+pub fn sweep(ui: &mut Ui, text: &str, style: pxui::Label) {
+    if still(ui) { ui.label(text, style); return; }
+    let size = ui.text_service().measure(text, style, None).unwrap_or_default();
+    ui.stack(Node::stack().w_px(size.width.ceil()).h_px(size.height), |ui| {
+        let label = ui.label(text, style);
+        // The strips below show it in its place.
+        crate::chat::fade(ui, &label, crate::kit::TEXT2, 0.0);
+        let (rest, lit) = (ui.color(crate::kit::TEXT2), ui.color(crate::kit::TEXT));
+        // The web's gradient in steps: strips side by side, each in its own ink, so that no letter is drawn over another.
+        for (i, (from, to, ink)) in [(-9.0, -0.45, 0.0), (-0.45, -0.27, 0.2), (-0.27, -0.09, 0.6), (-0.09, 0.09, 1.0), (0.09, 0.27, 0.6), (0.27, 0.45, 0.2), (0.45, 9.0, 0.0)].into_iter().enumerate() {
+            let ink = rest.blend(lit, ink);
+            let strip_view = ui.view_of(i as u64, &(pxui::ui::key_of(0, text), ui.tokens().dark), |ui| {
+                let node = ui.node("ink", Node::DEFAULT.w_px(size.width.ceil()).h_px(size.height));
+                let text = app_core::text::Text::from(text);
+                ui.canvas(&node, move |paint, rect| { let _ = paint.text_spans(Point::new(rect.x, rect.y), style, rect.w, &text, &[pxui::TextSpan::new(0, text.len() as u32).color(ink)]); });
+            });
+            let linear = Curve::Bezier { duration: 0.0, points: [0.0, 0.0, 1.0, 1.0] };
+            ui.animate_keys(&strip_view, &strip(from, to, 1.8).map(|(time, cut)| Keyframe::reveal(time, cut).curve(linear)), &Keyframes::DEFAULT.repeat(Repeat::Forever));
+        }
+    });
+}
+
 /// Carries `view`, now `by` away from where it was, from there to its place.
 pub fn fly(ui: &mut Ui, view: &Handle, by: (f32, f32), seconds: f32, spring: bool) {
     if still(ui) || by == (0.0, 0.0) { return; }
@@ -291,6 +325,25 @@ mod tests {
         at(&mut ui, 10.2, 2);
         assert!(at(&mut ui, 10.25, 2).unwrap() > end + 4.0, "another page arrives anew");
         ON.set(false);
+    }
+
+    #[test]
+    fn neighbouring_strips_cover_a_line_without_a_gap_or_an_overlap() {
+        let edges = [-9.0, -0.45, -0.09, 0.45, 9.0];
+        let at = |cuts: [(f32, [f32; 4]); 6], time: f32| {
+            let i = cuts.windows(2).position(|pair| time <= pair[1].0).unwrap();
+            let ((from, a), (to, b)) = (cuts[i], cuts[i + 1]);
+            let part = if to > from { (time - from) / (to - from) } else { 1.0 };
+            [0, 2].map(|side| a[side] + (b[side] - a[side]) * part)
+        };
+        for time in (0..=36).map(|step| (step as f32 * 0.05).min(1.8)) {
+            let mut covered = 0.0;
+            for pair in edges.windows(2) {
+                let [left, right] = at(strip(pair[0], pair[1], 1.8), time);
+                if left + right < 1.0 { assert!((left - covered).abs() < 1e-4, "{time}: {left} after {covered}"); covered = 1.0 - right; }
+            }
+            assert!((covered - 1.0).abs() < 1e-4, "{time}: {covered}");
+        }
     }
 
     #[test]
