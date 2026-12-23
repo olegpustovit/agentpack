@@ -161,6 +161,21 @@ impl Start {
     }
 }
 
+// The worker saves the list itself; the web client read it inside the agent's whole update.
+fn snapshot_commands(saved: &Value) -> Vec<Command> {
+    saved.as_array().or_else(|| saved["availableCommands"].as_array()).map(|rows| crate::conversation::offered_commands(rows)).unwrap_or_default()
+}
+
+#[test]
+fn a_saved_agent_snapshot_lists_its_commands_in_either_shape() {
+    let list = serde_json::json!([{"name": "review", "description": "Review a change", "input": {"hint": "branch"}}]);
+    for saved in [list.clone(), serde_json::json!({"availableCommands": list})] {
+        let commands = snapshot_commands(&saved);
+        assert_eq!((&*commands[0].name, &*commands[0].argument), ("/review", "branch"));
+    }
+    assert!(snapshot_commands(&Value::Null).is_empty());
+}
+
 impl Client {
     /// What the agent last offered in this folder.
     pub fn start_options(&mut self, owner: &str, target: &StartOptions) -> Result<(Vec<ConfigSetting>, Vec<Command>), Error> {
@@ -168,8 +183,7 @@ impl Client {
         let path = format!("/api/agent-snapshot?owner={}&definition_root={}&harness={}&mode={}&model_fallback=1",
             query_value(owner), query_value(&target.directory), query_value(&target.harness), query_value(&target.mode));
         let snapshot: Value = decode(self.read(&path, None, Timeout::Default)?)?;
-        let commands = snapshot["commands"]["availableCommands"].as_array().map(|rows| crate::conversation::offered_commands(rows)).unwrap_or_default();
-        Ok((crate::chat_config::resolve_config_options(&snapshot["config"], &Value::Null, None), commands))
+        Ok((crate::chat_config::resolve_config_options(&snapshot["config"], &Value::Null, None), snapshot_commands(&snapshot["commands"])))
     }
 
     /// The files Git tracks in a folder.
