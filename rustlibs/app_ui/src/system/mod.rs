@@ -75,6 +75,9 @@ fn working(ui: &mut Ui, label: &str, since: Instant) {
 }
 
 impl System {
+    #[cfg(feature = "fixtures")]
+    pub fn has_usage(&self) -> bool { self.usage.loaded() }
+
     pub fn set_usage(&mut self, report: UsageReport) {
         self.usage.load(report);
     }

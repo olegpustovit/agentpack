@@ -252,6 +252,9 @@ fn unix_minute() -> i64 {
 }
 
 impl Usage {
+    #[cfg(feature = "fixtures")]
+    pub(super) fn loaded(&self) -> bool { self.report.is_some() }
+
     pub(super) fn load(&mut self, report: UsageReport) {
         self.report = Some(report);
         self.read_minute = 0;

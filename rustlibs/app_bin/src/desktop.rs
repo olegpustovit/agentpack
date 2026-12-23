@@ -183,7 +183,7 @@ impl App {
 
     fn prepare_chat(&mut self) -> Result<(), String> {
         #[cfg(feature = "fixtures")]
-        if self.runtime.is_none() && matches!(self.app.shell().route, Route::System { .. }) {
+        if self.runtime.is_none() && matches!(self.app.shell().route, Route::System { .. }) && !self.app.shell().system.has_usage() {
             self.app.shell_mut().system.set_usage(app_ui::system::usage_fixture());
         }
         let Route::Session { .. } = &self.app.shell().route else {
