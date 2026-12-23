@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # App hotfix lane: build the desktop app incrementally on this machine and swap it in here and on each HOST.
 #   scripts/app-hotfix.sh [HOST...]     macOS: also swaps /Applications/Agentpack.app on those Macs over SSH
-# On a Mac, only the app's two binaries change; the installed bundle keeps its gateway and libraries. It is signed with the
+# On a Mac, only the app's two binaries and its version change; the installed bundle keeps its gateway and libraries. It is signed with the
 # Developer ID so its sign-ins stay readable, but not notarized: copies over SSH do not need it, downloads do (make dmg).
 # A running app keeps its old files until it is reopened. The app before the swap stays in ~/.ap-app-prev.
 set -euo pipefail
@@ -35,6 +35,10 @@ app=$work/Agentpack.app
 ditto /Applications/Agentpack.app "$app"
 binary=$app/Contents/MacOS/Agentpack
 pxui=$app/Contents/Frameworks/libpxui.2.dylib
+# The last release, then the commits since: later than that release and older than the next one, as Sparkle compares them.
+IFS=- read -r version commits _ < <(git describe --tags --long --match 'v[0-9]*' | sed 's/^v//')
+plutil -replace CFBundleShortVersionString -string "$version" "$app/Contents/Info.plist"
+plutil -replace CFBundleVersion -string "$version.$commits" "$app/Contents/Info.plist"
 cp "$target/hotfix/agentpack-app" "$binary"
 cp -L "$target/hotfix/libpxui.2.dylib" "$pxui"
 for file in "$binary" "$pxui"; do
