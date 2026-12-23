@@ -73,7 +73,7 @@ pub struct Shell {
     /// What the column shows: System, else Agents or Build.
     column: (bool, bool),
     /// The chat last on screen, which Build comes back to.
-    last_chat: Option<(Box<str>, Box<str>)>,
+    pub last_chat: Option<(Box<str>, Box<str>)>,
 }
 
 fn closable(row: &SessionRow) -> bool { row.reachable && row.closed_at.is_none() && row.archived_at.is_none() }

@@ -310,6 +310,26 @@ fn local_notice_file(kind: Kind) -> &'static str {
     }
 }
 
+const LAST_CHAT: &str = "last-chat";
+
+fn read_last_chat(path: &Path) -> Option<(Box<str>, Box<str>)> {
+    let saved = std::fs::read_to_string(path).ok()?;
+    let (node, id) = saved.split_once('\n')?;
+    Some((node.into(), id.into()))
+}
+
+/// A new shell takes the chat the last launch left; a chat opened since is written for the next one.
+fn keep_last_chat(saved: &mut Option<(Box<str>, Box<str>)>, shell: &mut Shell, path: &Path) {
+    if shell.last_chat.is_none() {
+        shell.last_chat = saved.clone();
+    } else if shell.last_chat != *saved {
+        saved.clone_from(&shell.last_chat);
+        if let Some((node, id)) = saved {
+            let _ = std::fs::write(path, format!("{node}\n{id}"));
+        }
+    }
+}
+
 fn save_switch(path: &Path, present: bool) -> std::io::Result<()> {
     if present {
         std::fs::write(path, [])
@@ -499,6 +519,8 @@ pub(super) struct Runtime {
     connection_login: Option<ConnectionLogin>,
     notifications_enabled: bool,
     notification_preference: PathBuf,
+    /// The last chat opened, as its machine and ID, as the next launch reads it.
+    saved_chat: Option<(Box<str>, Box<str>)>,
     terminal_reader: bool,
     sign_in: Option<app_core::auth::SignIn>,
     notification_test: settings::NotificationTest,
@@ -584,6 +606,7 @@ impl Runtime {
             login_due: None,
             connection_login: None,
             notifications_enabled: notification_preference.exists() == cfg!(target_os = "ios"),
+            saved_chat: read_last_chat(&notification_preference.with_file_name(LAST_CHAT)),
             notification_preference,
             sign_in,
             notification_test: settings::NotificationTest::Idle,
@@ -2625,6 +2648,7 @@ impl Runtime {
             }
         }
         self.sync_system(store, shell, platform);
+        keep_last_chat(&mut self.saved_chat, shell, &self.notification_preference.with_file_name(LAST_CHAT));
         let session = match &shell.route {
             Route::Session { machine, id, .. } if store.auth == Auth::SignedIn => {
                 store.session(machine, id)
@@ -2997,4 +3021,20 @@ fn runtime_real_failure_rolls_pending_send_back_to_retry() {
     assert!(
         matches!(send.operation(), Some(Operation::Prompt { text, files, .. }) if &**text == "fixture prompt" && files.len() == 1 && files[0].name() == "report.pdf")
     );
+}
+
+#[cfg(test)]
+#[test]
+fn the_next_launch_knows_the_last_chat() {
+    let path = std::env::temp_dir().join(format!("agentpack-last-chat-{}", std::process::id()));
+    let opened = Some(("desk".into(), "session-1".into()));
+    let mut shell = Shell::new(Route::Session { machine: "desk".into(), id: "session-1".into(), filters: Default::default() });
+    shell.last_chat = opened.clone();
+    keep_last_chat(&mut None, &mut shell, &path);
+    let mut saved = read_last_chat(&path);
+    std::fs::remove_file(&path).unwrap();
+    let mut next = Shell::new(Route::Sessions { filters: Default::default() });
+    keep_last_chat(&mut saved, &mut next, &path);
+    assert_eq!(next.last_chat, opened);
+    assert!(!path.exists(), "an unchanged chat is not written again");
 }
