@@ -57,7 +57,7 @@ pub(super) struct ChatInbox {
 }
 
 impl ChatInbox {
-    fn live(worker: ConversationWorker<Option<Layout>>) -> Self {
+    pub(super) fn live(worker: ConversationWorker<Option<Layout>>) -> Self {
         Self {
             source: RowSource::Live(worker),
             row_order_changed: false,
@@ -2315,6 +2315,18 @@ impl Runtime {
         now: f64,
     ) -> bool {
         let mut redraw = false;
+        if let Some((_, opened)) = self.net.take_chat().filter(|(generation, _)| self.visible && *generation == self.generation) {
+            self.opening_chat = false;
+            match opened {
+                Ok(worker) => self.chat = Some(ChatInbox::live(worker)),
+                Err(error) if error.kind == ErrorKind::SignedOut => self.sign_out(store, shell),
+                Err(error) => {
+                    self.chat_unavailable = Some(error.kind.unavailable_label().unwrap_or(LOAD_FAILED));
+                    if self.chat_unavailable == Some(LOAD_FAILED) { self.show_error(error, LOAD_FAILED); }
+                }
+            }
+            redraw = true;
+        }
         while let Ok(message) = self.net.messages.try_recv() {
             match message {
                 Message::EventState(state) => {
@@ -2361,20 +2373,6 @@ impl Runtime {
                         self.reopen();
                     }
                 }
-                Message::Chat(generation, worker)
-                    if self.visible && generation == self.generation =>
-                {
-                    self.opening_chat = false;
-                    self.chat = Some(ChatInbox::live(worker));
-                }
-                Message::ChatFailed(generation, error) if self.visible && generation == self.generation => {
-                    self.opening_chat = false;
-                    self.chat_unavailable = Some(error.kind.unavailable_label().unwrap_or(LOAD_FAILED));
-                    if self.chat_unavailable == Some(LOAD_FAILED) {
-                        self.show_error(error, LOAD_FAILED);
-                    }
-                }
-                Message::Chat(..) | Message::ChatFailed(..) => {}
                 Message::ChatDetails(generation, outcome)
                     if generation == self.chat_read_generation =>
                 {
