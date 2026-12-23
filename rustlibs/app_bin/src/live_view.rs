@@ -851,7 +851,7 @@ impl LiveView {
             Action::Configure(edit) if writable(store, runtime) => {
                 let options = runtime.configuration();
                 let operation = match edit {
-                    ConfigAction::Choose(index, value) => options.get(index).and_then(|option| {
+                    ConfigAction::Choose(index, value) | ConfigAction::Toggle(index, value) => options.get(index).and_then(|option| {
                         app_core::chat_config::Selection::from_option(option, value).map(|value| Operation::Configure {
                             key: option.id.clone(), value,
                         })

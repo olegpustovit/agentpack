@@ -424,7 +424,7 @@ impl TerminalPane {
         });
         if let Some((anchor, lit)) = &mut self.menu {
             let title = format!("New terminal on {}", host.machine);
-            let shell = |text, note, keys, place| Row::Item { text, note, keys, danger: false, off: false, action: PanelIntent::OpenChild(place) };
+            let shell = |text, note, keys, place| Row::Item { text, note, checked: None, keys, danger: false, off: false, action: PanelIntent::OpenChild(place) };
             let ready = self.child && self.live_status == Some(TerminalStatus::Ready);
             let rows = [
                 Row::Head { text: &title, pad: Edges::new(S[3], 3.5, S[3], 6.5), weight: 500 },
@@ -432,7 +432,7 @@ impl TerminalPane {
                 shell(basename(host.worktree_of.unwrap_or(host.directory)), "main folder", "", ShellPlace::Main),
                 shell("~", "home folder", "", ShellPlace::Home),
                 Row::Gap(4.0),
-                Row::Item { text: "Open as session", note: "", keys: "", danger: false, off: !ready, action: PanelIntent::OpenAsSession },
+                Row::Item { text: "Open as session", note: "", checked: None, keys: "", danger: false, off: !ready, action: PanelIntent::OpenAsSession },
             ];
             // Under the button when a maximized panel leaves no room over it.
             let h = menu_height(&rows);

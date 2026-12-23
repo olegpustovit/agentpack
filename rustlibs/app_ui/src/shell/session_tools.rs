@@ -372,8 +372,8 @@ impl SessionTools {
             let left = self.copied_until - ui.now();
             if left > 0.0 { ui.repaint_after(left); }
             let items = [
-                Row::Item { text: if left > 0.0 { "Copied" } else { "Copy path" }, note: "", keys: "", danger: false, off: false, action: false },
-                Row::Item { text: &self.merge_line, note: "", keys: "", danger: false, off: self.read_only || self.pending || self.rechecking || git.ahead == 0, action: true },
+                Row::Item { text: if left > 0.0 { "Copied" } else { "Copy path" }, note: "", checked: None, keys: "", danger: false, off: false, action: false },
+                Row::Item { text: &self.merge_line, note: "", checked: None, keys: "", danger: false, off: self.read_only || self.pending || self.rechecking || git.ahead == 0, action: true },
             ];
             let height = crate::chat::popover::menu_height(&items);
             let below = anchor.y + anchor.h + 4.0 + height;
@@ -424,7 +424,7 @@ impl SessionTools {
         let own = commits.identities.iter().position(|row| row.id == commits.identity).unwrap_or(commits.identities.len());
         let name = |at: usize, label: &str| if at == own { label.to_owned() } else { format!("Restart with {label}") };
         let names: Vec<_> = commits.identities.iter().map(|row| &*row.label).chain([MACHINE]).enumerate().map(|(at, label)| name(at, label)).collect();
-        let mut rows: Vec<_> = names.iter().enumerate().map(|(at, text)| Row::Item { text, note: commits.identities.get(at).map_or("", |row| &row.email), keys: "", danger: false, off: false, action: at }).collect();
+        let mut rows: Vec<_> = names.iter().enumerate().map(|(at, text)| Row::Item { text, note: commits.identities.get(at).map_or("", |row| &row.email), checked: None, keys: "", danger: false, off: false, action: at }).collect();
         rows.insert(names.len() - 1, Row::head("No identity"));
         let picked = menu(ui, "identity-menu", "Change identity", pxui::Point::new(anchor.x, anchor.y - S[1]), 0.0, anchor.w, false, &rows, lit);
         if matches!(picked, Picked::Nothing) { return false; }

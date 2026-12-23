@@ -843,7 +843,7 @@ impl Scenario {
                 store.chats[0].config.push(ConfigSetting {
                     id: id.into(), name: name.into(), role,
                     kind: ConfigKind::Choice { selected: 0, choices: choices.into_iter().map(|name| ConfigChoice {
-                        id: name.into(), name: name.into(), group: "".into(), unavailable: false, dangerous: false,
+                        id: name.into(), name: name.into(), group: "".into(), unavailable: false, disabled_reason: None, dangerous: false,
                     }).collect() },
                 });
             }

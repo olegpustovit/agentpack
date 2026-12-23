@@ -114,6 +114,7 @@ fn parse_config_options(value: &Value) -> Vec<ConfigSetting> {
                 name: name.into(),
                 group: "".into(),
                 unavailable: false,
+                disabled_reason: None,
                 dangerous: dangerous_mode(id, name, None),
             })
         })
@@ -198,6 +199,7 @@ fn config_choice(option: &Value, group: &str, role: ConfigRole) -> Option<Config
         .as_str()
         .or(option["label"].as_str())
         .unwrap_or(id);
+    let disabled_reason = option["disabledReason"].as_str().filter(|reason| !reason.is_empty());
     Some(ConfigChoice {
         id: id.into(),
         name: name.into(),
@@ -210,9 +212,8 @@ fn config_choice(option: &Value, group: &str, role: ConfigRole) -> Option<Config
             ),
         unavailable: option["disabled"] == true
             || option["available"] == false
-            || option["disabledReason"]
-                .as_str()
-                .is_some_and(|s| !s.is_empty()),
+            || disabled_reason.is_some(),
+        disabled_reason: disabled_reason.map(Box::from),
     })
 }
 

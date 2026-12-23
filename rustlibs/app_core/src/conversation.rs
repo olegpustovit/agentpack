@@ -1573,7 +1573,7 @@ mod tests {
 
     #[test]
     fn parent_configuration_patches_carry_the_current_values_and_block_unavailable_choices() {
-        use crate::chat_config::Selection;
+        use crate::{chat_config::Selection, store::ConfigKind};
         let mut conversation = Conversation::default();
         let payload = br#"{"seq":1,"kind":"agent_configuration","payload":{"configOptions":[{"id":"model","name":"Model","type":"select","category":"model","currentValue":"small","options":[{"value":"small","name":"Small"},{"value":"large","name":"Large"},{"value":"missing","name":"Needs sign-in","disabledReason":"No sign-in"}]}]}}"#;
         let patch = conversation.ingest(payload).unwrap().unwrap().patch;
@@ -1581,6 +1581,8 @@ mod tests {
         let [model] = options.as_mut_slice() else { panic!("expected one model setting"); };
         assert!(Selection::from_option(model, 0).is_none());
         assert!(Selection::from_option(model, 2).is_none());
+        let ConfigKind::Choice { choices, .. } = &model.kind else { panic!("expected model options") };
+        assert_eq!(choices[2].disabled_reason.as_deref(), Some("No sign-in"));
         let selected = Selection::from_option(model, 1).unwrap();
         assert_eq!(serde_json::to_value(&selected).unwrap(), "large");
         selected.apply(model);

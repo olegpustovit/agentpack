@@ -7,7 +7,7 @@ use pxui::{KeyCode, Mods, Point, Pressable, Response, Role, Stroke, Ui};
 pub(crate) enum Row<'a, A> {
     Head { text: &'a str, pad: Edges, weight: u16 },
     Gap(f32),
-    Item { text: &'a str, note: &'a str, keys: &'a str, danger: bool, off: bool, action: A },
+    Item { text: &'a str, note: &'a str, keys: &'a str, checked: Option<bool>, danger: bool, off: bool, action: A },
     More { text: &'a str, open: bool, action: A },
 }
 
@@ -35,7 +35,9 @@ impl<'a, A: Copy> Row<'a, A> {
 pub(crate) fn menu_width<A>(ui: &mut Ui, rows: &[Row<'_, A>], min_w: f32) -> f32 {
     let mut text = ui.text_service();
     rows.iter().fold(min_w, |w, row| w.max(match row {
-        Row::Item { text: label, .. } => text.width(label, *BODY, None).unwrap_or(0.0) + 28.0,
+        Row::Item { text: label, note, checked, .. } => text.width(label, *BODY, None).unwrap_or(0.0) + 28.0
+            + if note.is_empty() { 0.0 } else { text.width(note, *BODY, None).unwrap_or(0.0) + 3.0 }
+            + if checked.is_some() { 18.0 } else { 0.0 },
         Row::More { text: label, .. } => text.width(label, *BODY, None).unwrap_or(0.0) + 52.0,
         Row::Head { text: label, weight, .. } => text.width(label, META.weight(*weight), None).unwrap_or(0.0) + 26.0,
         Row::Gap(_) => 0.0,
@@ -79,20 +81,28 @@ pub(crate) fn menu<A: Copy>(ui: &mut Ui, key: &'static str, name: &str, at: Poin
             match row {
                 Row::Head { text, pad, weight } => { ui.id(i as u64, |ui| { ui.row(kit::FIT.h_px(row.height()).padding(*pad), |ui| { ui.label(text, META.weight(*weight)); }); }); }
                 Row::Gap(h) => { ui.id(i as u64, |ui| { ui.node("gap", Node::DEFAULT.h_px(*h)); }); }
-                Row::Item { text, note, keys, danger, off, action } => {
+                Row::Item { text, note, keys, checked, danger, off, action } => {
                     let press = menu_row(ui, i, *lit == Some(i), *danger, *off, |ui, color| {
                         let quiet = if color == TEXT { TEXT2 } else { color };
+                        if let Some(checked) = checked {
+                            ui.row(kit::FIT.w_px(15.0), |ui| { if *checked { ui.label("✓", BODY.color(color)); } });
+                        }
                         ui.row(kit::FIT.gap(3.0), |ui| {
                             let text = ui.label(text, BODY.color(color).ellipsis());
                             if *off { super::fade(ui, &text, color, 0.4); }
-                            if !note.is_empty() { ui.label(note, BODY.color(quiet)); }
+                            if !note.is_empty() { ui.label(note, BODY.color(quiet).ellipsis()); }
                         });
                         if !keys.is_empty() {
                             ui.row(Node::row().w(Size::Grow).justify(Justify::End), |ui| { ui.label(keys, META.color(quiet)); });
                         }
                     });
-                    ui.a11y_name(&press.handle, text);
-                    ui.set_role(&press.handle, Role::MenuItem, if *off { pxui::A11yStates::NONE } else { pxui::A11yStates::ENABLED });
+                    ui.a11y_name(&press.handle, &app_core::text::Text::joined(" · ", [*text, *note]));
+                    let mut states = if *off { pxui::A11yStates::NONE } else { pxui::A11yStates::ENABLED };
+                    if let Some(checked) = checked {
+                        states = states.with(pxui::A11yStates::CHECKABLE);
+                        if *checked { states = states.with(pxui::A11yStates::CHECKED); }
+                    }
+                    ui.set_role(&press.handle, Role::MenuItem, states);
                     if ui.signal(&press.handle).hovered { *lit = Some(i); }
                     if press.clicked && !off { picked = Picked::Row(*action); }
                 }
