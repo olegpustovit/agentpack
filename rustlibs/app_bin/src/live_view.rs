@@ -808,12 +808,12 @@ impl LiveView {
             Action::Message(MessageAction::NewChat) => if let Some(row) = session(store, runtime) { shell.new_chat_like(row); },
             Action::Message(MessageAction::ChangeModel) => self.configuration.show_model(),
             Action::Message(MessageAction::Retry { text, files, stop }) if writable(store, runtime) && can_retry_message(runtime) => {
-                if stop { runtime.send(Operation::Stop); }
                 let operation = match files {
                     Some(files) => Operation::RepeatPrompt { text, files },
                     None => Operation::Prompt { text, files: Vec::new(), steer: false, image_supported: None },
                 };
-                runtime.send(operation);
+                if stop { runtime.retry_after_stop(Operation::Stop, operation); }
+                else { runtime.send(operation); }
             }
             Action::Message(_) => {}
             Action::ReloadDetails => runtime.load_chat_details(
