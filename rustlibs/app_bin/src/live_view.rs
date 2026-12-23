@@ -533,9 +533,9 @@ impl LiveView {
         let seen = session(store, live).filter(|row| !row.reachable).and_then(|row| row.last_sync.as_deref().or(row.last_used.as_deref())).and_then(app_core::time::utc_time_ms);
         let seen: Box<str> = seen.map_or_else(Box::default, |at| crate::system_data::relative_time((at / 1000) as i64, (app_core::time::now_ms() / 1000) as i64).into());
         let moved = std::mem::replace(&mut head.last_seen, seen) != head.last_seen;
-        if std::mem::take(&mut head.stop) && writable(store, live) { live.send(Operation::Stop); }
+        if std::mem::take(&mut head.stop) && writable(store, live) { live.send(stop_operation(selected_rows(store, live))); }
         let stopping = live.sends.iter().any(|send| Some(&send.key) == live.selected.as_ref()
-            && send.state == SendState::Pending && matches!(send.operation(), Some(Operation::Stop)));
+            && send.state == SendState::Pending && matches!(send.operation(), Some(Operation::Stop(_))));
         head.working = !stopping && writable(store, live) && session(store, live).is_some_and(|row| &*row.conversation_state == "working");
         let rows = selected_rows(store, live);
         let mut paths: Vec<&str> = earlier_rows(live, rows).iter().chain(rows).filter(|row| row.subagent.is_empty())
@@ -802,7 +802,7 @@ impl LiveView {
             Action::Message(MessageAction::Fork) if writable(store, runtime) => {
                 if let Some(row) = session(store, runtime) { shell.fork_session(row); }
             }
-            Action::Message(MessageAction::Stop) if writable(store, runtime) => { runtime.send(Operation::Stop); }
+            Action::Message(MessageAction::Stop) if writable(store, runtime) => { runtime.send(stop_operation(selected_rows(store, runtime))); }
             Action::Message(MessageAction::StopHelper(id)) if writable(store, runtime) => { runtime.send(Operation::StopHelper(id)); }
             Action::Message(MessageAction::Start(trace)) => if let Some(row) = session(store, runtime) { shell.retry_start(row, trace); },
             Action::Message(MessageAction::NewChat) => if let Some(row) = session(store, runtime) { shell.new_chat_like(row); },
@@ -812,7 +812,7 @@ impl LiveView {
                     Some(files) => Operation::RepeatPrompt { text, files },
                     None => Operation::Prompt { text, files: Vec::new(), steer: false, image_supported: None },
                 };
-                if stop { runtime.retry_after_stop(Operation::Stop, operation); }
+                if stop { runtime.retry_after_stop(stop_operation(selected_rows(store, runtime)), operation); }
                 else { runtime.send(operation); }
             }
             Action::Message(_) => {}
@@ -1117,6 +1117,12 @@ fn terminal_switch(row: &SessionRow) -> Option<(Box<str>, app_core::readers::lau
         directory: row.directory.clone(), harness: row.harness.clone(), mode: row.mode.clone(),
         transport: "terminal".into(), agent_session_id: row.agent_session_id.clone(), ..Default::default()
     }))
+}
+
+fn stop_operation(rows: &[Row]) -> Operation {
+    Operation::Stop(rows.iter().rev().find(|row| {
+        row.kind == Kind::User && row.subagent.is_empty() && !row.steered
+    }).and_then(|row| row.prepared_turn.clone()))
 }
 
 fn active_request(live: &Runtime) -> Option<&Request> {
@@ -1453,4 +1459,17 @@ fn crew_ask_click(asks: &[crew::Ask], button: &str) -> (u64, Box<str>) {
     }
     let Some(Action::CrewAnswer(seq, answer)) = action else { panic!("expected an answer to the request") };
     (seq, answer)
+}
+
+#[test]
+fn stop_uses_the_prepared_turn_even_after_steering_or_helper_prompts() {
+    let prepared = "a".repeat(32);
+    let rows = [
+        Row { kind: Kind::User, prepared_turn: Some(prepared.clone().into()), ..Default::default() },
+        Row { kind: Kind::User, steered: true, ..Default::default() },
+        Row { kind: Kind::User, subagent: "helper".into(), ..Default::default() },
+        Row { kind: Kind::User, ..Default::default() },
+    ];
+    assert!(matches!(stop_operation(&rows[..3]), Operation::Stop(Some(id)) if id.as_ref() == prepared));
+    assert!(matches!(stop_operation(&rows), Operation::Stop(None)));
 }

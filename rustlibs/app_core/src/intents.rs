@@ -10,6 +10,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use ureq::http::Method;
 
+pub(crate) fn valid_prepared_turn(turn: &str) -> bool {
+    turn.len() == 32 && turn.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
 pub type Id = [u8; 16];
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -42,6 +46,8 @@ pub enum Kind {
     /// Ends the running turn.
     Stop {
         session: Box<str>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        prepared_turn: Option<Box<str>>,
     },
     /// Restores the files a turn changed.
     Revert {
@@ -164,11 +170,14 @@ impl Kind {
                 format!("/api/sessions/{session}/conversation/queue/{queue}"),
                 seconds(30),
             ),
-            Self::Stop { session } if valid_id(session) => (
-                Method::POST,
-                format!("/api/sessions/{session}/conversation/cancel"),
-                seconds(30),
-            ),
+            Self::Stop { session, prepared_turn } if valid_id(session) => {
+                let mut path = format!("/api/sessions/{session}/conversation/cancel");
+                if let Some(turn) = prepared_turn {
+                    if !valid_prepared_turn(turn) { return Err(ErrorKind::InvalidResponse); }
+                    let _ = write!(path, "?prepared_turn={turn}");
+                }
+                (Method::POST, path, seconds(30))
+            }
             Self::Revert { session } if valid_id(session) => (
                 Method::POST,
                 format!("/api/sessions/{session}/conversation/revert"),
@@ -697,7 +706,8 @@ impl Queue {
         let result = client.request(
             method,
             &path,
-            Some(crew_body.as_deref().unwrap_or(&intent.body).as_bytes()),
+            (!matches!(intent.kind, Kind::Stop { prepared_turn: Some(_), .. }))
+                .then(|| crew_body.as_deref().unwrap_or(&intent.body).as_bytes()),
             Options {
                 node: intent.node.as_deref(),
                 timeout: Some(deadline),

@@ -49,6 +49,10 @@ pub struct Row {
     pub queue_id: Option<crate::intents::Id>,
     #[serde(default)]
     pub queue_key: Option<Box<str>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prepared_turn: Option<Box<str>>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub steered: bool,
     #[serde(default)]
     pub image: Option<Attachment>,
     #[serde(default)]
@@ -750,11 +754,19 @@ impl Conversation {
         if echo {
             return Ok(None);
         }
+        let steered = kind == "prompt" && payload["steered"] == true;
+        let prepared_turn = if kind == "prompt" && !steered && payload["_subagent"].is_null() {
+            payload["preparedTurnId"].as_str().filter(|id| crate::intents::valid_prepared_turn(id)).map(Box::from)
+        } else {
+            None
+        };
         if kind == "prompt" {
             self.queue
                 .retain(|entry| &*entry.id != field(payload, "queueId"));
             if first {
                 if let Some(row) = self.rows.first_mut().filter(|row| row.initial_prompt) {
+                    row.prepared_turn = prepared_turn;
+                    row.steered = steered;
                     update_row(row, payload, text_of(payload), ts);
                     return Ok(Some(RowsChanged {
                         first: 0,
@@ -831,6 +843,8 @@ impl Conversation {
             ts,
             kind,
             initial_prompt,
+            prepared_turn,
+            steered,
             subagent: subagent.into(),
             queue_key: (kind == Kind::User)
                 .then(|| field(payload, "queueId"))
@@ -2014,5 +2028,27 @@ mod tests {
         conversation.ingest(tail).unwrap().unwrap().apply(&mut rows);
         assert_eq!(rows[0].text.capacity(), capacity);
         assert_eq!(&rows, conversation.rows());
+    }
+}
+
+#[test]
+fn prepared_prompt_keeps_its_delivery_patch_and_queue_id() {
+    let mut chat = Conversation::default();
+    let id = "a".repeat(32);
+    let queue_id = "b".repeat(32);
+    for (seq, attributes, prepared, steered) in [
+        (1, serde_json::json!({}), Some(id.as_str()), false),
+        (2, serde_json::json!({"steered":true}), None, true),
+        (3, serde_json::json!({"_subagent":"helper"}), None, false),
+    ] {
+        let mut payload = serde_json::json!({"text":"fixture","preparedTurnId":id,"queueId":queue_id});
+        payload.as_object_mut().unwrap().extend(attributes.as_object().unwrap().clone());
+        let change = chat.ingest_event(&serde_json::json!({"seq":seq,"kind":"prompt","payload":payload})).unwrap().unwrap();
+        if seq == 1 {
+            assert!(matches!(change.patch, Patch::Insert(row) if row.queue_id == Some([0xbb; 16])));
+        }
+        let row = chat.rows().iter().find(|row| row.id == seq && row.kind == Kind::User).unwrap();
+        assert_eq!(row.prepared_turn.as_deref(), prepared);
+        assert_eq!(row.steered, steered);
     }
 }

@@ -2915,7 +2915,7 @@ pub(super) fn failure_text(operation: &Operation) -> &'static str {
             send_now: false, ..
         } => "Couldn't remove the queued message",
         Operation::EditQueue { .. } => "Couldn't edit the queued message",
-        Operation::Stop => "Couldn't stop the agent",
+        Operation::Stop(_) => "Couldn't stop the agent",
         Operation::StopHelper(_) => "Couldn't stop the subagent",
         Operation::ContinueWith(_) => "Couldn't switch the agent",
         _ => "Couldn't send the answer",
@@ -3095,7 +3095,7 @@ fn retry_prompt_waits_for_a_successful_stop() {
     let mut send = Sending {
         tag: 1,
         key: ChatKey { node: "desk".into(), session: "chat".into() },
-        operation: PendingSend::Chat(Operation::Stop, Some(Box::new(Operation::Prompt {
+        operation: PendingSend::Chat(Operation::Stop(None), Some(Box::new(Operation::Prompt {
             text: "try again".into(), files: Vec::new(), steer: false, image_supported: None,
         }))),
         id: None,
