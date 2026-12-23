@@ -3,7 +3,7 @@ use crate::conversation::valid_id;
 use crate::readers::launch::Start;
 use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
-use std::fs::{File, OpenOptions};
+use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -264,6 +264,9 @@ pub struct Intent {
     pub attempts: u32,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     display_files: Vec<Box<str>>,
+    /// Set on a record taken over from a copy that is gone: the outbox it stays in.
+    #[serde(skip)]
+    taken_from: Option<Arc<Journal>>,
 }
 
 #[derive(Deserialize)]
@@ -329,61 +332,136 @@ fn read_record(line: &[u8]) -> Option<Record> {
     })
 }
 
-pub struct Queue {
+/// One outbox file and the lock that makes it this copy's alone.
+struct Journal {
     path: PathBuf,
-    pending: Vec<Intent>,
     _lock: File,
 }
 
-impl Queue {
-    pub fn open(data: &Path) -> io::Result<Self> {
-        std::fs::create_dir_all(data)?;
+impl Journal {
+    /// The lock and record files of a slot. Slot 1 keeps the names of the former single outbox.
+    fn names(data: &Path, slot: u32) -> [PathBuf; 2] {
+        let name = if slot == 1 { "intents".into() } else { format!("intents-{slot}") };
+        ["lock", "jsonl"].map(|extension| data.join(format!("{name}.{extension}")))
+    }
+
+    /// The outbox of `slot`, unless a running copy holds it.
+    fn claim(data: &Path, slot: u32) -> io::Result<Option<Self>> {
+        let [lock, path] = Self::names(data, slot);
         let lock = OpenOptions::new()
             .read(true)
             .write(true)
             .create(true)
             .truncate(false)
-            .open(data.join("intents.lock"))?;
-        lock.try_lock().map_err(io::Error::from)?;
-        let path = data.join("intents.jsonl");
+            .open(lock)?;
+        match lock.try_lock() {
+            Ok(()) => Ok(Some(Self { path, _lock: lock })),
+            Err(TryLockError::WouldBlock) => Ok(None),
+            Err(TryLockError::Error(error)) => Err(error),
+        }
+    }
+
+    /// What is still to be sent, dropping from the file what already was.
+    fn load(&self) -> io::Result<Vec<Intent>> {
+        let bytes = match std::fs::read(&self.path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(error),
+        };
         let mut pending = Vec::new();
-        match File::open(&path) {
-            Ok(mut file) => {
-                let mut bytes = Vec::new();
-                file.read_to_end(&mut bytes)?;
-                for line in bytes.split(|byte| *byte == b'\n') {
-                    // A bad line can survive an interrupted append. Later records remain valid.
-                    let Some(record) = read_record(line) else { continue };
-                    match record {
-                        Record::Pending(intent) => {
-                            if let Some(old) = pending
-                                .iter_mut()
-                                .find(|old: &&mut Intent| old.id == intent.id)
-                            {
-                                *old = intent;
-                            } else {
-                                pending.push(intent);
-                            }
-                        }
-                        Record::Recorded(id) => pending.retain(|intent| intent.id != id),
+        for line in bytes.split(|byte| *byte == b'\n') {
+            // A bad line can survive an interrupted append. Later records remain valid.
+            let Some(record) = read_record(line) else { continue };
+            match record {
+                Record::Pending(intent) => {
+                    if let Some(old) = pending
+                        .iter_mut()
+                        .find(|old: &&mut Intent| old.id == intent.id)
+                    {
+                        *old = intent;
+                    } else {
+                        pending.push(intent);
                     }
                 }
-                let mut compact = Vec::new();
-                for intent in &pending {
-                    serde_json::to_writer(&mut compact, &serde_json::json!({"pending":intent}))?;
-                    compact.push(b'\n');
-                }
-                // Recovery can still proceed when there is no space to write a compacted copy.
-                let _ = crate::disk::replace(&path, &compact);
+                Record::Recorded(id) => pending.retain(|intent| intent.id != id),
             }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
         }
-        Ok(Self {
-            path,
-            pending,
-            _lock: lock,
-        })
+        let mut compact = Vec::new();
+        for intent in &pending {
+            serde_json::to_writer(&mut compact, &serde_json::json!({"pending":intent}))?;
+            compact.push(b'\n');
+        }
+        if compact != bytes {
+            // Recovery can still proceed when there is no space to write a compacted copy.
+            let _ = crate::disk::replace(&self.path, &compact);
+        }
+        Ok(pending)
+    }
+
+    fn append(&self, record: &serde_json::Value) -> io::Result<()> {
+        let mut line = serde_json::to_vec(record)?;
+        line.push(b'\n');
+        if !self.path.exists() {
+            // Publish the first entry as an atomic replacement so creation is durable too.
+            return crate::disk::replace(&self.path, &line);
+        }
+        let mut file = OpenOptions::new().read(true).append(true).open(&self.path)?;
+        if file.metadata()?.len() > 0 {
+            let mut last = [0];
+            file.seek(SeekFrom::End(-1))?;
+            file.read_exact(&mut last)?;
+            // Separate a torn append without discarding a complete JSON record missing its newline.
+            if last != [b'\n'] {
+                file.write_all(b"\n")?;
+            }
+        }
+        file.write_all(&line)?;
+        file.sync_all()
+    }
+}
+
+pub struct Queue {
+    own: Journal,
+    pending: Vec<Intent>,
+}
+
+impl Queue {
+    /// Every running copy of the app writes an outbox of its own, in the first slot no other holds, so
+    /// that any number of them can send. It also takes over what copies that are gone left unsent.
+    pub fn open(data: &Path) -> io::Result<Self> {
+        std::fs::create_dir_all(data)?;
+        let mut slot = 1;
+        let own = loop {
+            if let Some(journal) = Journal::claim(data, slot)? {
+                break journal;
+            }
+            slot += 1;
+        };
+        let mut pending = own.load()?;
+        // Slots are taken in order and their lock files stay, so the first missing one ends them.
+        for other in (1..).take_while(|other| Journal::names(data, *other)[0].exists()) {
+            if other == slot {
+                continue;
+            }
+            // A held slot is a running copy's. One that cannot be read keeps its records for a later start.
+            let Ok(Some(journal)) = Journal::claim(data, other) else { continue };
+            let Ok(left) = journal.load() else { continue };
+            // A record stays in its own file, so no crash can double it. The lock goes with the last one.
+            let journal = Arc::new(journal);
+            pending.extend(left.into_iter().map(|intent| Intent { taken_from: Some(journal.clone()), ..intent }));
+        }
+        Ok(Self { own, pending })
+    }
+
+    /// The outbox a record lives in.
+    fn journal(&self, id: Id) -> &Journal {
+        self.pending.iter().find(|intent| intent.id == id)
+            .and_then(|intent| intent.taken_from.as_deref())
+            .unwrap_or(&self.own)
+    }
+
+    fn data(&self) -> &Path {
+        self.own.path.parent().expect("an outbox is a file in the data folder")
     }
 
     pub fn pending(&self) -> &[Intent] {
@@ -418,7 +496,7 @@ impl Queue {
             return Ok(());
         }
         self.enqueue_id(id, client.gateway.origin(), account, Some(node), Kind::Start(Box::new(input.clone())), "")
-            .map(drop).map_err(|_| ErrorKind::Storage.into())
+            .map(drop).map_err(|error| outbox_error(error).into())
     }
 
     pub fn dispatch_start(
@@ -448,15 +526,15 @@ impl Queue {
                 serde_json::json!({
                     "text": text,
                     "files": files.iter().map(|file| {
-                        Attachment::from_image(file).keep(self.path.parent().unwrap())
-                    }).collect::<io::Result<Vec<_>>>().map_err(|_| ErrorKind::Storage)?,
+                        Attachment::from_image(file).keep(self.data())
+                    }).collect::<io::Result<Vec<_>>>().map_err(outbox_error)?,
                     "steer": steer,
                     "image_supported": image_supported,
                 }).to_string(),
             ),
             _ => operation.prepare(client, node, session)?,
         };
-        self.enqueue_for_client(client, account, node, kind, &body).map_err(|_| ErrorKind::Storage.into())
+        self.enqueue_for_client(client, account, node, kind, &body).map_err(|error| outbox_error(error).into())
     }
 
     pub fn enqueue_prompt(
@@ -547,8 +625,9 @@ impl Queue {
             body: body.into(),
             attempts: 0,
             display_files: Vec::new(),
+            taken_from: None,
         };
-        self.append(&serde_json::json!({"pending": &intent}))?;
+        self.own.append(&serde_json::json!({"pending": &intent}))?;
         self.pending.push(intent);
         Ok(id)
     }
@@ -565,7 +644,7 @@ impl Queue {
     ) -> io::Result<Id> {
         let mut body = serde_json::json!({"text":text});
         if !files.is_empty() {
-            let kept = files.iter().map(|file| Attachment::from_image(file).keep(self.path.parent().unwrap())).collect::<io::Result<Vec<_>>>()?;
+            let kept = files.iter().map(|file| Attachment::from_image(file).keep(self.data())).collect::<io::Result<Vec<_>>>()?;
             body["files"] = serde_json::json!(kept);
         }
         if let Some(to) = to {
@@ -591,27 +670,6 @@ impl Queue {
             Kind::CreateCrewThread { .. } => Some(id_hex(id).into()),
             _ => None,
         }
-    }
-
-    fn append(&self, record: &serde_json::Value) -> io::Result<()> {
-        let mut line = serde_json::to_vec(record)?;
-        line.push(b'\n');
-        if !self.path.exists() {
-            // Publish the first entry as an atomic replacement so creation is durable too.
-            return crate::disk::replace(&self.path, &line);
-        }
-        let mut file = OpenOptions::new().read(true).append(true).open(&self.path)?;
-        if file.metadata()?.len() > 0 {
-            let mut last = [0];
-            file.seek(SeekFrom::End(-1))?;
-            file.read_exact(&mut last)?;
-            // Separate a torn append without discarding a complete JSON record missing its newline.
-            if last != [b'\n'] {
-                file.write_all(b"\n")?;
-            }
-        }
-        file.write_all(&line)?;
-        file.sync_all()
     }
 
     pub fn dispatch(&mut self, client: &mut Client, account: &str, id: Id) -> Result<(), Error> {
@@ -666,7 +724,7 @@ impl Queue {
         }
         intent.attempts = intent.attempts.saturating_add(1);
         let attempt = serde_json::json!({"pending": &intent});
-        self.append(&attempt).map_err(|_| ErrorKind::Storage)?;
+        self.journal(id).append(&attempt).map_err(outbox_error)?;
         let intent = &self.pending[index];
         match &intent.kind {
             Kind::Close { session } => {
@@ -725,11 +783,11 @@ impl Queue {
     }
 
     pub fn record(&mut self, id: Id) -> Result<(), Error> {
-        self.finish(id).map_err(|_| ErrorKind::Storage.into())
+        self.finish(id).map_err(|error| outbox_error(error).into())
     }
 
     fn finish(&mut self, id: Id) -> io::Result<()> {
-        self.append(&serde_json::to_value(Record::Recorded(id))?)?;
+        self.journal(id).append(&serde_json::to_value(Record::Recorded(id))?)?;
         self.pending.retain(|intent| intent.id != id);
         Ok(())
     }
@@ -755,6 +813,10 @@ impl Queue {
             report(id, self.dispatch(client, account, id));
         }
     }
+}
+
+fn outbox_error(error: io::Error) -> ErrorKind {
+    ErrorKind::Outbox(error.kind())
 }
 
 pub(crate) fn new_id() -> io::Result<Id> {
@@ -984,11 +1046,11 @@ mod tests {
             queue.enqueue("gateway", "owner", None, Kind::TestPush, "{}").unwrap()
         };
         let first = enqueue(&mut queue);
-        OpenOptions::new().append(true).open(&queue.path).unwrap()
+        OpenOptions::new().append(true).open(&queue.own.path).unwrap()
             .write_all(b"{\"pending\":").unwrap();
         let second = enqueue(&mut queue);
         let legacy = [42; 16];
-        let mut file = OpenOptions::new().append(true).open(&queue.path).unwrap();
+        let mut file = OpenOptions::new().append(true).open(&queue.own.path).unwrap();
         file.write_all(b"{\"pending\":").unwrap();
         serde_json::to_writer(&mut file, &Record::Pending(Intent {
             id: legacy,
@@ -999,10 +1061,11 @@ mod tests {
             body: "{}".into(),
             attempts: 0,
             display_files: Vec::new(),
+            taken_from: None,
         })).unwrap();
         let third = enqueue(&mut queue);
-        OpenOptions::new().write(true).open(&queue.path).unwrap()
-            .set_len(std::fs::metadata(&queue.path).unwrap().len() - 1).unwrap();
+        OpenOptions::new().write(true).open(&queue.own.path).unwrap()
+            .set_len(std::fs::metadata(&queue.own.path).unwrap().len() - 1).unwrap();
         drop(queue);
         let queue = Queue::open(&directory).unwrap();
         assert_eq!(queue.pending().iter().map(|intent| intent.id).collect::<Vec<_>>(), [first, second, legacy, third]);
@@ -1110,6 +1173,144 @@ mod tests {
         drop(queue);
         assert!(Queue::open(&directory).unwrap().pending().is_empty());
         assert_eq!(server.join().unwrap(), [id_hex(id), id_hex(id)]);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("ap-outbox-{name}-{}", std::process::id()))
+    }
+
+    fn message(queue: &mut Queue, gateway: &str) -> Id {
+        let kind = Kind::Message { session: "session-fixture".into() };
+        queue.enqueue(gateway, "fixture-account", None, kind, r#"{"text":"fixture"}"#).unwrap()
+    }
+
+    fn ids(queue: &Queue) -> Vec<Id> {
+        queue.pending().iter().map(|intent| intent.id).collect()
+    }
+
+    #[test]
+    fn intents_copies_keep_their_own_outboxes_and_take_over_what_gone_copies_left() {
+        let directory = scratch("copies");
+        let mut first = Queue::open(&directory).unwrap();
+        let mut second = Queue::open(&directory).unwrap();
+        let mine = message(&mut first, "http://fixture");
+        let theirs = message(&mut second, "http://fixture");
+        assert!(ids(&Queue::open(&directory).unwrap()).is_empty(), "a running copy's messages are its own");
+        drop(first);
+        drop(second);
+        let mut next = Queue::open(&directory).unwrap();
+        assert_eq!(ids(&next), [mine, theirs]);
+        assert!(ids(&Queue::open(&directory).unwrap()).is_empty(), "what was taken over is taken once");
+        let other = File::open(directory.join("intents-2.lock")).unwrap();
+        assert!(other.try_lock().is_err());
+        next.record(theirs).unwrap();
+        other.try_lock().expect("the lock goes with the last record");
+        drop(other);
+        drop(next);
+        assert_eq!(ids(&Queue::open(&directory).unwrap()), [mine]);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn intents_a_killed_copy_is_taken_over_and_its_message_sent_once() {
+        const COPY: &str = "AP_TEST_COPY_TO_KILL";
+        if let Some(directory) = std::env::var_os(COPY) {
+            let mut queue = Queue::open(Path::new(&directory)).unwrap();
+            let id = message(&mut queue, &std::env::var("AP_TEST_GATEWAY").unwrap());
+            println!("\nready {}", id_hex(id));
+            loop {
+                std::thread::park();
+            }
+        }
+        let directory = scratch("killed");
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", server.local_addr().unwrap());
+        let survivor = Queue::open(&directory).unwrap();
+        let free = Queue::open(&directory).unwrap();
+        let mut copy = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "intents::tests::intents_a_killed_copy_is_taken_over_and_its_message_sent_once", "--nocapture"])
+            .env(COPY, &directory)
+            .env("AP_TEST_GATEWAY", &origin)
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let id = BufReader::new(copy.stdout.take().unwrap())
+            .lines()
+            .find_map(|line| parse_id(line.unwrap().strip_prefix("ready ")?))
+            .expect("the second process queued its message");
+        assert!(ids(&Queue::open(&directory).unwrap()).is_empty(), "another process holds its outbox");
+        drop(free);
+        copy.kill().unwrap();
+        copy.wait().unwrap();
+        OpenOptions::new().append(true).open(directory.join("intents-3.jsonl")).unwrap().write_all(b"{partial").unwrap();
+
+        let mut next = Queue::open(&directory).unwrap();
+        assert_eq!(ids(&next), [id]);
+        let fake = std::thread::spawn(move || {
+            let (mut wire, _) = server.accept().unwrap();
+            wire.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let (mut key, mut length) = (String::new(), 0);
+            let mut reader = BufReader::new(&mut wire);
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                    break;
+                }
+                if let Some((header, value)) = line.split_once(':') {
+                    if header.eq_ignore_ascii_case("Idempotency-Key") {
+                        key = value.trim().into();
+                    }
+                    if header.eq_ignore_ascii_case("Content-Length") {
+                        length = value.trim().parse().unwrap();
+                    }
+                }
+            }
+            reader.read_exact(&mut vec![0; length]).unwrap();
+            write!(wire, "HTTP/1.1 200 Fixture\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+            (server, key)
+        });
+        let mut client = Client::new(
+            crate::gateway::Gateway::new(&origin, "", "fixture").unwrap(),
+            crate::auth::TokenStorage {
+                save: |_, _| Ok(()),
+                load: |_| Ok(Some(format!("app-{}", "a".repeat(64)))),
+            },
+        )
+        .unwrap();
+        next.replay(&mut client, "fixture-account", &mut |_, result| result.unwrap());
+        let (server, key) = fake.join().unwrap();
+        assert_eq!(key, id_hex(id));
+        drop(next);
+        drop(survivor);
+        let mut later = Queue::open(&directory).unwrap();
+        assert!(later.pending().is_empty());
+        later.replay(&mut client, "fixture-account", &mut |_, _| panic!("sent twice"));
+        server.set_nonblocking(true).unwrap();
+        assert_eq!(server.accept().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn intents_read_the_former_single_outbox_and_leave_it_to_an_older_app_that_runs() {
+        let directory = scratch("former");
+        std::fs::create_dir_all(&directory).unwrap();
+        // As the single-outbox app wrote it, with a torn append.
+        let record = concat!(
+            r#"{"pending":{"id":[7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7],"gateway":"http://fixture","account":"fixture-account","#,
+            r#""node":"desk","kind":{"Prompt":{"session":"chat"}},"body":"{\"text\":\"fixture\"}","attempts":1}}"#,
+            "\n{partial",
+        );
+        std::fs::write(directory.join("intents.jsonl"), record).unwrap();
+        let older = File::create(directory.join("intents.lock")).unwrap();
+        older.lock().unwrap();
+        let mut beside = Queue::open(&directory).unwrap();
+        assert!(beside.pending().is_empty());
+        let new = message(&mut beside, "http://fixture");
+        drop(beside);
+        assert_eq!(std::fs::read_to_string(directory.join("intents.jsonl")).unwrap(), record);
+        drop(older);
+        assert_eq!(ids(&Queue::open(&directory).unwrap()), [[7; 16], new]);
         std::fs::remove_dir_all(directory).unwrap();
     }
 

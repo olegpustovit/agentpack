@@ -1,7 +1,7 @@
 //! The messages sent before in each project, which ↑ in an empty composer goes back to in any of its chats.
 use serde::{Deserialize, Serialize};
+use std::fs::OpenOptions;
 use std::path::Path;
-use std::sync::Mutex;
 
 /// Of one project; and how many projects.
 const KEPT: usize = 50;
@@ -27,8 +27,12 @@ pub fn sent(path: &Path, project: &Project) -> Vec<Sent> {
 
 /// Puts `text` first of what was sent in `project`.
 pub fn remember(path: &Path, project: Project, at: i64, text: Box<str>) -> std::io::Result<()> {
-    static WRITING: Mutex<()> = Mutex::new(());
-    let _writing = WRITING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    // Every copy of the app adds to this file, so one reads and replaces it at a time.
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let lock = OpenOptions::new().write(true).create(true).truncate(false).open(path.with_extension("lock"))?;
+    lock.lock()?;
     let mut all = load(path);
     let mut kept = all.iter().position(|(known, _)| *known == project).map(|index| all.remove(index).1).unwrap_or_default();
     kept.retain(|(_, known)| *known != text);
@@ -37,6 +41,28 @@ pub fn remember(path: &Path, project: Project, at: i64, text: Box<str>) -> std::
     all.insert(0, (project, kept));
     all.truncate(KEPT);
     crate::disk::replace(path, &serde_json::to_vec(&all)?)
+}
+
+#[cfg(test)]
+#[test]
+fn a_copy_waits_for_another_that_is_writing_and_keeps_its_message() {
+    let path = std::env::temp_dir().join(format!("ap-recall-copies-{}/sent.json", std::process::id()));
+    let project = Project { account: "owner".into(), node: "desk".into(), directory: "/a".into() };
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    // Another copy is between reading the file and replacing it.
+    let other = std::fs::File::create(path.with_extension("lock")).unwrap();
+    other.lock().unwrap();
+    let writer = std::thread::spawn({
+        let (path, project) = (path.clone(), project.clone());
+        move || remember(&path, project, 2, "two".into())
+    });
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    let theirs: Vec<(Project, Vec<Sent>)> = vec![(project.clone(), vec![(1, "one".into())])];
+    crate::disk::replace(&path, &serde_json::to_vec(&theirs).unwrap()).unwrap();
+    drop(other);
+    writer.join().unwrap().unwrap();
+    assert_eq!(sent(&path, &project), [(2, "two".into()), (1, "one".into())]);
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }
 
 #[cfg(test)]

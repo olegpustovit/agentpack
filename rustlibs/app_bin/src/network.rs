@@ -240,6 +240,7 @@ impl NetWorker {
                     }
                     while !window.signed_out.load(Ordering::Acquire) && !stopping.load(Ordering::Acquire) {
                         let Ok(command) = inbox.try_recv() else { break };
+                        network.reopen(&publish, &callbacks, &stopping);
                         network.command(command, &publish);
                         network.check_revocation(&publish);
                     }
@@ -247,11 +248,14 @@ impl NetWorker {
                         continue;
                     }
                     network.process(&publish);
+                    if network.outbox_retry.as_ref().is_some_and(|retry| retry.next <= Instant::now()) {
+                        network.reopen(&publish, &callbacks, &stopping);
+                    }
                     network.client.close_idle_connections();
                     if window.revision.load(Ordering::Acquire) != revision {
                         continue;
                     }
-                    let due = [network.snapshot_at, network.notice_at, network.moving.as_ref().map(|moving| moving.next), network.prompt_due()]
+                    let due = [network.snapshot_at, network.notice_at, network.moving.as_ref().map(|moving| moving.next), network.prompt_due(), network.outbox_retry.as_ref().map(|retry| retry.next)]
                         .into_iter()
                         .flatten()
                         .min();
@@ -430,6 +434,13 @@ struct Moving {
     until: Instant,
 }
 
+/// Why the outbox last would not open, and when to try it again.
+struct OutboxRetry {
+    reason: std::io::ErrorKind,
+    next: Instant,
+    backoff: Backoff,
+}
+
 struct DeferredPrompt {
     id: Id,
     next: Instant,
@@ -483,6 +494,8 @@ struct Network {
     visible: bool,
     account: Box<str>,
     queue: Option<Queue>,
+    data: PathBuf,
+    outbox_retry: Option<OutboxRetry>,
     deferred_prompts: Vec<DeferredPrompt>,
     refresh: RefreshCache,
     chats: Vec<CachedChat>,
@@ -498,14 +511,16 @@ struct Network {
 impl Network {
     fn new(client: Client, data: &std::path::Path) -> Self {
         let chats = client.read_snapshot().unwrap_or_default().chats;
-        Self {
+        let mut network = Self {
             client,
             events: None,
             event_state: None,
             dirty: Updates::for_worker(),
             visible: false,
             account: Box::default(),
-            queue: Queue::open(data).ok(),
+            queue: None,
+            data: data.into(),
+            outbox_retry: None,
             deferred_prompts: Vec::new(),
             refresh: RefreshCache::default(),
             chats,
@@ -516,7 +531,42 @@ impl Network {
             system_page: None,
             moving: None,
             beside: None,
+        };
+        network.open_outbox(Instant::now());
+        network
+    }
+
+    /// Opens the outbox, noting why it would not and when to try again. True if it has just opened.
+    fn open_outbox(&mut self, now: Instant) -> bool {
+        if self.queue.is_some() {
+            return false;
         }
+        match Queue::open(&self.data) {
+            Ok(queue) => {
+                self.queue = Some(queue);
+                self.outbox_retry = None;
+                true
+            }
+            Err(error) => {
+                let mut backoff = self.outbox_retry.take().map_or_else(Backoff::default, |retry| retry.backoff);
+                let next = backoff.retry_at(now);
+                self.outbox_retry = Some(OutboxRetry { reason: error.kind(), next, backoff });
+                false
+            }
+        }
+    }
+
+    /// Tries an outbox that would not open again, and sends what waited in it.
+    fn reopen(&mut self, publish: &dyn Fn(Message), callbacks: &mpsc::SyncSender<Command>, stopping: &Arc<AtomicBool>) {
+        if self.open_outbox(Instant::now()) {
+            self.replay(publish);
+            self.recover_starts(publish, callbacks, stopping);
+        }
+    }
+
+    /// Why nothing can be kept for sending while there is no outbox.
+    fn no_outbox(&self) -> Error {
+        ErrorKind::Outbox(self.outbox_retry.as_ref().map_or(std::io::ErrorKind::Other, |retry| retry.reason)).into()
     }
 
     /// Runs a slow request on a thread of its own; what the queue must learn of it comes back as a command.
@@ -565,6 +615,11 @@ impl Network {
         if self.client.auth() == Auth::SignedOut {
             publish(Message::Refresh(Update::SignedOut));
         }
+        self.replay(publish);
+    }
+
+    /// Sends what an earlier run left in the outbox.
+    fn replay(&mut self, publish: &dyn Fn(Message)) {
         if !self.account.is_empty() {
             if let Some(queue) = &mut self.queue {
                 let prompts = queue.pending_prompts(&self.client, &self.account);
@@ -725,7 +780,8 @@ impl Network {
                 None
             }),
             Command::StartSession(node, input, retry) => {
-                let recorded = self.queue.as_mut().ok_or(Error::from(ErrorKind::Storage))
+                let missing = self.no_outbox();
+                let recorded = self.queue.as_mut().ok_or(missing)
                     .and_then(|queue| queue.enqueue_start(&self.client, &self.account, &node, &input))
                     .and_then(|()| input.intent_id().ok_or(ErrorKind::InvalidResponse.into()));
                 let id = match recorded {
@@ -739,8 +795,9 @@ impl Network {
                 });
             }
             Command::RecoveredStartResult(id, session, result) => {
+                let missing = self.no_outbox();
                 let result = result.and_then(|row| {
-                    self.queue.as_mut().ok_or(ErrorKind::Storage)?.record(id)?;
+                    self.queue.as_mut().ok_or(missing)?.record(id)?;
                     Ok(row)
                 });
                 publish(Message::Started(session, result));
@@ -841,10 +898,12 @@ impl Network {
                 key,
                 operation,
             } => {
+                let missing = self.no_outbox();
                 let request = match (&mut self.queue, self.account.is_empty()) {
                     (Some(queue), false) => queue.enqueue_operation(
                         &mut self.client, &self.account, &key.node, &key.session, &operation,
                     ),
+                    (None, _) => Err(missing),
                     _ => Err(ErrorKind::Storage.into()),
                 };
                 match request {
@@ -892,9 +951,10 @@ impl Network {
         if self.account.is_empty() {
             return Err(ErrorKind::Storage.into());
         }
-        self.queue.as_mut().ok_or(ErrorKind::Storage)?
+        let missing = self.no_outbox();
+        self.queue.as_mut().ok_or(missing)?
             .enqueue_change(&self.client, &self.account, node, kind, body)
-            .map_err(|_| ErrorKind::Storage.into())
+            .map_err(|error| ErrorKind::Outbox(error.kind()).into())
     }
 
     fn dispatch_replayable(&mut self, id: Id) -> Result<(), Error> {
@@ -907,7 +967,8 @@ impl Network {
     }
 
     fn dispatch(&mut self, tag: u64, id: Id, prompt: bool, publish: &dyn Fn(Message)) {
-        let result = self.queue.as_mut().ok_or(Error::from(ErrorKind::Storage))
+        let missing = self.no_outbox();
+        let result = self.queue.as_mut().ok_or(missing)
             .and_then(|queue| queue.dispatch(&mut self.client, &self.account, id));
         match result {
             Err(error) if prompt && prompt_deferred(&error) => {
@@ -962,23 +1023,22 @@ impl Network {
         (text, files): (&str, &[app_core::images::Attachment]),
         publish: &dyn Fn(Message),
     ) {
+        let missing = self.no_outbox();
         let Some(queue) = self.queue.as_mut().filter(|_| !self.account.is_empty()) else {
-            publish(Message::CrewPosted(
-                tag,
-                None,
-                Err(ErrorKind::Storage.into()),
-            ));
+            let error = if self.queue.is_none() { missing } else { ErrorKind::Storage.into() };
+            publish(Message::CrewPosted(tag, None, Err(error)));
             return;
         };
         match queue.enqueue_crew_post(&self.client, &self.account, thread.as_deref(), text, files, agent.as_deref(), members) {
             Ok(id) => self.dispatch_crew(tag, id, publish),
-            Err(_) => publish(Message::CrewPosted(tag, None, Err(ErrorKind::Storage.into()))),
+            Err(error) => publish(Message::CrewPosted(tag, None, Err(ErrorKind::Outbox(error.kind()).into()))),
         }
     }
 
     fn dispatch_crew(&mut self, tag: u64, id: Id, publish: &dyn Fn(Message)) {
         let mut target = None;
-        let result = self.queue.as_mut().ok_or(Error::from(ErrorKind::Storage)).and_then(|queue| {
+        let missing = self.no_outbox();
+        let result = self.queue.as_mut().ok_or(missing).and_then(|queue| {
             target = queue.crew_target(id);
             queue.dispatch(&mut self.client, &self.account, id)
         });
@@ -1235,6 +1295,18 @@ mod tests {
         let mut body = vec![0; length];
         reader.read_exact(&mut body).unwrap();
         (wire, request, key, String::from_utf8(body).unwrap())
+    }
+
+    /// The next prompt the app posts, accepted, with its key and body. Its reads find nothing.
+    fn prompt_received(server: &TcpListener) -> (String, String) {
+        loop {
+            let (wire, request, key, body) = read_incoming(server);
+            if request.starts_with("POST /api/sessions/chat/conversation/prompt?node=desk ") {
+                answer(wire, "200 OK", "{}");
+                return (key.unwrap(), body);
+            }
+            answer(wire, "404 Not Found", "");
+        }
     }
 
     fn answer(mut wire: TcpStream, status: &str, body: &str) {
@@ -2431,16 +2503,96 @@ mod tests {
         assert!(matches!(next(), Message::RecoveredResult(result, Ok(_)) if result == id));
         worker.join().unwrap();
         drop(net);
-        // Joining the stopped worker is asynchronous, so reopening may briefly see its lock.
+        // Joining the stopped worker is asynchronous, so its lock may still be held for a moment.
+        let lock = std::fs::File::open(data.join("intents.lock")).unwrap();
         let until = Instant::now() + Duration::from_secs(1);
-        loop {
-            if let Ok(queue) = Queue::open(&data) {
-                assert!(queue.pending().is_empty());
-                break;
-            }
+        while lock.try_lock().is_err() {
             assert!(Instant::now() < until, "network outbox lock not released");
             thread::sleep(Duration::from_millis(5));
         }
+        drop(lock);
+        assert!(Queue::open(&data).unwrap().pending().is_empty());
+    }
+
+    #[test]
+    fn two_copies_on_one_data_folder_both_send() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let gateway = Gateway::new(&format!("http://{}", server.local_addr().unwrap()), "", "test").unwrap();
+        let storage = TokenStorage { save: |_, _| Ok(()), load: |_| Ok(Some(format!("app-{}", "a".repeat(64)))) };
+        let data = PathBuf::from(std::env::var_os("AGENTPACK_TEST_HOME").expect("run with cargo t")).join("two-copies");
+        let fake = thread::spawn(move || [prompt_received(&server), prompt_received(&server)]);
+        let account = "native-fixture@example.com";
+        let copies: Vec<_> = (0..2).map(|_| {
+            let client = Client::new(gateway.clone(), storage).unwrap();
+            NetWorker::start(client, data.clone(), Arc::new(|| {}), Some(account.into())).unwrap()
+        }).collect();
+        for (copy, net) in copies.iter().enumerate() {
+            assert!(net.command(Command::Send {
+                tag: copy as u64,
+                key: ChatKey { node: "desk".into(), session: "chat".into() },
+                operation: Operation::Prompt { text: format!("From copy {copy}").into(), files: Vec::new(), steer: false, image_supported: None },
+            }));
+        }
+        for net in &copies {
+            loop {
+                match net.messages.recv_timeout(Duration::from_secs(2)).unwrap() {
+                    Message::Intent { result, .. } => break result.unwrap(),
+                    _ => {}
+                }
+            }
+        }
+        let sent = fake.join().unwrap();
+        assert_ne!(sent[0].0, sent[1].0);
+        for copy in 0..2 {
+            assert!(sent.iter().any(|(_, body)| body.contains(&format!("From copy {copy}"))));
+        }
+    }
+
+    #[test]
+    fn a_message_says_why_it_cannot_be_kept_and_the_outbox_is_tried_again() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let gateway = Gateway::new(&format!("http://{}", server.local_addr().unwrap()), "", "test").unwrap();
+        let storage = TokenStorage { save: |_, _| Ok(()), load: |_| Ok(Some(format!("app-{}", "a".repeat(64)))) };
+        let data = PathBuf::from(std::env::var_os("AGENTPACK_TEST_HOME").expect("run with cargo t")).join("blocked-outbox");
+        let account = "native-fixture@example.com";
+        let client = Client::new(gateway.clone(), storage).unwrap();
+        let waiting = Queue::open(&data).unwrap().enqueue_prompt(&client, account, "desk", "chat", "Waited", false).unwrap();
+        // A directory where the lock file belongs keeps the outbox from opening.
+        std::fs::remove_file(data.join("intents.lock")).unwrap();
+        std::fs::create_dir(data.join("intents.lock")).unwrap();
+        let net = NetWorker::start(client, data.clone(), Arc::new(|| {}), Some(account.into())).unwrap();
+        let send = |tag| assert!(net.command(Command::Send {
+            tag,
+            key: ChatKey { node: "desk".into(), session: "chat".into() },
+            operation: Operation::Prompt { text: "Now".into(), files: Vec::new(), steer: false, image_supported: None },
+        }));
+        // Live-event state comes between them, the fake gateway offering none.
+        let next = || loop {
+            match net.messages.recv_timeout(Duration::from_secs(3)).unwrap() {
+                Message::EventState(_) | Message::Error(_) => {}
+                message => break message,
+            }
+        };
+        send(1);
+        let Message::Intent { id: None, result: Err(error), .. } = next() else { panic!("the send should fail") };
+        assert_eq!(error.kind, ErrorKind::Outbox(std::io::ErrorKind::IsADirectory));
+        assert_eq!(error.kind.outbox_reason(), Some("Couldn't save on this computer: a file of the app is in the way"));
+
+        let fake = thread::spawn(move || {
+            ["Waited", "Now"].map(|text| {
+                let (key, body) = prompt_received(&server);
+                assert!(body.contains(text));
+                key
+            })
+        });
+        std::fs::remove_dir(data.join("intents.lock")).unwrap();
+        // Nothing asks for the retry: what waited is sent once the outbox opens.
+        assert!(matches!(next(), Message::RecoveredPrompt(prompt) if prompt.id == waiting));
+        assert!(matches!(next(), Message::RecoveredResult(id, Ok(())) if id == waiting));
+        send(2);
+        assert!(matches!(next(), Message::IntentRecorded(2, _)));
+        assert!(matches!(next(), Message::Intent { result: Ok(()), .. }));
+        assert_eq!(app_core::intents::parse_id(&fake.join().unwrap()[0]), Some(waiting));
     }
 
     #[test]

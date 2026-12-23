@@ -59,6 +59,8 @@ pub enum ErrorKind {
     InvalidResponse,
     Unreachable,
     Storage,
+    /// This computer could not keep what was to be sent.
+    Outbox(io::ErrorKind),
     Status(u16),
     StopBeforeClose,
     GitMergeConflict,
@@ -68,6 +70,20 @@ pub enum ErrorKind {
 }
 
 impl ErrorKind {
+    /// Why nothing could be kept for sending, in place of the action's own "Couldn't …".
+    pub fn outbox_reason(&self) -> Option<&'static str> {
+        use io::ErrorKind as Io;
+        let Self::Outbox(kind) = self else { return None };
+        Some(match kind {
+            Io::PermissionDenied => "Couldn't save on this computer: permission denied",
+            Io::StorageFull | Io::QuotaExceeded => "Couldn't save on this computer: the disk is full",
+            Io::ReadOnlyFilesystem => "Couldn't save on this computer: the disk is read-only",
+            Io::Unsupported => "Couldn't save on this computer: this disk can't lock files",
+            Io::IsADirectory | Io::NotADirectory => "Couldn't save on this computer: a file of the app is in the way",
+            _ => "Couldn't save on this computer",
+        })
+    }
+
     pub fn unavailable_label(&self) -> Option<&'static str> {
         match self {
             Self::NeedsUpdate => Some("Needs update"),

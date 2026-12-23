@@ -2217,12 +2217,12 @@ impl Runtime {
     }
 
     fn show_error(&mut self, error: Error, text: &'static str) {
-        let text = if error.kind == ErrorKind::NeedsUpdate { "Needs update" } else { text };
+        let text = if error.kind == ErrorKind::NeedsUpdate { "Needs update" } else { error.kind.outbox_reason().unwrap_or(text) };
         self.failure = Some((error, text, None));
     }
 
     fn show_send_error(&mut self, error: Error, text: &'static str, tag: u64) {
-        let text = if error.kind == ErrorKind::NeedsUpdate { "Needs update" } else { text };
+        let text = if error.kind == ErrorKind::NeedsUpdate { "Needs update" } else { error.kind.outbox_reason().unwrap_or(text) };
         self.failure = Some((error, text, Some(FailureRetry::Send(tag))));
     }
 

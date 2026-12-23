@@ -365,7 +365,7 @@ impl Crew {
             crate::chat::sent_message(ui, text, files.iter().map(|file| file.name()));
             let Some(error) = failed else { return };
             settled(ui, |ui| {
-                ui.label("Couldn't send message", *META);
+                ui.label(error.kind.outbox_reason().unwrap_or("Couldn't send message"), *META);
                 crate::shell::copy_trace(ui, error.trace.as_deref());
                 if error.kind != app_core::client::ErrorKind::NeedsUpdate { retry = kit::quiet(ui, "retry", "Retry").clicked; }
             });
