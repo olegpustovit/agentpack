@@ -64,6 +64,8 @@ unsafe fn install_sqlite_counter() {
     const SQLITE_CONFIG_GETMALLOC: c_int = 5;
     if SQLITE_ALLOCATOR.get().is_none() {
         assert_eq!(sqlite3_shutdown(), 0);
+        const SQLITE_CONFIG_MEMSTATUS: c_int = 9;
+        assert_eq!(sqlite3_config(SQLITE_CONFIG_MEMSTATUS, 1 as c_int), 0);
         let mut methods = MaybeUninit::<SqliteAllocator>::uninit();
         assert_eq!(
             sqlite3_config(SQLITE_CONFIG_GETMALLOC, methods.as_mut_ptr()),
