@@ -168,21 +168,21 @@ fn a_returning_owner_sends_a_gap_before_what_was_missed() {
 
 #[test]
 fn an_ended_chat_that_once_lost_entries_still_sends_everything_saved() {
-    let mut replay = Replay::new();
-    let Some((library, _)) = replay.pin("db") else {
+    let replay = Replay::new();
+    let Some(library) = pin_home(&replay.home, "db") else {
         return;
     };
-    let mut db = super::super::db::init_db(&replay, &library);
+    let mut db = gateway_db(&replay, &library);
     seed_mesh_owner(&mut db);
     super::sql(
         &mut db,
         r#"INSERT INTO sessions(id,node_id,harness,transport,conversation_state,last_seq,ended_at,conversation_truncated)
-        VALUES ('session-ended','rust-node','claude','acp','idle',3,'2026-01-01T00:00:00Z',1);
+        VALUES ('session-ended','rust-node','claude','acp','idle',3,42,1);
         INSERT INTO conversation_events(session_id,seq,body) VALUES ('session-ended',1,'{"seq":1,"kind":"prompt"}'),
             ('session-ended',2,'{"seq":2,"kind":"prompt"}'), ('session-ended',3,'{"seq":3,"kind":"prompt"}')"#,
     );
     let mut command = replay.command();
-    command.arg("serve-browser");
+    command.args(["gateway", "serve", "--listen", "127.0.0.1:0"]);
     let (_server, address) = serve(command);
     let client = ureq::Agent::new_with_config(
         ureq::Agent::config_builder().proxy(None).timeout_global(Some(Duration::from_secs(2))).build(),
