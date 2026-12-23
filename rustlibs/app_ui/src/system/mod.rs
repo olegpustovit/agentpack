@@ -11,7 +11,7 @@ pub use fixtures::{machines_fixture, usage_fixture};
 
 pub use machines::{Cli, Machine, MachineDetail, Machines};
 pub use machine_jobs::{MachineAction, Maintenance, WorktreeRow, Worktrees};
-pub use usage::{cli_rank, AgentLimit, Hour, LimitWindow, Period, UsageReport, Window};
+pub use usage::{cli_rank, AgentLimit, Hour, LimitWindow, LimitsReport, Period, UsageReport, Window};
 
 use crate::kit::{self, Level, BODY, CTL, META, S, TEXT};
 use crate::settings::{AgentTarget, LoginState, Settings};
@@ -26,12 +26,16 @@ use usage::{Range, Request, Usage};
 #[derive(Default)]
 pub struct System {
     usage: Usage,
+    usage_retry: Option<UsagePart>,
     pub machines: Machines,
     pub settings: Settings,
     pub problems: problems::Problems,
     pub memory_available: bool,
     sign_in: Option<SignIn>,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UsagePart { Tokens, Limits }
 
 /// The dialog that signs a CLI in on a machine, before and during the sign-in.
 #[derive(Clone)]
@@ -78,9 +82,17 @@ impl System {
     #[cfg(feature = "fixtures")]
     pub fn has_usage(&self) -> bool { self.usage.loaded() }
 
-    pub fn set_usage(&mut self, report: UsageReport) {
-        self.usage.load(report);
+    #[cfg(any(test, feature = "fixtures"))]
+    pub fn set_usage(&mut self, (usage, limits): (UsageReport, LimitsReport)) {
+        self.load_usage(Ok(usage));
+        self.load_limits(Ok(limits));
     }
+
+    pub fn load_usage(&mut self, report: Result<UsageReport, app_core::client::Error>) { self.usage.load(report); }
+
+    pub fn load_limits(&mut self, report: Result<LimitsReport, app_core::client::Error>) { self.usage.load_limits(report); }
+
+    pub fn take_usage_retry(&mut self) -> Option<UsagePart> { self.usage_retry.take() }
 
     /// The section a System route shows; any other anchor is a place inside Settings, and a machine's page belongs to Machines.
     fn section(&self, route: &Route) -> usize {
@@ -189,6 +201,7 @@ impl System {
                         next = Some(Route::System { query, anchor: Some("usage".into()) });
                     }
                     Some(Request::SignIn(sign_in)) => self.sign_in = Some(sign_in),
+                    Some(Request::Retry(part)) => self.usage_retry = Some(part),
                     None => (),
                 }
             } else if selected == 1 {

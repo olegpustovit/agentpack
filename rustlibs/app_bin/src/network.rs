@@ -752,6 +752,13 @@ impl Network {
                 self.system_page.clone_from(&page);
                 if let Some(page) = page { self.read_page(page, None, publish); }
             }
+            Command::System(SystemRequest::RetryUsage(part)) => {
+                let topic = match part {
+                    app_ui::system::UsagePart::Tokens => Queries::USAGE,
+                    app_ui::system::UsagePart::Limits => Queries::LIMITS,
+                };
+                self.read_page(SystemPage::Usage, Some(topic), publish);
+            }
             Command::System(SystemRequest::Machine(app_ui::system::MachineAction::ReadDetails(id))) => {
                 self.read_page(SystemPage::Machine(id), None, publish);
             }

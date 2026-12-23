@@ -26,3 +26,5 @@ The message composer's context menu offers Attach files and Paste.
 A failed memory read says “Couldn't load memory” with its cause, request trace when available, and Retry.
 
 A failed machine details read says “Couldn't read details” with its cause, request trace when available, and Retry.
+
+Usage and Limits each keep their own read result. A failed read says “Couldn't load usage” or “Couldn't load limits” with its own Retry and request trace when available. An older gateway can say “This gateway needs an update to show usage.”
