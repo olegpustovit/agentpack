@@ -82,6 +82,14 @@ impl TerminalPane {
         self.open
     }
 
+    /// The panel's height and the sessions' text size, where chosen; none while the height is being dragged.
+    pub fn sizes(&self) -> Option<[Option<f32>; 2]> { self.drag.is_none().then_some([self.height, self.zoom]) }
+
+    pub fn set_sizes(&mut self, [height, zoom]: [Option<f32>; 2]) {
+        self.height = height.filter(|height| *height >= PANEL_MIN);
+        self.zoom = zoom.filter(|zoom| FONTS.contains(zoom));
+    }
+
     pub fn take_intent(&mut self) -> Option<PanelIntent> {
         self.intent.take()
     }

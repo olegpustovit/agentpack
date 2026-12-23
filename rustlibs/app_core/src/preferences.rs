@@ -27,6 +27,34 @@ impl ThemePreference {
     }
 }
 
+/// The terminal panel's height and the terminal's text size, where chosen.
+pub type TerminalSizes = [Option<f32>; 2];
+
+pub fn load_terminal_sizes(config: &Path) -> TerminalSizes {
+    let text = fs::read_to_string(config.join("terminal")).unwrap_or_default();
+    let mut sizes = text.split_whitespace().map(|size| size.parse().ok().filter(|size: &f32| size.is_finite() && *size > 0.0));
+    [sizes.next().flatten(), sizes.next().flatten()]
+}
+
+pub fn save_terminal_sizes(config: &Path, sizes: TerminalSizes) -> io::Result<()> {
+    let [height, zoom] = sizes.map(Option::unwrap_or_default);
+    crate::disk::replace(&config.join("terminal"), format!("{height} {zoom}\n").as_bytes())
+}
+
+#[cfg(test)]
+#[test]
+fn terminal_sizes_round_trip_and_ignore_what_is_no_size() {
+    let config = std::env::temp_dir().join(format!("ap-terminal-{}", std::process::id()));
+    assert_eq!(load_terminal_sizes(&config), [None, None]);
+    for sizes in [[Some(312.5), None], [None, Some(15.0)], [None, None]] {
+        save_terminal_sizes(&config, sizes).unwrap();
+        assert_eq!(load_terminal_sizes(&config), sizes);
+    }
+    fs::write(config.join("terminal"), "NaN -3").unwrap();
+    assert_eq!(load_terminal_sizes(&config), [None, None]);
+    fs::remove_dir_all(config).unwrap();
+}
+
 #[cfg(test)]
 #[test]
 fn appearance_round_trips_and_defaults_to_system() {

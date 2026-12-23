@@ -474,6 +474,8 @@ pub(super) struct ChatReads {
     pub file: Option<(Box<str>, Option<Result<crate::network::TextFile, Error>>)>,
     pub details_pending: bool,
     options_asked: bool,
+    agents_asked: bool,
+    pub missing_agents: Vec<Box<str>>,
     pub details_failed: bool,
     pub details_unavailable: Option<&'static str>,
     pub earlier: Vec<Row>,
@@ -1898,6 +1900,12 @@ impl Runtime {
         self.chat_reads.options_asked = self.net.command(Command::ChatOptions(self.chat_read_generation, row.node_id.clone(), target));
     }
 
+    /// Which agents the chat's machine does not have, read when they are first listed.
+    pub fn load_missing_agents(&mut self, row: &app_core::store::SessionRow) {
+        if self.chat_reads.agents_asked { return; }
+        self.chat_reads.agents_asked = self.net.command(Command::ChatAgents(self.chat_read_generation, row.node_id.clone()));
+    }
+
     pub fn load_chat_file(&mut self, path: Box<str>) {
         let Some(key) = self.selected.clone() else { return };
         let queued = self.net.command(Command::ChatFile(self.chat_read_generation, key, path.clone()));
@@ -2339,7 +2347,8 @@ impl Runtime {
                 Message::ChatOptions(generation, options) if generation == self.chat_read_generation => {
                     if let Some(chat) = self.chat.as_mut().filter(|chat| chat.configuration.is_empty()) { chat.configuration = options; }
                 }
-                Message::ChatOptions(..) => {}
+                Message::ChatAgents(generation, missing) if generation == self.chat_read_generation => self.chat_reads.missing_agents = missing,
+                Message::ChatOptions(..) | Message::ChatAgents(..) => {}
                 Message::ChatFile(generation, path, result) if generation == self.chat_read_generation => {
                     if let Some((_, file)) = self.chat_reads.file.as_mut().filter(|(opened, _)| *opened == path) {
                         *file = Some(result);
@@ -2734,7 +2743,9 @@ impl Runtime {
         self.system_notices = Default::default();
         self.notices.pending.clear();
         store.apply_refresh(Update::SignedOut);
+        let sizes = shell.terminal.sizes();
         shell.terminal = Default::default();
+        shell.terminal.set_sizes(sizes.unwrap_or_default());
         self.sync_terminal(store, shell);
     }
 

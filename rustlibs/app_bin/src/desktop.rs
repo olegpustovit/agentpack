@@ -43,6 +43,7 @@ pub(super) struct App {
     theme: Theme,
     theme_preference: ThemePreference,
     theme_config: Option<std::path::PathBuf>,
+    terminal_sizes: app_core::preferences::TerminalSizes,
     runtime: Option<Runtime>,
     pending_runtime: Option<PendingRuntime>,
     startup_focus: bool,
@@ -106,7 +107,9 @@ impl App {
         let accessibility = Accessibility::open(window).map_err(|error| error.to_string())?;
         graphics.set_image_byte_limit(24 * 1024 * 1024).map_err(|error| error.to_string())?;
         let route = Route::Sessions { filters: Default::default() };
-        let app = AppUi::new(route);
+        let mut app = AppUi::new(route);
+        let terminal_sizes = theme_config.as_deref().map(app_core::preferences::load_terminal_sizes).unwrap_or_default();
+        app.shell_mut().terminal.set_sizes(terminal_sizes);
         let mut sign_outs = SignOutWorker::default();
         if let Some(data) = &theme_config {
             if sign_outs.start(Some(data.clone())).is_err() {
@@ -134,6 +137,7 @@ impl App {
             theme,
             theme_preference,
             theme_config,
+            terminal_sizes,
             runtime: None,
             pending_runtime: None,
             startup_focus: false,
@@ -1279,6 +1283,10 @@ impl App {
                 );
             }
             self.redraw = true;
+        }
+        if let Some(sizes) = self.app.shell_mut().terminal.sizes().filter(|sizes| *sizes != self.terminal_sizes) {
+            self.terminal_sizes = sizes;
+            if let Some(config) = &self.theme_config { let _ = app_core::preferences::save_terminal_sizes(config, sizes); }
         }
         self.refresh_theme()?;
         if let (Some(connection), Some(action)) = (&mut self.connection, gateway_action) {

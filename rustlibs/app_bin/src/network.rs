@@ -60,6 +60,7 @@ pub(super) enum Command {
     ChatDetails(u64, ChatKey, Box<str>, bool),
     ChatFile(u64, ChatKey, Box<str>),
     ChatOptions(u64, Box<str>, app_core::readers::launch::StartOptions),
+    ChatAgents(u64, Box<str>),
     ChatEarlier(u64, ChatKey, u64),
     LaunchRead(u64, Box<str>, app_ui::shell::new_session::Read),
     StartSession(Box<str>, app_core::readers::launch::Start, bool),
@@ -126,6 +127,7 @@ pub(super) enum Message {
     ChatDetails(u64, Result<app_core::conversation::Details, Error>),
     ChatFile(u64, Box<str>, Result<TextFile, Error>),
     ChatOptions(u64, Vec<app_core::store::ConfigSetting>),
+    ChatAgents(u64, Vec<Box<str>>),
     ChatEarlier(u64, Result<app_core::conversation::Earlier, Error>),
     LaunchRead(u64, app_ui::shell::new_session::Read, Result<app_ui::shell::new_session::Data, Error>),
     StartRecorded(Box<str>),
@@ -724,6 +726,11 @@ impl Network {
             // Only a stand-in for what the chat's own agent reports, so a failure shows nothing.
             Command::ChatOptions(generation, node, target) => self.beside(publish, move |client, publish| {
                 publish(Message::ChatOptions(generation, client.start_options(&node, &target).unwrap_or_default()));
+                None
+            }),
+            Command::ChatAgents(generation, node) => self.beside(publish, move |client, publish| {
+                let agents = client.agents(Some(&node), false).unwrap_or_default();
+                publish(Message::ChatAgents(generation, agents.into_iter().filter(|agent| !agent.installed).map(|agent| agent.harness).collect()));
                 None
             }),
             Command::ChatEarlier(generation, key, before) => self.beside(publish, move |client, publish| {

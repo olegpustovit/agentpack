@@ -42,6 +42,8 @@ pub struct ConfigView<'a> {
     pub context: Option<Context<'a>>,
     /// Another agent can take the chat over.
     pub switch: bool,
+    /// The agents its machine does not have.
+    pub missing: &'a [Box<str>],
 }
 
 const LIT: States = States::of(Look::NONE.fill(ink(SURFACE)));
@@ -71,6 +73,9 @@ impl Config {
 
     /// The context popover is open, so its breakdown is wanted.
     pub fn shows_context(&self) -> bool { matches!(self.open, Some((Open::Context, _))) }
+
+    /// The agents that could take over are listed, so which of them are installed is wanted.
+    pub fn shows_agents(&self) -> bool { matches!(self.open, Some((Open::Effort { agents: true, .. }, _))) }
 
     /// The model in use, when there is a choice of them.
     pub fn model_name(options: &[ConfigSetting]) -> Option<&str> {
@@ -201,7 +206,10 @@ impl Config {
                     let word = self.model;
                     let picked = menu(ui, "model-menu", "Model", Point::new(word.x + word.w / 2.0, word.y - 6.0), 0.5, 224.0, true, &rows, &mut self.lit);
                     if agents {
-                        let agent_rows = AGENTS.map(|id| Row::Item { text: harness_name(id), note: "", keys: "", danger: false, off: id == view.harness, action: ConfigAction::ContinueWith(id) });
+                        let agent_rows = AGENTS.map(|id| {
+                            let missing = view.missing.iter().any(|name| &**name == id);
+                            Row::Item { text: harness_name(id), note: if missing { "Not installed" } else { "" }, keys: "", danger: false, off: missing || id == view.harness, action: ConfigAction::ContinueWith(id) }
+                        });
                         let w = menu_width(ui, &rows, 224.0);
                         let mut lit = None;
                         let at = Point::new(word.x + (word.w + w) / 2.0 - 2.0, word.y - 6.0);
@@ -401,7 +409,7 @@ fn live_configuration_frame_shows_gateway_options_and_the_pending_choice() {
         }).collect() },
     }];
     let mut config = Config::default();
-    let view = |pending| ConfigView { harness: "claude", options: &options, pending, context: None, switch: false };
+    let view = |pending| ConfigView { harness: "claude", options: &options, pending, context: None, switch: false, missing: &[] };
     let mut ui = crate::doc::frames(2, &mut |ui| { config.draw(ui, &view(&|_| None)); });
     let word = testing::find(&ui, Role::Button, "Fast").unwrap();
     let mut draw = |ui: &mut Ui| { config.draw(ui, &view(&|_| Some(1))); };
