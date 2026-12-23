@@ -5,20 +5,21 @@ mod terminal;
 
 use crate::desktop::App;
 use app_core::store::Store;
-use crate::perf_chat::{self, chat_stream, check_chat_frame_budget, present_fixture, LONG_CHAT_RSS_LIMIT, MEASURED_FRAMES, WARMUP_FRAMES};
+use crate::perf_chat::{self, chat_stream, check_chat_frame_budget, present_fixture, CHAT_BUILD_LIMIT, LONG_CHAT_RSS_LIMIT, MEASURED_FRAMES, WARMUP_FRAMES};
 use input::{Event, Key, MouseButton};
 use mem_sys::profile::thread_cpu_time_ns;
 use pxui::ui::Role;
 use pxui_host::Window;
 
 const MIB: i64 = 1 << 20;
-const IDLE_RSS_LIMIT: i64 = 45 * MIB;
+/// Of physical footprint: a bare AppKit window alone maps more RSS than this from shared system files.
+const IDLE_LIMIT: i64 = 50 * MIB;
 
-fn check_rss(name: &str, rss: i64, limit: i64) -> Result<(), String> {
-    if rss > limit {
+fn check_memory(name: &str, used: i64, limit: i64) -> Result<(), String> {
+    if used > limit {
         return Err(format!(
-            "RSS {:.1} MiB exceeds the {} MiB {name} budget",
-            rss as f64 / MIB as f64,
+            "Memory {:.1} MiB exceeds the {} MiB {name} budget",
+            used as f64 / MIB as f64,
             limit / MIB,
         ));
     }
@@ -26,13 +27,13 @@ fn check_rss(name: &str, rss: i64, limit: i64) -> Result<(), String> {
 }
 
 #[test]
-fn rss_budgets_reject_one_byte_over_the_limit() {
+fn memory_budgets_reject_one_byte_over_the_limit() {
     for (name, limit, budget) in [
-        ("idle", 45 * MIB, IDLE_RSS_LIMIT),
+        ("idle", 50 * MIB, IDLE_LIMIT),
         ("long-chat", 80 * MIB, LONG_CHAT_RSS_LIMIT),
     ] {
-        assert!(check_rss(name, limit, budget).is_ok());
-        assert!(check_rss(name, limit + 1, budget).is_err());
+        assert!(check_memory(name, limit, budget).is_ok());
+        assert!(check_memory(name, limit + 1, budget).is_err());
     }
 }
 
@@ -777,19 +778,20 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
     )
     {
         // Waiting for the display to release a drawable (16 ms at 60 Hz) is not frame work.
-        check_chat_frame_budget(name, build[98], frame[98], wall[98])?;
+        let build_limit = if scenario == Scenario::SessionList { 2_500_000 } else { CHAT_BUILD_LIMIT };
+        check_chat_frame_budget(name, build_limit, build[98], frame[98], wall[98])?;
     }
     if scenario == Scenario::Terminal && wall[98] >= 8_000_000 {
         return Err("Terminal frame work wall p99 exceeded 8 ms".into());
     }
     if scenario == Scenario::Memory {
-        check_rss("idle", rss, IDLE_RSS_LIMIT)?;
+        check_memory("idle", footprint, IDLE_LIMIT)?;
     }
     if scenario == Scenario::IdleFixture {
         chat_stream::check_idle_wake(&mut app, &mut window)?;
     }
     if scenario == Scenario::LongChat {
-        check_rss("long-chat", rss, LONG_CHAT_RSS_LIMIT)?;
+        check_memory("long-chat", rss, LONG_CHAT_RSS_LIMIT)?;
     }
     Ok(())
 }

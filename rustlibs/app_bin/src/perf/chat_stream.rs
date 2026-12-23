@@ -371,7 +371,7 @@ pub(crate) fn run() -> Result<(), String> {
     {
         return Err("The chat stream exceeded its worker allocation budget".into());
     }
-    super::check_chat_frame_budget("chat-stream", build, cpu, work_wall)
+    super::check_chat_frame_budget("chat-stream", super::CHAT_BUILD_LIMIT, build, cpu, work_wall)
 }
 
 #[cfg(target_os = "macos")]

@@ -289,6 +289,8 @@ pub struct BuildList {
     stale: bool,
     families: Families,
     rows_revision: u64,
+    /// The rows `motion` last placed.
+    moved: u64,
     /// The peers the rows were built with: they order, name and gray them.
     machines: Vec<(Box<str>, Box<str>, bool)>,
     /// The root each family chat is listed under.
@@ -327,6 +329,7 @@ impl BuildList {
             stale: true,
             families: Families::default(),
             rows_revision: 0,
+            moved: 0,
             machines: Vec::new(),
             roots: HashMap::new(),
             history: Paging::default(),
@@ -466,7 +469,7 @@ impl BuildList {
             self.roots = families.all.iter().flat_map(|family| family.members.iter().map(|chat| (chat.index, family.root))).collect();
         }
         families.group(store, group);
-        // What a family shows: while finding its matches, closed ones too; else open chats, and a closed root while one of its chats works.
+        // What a family shows: while finding its matches, closed ones too; else open chats.
         let show = |family: &Family, rows: &mut Vec<Listed>| -> bool {
             let root = &sessions[family.root];
             let mut chats: SmallVec<[&Member; 32]> = family.members.iter()
@@ -477,8 +480,12 @@ impl BuildList {
                 let hits: SmallVec<[&Member; 32]> = chats.iter().copied().filter(|chat| matches_find(store, &sessions[chat.index], Some(root), find, now)).collect();
                 open = !hits.is_empty();
                 if open { chats = hits; } else if !matches_find(store, root, None, find, now) { return false; }
-            } else if root.closed_at.is_some() && !chats.iter().any(|chat| at_work(state(chat.index))) {
-                return false;
+            } else if root.closed_at.is_some() {
+                // A closed chat leaves at once; those still at work under it stand on their own.
+                let before = rows.len();
+                rows.extend(chats.iter().filter(|chat| at_work(state(chat.index)))
+                    .map(|chat| Listed::Chat(Row { index: chat.index, title: chat.title.clone(), child: None, needs_below: false, family: None, waiting: false })));
+                return rows.len() > before;
             }
             let needs_below = std::iter::once(family.root).chain(family.members.iter().map(|chat| chat.index)).any(|index| state(index) == Glyph::NeedsYou);
             rows.push(Listed::Chat(Row { index: family.root, title: family.title.clone(), child: None, needs_below, family: (!chats.is_empty()).then_some((chats.len(), open)), waiting: false }));
@@ -530,7 +537,9 @@ impl BuildList {
 
     pub fn draw(&mut self, ui: &mut Ui, store: &Store, crew: &Crew) -> bool {
         let now = now_ms();
-        if self.rebuild(store, now) {
+        self.rebuild(store, now);
+        // The head may have rebuilt the rows already this frame.
+        if std::mem::replace(&mut self.moved, self.rows_revision) != self.rows_revision {
             let mut top = 0.0;
             let mut rows = std::mem::take(&mut self.motion);
             rows.sync(ui.now(), self.shown, (0..self.rows.len()).map(|at| {
@@ -1223,6 +1232,47 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_closed_chat_leaves_and_its_working_helper_stands_alone() {
+        let mut store = Store::default();
+        for (id, parent, state) in [("root", "", "idle"), ("busy", "root", "working"), ("done", "root", "idle")] {
+            store.sessions.push(SessionRow { id: id.into(), parent_id: parent.into(), transport: "acp".into(), conversation_state: state.into(), running: true, reachable: true, ..Default::default() });
+        }
+        store.sessions[0].closed_at = Some("fixture".into());
+        let mut list = BuildList::new(SessionQuery::default());
+        list.rebuild(&store, 0);
+        let chats: Vec<_> = list.rows.iter().filter_map(|row| match row { Listed::Chat(row) => Some((row.index, row.child.is_some())), _ => None }).collect();
+        assert_eq!(chats, [(1, false)]);
+    }
+
+    #[test]
+    fn helpers_arrive_moving_though_the_head_built_the_rows_first() {
+        use pxui::{FrameIn, testing};
+        motion::test_on(true);
+        let mut store = Store::default();
+        for (id, parent) in [("root", ""), ("helper", "root")] {
+            store.sessions.push(SessionRow { id: id.into(), name: id.into(), parent_id: parent.into(), transport: "acp".into(), reachable: true, ..Default::default() });
+        }
+        let mut list = BuildList::new(SessionQuery::default());
+        let mut ui = Ui::new(&pxui::UiDesc::DEFAULT).unwrap();
+        ui.set_a11y(true);
+        let mut at = |list: &mut BuildList, time: f64| {
+            ui.frame(&FrameIn::new(700.0, 620.0).time(time), &mut |ui| {
+                list.root_of(&store, &store.sessions[1]);
+                list.draw(ui, &store, &Crew::default());
+            }).unwrap();
+            testing::find(&ui, Role::Button, "helper").map(|rect| rect.x + rect.w)
+        };
+        for time in [1.0, 2.0] { assert_eq!(at(&mut list, time), None); }
+        list.family = Some(("".into(), "root".into()));
+        list.dirty = true;
+        at(&mut list, 3.0);
+        let start = at(&mut list, 3.1).unwrap();
+        let rest = at(&mut list, 4.0).unwrap();
+        motion::test_on(false);
+        assert!(start < rest, "it comes from the left: {start} {rest}");
     }
 
     #[test]

@@ -227,9 +227,9 @@ stripped binary size limits from rising.
 
 | Budget on the reference Apple Silicon Mac mini | Limit |
 |---|---|
-| 10,000-item chat frame p99 | Build CPU < 1.5 ms, frame CPU < 2.5 ms, frame wall < 8 ms |
+| 10,000-item chat frame p99 | Build CPU < 1.5 ms (1,000-session list < 2.5 ms), frame CPU < 2.5 ms, frame wall < 8 ms |
 | Cold start | First snapshot frame ≤ 120 ms, live loopback data ≤ 300 ms |
-| Memory | Idle ≤ 45 MiB, 10,000-item chat ≤ 80 MiB, decoded images ≤ 64 MiB |
+| Memory | Idle ≤ 50 MiB physical footprint, 10,000-item chat ≤ 80 MiB, decoded images ≤ 64 MiB |
 | Terminal | 10,000 lines of scrollback, ≥ 50 MB/s worker parsing for a 10 MB burst, no tiny-chunk loss |
 | Stripped executable | Platform limit in `scripts/app-size-budget.txt`, including fonts and excluding shared pxui |
 

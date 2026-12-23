@@ -135,8 +135,11 @@ pub(super) fn run_ios() -> Result<(), String> {
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-pub(super) fn check_chat_frame_budget(name: &str, build: u64, cpu: u64, wall: u64) -> Result<(), String> {
-    if build >= 1_500_000 || cpu >= 2_500_000 || wall >= 8_000_000 {
+pub(super) const CHAT_BUILD_LIMIT: u64 = 1_500_000;
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(super) fn check_chat_frame_budget(name: &str, build_limit: u64, build: u64, cpu: u64, wall: u64) -> Result<(), String> {
+    if build >= build_limit || cpu >= 2_500_000 || wall >= 8_000_000 {
         return Err(format!("Performance workload {name} exceeded its frame budget"));
     }
     Ok(())
@@ -145,10 +148,10 @@ pub(super) fn check_chat_frame_budget(name: &str, build: u64, cpu: u64, wall: u6
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn chat_frame_budgets_reject_each_limit() {
-    assert!(check_chat_frame_budget("fixture", 1_499_999, 2_499_999, 7_999_999).is_ok());
-    assert!(check_chat_frame_budget("fixture", 1_500_000, 0, 0).is_err());
-    assert!(check_chat_frame_budget("fixture", 0, 2_500_000, 0).is_err());
-    assert!(check_chat_frame_budget("fixture", 0, 0, 8_000_000).is_err());
+    assert!(check_chat_frame_budget("fixture", CHAT_BUILD_LIMIT, 1_499_999, 2_499_999, 7_999_999).is_ok());
+    assert!(check_chat_frame_budget("fixture", CHAT_BUILD_LIMIT, 1_500_000, 0, 0).is_err());
+    assert!(check_chat_frame_budget("fixture", CHAT_BUILD_LIMIT, 0, 2_500_000, 0).is_err());
+    assert!(check_chat_frame_budget("fixture", CHAT_BUILD_LIMIT, 0, 0, 8_000_000).is_err());
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]

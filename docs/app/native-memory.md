@@ -4,11 +4,11 @@ Measurements use the Mac mini on macOS 27.0.1 with the release counting build, a
 
 | Metric | Baseline sample | Follow-up sample | Budget |
 | --- | ---: | ---: | --- |
-| 30-session Build list RSS | 97.9 MiB | 85.7 MiB | ≤45 MiB |
-| 30-session Build list physical footprint | 69.1 MiB | 61.6 MiB |  |
+| 30-session Build list RSS | 97.9 MiB | 85.7 MiB |  |
+| 30-session Build list physical footprint | 69.1 MiB | 61.6 MiB | ≤50 MiB |
 | 10,000-row chat RSS | 104.0 MiB | 89.6 MiB | ≤80 MiB |
 | 10,000-row chat physical footprint | 72.1 MiB | 64.7 MiB |  |
-| 600 s desktop peak sampled RSS | 91.03 MiB | 87.19 MiB | ≤45 MiB idle RSS |
+| 600 s desktop peak sampled RSS | 91.03 MiB | 87.19 MiB |   |
 | 600 s desktop CPU including startup | 0.128% | 0.103% | <0.2% |
 | 136-image combined cache peak | 32.00 MiB | 32.00 MiB | ≤64 MiB |
 | 136-image workload peak sampled RSS | 160.30 MiB | 146.75 MiB |  |
