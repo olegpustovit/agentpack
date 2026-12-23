@@ -391,3 +391,19 @@ fn recall_can_resume_at_the_same_step_after_older_prompts_arrive() {
     assert!(composer.recall(-1, ["recent", "recent", "older"].into_iter()));
     assert_eq!(composer.input().0, "older");
 }
+
+#[test]
+fn composer_context_offers_attach_and_pastes_into_the_message() {
+    let mut composer = Composer::default();
+    let mut build = |ui: &mut Ui| {
+        let ask = Ask { attachments: true, ..Ask::default() };
+        if let Some(edit) = composer.draw(ui, &ask, &mut |_| {}) { composer.edit(edit, &[], &[]); }
+    };
+    let mut ui = crate::doc::frames(2, &mut build);
+    let field = testing::find(&ui, Role::TextArea, "Message").unwrap();
+    super::super::context_click(&mut ui, field, &mut build);
+    assert!(testing::find(&ui, Role::MenuItem, "Attach files").is_some());
+    let paste = testing::find(&ui, Role::MenuItem, "Paste").unwrap();
+    testing::click(&mut ui, (paste.x + paste.w / 2.0).into(), (paste.y + paste.h / 2.0).into(), &mut build);
+    assert!(ui.paste_requested());
+}

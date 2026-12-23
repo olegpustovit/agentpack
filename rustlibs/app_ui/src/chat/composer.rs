@@ -2,7 +2,7 @@
 use crate::kit::{self, ink, BODY, CHAT, CTL, META, PRESS, S, TEXT, TEXT2};
 use app_core::conversation::Command;
 use app_core::images::Attachment;
-use pxui::ui::{Align, Edges, Look, Node, Overlay, Size};
+use pxui::ui::{Align, Edges, Look, Menu, MenuContext, MenuItem, Node, Overlay, Size};
 use pxui::{KeyCode, Mods, ProseArea, ProseMark, TextSpan, Ui};
 use std::collections::VecDeque;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -111,6 +111,7 @@ pub struct Composer {
     asked: bool,
     marks: Vec<ProseMark>,
     editing: Option<(Box<str>, String)>,
+    context: Option<pxui::Point>,
     files: Vec<Attachment>,
     pub(super) queue: VecDeque<Prompt>,
     pub(super) sent: Vec<Prompt>,
@@ -137,6 +138,7 @@ impl Default for Composer {
             asked: false,
             marks: Vec::new(),
             editing: None,
+            context: None,
             files: Vec::new(),
             queue: VecDeque::new(),
             sent: Vec::new(),
@@ -279,9 +281,11 @@ impl Composer {
         let mut send = None;
         let mut field = None;
         let command = if ui.platform() == pxui::Platform::Apple { Mods::META } else { Mods::CTRL };
-        let enter = ui.key_pressed(KeyCode::Enter, Mods::NONE);
-        let interrupt = ui.key_pressed(KeyCode::Enter, command);
-        let hint_key = if self.hints.is_empty() {
+        let enter = self.context.is_none() && ui.key_pressed(KeyCode::Enter, Mods::NONE);
+        let interrupt = self.context.is_none() && ui.key_pressed(KeyCode::Enter, command);
+        let hint_key = if self.context.is_some() {
+            None
+        } else if self.hints.is_empty() {
             let recalled = self.recalled.as_ref().is_some_and(|(_, text)| *text == self.draft);
             [(KeyCode::ArrowUp, recalled || self.draft.is_empty(), -1), (KeyCode::ArrowDown, recalled, 1)]
                 .into_iter().find(|(key, on, _)| *on && ui.key_pressed(*key, Mods::NONE)).map(|(.., step)| Edit::Recall(step))
@@ -308,7 +312,7 @@ impl Composer {
                 let options = ProseArea {
                     body, name: "Message", placeholder: ask.placeholder, placeholder_ink: ink(TEXT2),
                     selection: std::mem::take(&mut self.place).then_some([self.caret; 2]),
-                    menu_input: enter || interrupt || hint_key.is_some(),
+                    menu_input: self.context.is_some() || enter || interrupt || hint_key.is_some(),
                     marks: &self.marks, caret_ink: ink(TEXT),
                     selection_inks: [ink(kit::SIGNAL), ink(kit::SIGNAL), ink(kit::ON_SIGNAL)],
                     ..ProseArea::DEFAULT
@@ -347,6 +351,24 @@ impl Composer {
             field = Some(line);
             if self.asked && !ready { ui.row(kit::FIT.padding(Edges::ZERO.t(S[1])), |ui| { ui.label("Write a message first.", *META); }); }
             });
+            if ask.attachments {
+                if let Some(point) = ui.context_at(&around) { self.context = Some(point); }
+                if let Some(point) = self.context {
+                    let items = [MenuItem::new("Attach files"), MenuItem::new("Paste")];
+                    let menu = ui.menu("composer-context", point, &items, &Menu::DEFAULT.context(MenuContext::DEFAULT).name("Message actions"));
+                    match menu.chosen {
+                        Some(0) => action = Some(Edit::Attach),
+                        Some(1) => if let Some(input) = input {
+                            ui.focus_box(&input);
+                            let _ = ui.request_paste();
+                        },
+                        _ => {}
+                    }
+                    if menu.dismissed || menu.chosen.is_some() { self.context = None; }
+                }
+            } else {
+                self.context = None;
+            }
             // One line of text is lower than a finger: a tap just beside it writes too.
             if let Some(input) = input.filter(|_| ui.signal(&around).clicked) {
                 ui.focus_box(&input);
