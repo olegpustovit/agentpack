@@ -3,7 +3,7 @@ use app_core::readers::project::{Target, git::{Binding, Removed}};
 use app_core::readers::session_git::CommitsAs;
 use app_core::readers::sessions::{Checkout, Project};
 use app_core::readers::system_panes::GitIdentity;
-use app_core::store::Store;
+use app_core::store::{SessionRow, Store};
 use pxui::geom::{Edges, Rect};
 use pxui::ui::{Align, Justify, MenuItem, Node, Size, key_of};
 use pxui::{Point, Pressable, Ui};
@@ -154,32 +154,32 @@ impl Places {
     }
 
     /// The open chats of these folders: those that need the person first, then the latest.
-    pub fn chats(&self, store: &Store, target: &Target, row: Option<&Project>) -> Vec<usize> {
+    pub fn chats(&self, store: &Store, sessions: &[SessionRow], target: &Target, row: Option<&Project>, rows: &mut Vec<usize>) {
         let local = store.gateways.iter().all(|peer| peer.id != target.machine);
         let folders = |directory: &str| directory == &*target.directory || row.is_some_and(|row| row.checkouts.iter().flatten().any(|row| &*row.directory == directory));
         let now = app_core::time::now_ms();
-        let mut rows: Vec<usize> = store.sessions.iter().enumerate().filter(|(_, chat)| {
+        rows.clear();
+        rows.extend(sessions.iter().enumerate().filter(|(_, chat)| {
             (chat.node_id == target.machine || local && store.gateways.iter().all(|peer| peer.id != chat.node_id))
                 && chat.closed_at.is_none() && chat.parent_id.is_empty() && folders(build_list::project_directory(chat))
-        }).map(|(at, _)| at).collect();
-        rows.sort_by(|a, b| {
-            let (a, b) = (&store.sessions[*a], &store.sessions[*b]);
+        }).map(|(at, _)| at));
+        rows.sort_unstable_by(|a, b| {
+            let (a, b) = (&sessions[*a], &sessions[*b]);
             let needs = |chat| build_list::glyph(store, chat, now) == build_list::Glyph::NeedsYou;
             needs(b).cmp(&needs(a)).then_with(|| build_list::last_activity(b).cmp(&build_list::last_activity(a)))
         });
-        rows
     }
 
-    pub fn draw_chats(&mut self, ui: &mut Ui, store: &Store, chats: &[usize]) -> Option<Open> {
+    pub fn draw_chats(&mut self, ui: &mut Ui, store: &Store, sessions: &[SessionRow], chats: &[usize]) -> Option<Open> {
         let mut open = None;
         let now = app_core::time::now_ms();
         for at in chats.iter().take(if self.all_chats { usize::MAX } else { SHOWN }) {
-            let chat = &store.sessions[*at];
+            let chat = &sessions[*at];
             let needs = build_list::glyph(store, chat, now) == build_list::Glyph::NeedsYou;
             let row = two_lines(ui, key_of(1, &chat.id), &build_list::session_label(chat), &build_list::about(store, chat, now), needs, needs.then_some((6.0, SIGNAL)));
             if row.clicked { open = Some(Open::Chat(Route::Session { machine: chat.node_id.clone(), id: chat.id.clone(), filters: SessionQuery::default() })); }
         }
-        if !self.all_chats && chats.len() > SHOWN && kit::word(ui, "all-chats", &format!("All {}", chats.len())).clicked { self.all_chats = true; }
+        if !self.all_chats && chats.len() > SHOWN && kit::word(ui, "all-chats", &text!("All {}", chats.len())).clicked { self.all_chats = true; }
         open
     }
 }

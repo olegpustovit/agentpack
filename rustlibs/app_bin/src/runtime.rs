@@ -875,6 +875,12 @@ impl Runtime {
     pub fn system_actions(&mut self, shell: &mut Shell, store: &mut Store, platform: &Platform, sign_outs: &mut crate::startup::SignOutWorker) {
         use settings::Action;
         if matches!(shell.route, Route::Project { .. }) {
+            use app_ui::shell::project::{Action as ProjectAction, Reply};
+            if let Some(target) = shell.project.take_chats_request() {
+                if !self.net.command(Command::System(SystemRequest::Project(target.clone(), ProjectAction::ReadChats))) {
+                    shell.project.replace(&target, Reply::Chats(Err(ErrorKind::Unreachable.into())));
+                }
+            }
             if let Some((target, change)) = shell.project.take_action() {
                 if let app_ui::shell::project::Action::OpenApp(url) = change {
                     shell.project.failed(&target, ErrorKind::Unreachable);
@@ -1382,6 +1388,9 @@ impl Runtime {
                 shell.project.replace(&target, Reply::Artifact(ArtifactReply::RefreshFailed(error.clone())));
                 let request = SystemRequest::Project(target, Action::Artifact(ArtifactAction::List));
                 self.show_system_error(error, "Saved. Couldn't refresh local items", Some(Box::new(request)));
+            }
+            SystemData::Project(target, Ok(reply @ app_ui::shell::project::Reply::Chats(_)), _) => {
+                shell.project.replace(&target, reply);
             }
             SystemData::Project(target, result, failure) if matches!(&shell.route, Route::Project { machine, folder, .. } if target.matches(machine, folder)) => {
                 match result {
@@ -2316,6 +2325,7 @@ impl Runtime {
                             starting.preserve(rows);
                         }
                         shell.sessions_changed();
+                        if matches!(shell.route, Route::Project { .. }) { shell.project.request_chats(); }
                     }
                     if matches!(update, Update::Projects(Ok(_))) {
                         shell.session_tools.refresh();

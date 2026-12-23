@@ -24,3 +24,4 @@ A queued message shows edited text while Save is pending. A rejected Save reopen
 The message composer's context menu offers Attach files and Paste.
 
 A pending package change asks “Discard the pending change for NAME?” before discarding it.
+The project’s Chats group shows a Loading skeleton on first read and “Couldn’t load chats” with Retry and a trace on failure.

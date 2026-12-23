@@ -12,7 +12,8 @@ use app_core::readers::project::packages::{PackageAction, PackageReply};
 use app_core::readers::project::git::{Binding, Removed};
 use app_core::readers::project::snapshots::{SnapshotAction, SnapshotReply};
 use app_core::readers::session_git::CommitsAs;
-use app_core::store::Store;
+use app_core::store::{SessionRow, Store};
+use std::time::{Duration, Instant};
 use app_core::readers::{
     project::{Apps, EnvChange, Target, Variable},
     sessions::Project,
@@ -96,10 +97,12 @@ pub enum Action {
     RemoveCheckout(Box<str>, bool),
     /// Reads the page again.
     Reload,
+    ReadChats,
 }
 
 pub enum Reply {
     Details(Details, bool),
+    Chats(Result<Vec<SessionRow>, Error>),
     Snapshot(SnapshotReply),
     Artifact(ArtifactReply),
     Package(PackageReply),
@@ -151,6 +154,13 @@ pub struct ProjectPage {
     env: env::Env,
     open: Option<places::Open>,
     reload: bool,
+    read_chats: bool,
+    chats_loaded: bool,
+    chats_in_flight: bool,
+    chats_loading_at: Instant,
+    chats_error: Option<Error>,
+    chat_rows: Option<Vec<SessionRow>>,
+    chat_order: Vec<usize>,
     places: places::Places,
     snapshots: snapshots::Snapshots,
     artifacts: artifacts::LocalItems,
@@ -175,6 +185,13 @@ impl ProjectPage {
             env: env::Env::default(),
             open: None,
             reload: false,
+            read_chats: false,
+            chats_loaded: false,
+            chats_in_flight: false,
+            chats_loading_at: Instant::now(),
+            chats_error: None,
+            chat_rows: None,
+            chat_order: Vec::new(),
             places: places::Places::default(),
             snapshots: snapshots::Snapshots::default(),
             artifacts: artifacts::LocalItems::default(),
@@ -202,6 +219,12 @@ impl ProjectPage {
                 self.env = env::Env::default();
                 self.open = None;
                 self.reload = false;
+                self.read_chats = true;
+                self.chats_loaded = false;
+                self.chats_in_flight = false;
+                self.chats_loading_at = Instant::now();
+                self.chats_error = None;
+                self.chat_rows = None;
                 self.places = places::Places::default();
                 self.snapshots = snapshots::Snapshots::default();
                 self.artifacts = artifacts::LocalItems::default();
@@ -212,6 +235,8 @@ impl ProjectPage {
                     machine: machine.clone(),
                     directory: folder.clone(),
                 });
+            } else {
+                self.request_chats();
             }
             self.find_len = 0;
             self.install_focus = *install;
@@ -235,8 +260,24 @@ impl ProjectPage {
         self.snapshots = snapshots::Snapshots::default();
         self.details = None;
         self.read_failure = None;
+        self.read_chats = self.target.is_some();
+        self.chats_loaded = false;
+        self.chats_in_flight = false;
+        self.chats_loading_at = Instant::now();
+        self.chats_error = None;
+        self.chat_rows = None;
         self.env = env::Env::default();
         self.busy = false;
+    }
+
+    pub fn request_chats(&mut self) {
+        if self.target.is_some() && self.chats_loaded { self.read_chats = true; }
+    }
+
+    pub fn take_chats_request(&mut self) -> Option<Target> {
+        if self.chats_in_flight || !std::mem::take(&mut self.read_chats) { return None; }
+        self.chats_in_flight = true;
+        self.target.clone()
     }
 
     pub fn replace(&mut self, target: &Target, reply: Reply) {
@@ -248,6 +289,15 @@ impl ProjectPage {
                     if saved {
                         self.env.saved();
                     }
+                }
+                Reply::Chats(chats) => {
+                    self.chats_in_flight = false;
+                    self.chats_loaded = true;
+                    self.chats_error = match chats {
+                        Ok(rows) => { self.chat_rows = Some(rows); None }
+                        Err(error) => Some(error),
+                    };
+                    return;
                 }
                 Reply::Snapshot(reply) => self.snapshots.replace(reply),
                 Reply::Artifact(reply) => self.artifacts.replace(reply),
@@ -457,7 +507,8 @@ impl ProjectPage {
         let peer = store.gateways.iter().find(|peer| peer.id == target.machine);
         let machine = peer.map(|peer| &*peer.name).or_else(|| store.status.as_ref().and_then(|status| status.node_name.as_deref())).filter(|name| !name.is_empty()).unwrap_or(&target.machine);
         let ready = row.is_some_and(|row| row.available && row.error.is_empty());
-        let chats = self.places.chats(store, target, row);
+        let chat_rows = self.chat_rows.as_deref().unwrap_or(&store.sessions);
+        self.places.chats(store, chat_rows, target, row, &mut self.chat_order);
         let (mut dirty, mut open) = (false, None);
         ui.column(Node::column().w(Size::Grow).gap(S[2]).margin(Edges::ZERO.t(if kit::phone() { -S[4] } else { 0.0 })).padding(Edges::ZERO.b(11.0)), |ui| {
             kit::headline(ui, name, false);
@@ -525,11 +576,18 @@ impl ProjectPage {
                 }
             }
         }
-        if !chats.is_empty() {
-            ledger::group(ui, "Chats", Line::Plain, |ui| open = self.places.draw_chats(ui, store, &chats).or(open.take()));
+        if !self.chat_order.is_empty() || !self.chats_loaded || self.chats_error.is_some() {
+            ledger::group(ui, "Chats", Line::Plain, |ui| {
+                if let Some(error) = &self.chats_error {
+                    self.read_chats |= chat_read_error(ui, "Couldn't load chats", error, !self.chats_in_flight);
+                } else if !self.chats_loaded && self.chat_order.is_empty() {
+                    chat_skeleton(ui, self.chats_loading_at);
+                }
+                open = self.places.draw_chats(ui, store, chat_rows, &self.chat_order).or(open.take());
+            });
         }
         if let Some(row) = row { dirty |= self.snapshots.draw(ui, Some(row), self.busy); }
-        dirty |= open.is_some() || self.reload;
+        dirty |= open.is_some() || self.reload || self.read_chats;
         if open.is_some() { self.open = open; }
         dirty
     }
@@ -597,12 +655,51 @@ impl ProjectPage {
     }
 }
 
+fn chat_skeleton(ui: &mut Ui, since: Instant) {
+    let elapsed = since.elapsed();
+    let delay = Duration::from_millis(300);
+    if elapsed < delay { ui.repaint_after((delay - elapsed).as_secs_f64()); return; }
+    let opacity = ((elapsed - delay).as_secs_f32() / 0.15).min(1.0);
+    if opacity < 1.0 { ui.repaint_after(1.0 / 60.0); }
+    ui.node("loading-chats", Node::DEFAULT.w_px(144.0).h_px(12.0)
+        .look(pxui::ui::Look::NONE.fill(kit::ink(kit::SKELETON)).radius(3.0).opacity(opacity)));
+}
+
+fn chat_read_error(ui: &mut Ui, label: &str, error: &Error, enabled: bool) -> bool {
+    let mut retry = false;
+    ui.row(Node::row().gap(S[2]).align(Align::Center), |ui| {
+        ui.label(label, META.color(kit::DANGER));
+        if enabled { retry = kit::word(ui, "retry-chats", "Retry").clicked; }
+        if let Some(trace) = &error.trace { ui.label(&text!("Trace {trace}"), META.grow().wrap()); }
+    });
+    retry
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::route::Route;
     use pxui::ui::Role;
     use pxui::{doc, testing};
+
+    #[test]
+    fn project_chats_keeps_its_section_when_the_machine_read_fails() {
+        let mut page = ProjectPage::fixture();
+        page.connect();
+        page.sync(&crate::parse("/sessions/project/desk/%2Fcheckout").unwrap());
+        let target = page.take_chats_request().unwrap();
+        let ui = doc::frames(2, &mut |ui| { page.draw(ui, &Store::default()); });
+        assert!(testing::find(&ui, Role::Group, "Chats").is_some());
+        let mut error = Error::from(ErrorKind::Status(503));
+        error.trace = Some("fixture-trace".into());
+        page.replace(&target, Reply::Chats(Err(error)));
+        let mut draw = |ui: &mut Ui| { page.draw(ui, &Store::default()); };
+        let mut ui = doc::frames(2, &mut draw);
+        let retry = testing::find(&ui, Role::Button, "Retry").unwrap();
+        assert!(testing::find(&ui, Role::Label, "Trace fixture-trace").is_some());
+        testing::click(&mut ui, f64::from(retry.x + 5.0), f64::from(retry.y + 5.0), &mut draw);
+        assert_eq!(page.take_chats_request().unwrap().machine, target.machine);
+    }
 
     #[test]
     fn older_peer_project_keeps_package_and_environment_views_when_optional_routes_are_missing() {
