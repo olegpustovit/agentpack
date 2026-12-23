@@ -1804,28 +1804,30 @@ mod tests {
                 r#"{"seq":1,"kind":"prompt","payload":{"text":"Before reconnect"}}"#, "\n"
             ));
             drop(incoming(&server, "/api/events?session=chat&owner=desk&since=1").0);
-            // More was missed than one page holds.
-            answer(incoming(&server, "/api/sessions/chat/conversation?since=1&node=desk").0, "200 OK\r\nX-Agentpack-Truncated: true", concat!(
-                r#"{"seq":4,"kind":"prompt","payload":{"text":"Missed prompt"}}"#, "\n"
-            ));
+            // The response advertises 4 MiB but withholds all but the first event: the client must not wait for the rest.
+            let (mut probe, _, _) = incoming(&server, "/api/sessions/chat/conversation?since=1&node=desk");
+            probe.write_all(concat!(
+                "HTTP/1.1 200 OK\r\nConnection: close\r\nX-Agentpack-Truncated: true\r\nContent-Length: 4194304\r\n\r\n",
+                r#"{"seq":60000,"kind":"prompt","payload":{"text":"Missed prompt"}}"#, "\n"
+            ).as_bytes()).unwrap();
             answer(incoming(&server, history).0, "200 OK\r\nX-Agentpack-Truncated: true", concat!(
-                r#"{"seq":4,"kind":"prompt","payload":{"text":"Missed prompt"}}"#, "\n"
+                r#"{"seq":60000,"kind":"prompt","payload":{"text":"Missed prompt"}}"#, "\n"
             ));
-            let (mut wire, _, _) = incoming(&server, "/api/events?session=chat&owner=desk&since=4");
+            let (mut wire, _, _) = incoming(&server, "/api/events?session=chat&owner=desk&since=60000");
             wire.write_all(concat!(
                 "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
                 "event: conversation\ndata: ",
-                r#"{"seq":5,"kind":"agent_message_chunk","payload":{"text":"After"}}"#, "\n\n",
+                r#"{"seq":60001,"kind":"agent_message_chunk","payload":{"text":"After"}}"#, "\n\n",
                 "event: conversation_gap\ndata: {}\n\n"
             ).as_bytes()).unwrap();
             // The owner came back: what the stream then repeats was already read whole.
-            answer(incoming(&server, "/api/sessions/chat/conversation?since=5&node=desk").0, "200 OK", concat!(
-                r#"{"seq":6,"kind":"agent_message_chunk","payload":{"text":" the"}}"#, "\n",
-                r#"{"seq":7,"kind":"agent_message_chunk","payload":{"text":" gap"}}"#, "\n"
+            answer(incoming(&server, "/api/sessions/chat/conversation?since=60001&node=desk").0, "200 OK", concat!(
+                r#"{"seq":60002,"kind":"agent_message_chunk","payload":{"text":" the"}}"#, "\n",
+                r#"{"seq":60003,"kind":"agent_message_chunk","payload":{"text":" gap"}}"#, "\n"
             ));
             wire.write_all(concat!(
-                "event: conversation\ndata: ", r#"{"seq":6,"kind":"agent_message_chunk","payload":{"text":" the"}}"#, "\n\n",
-                "event: conversation\ndata: ", r#"{"seq":8,"kind":"agent_message_chunk","payload":{"text":", live"}}"#, "\n\n"
+                "event: conversation\ndata: ", r#"{"seq":60002,"kind":"agent_message_chunk","payload":{"text":" the"}}"#, "\n\n",
+                "event: conversation\ndata: ", r#"{"seq":60004,"kind":"agent_message_chunk","payload":{"text":", live"}}"#, "\n\n"
             ).as_bytes()).unwrap();
         });
         let client = Client::new(gateway, TokenStorage {
@@ -1840,7 +1842,7 @@ mod tests {
             while let Ok(changes) = chat.rows.try_recv() {
                 for change in changes.unwrap().changes.into_iter().flatten() {
                     if shown.len() == 1 {
-                        assert!(matches!(change.patch, app_core::conversation::Patch::History { before: Some(4), .. }));
+                        assert!(matches!(change.patch, app_core::conversation::Patch::History { before: Some(60000), .. }));
                     }
                     change.apply(&mut rows);
                     shown.push(rows.iter().map(|row| row.text.as_str()).collect::<Vec<_>>().join("|"));
