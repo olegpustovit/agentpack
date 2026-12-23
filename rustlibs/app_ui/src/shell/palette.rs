@@ -337,7 +337,7 @@ impl Shell {
                         match target {
                             Target::Stop => { self.row_menu.submit(row, SessionChange::Stop); }
                             Target::Fork => { self.row_menu.submit(row, SessionChange::Fork); }
-                            _ => if let Some(change) = self.row_menu.close(store, row) { self.visibility.queue(change); },
+                            _ => self.close(store, row),
                         }
                     }
                     None

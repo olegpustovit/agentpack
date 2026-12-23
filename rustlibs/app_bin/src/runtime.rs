@@ -687,29 +687,24 @@ impl Runtime {
         if store.auth != Auth::SignedIn || shell.visibility.pending() {
             return;
         }
-        let Some(change) = shell.take_visibility_action() else {
-            return;
-        };
-        let Some(pending) = crate::session_visibility::Pending::for_change(change, store) else {
-            return;
-        };
-        shell.build.invalidate();
-        if self
-            .net
-            .command(Command::Visibility(pending.change.clone()))
-        {
-            self.visibility.retain(|prior| {
-                prior.change.node != pending.change.node
-                    || prior.change.session != pending.change.session
-            });
-            self.visibility.push(pending);
+        while let Some(change) = shell.take_visibility_action() {
+            let Some(pending) = crate::session_visibility::Pending::for_change(change, store) else {
+                continue;
+            };
+            shell.build.invalidate();
+            let change = pending.change.clone();
+            // The chat on screen gives way at once.
+            if change.closed && matches!(&shell.route, Route::Session { machine, id, .. } if *machine == change.node && *id == change.session) {
+                shell.navigate(Route::Sessions { filters: shell.build.query.clone() });
+            }
             shell.visibility.begin();
-        } else {
-            let failed = pending.change.clone();
-            pending.rollback(store);
-            shell
-                .visibility
-                .finish(failed, Err(ErrorKind::Unreachable.into()));
+            if self.net.command(Command::Visibility(change.clone())) {
+                self.visibility.retain(|prior| prior.change.node != change.node || prior.change.session != change.session);
+                self.visibility.push(pending);
+            } else {
+                pending.rollback(store);
+                shell.visibility.finish(change, Err(ErrorKind::Unreachable.into()));
+            }
         }
     }
 
@@ -2464,13 +2459,6 @@ impl Runtime {
                     {
                         if result.is_ok() {
                             self.visibility[index].accepted = true;
-                            if change.closed
-                                && matches!(&shell.route, Route::Session { machine, id, .. } if *machine == change.node && *id == change.session)
-                            {
-                                shell.navigate(Route::Sessions {
-                                    filters: Default::default(),
-                                });
-                            }
                         } else {
                             self.visibility.remove(index).rollback(store);
                         }

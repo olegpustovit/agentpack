@@ -69,7 +69,7 @@ impl Shell {
             _ => (false, false),
         };
         let mut next = None;
-        let mut review = false;
+        let (mut review, mut close) = (false, false);
         let mut toggle = false;
         let mut open = None;
         let mut context = None;
@@ -165,16 +165,17 @@ impl Shell {
                 Some(Item::Terminal) => toggle = true,
                 Some(Item::Details) => head.details = !head.details,
                 Some(Item::Origin) => next = origin.map(|(thread, _)| Route::Thread { id: thread.id.clone(), context: None }),
-                Some(Item::Close) => if let Some(change) = self.row_menu.close(store, row) { self.visibility.queue(change); },
+                Some(Item::Close) => close = true,
                 Some(Item::Git(item)) => self.session_tools.choose(item),
                 None => {}
             }
         }
-        let dirty = back || head.stop || head.retry || head.show_helpers || toggle || open.is_some() || reopen || context.is_some() || review || next.is_some() || shown != (head.menu.is_some(), head.details);
+        let dirty = back || head.stop || head.retry || head.show_helpers || toggle || open.is_some() || reopen || close || context.is_some() || review || next.is_some() || shown != (head.menu.is_some(), head.details);
         if toggle { self.terminal.command(false); }
         if back { self.compact_back(); }
         if let Some(url) = open { self.session_tools.open(url); }
-        if reopen { self.visibility.queue(visibility::Change::from_row(row, false)); }
+        if close { self.close(store, row); }
+        if reopen { self.visibility.queue(vec![visibility::Change::from_row(row, false)]); }
         if let Some(at) = context { self.row_menu.open(row, super::build_list::MenuAt::Point(at)); }
         if review { next = Some(route(row, SessionQuery { review: true, file: None, ..query(&self.route) })); }
         if let Some(next) = next {

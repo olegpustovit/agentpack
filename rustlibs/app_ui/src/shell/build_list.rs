@@ -241,6 +241,9 @@ enum RowAction {
     Project(usize, Point),
     /// An arrow key on a row of the list: opens the next chat.
     Step(usize, bool),
+    /// Shift with a click or an arrow: picks the rows from the last one chosen to this list row.
+    Pick(usize),
+    Unpick,
     Rename(usize),
     ShowAll,
     RenameText(String),
@@ -276,6 +279,9 @@ pub struct BuildList {
     family: Option<(Box<str>, Box<str>)>,
     show_all: bool,
     selected: Option<(Box<str>, Box<str>)>,
+    /// The chats picked with Shift, for one Close, and the row the range starts from.
+    picks: Vec<(Box<str>, Box<str>)>,
+    anchor: Option<(Box<str>, Box<str>)>,
     dirty: bool,
     rows_revision: u64,
     /// The peers the rows were built with: they order, name and gray them.
@@ -310,6 +316,8 @@ impl BuildList {
             family: None,
             show_all: false,
             selected: None,
+            picks: Vec::new(),
+            anchor: None,
             dirty: true,
             rows_revision: 0,
             machines: Vec::new(),
@@ -346,6 +354,33 @@ impl BuildList {
         };
         self.dirty = true;
         if let Route::Sessions { filters } | Route::Session { filters, .. } = route { self.set_query(filters.clone()); }
+    }
+
+    /// The chats picked that Close can take; one alone is no range.
+    pub(super) fn picked<'a>(&self, store: &'a Store) -> Vec<&'a SessionRow> {
+        if self.picks.len() < 2 { return Vec::new(); }
+        self.picks.iter().filter_map(|(node, id)| store.session(node, id)).filter(|row| super::closable(row)).collect()
+    }
+
+    pub(super) fn unpick(&mut self) {
+        self.picks.clear();
+        self.dirty = true;
+    }
+
+    fn pick(&mut self, store: &Store, to: usize) {
+        let key = |at: usize| match &self.rows[at] {
+            Listed::Chat(row) => store.sessions.get(row.index).map(|row| (row.node_id.clone(), row.id.clone())),
+            _ => None,
+        };
+        let Some(target) = key(to) else { return };
+        // A waiting chat is listed twice: the range follows its place in the projects.
+        let from = self.anchor.as_ref().or(self.selected.as_ref()).and_then(|from| (0..self.rows.len()).rev().find(|&at| key(at).as_ref() == Some(from)));
+        let (start, end) = from.map_or((to, to), |from| (from.min(to), from.max(to)));
+        let mut picks: Vec<_> = Vec::new();
+        for chat in (start..=end).filter_map(key) { if !picks.contains(&chat) { picks.push(chat); } }
+        if self.anchor.is_none() || from.is_none() { self.anchor = from.and_then(key).or(Some(target)); }
+        self.picks = picks;
+        self.step = Some(to);
     }
 
     fn finding(&self) -> &str { self.query.find.as_deref().unwrap_or_default().trim() }
@@ -529,7 +564,13 @@ impl BuildList {
         let Some(action) = action else { return asked | menu; };
         self.dirty = true;
         match action {
-            RowAction::Open(index) => self.pending_open = Some(index),
+            RowAction::Pick(at) => self.pick(store, at),
+            RowAction::Unpick => self.unpick(),
+            RowAction::Open(index) => {
+                self.unpick();
+                self.anchor = store.session_at(index).map(|row| (row.node_id.clone(), row.id.clone()));
+                self.pending_open = Some(index);
+            }
             RowAction::Menu(index, at) => self.pending_menu = Some((index, at)),
             RowAction::Family(index) | RowAction::FamilyMore(index) => {
                 let row = &store.sessions[index];
@@ -549,7 +590,11 @@ impl BuildList {
             RowAction::Step(at, down) => {
                 let chat = |at: &usize| matches!(self.rows[*at], Listed::Chat(_));
                 let next = if down { (at + 1..self.rows.len()).find(chat) } else { (0..at).rev().find(chat) };
-                if let Some(Listed::Chat(row)) = next.map(|next| &self.rows[next]) { self.pending_open = Some(row.index); }
+                if let Some(Listed::Chat(row)) = next.map(|next| &self.rows[next]) {
+                    self.pending_open = Some(row.index);
+                    self.anchor = store.session_at(row.index).map(|row| (row.node_id.clone(), row.id.clone()));
+                }
+                self.picks.clear();
                 self.step = next;
             }
             RowAction::Rename(index) => self.begin_rename(&store.sessions[index]),
@@ -622,9 +667,18 @@ impl BuildList {
                         Some(rename) if !row.waiting && rename.node == session.node_id && rename.id == session.id => draw_rename(ui, rename, row.child.is_some(), act),
                         _ => {
                             let opened = self.menu.as_ref().is_some_and(|(node, id)| *node == session.node_id && *id == session.id);
-                            let link = draw_chat(ui, store, crew, row, selected, opened, now, act);
+                            let picked = self.picks.len() > 1 && self.picks.iter().any(|(node, id)| *node == session.node_id && *id == session.id);
+                            let shift = ui.key_down(KeyCode::Shift);
+                            let link = draw_chat(ui, store, crew, row, selected, opened || picked, now, &mut |action| act(match action {
+                                RowAction::Open(_) if shift => RowAction::Pick(at),
+                                action => action,
+                            }));
                             if self.step == Some(at) { ui.focus_box(&link.handle); }
                             if !link.focused { return; }
+                            if !self.picks.is_empty() && ui.key_pressed(KeyCode::Escape, Mods::NONE) { act(RowAction::Unpick); }
+                            let chat = |at: &usize| matches!(self.rows[*at], Listed::Chat(_));
+                            if ui.key_pressed(KeyCode::ArrowDown, Mods::SHIFT) { if let Some(next) = (at + 1..self.rows.len()).find(chat) { act(RowAction::Pick(next)); } }
+                            if ui.key_pressed(KeyCode::ArrowUp, Mods::SHIFT) { if let Some(next) = (0..at).rev().find(chat) { act(RowAction::Pick(next)); } }
                             if ui.key_pressed(KeyCode::ArrowDown, Mods::NONE) { act(RowAction::Step(at, true)); }
                             if ui.key_pressed(KeyCode::ArrowUp, Mods::NONE) { act(RowAction::Step(at, false)); }
                             let fold = row.family.is_some_and(|(_, open)| ui.key_pressed(if open { KeyCode::ArrowLeft } else { KeyCode::ArrowRight }, Mods::NONE));

@@ -26,7 +26,7 @@ impl Target {
 /// What the alert asks about.
 enum Ask {
     Command(SessionCommand),
-    Close(visibility::Change),
+    Close(Vec<visibility::Change>),
 }
 
 #[derive(Default)]
@@ -45,7 +45,9 @@ pub(super) struct RowMenu {
 pub(super) enum Local {
     Rename(Box<str>, Box<str>),
     Route(Route),
-    Visibility(visibility::Change),
+    /// Close or reopen this chat.
+    Close(Box<str>, Box<str>),
+    Visibility(Vec<visibility::Change>),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -98,7 +100,7 @@ impl RowMenu {
                 let ask = self.ask.take().filter(|_| answer == kit::Answer::Confirmed);
                 return (true, match ask {
                     Some(Ask::Command(command)) => { self.command = Some(command); None }
-                    Some(Ask::Close(change)) => Some(Local::Visibility(change)),
+                    Some(Ask::Close(changes)) => Some(Local::Visibility(changes)),
                     None => None,
                 });
             }
@@ -125,7 +127,7 @@ impl RowMenu {
             Act::Reconnect => Some(Local::Route(session_route(row))),
             Act::CloseTerminal => Some(Local::Route(Route::Sessions { filters: Default::default() })),
             Act::Stop => { self.submit(row, SessionChange::Stop); None }
-            Act::Close => self.close(store, row).map(Local::Visibility),
+            Act::Close => Some(Local::Close(row.node_id.clone(), row.id.clone())),
         });
         (true, local)
     }
@@ -178,20 +180,30 @@ impl RowMenu {
     }
 
     fn draw_ask(&self, ui: &mut Ui, store: &Store) -> kit::Answer {
-        let (node, id) = match self.ask.as_ref().expect("an open question") {
-            Ask::Command(command) => (&command.node, &command.id),
-            Ask::Close(change) => (&change.node, &change.session),
+        let sessions = |count: usize| format!("{count} sessions");
+        let (verb, action, body, rows, count) = match self.ask.as_ref().expect("an open question") {
+            Ask::Close(changes) => {
+                let busy: Vec<_> = changes.iter().filter_map(|change| store.session(&change.node, &change.session)).filter(|row| stops(store, row)).collect();
+                let body = format!("{} still busy and will stop. {} in History.",
+                    if busy.len() == 1 { "This agent is".into() } else { format!("{} agents are", busy.len()) },
+                    if changes.len() == 1 { "The session stays".into() } else { format!("All {} stay", sessions(changes.len())) });
+                ("Close", "Stop and Close", body, busy, changes.len())
+            }
+            Ask::Command(command) => {
+                let rows = store.session(&command.node, &command.id).into_iter().collect();
+                if command.change == SessionChange::Stop { ("Stop", "Stop Agent", "Stopped sessions stay in the list so you can resume them.".into(), rows, 1) }
+                else { ("Restart", "Restart Agent", "The current turn may end unless the agent can resume.".into(), rows, 1) }
+            }
         };
-        let Some(row) = store.session(node, id) else { return kit::Answer::Cancelled };
-        let (verb, action, body) = match &self.ask {
-            Some(Ask::Close(_)) => ("Close", "Stop and Close", "This agent is still busy and will stop. The session stays in History."),
-            Some(Ask::Command(command)) if command.change == SessionChange::Stop => ("Stop", "Stop Agent", "Stopped sessions stay in the list so you can resume them."),
-            _ => ("Restart", "Restart Agent", "The current turn may end unless the agent can resume."),
-        };
-        let name = session_label(row);
-        let line = format!("{} {} on {} · {name}", if verb == "Restart" { "Restarts" } else { "Stops" }, harness_name(&row.harness), machine_name(store, row));
-        kit::confirm_with(ui, "session-ask", &format!("{verb} “{name}”?"), body, action, true, |ui| {
-            ui.row(Node::row().w(Size::Grow).padding(pxui::geom::Edges::xy(0.0, S[1])), |ui| { ui.label(&line, BODY.color(TEXT2).grow().wrap()); });
+        let Some(first) = rows.first() else { return kit::Answer::Cancelled };
+        let title = if count == 1 { format!("{verb} “{}”?", session_label(first)) } else { format!("{verb} {}?", sessions(count)) };
+        const SHOWN: usize = 8;
+        kit::confirm_with(ui, "session-ask", &title, &body, action, true, |ui| {
+            for row in rows.iter().take(SHOWN) {
+                let line = format!("{} {} on {} · {}", if verb == "Restart" { "Restarts" } else { "Stops" }, harness_name(&row.harness), machine_name(store, row), session_label(row));
+                ui.row(Node::row().w(Size::Grow).padding(pxui::geom::Edges::xy(0.0, S[1])), |ui| { ui.label(&line, BODY.color(TEXT2).grow().wrap()); });
+            }
+            if rows.len() > SHOWN { ui.label(&format!("And {} more", rows.len() - SHOWN), BODY.color(TEXT2)); }
         })
     }
 
@@ -252,13 +264,14 @@ impl RowMenu {
     }
 
     /// Closing stops a busy agent first, so that is asked; an idle chat closes at once and can be undone.
-    pub(super) fn close(&mut self, store: &Store, row: &SessionRow) -> Option<visibility::Change> {
-        let change = visibility::Change::from_row(row, row.closed_at.is_none());
-        if change.closed && (busy(store, row) || !row.waiting.is_empty()) {
-            self.ask = Some(Ask::Close(change));
-            return None;
+    /// The changes that close these chats, or reopen a closed one; asks first when an agent would stop.
+    pub(super) fn close(&mut self, store: &Store, rows: &[&SessionRow]) -> Vec<visibility::Change> {
+        let changes: Vec<_> = rows.iter().map(|row| visibility::Change::from_row(row, row.closed_at.is_none())).collect();
+        if rows.iter().any(|row| row.closed_at.is_none() && stops(store, row)) {
+            self.ask = Some(Ask::Close(changes));
+            return Vec::new();
         }
-        Some(change)
+        changes
     }
 
     pub(super) fn submit(&mut self, row: &SessionRow, change: SessionChange) -> bool {
@@ -269,6 +282,9 @@ impl RowMenu {
         true
     }
 }
+
+/// Whether closing this chat stops work.
+fn stops(store: &Store, row: &SessionRow) -> bool { busy(store, row) || !row.waiting.is_empty() }
 
 /// Whether a chat's agent is off, so that it resumes instead of restarting.
 fn resumes(row: &SessionRow) -> bool { row.transport.as_ref() == "acp" && !row.running }

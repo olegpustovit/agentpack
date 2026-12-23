@@ -192,9 +192,14 @@ impl Alerts {
 /// One line of words in the column: what happened, then what can be done about it. Returns the word pressed.
 pub(super) fn activity(ui: &mut Ui, message: &str, failed: bool, words: &[(&'static str, bool)]) -> Option<&'static str> {
     let mut pressed = None;
-    crate::motion::arrive(ui, pxui::ui::key_of(0, message), crate::motion::Move::Set, 0.0, |ui| {
-    let line = ui.row(Node::row().w(Size::Grow).pad_x(*MARGIN).gap(S[3]).wrap().align(Align::Center).role(Role::StatusBar), |ui| {
-        ui.row(kit::FIT.pad_y(S[0]), |ui| { ui.label(message, if failed { META.weight(600).color(DANGER).wrap() } else { META.color(TEXT).wrap() }); });
+    // One word fits beside the message, which then ends in an ellipsis; more of them wrap under it.
+    let single = words.iter().filter(|(_, shown)| *shown).count() < 2;
+    let row = Node::row().w(Size::Grow).pad_x(*MARGIN).gap(S[3]).align(Align::Center).role(Role::StatusBar);
+    // A view fills a column that has a height, so this one gives it none.
+    ui.column(Node::column().w(Size::Grow), |ui| { crate::motion::arrive(ui, pxui::ui::key_of(0, message), crate::motion::Move::Set, 0.0, |ui| {
+    let line = ui.row(if single { row } else { row.wrap() }, |ui| {
+        let label = if failed { META.weight(600).color(DANGER) } else { META.color(TEXT) };
+        ui.row((if single { Node::row().w(Size::Grow) } else { kit::FIT }).pad_y(S[0]), |ui| { ui.label(message, if single { label.grow().ellipsis() } else { label.wrap() }); });
         for &(word, _) in words.iter().filter(|(_, shown)| *shown) {
             let node = kit::FIT.h_px(if kit::phone() { *CTL } else { 24.0 }).pad_x(S[3]).align(Align::Center);
             let press = kit::press(ui, word, word, node, &Pressable::DEFAULT.look(&WASH), |ui, _| { ui.label(word, META.weight(600).color(if word == "Dismiss" { TEXT2 } else { TEXT })); });
@@ -202,7 +207,7 @@ pub(super) fn activity(ui: &mut Ui, message: &str, failed: bool, words: &[(&'sta
         }
     });
     ui.a11y_name(&line, message);
-    });
+    }); });
     pressed
 }
 

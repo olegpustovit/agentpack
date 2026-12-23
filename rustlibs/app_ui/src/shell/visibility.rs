@@ -29,60 +29,72 @@ impl Change {
 
 #[derive(Default)]
 pub struct Visibility {
-    pending: bool,
+    /// Changes sent whose answers are awaited.
+    pending: usize,
+    /// What those of one gesture came to so far.
+    done: Vec<Change>,
+    failed: Vec<(Change, Error)>,
     feedback: Option<Feedback>,
-    next: Option<Change>,
+    next: Vec<Change>,
 }
 
 enum Feedback {
-    Closed(Change, Option<f64>),
-    Failed(Change, Error),
+    Closed(Vec<Change>, Option<f64>),
+    Failed(Vec<Change>, Error),
 }
 
 impl Visibility {
     pub fn pending(&self) -> bool {
-        self.pending
+        self.pending > 0
     }
 
     pub fn begin(&mut self) {
-        self.pending = true;
+        self.pending += 1;
         self.feedback = None;
     }
 
     pub fn finish(&mut self, action: Change, result: Result<(), Error>) {
-        self.pending = false;
-        self.feedback = match result {
-            Ok(()) if action.closed => Some(Feedback::Closed(
-                Change {
-                    closed: false,
-                    ..action
-                },
-                None,
-            )),
-            Ok(()) => None,
-            Err(error) => Some(Feedback::Failed(action, error)),
+        self.pending = self.pending.saturating_sub(1);
+        match result {
+            Ok(()) => self.done.push(action),
+            Err(error) => self.failed.push((action, error)),
+        }
+        if self.pending > 0 || !self.next.is_empty() { return; }
+        let mut done = std::mem::take(&mut self.done);
+        let mut failed = std::mem::take(&mut self.failed);
+        self.feedback = match failed.pop() {
+            Some((last, error)) => Some(Feedback::Failed(failed.into_iter().map(|(change, _)| change).chain([last]).collect(), error)),
+            None if done.iter().all(|change| change.closed) => {
+                for change in &mut done { change.closed = false; }
+                Some(Feedback::Closed(done, None))
+            }
+            None => None,
         };
     }
 
-    pub(super) fn queue(&mut self, change: Change) {
-        if !self.pending && self.next.is_none() {
-            self.next = Some(change);
+    /// One gesture's changes, unless another's are still under way.
+    pub(super) fn queue(&mut self, changes: Vec<Change>) {
+        if !self.pending() && self.next.is_empty() {
+            self.next = changes;
         }
     }
 
     pub(super) fn take_action(&mut self) -> Option<Change> {
-        self.next.take()
+        (!self.next.is_empty()).then(|| self.next.remove(0))
     }
 
     pub(super) fn draw(&mut self, ui: &mut Ui, store: &Store) -> bool {
-        let title = |change: &Change| store.session(&change.node, &change.session).map_or("chat".into(), session_label);
+        let title = |changes: &[Change], one: fn(String) -> String| match changes {
+            [change] => one(store.session(&change.node, &change.session).map_or("chat".into(), session_label)),
+            _ => format!("{} sessions", changes.len()),
+        };
         let pressed = match self.feedback.as_mut() {
             Some(Feedback::Closed(undo, deadline)) => {
                 let until = *deadline.get_or_insert_with(|| ui.now() + 4.0);
                 if ui.now() < until {
                     ui.repaint_after(until - ui.now());
-                    let pressed = activity(ui, &format!("Closed “{}”", title(undo)), false, &[("Undo", true)]);
-                    if pressed.is_some() { self.next = Some(undo.clone()); }
+                    let pressed = activity(ui, &format!("Closed {}", title(undo, |name| format!("“{name}”"))), false, &[("Undo", true)]);
+                    if pressed.is_some() { self.next = std::mem::take(undo); }
                     pressed
                 } else {
                     Some("")
@@ -90,15 +102,15 @@ impl Visibility {
             }
             Some(Feedback::Failed(action, error)) => {
                 let outdated = matches!(error.kind, ErrorKind::NeedsUpdate);
-                let verb = if action.closed { "close" } else { "reopen" };
-                let message = format!("Couldn't {verb} {}{}", title(action), if outdated { ": Needs update" } else { "" });
+                let verb = if action.iter().any(|change| change.closed) { "close" } else { "reopen" };
+                let message = format!("Couldn't {verb} {}{}", title(action, |name| name), if outdated { ": Needs update" } else { "" });
                 let pressed = activity(ui, &message, true, &[("Retry", !outdated), ("Copy trace", error.trace.is_some()), ("Dismiss", true)]);
                 match pressed {
                     Some("Copy trace") => {
                         let _ = ui.request_clipboard_write(error.trace.as_deref().unwrap_or_default());
                         return false;
                     }
-                    Some("Retry") => self.next = Some(action.clone()),
+                    Some("Retry") => self.next = std::mem::take(action),
                     _ => {}
                 }
                 pressed

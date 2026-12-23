@@ -12,7 +12,7 @@ pub mod visibility;
 pub use alerts::{copy_trace, Alerts, Retry as HudRetry};
 pub use build_list::session_label;
 
-use app_core::store::Store;
+use app_core::store::{SessionRow, Store};
 use pxui::ui::{Align, Node, Size};
 use pxui::{KeyCode, Mods, Ui};
 
@@ -75,6 +75,8 @@ pub struct Shell {
     /// The chat last on screen, which Build comes back to.
     last_chat: Option<(Box<str>, Box<str>)>,
 }
+
+fn closable(row: &SessionRow) -> bool { row.reachable && row.closed_at.is_none() && row.archived_at.is_none() }
 
 /// The page a route shows, whatever is chosen on it.
 fn page_of(route: &Route) -> u64 {
@@ -157,6 +159,17 @@ impl Shell {
         };
         shell.sync_route_bits();
         shell
+    }
+
+    /// Closes this chat and, when it is one of the rows picked, all of them; reopens a closed one.
+    fn close(&mut self, store: &Store, row: &SessionRow) {
+        let picked = self.build.picked(store);
+        let rows = if picked.iter().any(|other| other.id == row.id && other.node_id == row.node_id) { picked } else { vec![row] };
+        let changes = self.row_menu.close(store, &rows);
+        if !changes.is_empty() {
+            self.build.unpick();
+            self.visibility.queue(changes);
+        }
     }
 
     pub fn navigate(&mut self, route: Route) {
@@ -292,8 +305,10 @@ impl Shell {
             match local {
                 row_menu::Local::Rename(node, id) => if let Some(row) = store.session(&node, &id) { self.build.begin_rename(row); },
                 row_menu::Local::Route(route) => self.navigate(route),
-                row_menu::Local::Visibility(change) => {
-                    self.visibility.queue(change);
+                row_menu::Local::Close(node, id) => if let Some(row) = store.session(&node, &id) { self.close(store, row); },
+                row_menu::Local::Visibility(changes) => {
+                    self.build.unpick();
+                    self.visibility.queue(changes);
                 }
             }
         }
@@ -308,11 +323,13 @@ impl Shell {
             }
             // Backspace stays the text's own key while one is being edited.
             let close = ui.key_pressed(KeyCode::Delete, palette::COMMAND) || (!ui.text_input_focused() && ui.key_pressed(KeyCode::Backspace, palette::COMMAND));
-            if let Route::Session { machine, id, .. } = &self.route {
-                if let Some(row) = store.session(machine, id).filter(|row| close && row.reachable && row.closed_at.is_none() && row.archived_at.is_none()) {
-                    if let Some(change) = self.row_menu.close(store, row) { self.visibility.queue(change); }
-                    dirty = true;
-                }
+            let row = self.build.picked(store).first().copied().or_else(|| match &self.route {
+                Route::Session { machine, id, .. } => store.session(machine, id),
+                _ => None,
+            });
+            if let Some(row) = row.filter(|row| close && closable(row)) {
+                self.close(store, row);
+                dirty = true;
             }
         }
         if self.crew.denied()
@@ -1158,6 +1175,50 @@ mod frame_tests {
         shell.navigate(build());
         draw(&mut shell, &store);
         assert_eq!(open(&shell), latest);
+    }
+
+    #[test]
+    fn shift_picks_a_range_that_closes_together_and_the_alert_hugs_the_foot() {
+        let command = 0x11_0000 + if palette::COMMAND == Mods::META { 12 } else { 10 };
+        const SHIFT: u32 = 0x11_0000 + 9;
+        let mut store = fixtures::store();
+        store.sessions.truncate(4);
+        for (at, row) in store.sessions.iter_mut().enumerate() {
+            (row.name, row.project_key, row.directory) = (format!("Chat {at}").into(), "one".into(), "/projects/one".into());
+            (row.conversation_state, row.reachable, row.closed_at, row.archived_at) = ("idle".into(), true, None, None);
+            (row.waiting, row.parent_id, row.origin_id, row.started_by) = (Default::default(), "".into(), "".into(), None);
+            row.started_at = Some(format!("2026-01-0{}T00:00:00Z", 9 - at).into());
+        }
+        let mut shell = Shell::new(Route::Sessions { filters: SessionQuery::default() });
+        let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
+        ui.set_a11y(true);
+        let frame = |ui: &mut Ui, shell: &mut Shell, store: &Store, events: &[Event]| {
+            let time = ui.now() + 0.1;
+            ui.frame(&FrameIn::new(1200.0, 800.0).time(time).events(events), &mut |ui| { shell.frame(ui, store); }).unwrap();
+        };
+        for _ in 0..3 { frame(&mut ui, &mut shell, &store, &[]); }
+        let click = |ui: &mut Ui, shell: &mut Shell, name: &str| {
+            let row = testing::find(ui, Role::Button, name).expect("a chat row");
+            let (x, y) = (f64::from(row.x + 40.0), f64::from(row.y + row.h / 2.0));
+            for kind in [Event::POINTER_MOVED, Event::POINTER_PRESSED, Event::POINTER_RELEASED] { frame(ui, shell, &store, &[Event::pointer(kind, 0, x, y)]); }
+            frame(ui, shell, &store, &[]);
+        };
+        click(&mut ui, &mut shell, "Chat 0");
+        frame(&mut ui, &mut shell, &store, &[Event::key(Event::KEY_PRESSED, SHIFT)]);
+        click(&mut ui, &mut shell, "Chat 2");
+        frame(&mut ui, &mut shell, &store, &[Event::key(Event::KEY_RELEASED, SHIFT)]);
+        assert_eq!(shell.build.picked(&store).len(), 3);
+        assert!(matches!(&shell.route, Route::Session { id, .. } if *id == store.sessions[0].id), "picking opens nothing");
+        let backspace = 0x11_0000 + 7;
+        frame(&mut ui, &mut shell, &store, &[Event::key(Event::KEY_PRESSED, command), Event::key(Event::KEY_PRESSED, backspace)]);
+        frame(&mut ui, &mut shell, &store, &[Event::key(Event::KEY_RELEASED, backspace), Event::key(Event::KEY_RELEASED, command)]);
+        let closed: Vec<_> = std::iter::from_fn(|| shell.take_visibility_action()).collect();
+        assert_eq!(closed.iter().map(|change| &change.session).collect::<Vec<_>>(), store.sessions[..3].iter().map(|row| &row.id).collect::<Vec<_>>());
+        for _ in &closed { shell.visibility.begin(); }
+        for change in closed { shell.visibility.finish(change, Ok(())); }
+        for _ in 0..3 { frame(&mut ui, &mut shell, &store, &[]); }
+        let (alert, undo, foot) = (testing::find(&ui, Role::Label, "Closed 3 sessions").unwrap(), testing::find(&ui, Role::Button, "Undo").unwrap(), testing::find(&ui, Role::Button, "System").unwrap());
+        assert!(foot.y - alert.y < 70.0 && (undo.y + undo.h / 2.0 - alert.y - alert.h / 2.0).abs() < 2.0, "{alert:?} {undo:?} {foot:?}");
     }
 
     #[test]
