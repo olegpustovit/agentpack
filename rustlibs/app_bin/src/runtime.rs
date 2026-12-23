@@ -1097,6 +1097,9 @@ impl Runtime {
                 }
             }
         }
+        if let Some(part) = shell.system.take_usage_retry() {
+            self.send_system(SystemRequest::RetryUsage(part));
+        }
         while let Some(action) = shell.system.machines.take_action() {
             use app_ui::system::MachineAction;
 
@@ -1407,7 +1410,8 @@ impl Runtime {
             }
             SystemData::Project(_, Err(error), failure) => self.show_system_error(error, failure, retry.take()),
             SystemData::Project(..) => {}
-            SystemData::Usage(report) => shell.system.set_usage(report),
+            SystemData::Usage(report) => shell.system.load_usage(report),
+            SystemData::Limits(report) => shell.system.load_limits(report),
             SystemData::Machines(rows) => shell.system.machines.replace(rows),
             SystemData::MachineUpdate(node, result) => {
                 shell.system.machines.update_started(&node, result.as_ref().ok());

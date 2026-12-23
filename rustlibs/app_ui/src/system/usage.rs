@@ -207,12 +207,16 @@ pub type LimitsAt = Box<dyn Fn(i64) -> Vec<AgentLimit> + Send>;
 pub struct UsageReport {
     /// Today, this week and this month.
     pub periods: [Period; 3],
-    /// The CLIs whose shared sign-in ended: a sentence each, and how to sign in again.
-    pub signed_out: Vec<(Box<str>, super::SignIn)>,
-    pub limits: Option<LimitsAt>,
     /// Machines whose usage is still being read.
     pub reporting: Vec<Box<str>>,
     pub offline: Option<Box<str>>,
+}
+
+#[derive(Default)]
+pub struct LimitsReport {
+    /// The CLIs whose shared sign-in ended: a sentence each, and how to sign in again.
+    pub signed_out: Vec<(Box<str>, super::SignIn)>,
+    pub limits: Option<LimitsAt>,
 }
 
 struct LimitRow {
@@ -223,7 +227,8 @@ struct LimitRow {
 
 #[derive(Default)]
 pub(super) struct Usage {
-    report: Option<UsageReport>,
+    report: Option<Result<UsageReport, app_core::client::Error>>,
+    limits_report: Option<Result<LimitsReport, app_core::client::Error>>,
     limits: Vec<LimitRow>,
     read_minute: i64,
     /// The bar under the pointer or focus, and the one a tap keeps.
@@ -235,6 +240,7 @@ pub(super) struct Usage {
 pub(super) enum Request {
     Range(Range),
     SignIn(super::SignIn),
+    Retry(super::UsagePart),
 }
 
 const CHART: f32 = 120.0;
@@ -255,15 +261,20 @@ impl Usage {
     #[cfg(feature = "fixtures")]
     pub(super) fn loaded(&self) -> bool { self.report.is_some() }
 
-    pub(super) fn load(&mut self, report: UsageReport) {
+    pub(super) fn load(&mut self, report: Result<UsageReport, app_core::client::Error>) {
         self.report = Some(report);
-        self.read_minute = 0;
         self.pinned = None;
+    }
+
+    pub(super) fn load_limits(&mut self, report: Result<LimitsReport, app_core::client::Error>) {
+        self.limits_report = Some(report);
+        self.read_minute = 0;
+        self.limits.clear();
     }
 
     // Reset times are minute-granular.
     fn read_limits(&mut self, ui: &mut Ui) {
-        let Some(limits) = self.report.as_ref().and_then(|report| report.limits.as_ref()) else { return };
+        let Some(limits) = self.limits_report.as_ref().and_then(|report| report.as_ref().ok()?.limits.as_ref()) else { return };
         let minute = unix_minute();
         if self.read_minute != minute {
             self.read_minute = minute;
@@ -279,8 +290,9 @@ impl Usage {
         self.read_limits(ui);
         let mut request = None;
         if !kit::phone() { kit::headline(ui, "Usage", false); }
-        let Some(report) = &self.report else { return None };
-        if !report.signed_out.is_empty() {
+        if let Some(Err(error)) = &self.limits_report {
+            if kit::read_failure(ui, "retry-limits", "Couldn't load limits", error) { request = Some(Request::Retry(super::UsagePart::Limits)); }
+        } else if let Some(Ok(report)) = &self.limits_report {
             ui.column(Node::column().padding(Edges::ZERO.t(S[3])), |ui| {
                 for (sentence, sign_in) in &report.signed_out {
                     ui.id(key_of(0, sentence), |ui| {
@@ -300,6 +312,18 @@ impl Usage {
             ui.a11y_name(&list, "Limits");
         }
         title(ui, "Tokens", S[7]);
+        let report = match &self.report {
+            Some(Ok(report)) => report,
+            Some(Err(error)) if error.kind == app_core::client::ErrorKind::NeedsUpdate => {
+                ui.label("This gateway needs an update to show usage.", *BODY);
+                return request;
+            }
+            Some(Err(error)) => {
+                if kit::read_failure(ui, "retry-usage", "Couldn't load usage", error) { request = Some(Request::Retry(super::UsagePart::Tokens)); }
+                return request;
+            }
+            None => { kit::working_line(ui); return request; }
+        };
         let period = &report.periods[range as usize];
         let shown = self.shown.filter(|index| *index < period.bars.len());
         let index = shown.map_or(0, |index| index + 1);

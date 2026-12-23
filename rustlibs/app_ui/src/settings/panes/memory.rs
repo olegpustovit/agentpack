@@ -105,9 +105,8 @@ impl Panes {
     // What a filter lets through; `over` are pins that a turn leaves out.
     fn draw_facts(&mut self, ui: &mut Ui, seen: &dyn Fn(&Fact) -> bool, over: &[Box<str>]) {
         let old_gateway = self.memory_read_failure.as_ref().is_some_and(|error| error.kind == ErrorKind::NeedsUpdate);
-        if let Some(trace) = self.memory_read_failure.as_ref().filter(|_| !old_gateway).map(|error| error.trace.clone()) {
-            if kit::banner(ui, "retry-memory-read", kit::Tone::Danger, "Couldn't load memory", "Retry") { self.action = Some(PaneAction::ReadMemory); }
-            crate::shell::copy_trace(ui, trace.as_deref());
+        if let Some(error) = self.memory_read_failure.as_ref().filter(|_| !old_gateway) {
+            if kit::read_failure(ui, "retry-memory-read", "Couldn't load memory", error) { self.action = Some(PaneAction::ReadMemory); }
         }
         let Some(rows) = self.memory.take() else {
             if old_gateway { ui.label("Needs update", *BODY); } else if self.memory_read_failure.is_none() { kit::working_line(ui); }

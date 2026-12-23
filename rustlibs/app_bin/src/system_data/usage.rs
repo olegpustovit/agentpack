@@ -288,6 +288,21 @@ pub(super) fn usage(client: &mut Client) -> Result<system::UsageReport, Error> {
         &hours,
         &harness_name,
     );
+    let mut machines = client.nodes().unwrap_or_default();
+    let local_node = client.identity().ok().map(|identity| identity.node);
+    machines.retain(|node| local_node.as_ref().is_none_or(|local| node.id != local.id));
+    let name = |id: &str| local_node.iter().chain(&machines).find(|node| node.id.as_ref() == id).map_or_else(|| id.into(), |node| node.name.clone());
+    let reporting = data.coverage.unwrap_or_default().iter().filter(|row| row.state.as_ref() == "pending").map(|row| name(&row.node_id)).collect();
+    let offline: Vec<_> = machines.iter().filter(|node| !node.online).map(|node| node.name.as_ref()).collect();
+    Ok(system::UsageReport {
+        periods: [period(0, day), period(1, week), period(2, month)],
+        reporting,
+        offline: if client.status().is_ok_and(|status| status.offline) { Some("This machine is offline. Recent turns on other machines are missing.".into()) } else { (!offline.is_empty()).then(|| format!("May be missing recent turns from {}.", offline.join(", ")).into()) },
+    })
+}
+
+pub(super) fn limits(client: &mut Client) -> Result<system::LimitsReport, Error> {
+    let limits = client.limits(None)?;
     let signed_out: Vec<_> = match client.shared_agent_sign_ins() {
         Ok(rows) => rows.into_iter().filter(|row| row.state == SharedSignInState::Expired).map(|row| row.harness).collect(),
         Err(error) if error.kind == ErrorKind::SignedOut => return Err(error),
@@ -295,24 +310,16 @@ pub(super) fn usage(client: &mut Client) -> Result<system::UsageReport, Error> {
     };
     // shortcut: the sign-in runs on this gateway, look for the CLI on other machines when this one lacks it.
     let accounts = if signed_out.is_empty() { Vec::new() } else { client.agents(None, false).unwrap_or_default() };
-    let limits = client.limits(None)?;
-    let mut machines = client.nodes()?;
-    let local_node = client.identity()?.node;
-    machines.retain(|node| node.id != local_node.id);
-    let name = |id: &str| std::iter::once(&local_node).chain(&machines).find(|node| node.id.as_ref() == id).map_or_else(|| id.into(), |node| node.name.clone());
-    let reporting = data.coverage.unwrap_or_default().iter().filter(|row| row.state.as_ref() == "pending").map(|row| name(&row.node_id)).collect();
-    let offline: Vec<_> = machines.iter().filter(|node| !node.online).map(|node| node.name.as_ref()).collect();
-    Ok(system::UsageReport {
-        periods: [period(0, day), period(1, week), period(2, month)],
+
+    let local_node = (!signed_out.is_empty()).then(|| client.identity().ok().map(|identity| identity.node.name)).flatten();
+    Ok(system::LimitsReport {
         signed_out: signed_out.iter().map(|harness| {
             let methods: Vec<_> = accounts.iter().find(|row| row.harness == *harness).and_then(|row| row.methods.as_deref()).unwrap_or_default().iter()
                 .map(|method| (method.id.clone(), method.label.clone())).collect();
             let name = harness_name(harness);
-            (format!("{name} is signed out").into(), system::SignIn::new(harness, name, &local_node.name, None, false, &methods))
+            (format!("{name} is signed out").into(), system::SignIn::new(harness, name, local_node.as_deref().unwrap_or("this machine"), None, false, &methods))
         }).collect(),
         limits: Some(Box::new(move |now| agent_limits(&limits, &signed_out, now))),
-        reporting,
-        offline: if client.status()?.offline { Some("This machine is offline. Recent turns on other machines are missing.".into()) } else { (!offline.is_empty()).then(|| format!("May be missing recent turns from {}.", offline.join(", ")).into()) },
     })
 }
 

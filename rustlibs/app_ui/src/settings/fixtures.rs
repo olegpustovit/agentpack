@@ -326,3 +326,23 @@ mod tests {
         }
     }
 }
+
+#[test]
+fn memory_read_failure_shows_cause_and_trace_and_retries() {
+    use app_core::client::{Error, ErrorKind};
+    use pxui::{testing, Event, FrameIn, Role, Ui};
+
+    let mut panes = Panes::default();
+    panes.load_memory(Err(Error { kind: ErrorKind::Status(503), trace: Some("fixture-memory-trace".into()) }));
+    let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
+    ui.set_a11y(true);
+    ui.frame(&FrameIn::new(1200.0, 800.0), &mut |ui| panes.draw_memory(ui)).unwrap();
+    assert!(testing::find(&ui, Role::Label, "Couldn't load memory: HTTP 503").is_some());
+    assert!(testing::find(&ui, Role::Label, "Trace fixture-memory-trace").is_some());
+    let retry = testing::find(&ui, Role::Button, "Retry").unwrap();
+    for kind in [Event::POINTER_PRESSED, Event::POINTER_RELEASED] {
+        let event = [Event::pointer(kind, 0, f64::from(retry.x + retry.w / 2.0), f64::from(retry.y + retry.h / 2.0))];
+        ui.frame(&FrameIn::new(1200.0, 800.0).events(&event), &mut |ui| panes.draw_memory(ui)).unwrap();
+    }
+    assert!(matches!(panes.action, Some(PaneAction::ReadMemory)));
+}

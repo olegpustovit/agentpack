@@ -1,4 +1,4 @@
-use super::{AgentLimit, Cli, Hour, LimitWindow, Machine, MachineDetail, Period, UsageReport, Window, WorktreeRow, Worktrees};
+use super::{AgentLimit, Cli, Hour, LimitWindow, LimitsReport, Machine, MachineDetail, Period, UsageReport, Window, WorktreeRow, Worktrees};
 
 pub fn machines_fixture() -> Vec<Machine> {
     app_core::fixtures::store()
@@ -56,7 +56,7 @@ pub fn machines_fixture() -> Vec<Machine> {
         .collect()
 }
 
-pub fn usage_fixture() -> UsageReport {
+pub fn usage_fixture() -> (UsageReport, LimitsReport) {
     let hour = |start, agent, project, output_tokens, cost_micros| Hour { start, agent, project, output_tokens, cost_micros };
     let hours = [
         hour(0, "codex", "api", 1200, 300_000),
@@ -71,12 +71,14 @@ pub fn usage_fixture() -> UsageReport {
         let labels = labels.iter().map(|label| ((*label).into(), (*label).into())).collect();
         Period::prepare(Window { starts: &starts, labels, end: step * starts.len() as i64 }, &hours, &|harness| if harness == "codex" { "Codex" } else { "Claude" })
     };
-    UsageReport {
+    (UsageReport {
         periods: [
             make(3600, &["00:00", "01:00", "02:00", "03:00", "04:00", "05:00"]),
             make(86_400, &["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]),
             make(604_800, &["Week 1", "Week 2", "Week 3", "Week 4", "Week 5"]),
         ],
+        ..Default::default()
+    }, LimitsReport {
         limits: Some(Box::new(|_| {
             let window = |left: f32, label: &str, reset: &str| LimitWindow { left, percent: if left == 0.0 { "Used up".into() } else { format!("{left}% left").into() }, label: label.into(), reset: reset.into(), pace: None };
             let agent = |harness: &str, name: &str, spare: &str, age: &str, windows| AgentLimit { harness: harness.into(), name: name.into(), spare: spare.into(), age: age.into(), windows };
@@ -88,7 +90,7 @@ pub fn usage_fixture() -> UsageReport {
             ]
         })),
         ..Default::default()
-    }
+    })
 }
 
 /// Presses the middle of `rect` in a 1200 x 800 window.
@@ -265,4 +267,62 @@ fn settings_links_reveal_the_heading_after_late_sections_arrive() {
         render(&mut system, &mut ui, link);
         visible(&ui, title);
     }
+}
+
+#[test]
+fn usage_and_limits_fail_and_retry_independently() {
+    use super::{Store, System, UsagePart};
+    use crate::SystemQuery;
+    use app_core::client::{Error, ErrorKind};
+    use pxui::{testing, FrameIn, Role, Ui};
+
+    let error = || Error { kind: ErrorKind::Status(503), trace: Some("fixture-usage-trace".into()) };
+    let mut system = System::default();
+    let (usage, _) = usage_fixture();
+    system.load_usage(Ok(usage));
+    system.load_limits(Err(error()));
+    let store = Store::default();
+    let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
+    ui.set_a11y(true);
+    let frame = FrameIn::new(1200.0, 800.0);
+    for (title, role, content, part) in [
+        ("Couldn't load limits: HTTP 503", Role::Label, "5K", UsagePart::Limits),
+        ("Couldn't load usage: HTTP 503", Role::Heading, "Limits", UsagePart::Tokens),
+    ] {
+        if part == UsagePart::Tokens {
+            system.load_usage(Err(error()));
+            system.load_limits(Ok(usage_fixture().1));
+        }
+        let mut build = |ui: &mut Ui| { system.draw(ui, &store, &SystemQuery::default(), None); };
+        ui.frame(&frame, &mut build).unwrap();
+        assert!(testing::find(&ui, Role::Label, title).is_some());
+        assert!(testing::find(&ui, role, content).is_some());
+        let retry = testing::find(&ui, Role::Button, "Retry").unwrap();
+        press(&mut ui, retry, &mut build);
+        assert_eq!(system.take_usage_retry(), Some(part));
+    }
+
+}
+
+#[test]
+fn machine_detail_failure_shows_cause_and_trace_and_retries() {
+    use super::{MachineAction, Store, System};
+    use app_core::client::{Error, ErrorKind};
+    use pxui::{testing, FrameIn, Role, Ui};
+
+    let mut rows = machines_fixture();
+    let machine = rows.iter_mut().find(|row| row.gateway.id.as_ref() == "fixture-build").unwrap();
+    machine.detail.as_mut().unwrap().failure = Some(Error { kind: ErrorKind::Status(503), trace: Some("fixture-machine-trace".into()) });
+    let mut system = System::default();
+    system.machines.replace(rows);
+    let store = Store::default();
+    let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
+    ui.set_a11y(true);
+    let mut build = |ui: &mut Ui| { system.draw_machine(ui, &store, "fixture-build"); };
+    ui.frame(&FrameIn::new(1200.0, 800.0), &mut build).unwrap();
+    assert!(testing::find(&ui, Role::Label, "Couldn't read details: HTTP 503").is_some());
+    assert!(testing::find(&ui, Role::Label, "Trace fixture-machine-trace").is_some());
+    let retry = testing::find(&ui, Role::Button, "Retry").unwrap();
+    press(&mut ui, retry, &mut build);
+    assert!(matches!(system.machines.take_action(), Some(MachineAction::ReadDetails(node)) if &*node == "fixture-build"));
 }

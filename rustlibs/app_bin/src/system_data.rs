@@ -59,7 +59,8 @@ impl Page {
 pub(super) enum Data {
     Done(&'static str),
     MovePreview(app_core::readers::session_actions::MovePreview),
-    Usage(system::UsageReport),
+    Usage(Result<system::UsageReport, Error>),
+    Limits(Result<system::LimitsReport, Error>),
     Machines(Vec<system::Machine>),
     MachineUpdate(Box<str>, Result<machine_read::UpdateStatus, Error>),
     MachinePoll(Box<str>, Result<machine_read::UpdateStatus, Error>, Option<Box<str>>),
@@ -141,6 +142,7 @@ pub(super) enum MutationOutcome {
 
 pub(super) enum Request {
     Read(Option<Page>),
+    RetryUsage(system::UsagePart),
     CheckRemoval(Box<Request>),
     TrackedMutation { request: Box<Request>, outcome: MutationOutcome, id: Box<str> },
     CheckMutation(MutationOutcome, Box<str>),
@@ -176,6 +178,8 @@ impl Request {
         use ui::Action;
         match self {
             Self::Read(_) => "Couldn't load the gateway view",
+            Self::RetryUsage(system::UsagePart::Tokens) => "Couldn't load usage",
+            Self::RetryUsage(system::UsagePart::Limits) => "Couldn't load limits",
             Self::MovePreview(..) => "Couldn't check the destination checkout",
             Self::CheckRemoval(_) => "Couldn't verify the removal",
             Self::TrackedMutation { request, .. } => request.failure(),
@@ -200,6 +204,7 @@ impl Request {
             Self::Settings(_) => "Couldn't update settings",
             Self::ChangePeer(_, true) => "Couldn't add the machine",
             Self::ChangePeer(_, false) => "Couldn't remove the machine",
+            Self::Machine(system::MachineAction::ReadDetails(_)) => "Couldn't read details",
             Self::Machine(system::MachineAction::Update(_)) | Self::MachinePoll(_) => "Couldn't update Agentpack",
             Self::Machine(system::MachineAction::Worktrees(..)) => "Couldn't update the worktrees",
             Self::Machine(system::MachineAction::Sync(_)) => "Couldn't sync the machine",
@@ -426,6 +431,7 @@ impl Request {
                     .as_ref()
                     .map_or_else(|| Ok(Vec::new()), |page| collect(client, page))
             }
+            Self::RetryUsage(part) => vec![usage_part(client, part)],
             Self::Problems(action) => match action {
                 system::problems::Action::Read(query) => {
                     let result = read_problems(client, &query);
@@ -499,6 +505,7 @@ impl Request {
                 if add { client.add_removed_peer(&id)?; } else { client.remove_peer(&id)?; }
                 collect(client, &Page::Machine(id))?
             }
+            Self::Machine(system::MachineAction::ReadDetails(id)) => collect(client, &Page::Machine(id))?,
             Self::Machine(system::MachineAction::Update(id)) => {
                 let result = client.start_machine_update(&id);
                 vec![Data::MachineUpdate(id, result)]
@@ -909,6 +916,13 @@ impl Request {
     }
 }
 
+fn usage_part(client: &mut Client, part: system::UsagePart) -> Data {
+    match part {
+        system::UsagePart::Tokens => Data::Usage(usage(client)),
+        system::UsagePart::Limits => Data::Limits(usage::limits(client)),
+    }
+}
+
 pub(super) fn refresh_open(
     client: &mut Client,
     page: &Page,
@@ -919,7 +933,12 @@ pub(super) fn refresh_open(
         return collect(client, page);
     }
     let affected = match page {
-        Page::Usage => Q::USAGE.union(Q::LIMITS),
+        Page::Usage => {
+            let mut rows = Vec::new();
+            if topics.contains(Q::USAGE) { rows.push(usage_part(client, system::UsagePart::Tokens)); }
+            if topics.contains(Q::LIMITS) { rows.push(usage_part(client, system::UsagePart::Limits)); }
+            return Ok(rows);
+        }
         Page::Machines | Page::Machine(_) => Q::NODES.union(Q::AGENTS),
         Page::Problems(_) => Q::ISSUES.union(Q::AGENTS).union(Q::STATUS).union(Q::DEFAULTS),
         Page::Project(_) => Q::PROJECTS.union(Q::CHECKOUT).union(Q::MCP),
@@ -962,7 +981,7 @@ pub(super) fn refresh_open(
 
 pub(super) fn collect(client: &mut Client, page: &Page) -> Result<Vec<Data>, Error> {
     let rows = match page {
-        Page::Usage => vec![Data::Usage(usage(client)?)],
+        Page::Usage => vec![usage_part(client, system::UsagePart::Tokens), usage_part(client, system::UsagePart::Limits)],
         Page::Project(target) => vec![Data::Project(target.clone(), project(client, target).map(|details| ProjectReply::Details(details, false)), "Couldn't load project")],
         Page::Machines => vec![Data::Machines(machines(client, None)?)],
         Page::Machine(id) => vec![Data::Machines(machines(client, Some(id))?)],
