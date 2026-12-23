@@ -10,7 +10,6 @@ use std::{
 };
 
 #[test]
-#[ignore = "fails once run (skipped silently before 2026-12-21): WouldBlock reading the fixture socket (http.rs:164)"]
 fn recorded_crew_build() {
     #[derive(Deserialize)]
     struct Build {

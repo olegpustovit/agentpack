@@ -46,7 +46,7 @@ case "$3 $4" in
   'symbolic-ref --quiet') printf 'trunk\n' ;;
   'remote get-url') printf 'https://github.com/example/%s.git\n' "${PWD##*/}" ;;
   'worktree list') printf 'worktree %s\0branch refs/heads/trunk\0\0' "$PWD" ;;
-  'status --porcelain=v1') printf '?? fixture\0' ;;
+  'status --porcelain=v2') printf '# branch.oid aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\0# branch.head trunk\0? fixture\0' ;;
   *) exit 1 ;;
 esac
 "#,
@@ -345,7 +345,6 @@ fn recorded_session_lifecycle_folders() {
     replay_lifecycle("folders");
 }
 #[test]
-#[ignore = "fails once run (skipped silently before 2026-12-21): flaky: over the 2 s replay budget (2.3 s)"]
 fn recorded_session_lifecycle_browse() {
     replay_lifecycle("browse");
 }

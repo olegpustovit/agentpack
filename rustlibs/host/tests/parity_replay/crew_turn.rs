@@ -16,7 +16,6 @@ struct TurnReplay {
 const THREAD: &str = "/api/crew/threads/turns";
 
 #[test]
-#[ignore = "fails once run (skipped silently before 2026-12-21): flaky: crew turn 2 sometimes never finishes"]
 fn recorded_crew_turn() {
     let name = "TestRustCrewTurnGoParity";
     let mut replay = Replay::new();
@@ -29,6 +28,8 @@ fn recorded_crew_turn() {
     for query in &recorded.sql {
         sql(&mut db, query);
     }
+    // Undated limits are refreshed at once, sometimes before the turn reads them.
+    sql(&mut db, "UPDATE limits SET collected_at=unixepoch()*1000");
     let events = replay.root().join("replay.jsonl");
     fs::write(&events, recorded.events).unwrap();
     fs::write(
