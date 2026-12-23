@@ -306,6 +306,12 @@ impl Shell {
             match local {
                 row_menu::Local::Rename(node, id) => if let Some(row) = store.session(&node, &id) { self.build.begin_rename(row); },
                 row_menu::Local::Route(route) => self.navigate(route),
+                row_menu::Local::Reconnect(route) => {
+                    if !matches!((&self.route, &route), (Route::Session { machine, id, .. }, Route::Session { machine: node, id: session, .. }) if machine == node && id == session) {
+                        self.navigate(route);
+                    }
+                    self.terminal.request_reconnect();
+                }
                 row_menu::Local::Close(node, id) => if let Some(row) = store.session(&node, &id) { self.close(store, row); },
                 row_menu::Local::Visibility(changes) => {
                     self.build.unpick();

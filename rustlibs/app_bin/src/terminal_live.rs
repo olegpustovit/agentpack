@@ -106,8 +106,8 @@ impl LiveTerminal {
                 .find(|row| row.id == *id && row.node_id == *machine),
             _ => None,
         };
-        if self.route.as_ref().map(|key| (&key.node, &key.session))
-            == session.map(|row| (&row.node_id, &row.id))
+        if !shell.terminal.take_reconnect()
+            && self.route.as_ref().map(|key| (&key.node, &key.session)) == session.map(|row| (&row.node_id, &row.id))
         {
             return;
         }

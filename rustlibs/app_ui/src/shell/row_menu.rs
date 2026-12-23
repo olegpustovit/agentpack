@@ -45,6 +45,7 @@ pub(super) struct RowMenu {
 pub(super) enum Local {
     Rename(Box<str>, Box<str>),
     Route(Route),
+    Reconnect(Route),
     /// Close or reopen this chat.
     Close(Box<str>, Box<str>),
     Visibility(Vec<visibility::Change>),
@@ -124,7 +125,7 @@ impl RowMenu {
                 machine: row.node_id.clone(), folder: project_directory(row).into(), install: act == Act::Install, find: None,
             })),
             Act::Tools => { self.submit(row, SessionChange::Tools(!row.tools)); None }
-            Act::Reconnect => Some(Local::Route(session_route(row))),
+            Act::Reconnect => Some(Local::Reconnect(session_route(row))),
             Act::CloseTerminal => Some(Local::Route(Route::Sessions { filters: Default::default() })),
             Act::Stop => { self.submit(row, SessionChange::Stop); None }
             Act::Close => Some(Local::Close(row.node_id.clone(), row.id.clone())),
