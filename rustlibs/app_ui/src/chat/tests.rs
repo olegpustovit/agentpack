@@ -345,3 +345,39 @@ fn sign_in_card_offers_the_gateway_methods_and_selects_one() {
     assert!(ui.a11y_nodes().iter().any(|node| ui.a11y_name_of(node).starts_with("Couldn't sign Claude in.")));
     assert!(testing::find(&ui, Role::Button, "Claude account").is_some());
 }
+
+#[test]
+fn helper_approval_is_available_on_the_card_and_in_its_transcript() {
+    use crate::chat::{Around, LiveRows, MessageAction};
+    use app_core::conversation::{Extra, Helper, Kind, Row};
+    use app_core::store::{Request, RequestOption, Store};
+    let rows = [Row {
+        id: 1, kind: Kind::Subagent, target: "child".into(), text: "Review the changes".into(),
+        extra: Some(Box::new(Extra::Helper(Helper { needs_you: true, ..Default::default() }))),
+        ..Default::default()
+    }];
+    let request = Request {
+        id: "approval".into(), subagent: "child".into(), title: "Read".into(),
+        options: vec![
+            RequestOption { id: "yes".into(), label: "Allow".into(), primary: true, ..Default::default() },
+            RequestOption { id: "no".into(), label: "Deny".into(), ..Default::default() },
+        ],
+        ..Default::default()
+    };
+    let approval = |id: &str| (id == &*request.subagent).then_some(&request);
+    let images = pxui::images::Images::default();
+    let store = Store::default();
+    for (sub, label, expected) in [("", "Allow", "yes"), ("child", "Deny", "no")] {
+        let mut view = LiveRows::default();
+        view.prepare(&[], &rows, sub);
+        let mut draw = |ui: &mut Ui| {
+            view.draw_with(ui, &[], &rows, &images, &store, None, Around { approvals: Some(&approval), ..Default::default() });
+        };
+        let mut ui = crate::doc::frames(3, &mut draw);
+        let button = ui.a11y_nodes().iter().find(|row| row.is_role(Role::Button) && ui.a11y_name_of(row) == label).unwrap().id;
+        ui.inject_a11y(&[pxui::A11yAction { id: button, action_code: 1, ..Default::default() }]);
+        ui.frame(&FrameIn::new(900.0, 700.0).time(ui.now() + 0.1), &mut draw).unwrap();
+        assert!(matches!(view.take_message_action(), Some(MessageAction::HelperPermission { request_id, option_id })
+            if &*request_id == "approval" && &*option_id == expected));
+    }
+}

@@ -439,11 +439,12 @@ impl Conversation {
             _ => None,
         };
         self.reducer.apply(event);
+        let settled_child = settled.as_ref().map(|(_, (subagent, _))| subagent.clone());
         if let Some((kind, (subagent, text))) = settled {
             changed.push(self.rows.len());
             self.rows.push(Row { id: seq, ts, kind, subagent, text, ..Row::default() });
         }
-        let child = field(payload, "_subagent");
+        let child = settled_child.as_deref().unwrap_or_else(|| field(payload, "_subagent"));
         if child.is_empty() {
             if matches!(kind, "agent_message_chunk" | "agent_thought_chunk" | "tool_call" | "tool_call_update" | "turn_end" | "agent_exit" | "prompt") {
                 if let Some(at) = self.retry.take() { self.rows[at].extra = None; changed.push(at); }
@@ -1726,7 +1727,7 @@ mod tests {
             let Patch::Controls(controls, rows) = change.patch else {
                 panic!("expected a controls patch")
             };
-            settled.extend(rows.into_iter().map(|(_, row)| row.text));
+            settled.extend(rows.into_iter().filter(|(_, row)| row.kind == Kind::Permission).map(|(_, row)| row.text));
             controls
         };
         let queued = controls(br#"{"seq":1,"kind":"queued_prompt","payload":{"queueId":"queue-1","text":{"text":"Review"},"images":[{"name":"report.pdf"}]}}"#);
@@ -1738,7 +1739,7 @@ mod tests {
         let replies = controls(br#"{"seq":2,"kind":"queued_prompt","payload":{"queueId":"reply-1","steer":true,"from":{"kind":"reply","name":"Helper"},"text":{"text":"Done"}}}"#);
         assert!(replies.queue[1].from_agent);
         controls(br#"{"seq":3,"kind":"dequeued_prompt","payload":{"queueId":"reply-1"}}"#);
-        let permission = controls(br#"{"seq":4,"kind":"permission_request","payload":{"requestId":"req","tool":"Read","summary":"notes.md","options":[{"id":"allow","label":"Allow","kind":"allow_once"}]}}"#);
+        let permission = controls(br#"{"seq":4,"kind":"permission_request","payload":{"requestId":"req","_subagent":"sub-explore","tool":"Read","summary":"notes.md","options":[{"id":"allow","label":"Allow","kind":"allow_once"}]}}"#);
         assert_eq!(
             (
                 &*permission.requests[0].id,
@@ -1746,6 +1747,7 @@ mod tests {
             ),
             ("req", "allow")
         );
+        assert_eq!(&*permission.requests[0].subagent, "sub-explore");
         let removed =
             controls(br#"{"seq":5,"kind":"dequeued_prompt","payload":{"queueId":"queue-1"}}"#);
         assert!(removed.queue.is_empty());
@@ -1754,6 +1756,7 @@ mod tests {
         assert!(resolved.requests.is_empty() && !resolved.unsaved);
         assert!(controls(br#"{"seq":7,"kind":"persistence","payload":{"failing":true}}"#).unsaved);
         assert_eq!(settled, ["Allowed: notes.md"], "an answered request leaves one line");
+        assert!(conversation.rows().iter().any(|row| matches!(row.extra.as_deref(), Some(Extra::Helper(helper)) if !helper.needs_you)));
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! The transcript of a live chat, laid out as the web's thread-view.tsx: messages with room around them, one line per turn's work,
 //! helpers as cards.
 use app_core::conversation::{Extra, Helper, Kind, MarkdownBand, PREWARM_ROWS_PER_EDGE, Retry, Row, Sender, Turn};
-use app_core::store::Store;
+use app_core::store::{Request, Store};
 use pxui::images::Images;
 use pxui::ui::{Align, Justify, MenuItem, Node, SectionList, SectionPart, Size};
 use pxui::geom::Edges;
@@ -24,6 +24,7 @@ pub enum MessageAction {
     Retry { text: Box<str>, files: Option<Box<app_core::prompt::RecordedFiles>>, /** The turn under way ends first. */ stop: bool },
     Stop,
     StopHelper(Box<str>),
+    HelperPermission { request_id: Box<str>, option_id: Box<str> },
     ChangeModel,
     /// A new chat in this chat's project.
     NewChat,
@@ -65,11 +66,18 @@ struct Source<'a> {
     sub: Option<(&'a str, &'a str, &'a SessionQuery)>,
     /// The chat's machine can be asked for files.
     files: bool,
+    approvals: Option<&'a Approval<'a>>,
 }
 
 impl<'a> Source<'a> {
+    fn approval(&self, subagent: &str) -> Option<&'a Request> {
+        self.approvals.and_then(|approval| approval(subagent))
+    }
+
     fn at(&self, i: usize) -> &'a Row { self.earlier.get(i).unwrap_or_else(|| &self.rows[i - self.earlier.len()]) }
 }
+
+pub type Approval<'a> = dyn Fn(&str) -> Option<&'a Request> + 'a;
 
 /// What scrolls with the transcript but is not part of it.
 #[derive(Default)]
@@ -84,6 +92,7 @@ pub struct Around<'a> {
     pub row: Option<&'a mut dyn FnMut(&mut Ui, u64) -> bool>,
     /// The model in use, when the chat has a choice of them.
     pub model: Option<&'a str>,
+    pub approvals: Option<&'a Approval<'a>>,
 }
 
 /// A message on its way, which looks as it will once recorded.
@@ -378,20 +387,21 @@ impl LiveRows {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn draw_with(
+    pub fn draw_with<'a>(
         &mut self,
         ui: &mut Ui,
-        earlier: &[Row],
-        rows: &[Row],
-        images: &Images,
-        store: &Store,
-        sub: Option<(&str, &str, &SessionQuery)>,
-        mut around: Around<'_>,
+        earlier: &'a [Row],
+        rows: &'a [Row],
+        images: &'a Images,
+        store: &'a Store,
+        sub: Option<(&'a str, &'a str, &'a SessionQuery)>,
+        mut around: Around<'a>,
     ) -> Option<Route> {
         self.thread = around.row.is_some();
         let files = sub.and_then(|(node, id, _)| store.session(node, id))
             .is_some_and(|chat| chat.reachable && chat.archived_at.is_none());
-        let source = Source { earlier, rows, images, store, sub, files };
+        let source = Source { earlier, rows, images, store, sub, files, approvals: around.approvals };
+        let approval = source.approval(&self.subagent).is_some();
         if self.entries.is_empty() {
             self.draw_empty(ui, &source, &mut around);
             return None;
@@ -434,7 +444,7 @@ impl LiveRows {
                     let last = i + 1 == count;
                     let gap = if last && around.card.is_some() { 12.0 } else if last && around.sending.is_some() && !self.thread { 32.0 } else { space_after(&entries[i], entries.get(i + 1), &source) };
                     // Messages on their way and the Working line come after the last entry's gap.
-                    let more = last && (around.card.is_some() || around.sending.is_some() || self.progress_since.is_some());
+                    let more = last && (around.card.is_some() || around.sending.is_some() || self.progress_since.is_some() || approval);
                     let node = Node::column().w(Size::Grow).max_w(*MEASURE).padding(Edges::ZERO.b(if more { 0.0 } else { gap }));
                     let entry = &mut entries[i];
                     let mut next = None;
@@ -506,6 +516,7 @@ impl LiveRows {
         let news = motion::news(ui);
         if let Some(draw) = &mut around.card { motion::live(ui, "card", Move::Card, news, draw); }
         if let Some(draw) = &mut around.sending { draw(ui); }
+        if let Some(request) = source.approval(&self.subagent) { self.approval(ui, request); }
         if let Some(since) = self.progress_since { motion::live(ui, "progress", Move::Set, news, |ui| self.draw_progress(ui, source, since, around.model)); }
     }
 
@@ -513,7 +524,7 @@ impl LiveRows {
     fn draw_empty(&mut self, ui: &mut Ui, source: &Source<'_>, around: &mut Around<'_>) {
         ui.column(Node::column().w(Size::Grow).h(Size::Grow), |ui| super::column(ui, Edges::ZERO.t(12.0), |ui| {
             self.draw_end(ui, source, around);
-            if around.card.is_none() && around.sending.is_none() && self.progress_since.is_none() {
+            if around.card.is_none() && around.sending.is_none() && self.progress_since.is_none() && source.approval(&self.subagent).is_none() {
                 let words = if self.subagent.is_empty() { "No messages yet." } else { "This subagent isn't in the loaded part of the conversation." };
                 ui.row(Node::row().w(Size::Grow).justify(Justify::Center).pad_y(20.0), |ui| { ui.label(words, markdown::meta()); });
             }
@@ -846,7 +857,16 @@ impl LiveRows {
             }
         });
         left_bar(ui, &card, 2.0, TEXT, 0.0);
+        if let Some(request) = source.approval(&row.target) {
+            ui.column(Node::column().w(Size::Grow).padding(Edges::ZERO.l(14.0)), |ui| self.approval(ui, request));
+        }
         route
+    }
+
+    fn approval(&mut self, ui: &mut Ui, request: &Request) {
+        if let Some(option_id) = super::requests::inline_permission(ui, request) {
+            self.action = Some(MessageAction::HelperPermission { request_id: request.id.clone(), option_id: option_id.into() });
+        }
     }
 
     /// A card an agent showed: its title, words, table and picture.

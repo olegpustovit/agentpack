@@ -194,6 +194,7 @@ pub(crate) fn request(item: &Value) -> Option<Request> {
     }
     Some(Request {
         id: id.into(),
+        subagent: data["_subagent"].as_str().unwrap_or_default().into(),
         kind: if permission {
             RequestKind::Permission
         } else {

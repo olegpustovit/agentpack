@@ -272,7 +272,7 @@ impl LiveView {
                 let mut reads = crate::runtime::ChatReads::default();
                 reads.earlier_pending = log.earlier_pending;
                 let mut offer = |ui: &mut Ui| load = draw_earlier(ui, loading, feed.span.0, &reads).or(load.take());
-                let around = Around { row: Some(&mut post), sending: Some(&mut end), model: None, card: None, earlier: (feed.span.0 > 1).then_some(&mut offer) };
+                let around = Around { row: Some(&mut post), sending: Some(&mut end), model: None, card: None, approvals: None, earlier: (feed.span.0 > 1).then_some(&mut offer) };
                 let (older, rows) = feed.rows.split_at(feed.older);
                 self.rows.prepare(older, rows, "");
                 self.rows.allow_message_actions(writable, false, false, false);
@@ -637,7 +637,13 @@ impl LiveView {
                 let mut card = |ui: &mut Ui| if let Some((request, row)) = sign_in {
                     way = settings.draw_chat_login(ui, request, id, (machine, app_ui::shell::session_head::machine_name(store, row))).or(way.take());
                 };
+                let approval = |sub: &str| if editable && !sub.is_empty() {
+                    live.controls()?.requests.iter().rev().find(|request| {
+                        &*request.subagent == sub && helper_permission(request) && !request_sending(live, request)
+                    })
+                } else { None };
                 let around = Around {
+                    approvals: Some(&approval),
                     card: sign_in.is_some().then_some(&mut card),
                     earlier: (before.is_some() || reads.before == Some(None)).then_some(&mut offer),
                     sending: (filters.sub.is_none() && sending(live).next().is_some()).then_some(&mut sends),
@@ -685,7 +691,7 @@ impl LiveView {
         // An offline machine's chat is only its saved history.
         if !composable(store, live) || session.is_some_and(|row| !row.reachable) { return None; }
         let composer = &mut self.drafts[self.draft?].composer;
-        let requests = live.controls().map_or(0, |controls| controls.requests.len());
+        let requests = live.controls().map_or(0, |controls| controls.requests.iter().filter(|request| !helper_permission(request)).count());
         let request = active_request(live).filter(|_| editable);
         let mut next = false;
         if let Some(controls) = live.controls() {
@@ -812,6 +818,13 @@ impl LiveView {
             }
             Action::Message(MessageAction::Stop) if writable(store, runtime) => { runtime.send(Operation::Stop); }
             Action::Message(MessageAction::StopHelper(id)) if writable(store, runtime) => { runtime.send(Operation::StopHelper(id)); }
+            Action::Message(MessageAction::HelperPermission { request_id, option_id }) if writable(store, runtime) => {
+                let available = runtime.controls().is_some_and(|controls| controls.requests.iter().any(|request| {
+                    request.id == request_id && helper_permission(request) && !request_sending(runtime, request)
+                        && request.options.iter().any(|option| option.id == option_id)
+                }));
+                if available { runtime.send(Operation::Permission { request_id, option_id }); }
+            }
             Action::Message(MessageAction::Start(trace)) => if let Some(row) = session(store, runtime) { shell.retry_start(row, trace); },
             Action::Message(MessageAction::NewChat) => if let Some(row) = session(store, runtime) { shell.new_chat_like(row); },
             Action::Message(MessageAction::ChangeModel) => self.configuration.show_model(),
@@ -1129,14 +1142,20 @@ fn terminal_switch(row: &SessionRow) -> Option<(Box<str>, app_core::readers::lau
     }))
 }
 
-fn active_request(live: &Runtime) -> Option<&Request> {
-    live.controls()?.requests.iter().find(|request| {
-        !live.sends.iter().any(|send| {
-            Some(&send.key) == live.selected.as_ref()
-                && send.state == SendState::Pending
-                && send.operation().and_then(Operation::request_id) == Some(&request.id)
-        })
+fn helper_permission(request: &Request) -> bool {
+    request.kind == app_core::store::RequestKind::Permission && !request.subagent.is_empty()
+}
+
+fn request_sending(live: &Runtime, request: &Request) -> bool {
+    live.sends.iter().any(|send| {
+        Some(&send.key) == live.selected.as_ref()
+            && send.state == SendState::Pending
+            && send.operation().and_then(Operation::request_id) == Some(&request.id)
     })
+}
+
+fn active_request(live: &Runtime) -> Option<&Request> {
+    live.controls()?.requests.iter().find(|request| !helper_permission(request) && !request_sending(live, request))
 }
 
 fn queue_changing(live: &Runtime, row: &QueuedPrompt) -> bool {
