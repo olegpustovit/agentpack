@@ -500,6 +500,7 @@ fn inline(ui: &mut Ui, view: View<'_>, spans: &[Span], style: Label, links: &mut
 fn link(ui: &mut Ui, caption: &str, target: Option<&Link>, line: Rect, first: bool, links: &mut Links) {
     let node = Node::stack().at(line.x, line.y).w_px(line.w).h_px(line.h);
     let press = ui.pressable("link", node, &Pressable::DEFAULT.look(&States::of(Look::NONE)).tab_stop(first), |ui, state| {
+        if state.hovered { ui.request_cursor(pxui::ui::Cursor::Pointer); }
         ui.node("line", Node::DEFAULT.at(0.0, (line.h * 0.8).round()).w_px(line.w).h_px(1.0).look(Look::NONE.fill(ink(if state.hovered || state.focused { TEXT } else { TEXT2 }))));
     });
     if first {
@@ -629,6 +630,12 @@ fn chat_markdown_opens_safe_file_links_only_with_a_live_scope() {
     let mut ui = doc::frames(2, &mut build);
     assert!(testing::find(&ui, Role::Link, "Unsafe").is_none());
     let file = testing::find(&ui, Role::Link, "Fixture results").unwrap();
+    let over = pxui::Event::pointer(pxui::Event::POINTER_MOVED, 0, f64::from(file.x + file.w / 2.0), f64::from(file.y + file.h / 2.0));
+    testing::frame(&mut ui, &[over], &mut build);
+    for _ in 0..3 {
+        testing::frame(&mut ui, &[], &mut build);
+        assert_eq!((ui.output().platform.has_cursor, ui.output().platform.cursor), (1, 4), "a hand over the link");
+    }
     testing::click(&mut ui, f64::from(file.x + file.w / 2.0), f64::from(file.y + file.h / 2.0), &mut build);
     assert_eq!(opened.as_deref(), Some("/tmp/results today.txt"));
 }
