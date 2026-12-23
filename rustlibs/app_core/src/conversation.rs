@@ -235,7 +235,7 @@ pub enum Patch {
     Commands(Vec<Command>),
     Configuration(Vec<crate::store::ConfigSetting>),
     /// All of the saved history at once: it takes the place of what was shown.
-    History(Vec<RowsChanged>),
+    History { changes: Vec<RowsChanged>, before: Option<u64> },
     /// What a gap in the stream missed, applied in one frame.
     CaughtUp(Vec<RowsChanged>),
 }
@@ -266,7 +266,7 @@ impl RowsChanged {
                 })
             }
             Patch::SignIn(_) | Patch::MoveStarted(_) | Patch::Context(..) | Patch::Commands(_) | Patch::Configuration(_) => None,
-            Patch::History(changes) => {
+            Patch::History { changes, .. } => {
                 rows.clear();
                 for change in changes { change.apply(rows); }
                 None
@@ -984,7 +984,6 @@ impl Conversation {
             chat,
             publish,
             &mut |_| {},
-            &mut |_| {},
         )
         .map(|_| ())
     }
@@ -996,29 +995,14 @@ impl Conversation {
         chat: &str,
         publish: &mut dyn FnMut(RowsChanged),
         checkpoint: &mut dyn FnMut(&Self),
-        initial: &mut dyn FnMut(Option<u64>),
     ) -> Result<bool, Error> {
         if !valid_id(chat) || (!node.is_empty() && !valid_id(node)) {
             return Err(ErrorKind::InvalidResponse.into());
         }
-        if self.through == 0 {
-            self.start_key = chat.strip_prefix("session-")
-                .filter(|key| crate::intents::parse_id(key).is_some())
-                .map(Box::from);
-        }
         let history = format!("/api/sessions/{chat}/conversation");
         if !self.history_loaded {
-            let mut before = None;
-            if self.through == 0 {
-                let page = client.turn_page(&history, node, None)?;
-                for event in page.events {
-                    self.publish_event(&event, &page.trace, publish)?;
-                }
-                before = page.before;
-            }
-            initial(before);
+            self.load_newest(client, &history, node, publish)?;
             checkpoint(self);
-            self.history_loaded = true;
         } else {
             match self.catch_up(client, &history, node, publish) {
                 // The stream can still serve a chat whose missed page cannot be read now.
@@ -1065,17 +1049,35 @@ impl Conversation {
         Ok(legacy && stream.finite)
     }
 
+    fn load_newest(&mut self, client: &mut Client, history: &str, node: &str, publish: &mut dyn FnMut(RowsChanged)) -> Result<(), Error> {
+        let page = client.turn_page(history, node, None)?;
+        let mut next = Self {
+            start_key: history.strip_prefix("/api/sessions/session-")
+                .and_then(|path| path.strip_suffix("/conversation"))
+                .filter(|key| crate::intents::parse_id(key).is_some())
+                .map(Box::from),
+            history_loaded: true,
+            ..Self::default()
+        };
+        let mut changes = Vec::new();
+        for event in page.events {
+            next.publish_event(&event, &page.trace, &mut |change| changes.push(change))?;
+        }
+        if next.through < self.through {
+            return Err(ErrorKind::Unreachable.into());
+        }
+        next.returned = self.returned.take();
+        *self = next;
+        publish(RowsChanged { first: 0, count: 0, patch: Patch::History { changes, before: page.before } });
+        Ok(())
+    }
+
     /// Reads everything after the last event seen and publishes it as one change, so what was missed is not played back.
     fn catch_up(&mut self, client: &mut Client, history: &str, node: &str, publish: &mut dyn FnMut(RowsChanged)) -> Result<(), Error> {
         let through = self.through;
-        let mut page = client.history_page(&format!("{history}?since={through}"), node, None, Timeout::Long)?;
-        // One page holds the newest 4 MiB: read back to the last event seen.
-        while let Some(before) = page.before.filter(|&seq| seq > through + 1) {
-            let mut older = client.history_page(history, node, Some(before), Timeout::Long)?;
-            if older.events.is_empty() { break; }
-            older.events.retain(|event| event["seq"].as_u64() > Some(through));
-            older.events.append(&mut page.events);
-            page = older;
+        let page = client.history_page(&format!("{history}?since={through}"), node, None, Timeout::Long)?;
+        if page.before.is_some_and(|before| before > through + 1) {
+            return self.load_newest(client, history, node, publish);
         }
         let mut changes = Vec::new();
         let mut appended = std::collections::BTreeSet::new();
@@ -1124,7 +1126,6 @@ fn claimed_first_prompt_keeps_its_row_when_the_worker_takes_it() {
 }
 
 pub struct ConversationWorker<T> {
-    earlier_before: Arc<std::sync::atomic::AtomicU64>,
     pub chat: Box<str>,
     agent: ureq::Agent,
     stop: mpsc::SyncSender<()>,
@@ -1201,7 +1202,7 @@ pub fn row_channel<T: Send + 'static>(
                         continue;
                     }
                 };
-                if let Ok(RowsChanged { patch: Patch::History(changes) | Patch::CaughtUp(changes), .. }) = &message {
+                if let Ok(RowsChanged { patch: Patch::History { changes, .. } | Patch::CaughtUp(changes), .. }) = &message {
                     // The rows a chat opens on or catches up to are laid out before it shows them.
                     let texts = changes.iter().rev().filter_map(|change| match &change.patch {
                         Patch::Insert(row) | Patch::Update(row) if matches!(row.kind, Kind::Agent | Kind::User) => Some(row),
@@ -1322,13 +1323,6 @@ impl<T> RowReceiver<T> {
 }
 
 impl<T: Send + 'static> ConversationWorker<T> {
-    pub fn earlier_before(&self) -> Option<u64> {
-        let before = self
-            .earlier_before
-            .load(std::sync::atomic::Ordering::Acquire);
-        (before > 1).then_some(before)
-    }
-
     pub fn start(
         client: &Client,
         node: &str,
@@ -1340,8 +1334,6 @@ impl<T: Send + 'static> ConversationWorker<T> {
         let mut client = client.for_worker();
         let agent = client.agent.clone();
         let (mut conversation, send, rows) = row_channel(wake.clone(), prepare)?;
-        let earlier_before = Arc::new(std::sync::atomic::AtomicU64::default());
-        let cursor = earlier_before.clone();
         let owner = node.to_owned();
         let session = chat.to_owned();
         let (stop, stopped) = mpsc::sync_channel(1);
@@ -1350,8 +1342,6 @@ impl<T: Send + 'static> ConversationWorker<T> {
             .spawn(move || {
                 let mut checkpoint = checkpoint;
                 let mut backoff = Backoff::default();
-                // The history is shown whole, so a chat opens at its last message.
-                let history = std::cell::RefCell::new(Some(Vec::new()));
                 loop {
                     let through = conversation.through;
                     let opened = Instant::now();
@@ -1359,21 +1349,8 @@ impl<T: Send + 'static> ConversationWorker<T> {
                         &mut client,
                         &owner,
                         &session,
-                        &mut |change| {
-                            match &mut *history.borrow_mut() {
-                                Some(history) => history.push(change),
-                                None => { send.publish(change); }
-                            }
-                        },
+                        &mut |change| { send.publish(change); },
                         &mut checkpoint,
-                        &mut |before| {
-                            if let Some(before) = before {
-                                cursor.store(before, std::sync::atomic::Ordering::Release);
-                            }
-                            if let Some(changes) = history.take() {
-                                send.publish(RowsChanged { first: 0, count: 0, patch: Patch::History(changes) });
-                            }
-                        },
                     );
                     if !matches!(stopped.try_recv(), Err(mpsc::TryRecvError::Empty)) { break; }
                     if conversation.through != through {
@@ -1397,7 +1374,6 @@ impl<T: Send + 'static> ConversationWorker<T> {
                 }
             })?;
         Ok(Self {
-            earlier_before,
             chat: chat.into(),
             agent,
             stop,
