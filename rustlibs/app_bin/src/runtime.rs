@@ -319,13 +319,13 @@ fn read_last_chat(path: &Path) -> Option<(Box<str>, Box<str>)> {
 }
 
 /// A new shell takes the chat the last launch left; a chat opened since is written for the next one.
-fn keep_last_chat(saved: &mut Option<(Box<str>, Box<str>)>, shell: &mut Shell, path: &Path) {
+fn keep_last_chat(saved: &mut Option<(Box<str>, Box<str>)>, shell: &mut Shell, path: impl FnOnce() -> PathBuf) {
     if shell.last_chat.is_none() {
         shell.last_chat = saved.clone();
     } else if shell.last_chat != *saved {
         saved.clone_from(&shell.last_chat);
         if let Some((node, id)) = saved {
-            let _ = std::fs::write(path, format!("{node}\n{id}"));
+            let _ = std::fs::write(path(), format!("{node}\n{id}"));
         }
     }
 }
@@ -2651,7 +2651,7 @@ impl Runtime {
             }
         }
         self.sync_system(store, shell, platform);
-        keep_last_chat(&mut self.saved_chat, shell, &self.notification_preference.with_file_name(LAST_CHAT));
+        keep_last_chat(&mut self.saved_chat, shell, || self.notification_preference.with_file_name(LAST_CHAT));
         let session = match &shell.route {
             Route::Session { machine, id, .. } if store.auth == Auth::SignedIn => {
                 store.session(machine, id)
@@ -3033,11 +3033,11 @@ fn the_next_launch_knows_the_last_chat() {
     let opened = Some(("desk".into(), "session-1".into()));
     let mut shell = Shell::new(Route::Session { machine: "desk".into(), id: "session-1".into(), filters: Default::default() });
     shell.last_chat = opened.clone();
-    keep_last_chat(&mut None, &mut shell, &path);
+    keep_last_chat(&mut None, &mut shell, || path.clone());
     let mut saved = read_last_chat(&path);
     std::fs::remove_file(&path).unwrap();
     let mut next = Shell::new(Route::Sessions { filters: Default::default() });
-    keep_last_chat(&mut saved, &mut next, &path);
+    keep_last_chat(&mut saved, &mut next, || path.clone());
     assert_eq!(next.last_chat, opened);
     assert!(!path.exists(), "an unchanged chat is not written again");
 }

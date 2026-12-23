@@ -140,7 +140,8 @@ pub(super) fn run() -> Result<(), String> {
             break;
         }
         if now >= settle_by {
-            return Err("The signed-in app did not settle with a connected event stream".into());
+            return Err(format!("The signed-in app did not settle: events connected {}, drew {}, allocations {}, next wake {:?}",
+                app.app.shell().alerts.events_connected(), frame.is_some(), mem_sys::alloc_count() - before, app.next_wake(now, None).map(|at| at - now)));
         }
     }
 
