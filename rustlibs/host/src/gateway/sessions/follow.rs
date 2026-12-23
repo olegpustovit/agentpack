@@ -283,15 +283,14 @@ impl Follow {
             != 0;
         let mut entries = Vec::new();
         let mut total = 0;
-        let mut cut = truncated;
+        let mut cut = false;
         bound_rows(db, DB_PREPARE, b"SELECT seq,body FROM conversation_events WHERE session_id=? AND seq>? ORDER BY seq DESC", &[&text_param(&self.id), &integer(*since)], 2, |row| {
-            if cut && total > 0 || total > SNAPSHOT_BYTES {
+            if cut {
                 return Ok(());
             }
             let (seq, body) = (take_integer(row)?, db_string(row)?);
             if body.len() + 1 > SNAPSHOT_BYTES - total {
                 cut = true;
-                total = SNAPSHOT_BYTES + 1;
                 return Ok(());
             }
             total += body.len() + 1;
@@ -299,7 +298,7 @@ impl Follow {
             Ok(())
         })
         .map_err(unavailable)?;
-        if cut {
+        if cut || truncated {
             self.frame("conversation_truncated", 0, String::new())?;
         }
         for (seq, body) in entries.into_iter().rev() {

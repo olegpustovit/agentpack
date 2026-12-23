@@ -1728,10 +1728,14 @@ mod tests {
                 r#"{"seq":1,"kind":"prompt","payload":{"text":"Before reconnect"}}"#, "\n"
             ));
             drop(incoming(&server, "/api/events?session=chat&owner=desk&since=1").0);
-            answer(incoming(&server, "/api/sessions/chat/conversation?since=1&node=desk").0, "200 OK", concat!(
-                r#"{"seq":2,"kind":"agent_message_chunk","payload":{"text":"Missed"}}"#, "\n",
-                r#"{"seq":3,"kind":"agent_message_chunk","payload":{"text":" text"}}"#, "\n",
+            // More was missed than one page holds.
+            answer(incoming(&server, "/api/sessions/chat/conversation?since=1&node=desk").0, "200 OK\r\nX-Agentpack-Truncated: true", concat!(
                 r#"{"seq":4,"kind":"prompt","payload":{"text":"Missed prompt"}}"#, "\n"
+            ));
+            answer(incoming(&server, "/api/sessions/chat/conversation?before=4&node=desk").0, "200 OK\r\nX-Agentpack-Truncated: true", concat!(
+                r#"{"seq":1,"kind":"prompt","payload":{"text":"Before reconnect"}}"#, "\n",
+                r#"{"seq":2,"kind":"agent_message_chunk","payload":{"text":"Missed"}}"#, "\n",
+                r#"{"seq":3,"kind":"agent_message_chunk","payload":{"text":" text"}}"#, "\n"
             ));
             let (mut wire, _, _) = incoming(&server, "/api/events?session=chat&owner=desk&since=4");
             wire.write_all(concat!(

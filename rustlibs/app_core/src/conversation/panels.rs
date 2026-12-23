@@ -145,7 +145,7 @@ impl Client {
         Ok(page)
     }
 
-    fn history_page(&mut self, path: &str, node: &str, before: Option<u64>, timeout: Timeout) -> Result<HistoryPage, Error> {
+    pub(super) fn history_page(&mut self, path: &str, node: &str, before: Option<u64>, timeout: Timeout) -> Result<HistoryPage, Error> {
         let url = before.map(|seq| format!("{path}?before={seq}"));
         let body = self.read(url.as_deref().unwrap_or(path), Some(node), timeout)?;
         let invalid = || Error { kind: ErrorKind::InvalidResponse, trace: body.trace.clone() };

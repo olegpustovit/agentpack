@@ -1008,7 +1008,7 @@ impl Conversation {
         } else {
             match self.catch_up(client, &history, node, publish) {
                 // The stream can still serve a chat whose missed page cannot be read now.
-                Err(error) if matches!(error.kind, ErrorKind::Status(_)) => {}
+                Err(error) if matches!(error.kind, ErrorKind::Status(_) | ErrorKind::NeedsUpdate) => {}
                 result => result?,
             }
         }
@@ -1028,7 +1028,11 @@ impl Conversation {
                     stream = Sse::open(client, &path, Some(node))?;
                     legacy = true;
                 }
-                "conversation_gap" | "gap" => self.catch_up(client, &history, node, publish)?,
+                // The stream is already past the gap, so a refused page means connecting again.
+                "conversation_gap" | "gap" => self.catch_up(client, &history, node, publish).map_err(|error| match error.kind {
+                    ErrorKind::Status(_) | ErrorKind::NeedsUpdate => ErrorKind::Unreachable.into(),
+                    _ => error,
+                })?,
                 kind if kind == "conversation" || (legacy && kind.is_empty()) => {
                     if let Some(change) = self.ingest(data.as_bytes())? {
                         publish(change);
@@ -1048,16 +1052,23 @@ impl Conversation {
     }
 
     /// Reads everything after the last event seen and publishes it as one change, so what was missed is not played back.
-    // shortcut: a gap over 4 MiB keeps its newest part, reload the tail page when a chat can miss more.
     fn catch_up(&mut self, client: &mut Client, history: &str, node: &str, publish: &mut dyn FnMut(RowsChanged)) -> Result<(), Error> {
-        let body = client.read(&format!("{history}?since={}", self.through), Some(node), Timeout::Long)?;
+        let through = self.through;
+        let mut page = client.history_page(&format!("{history}?since={through}"), node, None, Timeout::Long)?;
+        // One page holds the newest 4 MiB: read back to the last event seen.
+        while let Some(before) = page.before.filter(|&seq| seq > through + 1) {
+            let mut older = client.history_page(history, node, Some(before), Timeout::Long)?;
+            if older.events.is_empty() { break; }
+            older.events.retain(|event| event["seq"].as_u64() > Some(through));
+            older.events.append(&mut page.events);
+            page = older;
+        }
         let mut changes = Vec::new();
         let mut appended = std::collections::BTreeSet::new();
         // The pooled buffers are for the live stream: missed text arrives in whole rows.
         let pool = self.returned.take();
-        let result = body.bytes.split(|byte| *byte == b'\n').filter(|line| !line.is_empty()).try_for_each(|line| {
-            let event: Value = serde_json::from_slice(line).map_err(|_| Error { kind: ErrorKind::InvalidResponse, trace: body.trace.clone() })?;
-            self.publish_event(&event, &body.trace, &mut |change| match change.patch {
+        let result = page.events.iter().try_for_each(|event| {
+            self.publish_event(event, &page.trace, &mut |change| match change.patch {
                 Patch::Append { .. } => { appended.insert(change.first); }
                 _ => changes.push(change),
             })
