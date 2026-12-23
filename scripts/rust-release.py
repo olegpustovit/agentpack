@@ -245,6 +245,7 @@ def main():
     build.add_argument('--libraries', required=True, type=Path)
     build.add_argument('--output', required=True, type=Path)
     build.add_argument('--sign-macos', action='store_true')
+    build.add_argument('--hosts', type=Path, help='package the hosts already built there, one per target (linux_amd64)')
     assemble = commands.add_parser('assemble')
     assemble.add_argument('--version', required=True)
     assemble.add_argument('output', type=Path)
@@ -294,7 +295,7 @@ def main():
         scratch = Path(directory)
         write_targets = []
         for target in targets:
-            host = qualifier['build_host'](target, args.version)
+            host = args.hosts / target.replace('/', '_') if args.hosts else qualifier['build_host'](target, args.version)
             signed = args.sign_macos and target.startswith('darwin/')
             target_dir = scratch / target.replace('/', '_')
             target_dir.mkdir()

@@ -2,8 +2,9 @@
 # Build, sign, notarize and publish the product release HEAD is tagged with. GitHub only hosts the files.
 #   scripts/with-apple.sh make publish-release    on the release Mac, after make hotfix-rollout tagged and pushed HEAD
 #   scripts/publish-release.sh --rehearse         the same unsigned, for any clean HEAD; publishes nothing
-# This Mac builds the four gateway archives and the disk image. The Linux app builds and runs in Ubuntu 24.04 containers:
-# arm64 here, amd64 on RELEASE_AMD64_HOST. The first run installs both containers; later ones build incrementally.
+# This Mac builds the macOS gateway and disk image. RELEASE_AMD64_HOST builds the Linux and Windows gateways side by side.
+# The Linux app builds and runs in Ubuntu 24.04 containers: arm64 here, amd64 on that host. The first run installs both
+# containers; later ones build incrementally.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 started=$SECONDS
@@ -52,14 +53,29 @@ on() {
 at() { if [[ $1 == local ]]; then echo "$HOME/$source_dir"; else echo "$1:$source_dir"; fi; }
 container='AP_LINUX_NAME=ap-release bash scripts/linux-app-container.sh exec'
 
+send_source() {
+    on "$1" true
+    # By content, so an unchanged file keeps its time and Cargo rebuilds only what changed.
+    rsync -rlpc --delete --exclude=/rustlibs/target-linux --exclude=/qualify "$work/source/" "$(at "$1")/"
+}
 linux_app() {
     local arch=$1 host=$2
-    on "$host" true
-    # By content, so an unchanged file keeps its time and Cargo rebuilds only what changed.
-    rsync -rlpc --delete --exclude=/rustlibs/target-linux --exclude=/qualify "$work/source/" "$(at "$host")/"
     on "$host" "$container 'make APP_PROFILE=app VERSION=$version app-build && install -m 755 rustlibs/target-linux/app/libpxui.so.2 /usr/local/lib/libpxui.so.2 && ldconfig && bash scripts/linux-app-verify.sh && bash scripts/check-app-deps.sh && strip rustlibs/target-linux/app/agentpack-app'"
     rsync -L "$(at "$host")/rustlibs/target-linux/app/agentpack-app" "$dist/agentpack-app-linux-$arch"
     rsync -L "$(at "$host")/rustlibs/target-linux/app/libpxui.so.2" "$dist/libpxui.so.2-linux-$arch"
+}
+# cross_host TARGET TRIPLE: one Linux or Windows gateway, in its own target directory so the three build side by side.
+cross_host() {
+    local triple=${2%.2.17} exe=
+    [[ $1 != windows* ]] || exe=.exe
+    on "$amd64_host" "$container 'cd rustlibs && AGENTPACK_VERSION=$version cargo zigbuild --locked --release -p ap-host --target $2 --target-dir target-linux/host-$1'"
+    rsync "$(at "$amd64_host")/rustlibs/target-linux/host-$1/$triple/release/ap-host$exe" "$work/hosts/$1"
+}
+macos_image() {
+    if $rehearse; then set --; else set -- --sign-macos; fi
+    python3 scripts/rust-release.py build --target darwin/arm64 --version "$version" --libraries "$libraries" --output "$dist" "$@"
+    if $rehearse; then set -- --unsigned; else set -- --release; fi
+    make dmg MACOS_DMG_MODE="$1" VERSION="$version" MACOS_ARCHIVES="$dist" MACOS_DMG_DIR="$macos" PYTHON=python3
 }
 qualify_linux() {
     on "$1" 'mkdir -p qualify'
@@ -69,10 +85,6 @@ qualify_linux() {
 qualify_macos() {
     if $rehearse; then set --; else set -- --signed; fi
     python3 -u scripts/qualify-rust-host.py --candidate "$dist" --version "$version" "$@"
-}
-disk_image() {
-    if $rehearse; then set -- --unsigned; else set -- --release; fi
-    make dmg MACOS_DMG_MODE="$1" VERSION="$version" MACOS_ARCHIVES="$dist" MACOS_DMG_DIR="$macos" PYTHON=python3
 }
 
 # start NAME COMMAND...: run a step beside the others; finish waits for all of them and names one that failed.
@@ -93,16 +105,20 @@ finish() {
 }
 
 log "building $tag"
+mkdir "$work/hosts"
+send_source local
+send_source "$amd64_host"
+on "$amd64_host" "$container 'command -v cargo-zigbuild || { apt-get update -qq && apt-get install -y --no-install-recommends python3-pip && pip3 install --break-system-packages -q ziglang==0.17.1 cargo-zigbuild==0.25.0; }; cd rustlibs && rustup target add x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-pc-windows-gnu'" >"$work/zig.log" 2>&1 || die "zig ($work/zig.log)"
 start linux-arm64 linux_app arm64 local
 start linux-amd64 linux_app amd64 "$amd64_host"
-sign=(--sign-macos)
-! $rehearse || sign=()
-python3 scripts/rust-release.py build --version "$version" --libraries "$libraries" --output "$dist" ${sign[@]+"${sign[@]}"} \
-    >"$work/archives.log" 2>&1 || { tail -20 "$work/archives.log" >&2; die "archives ($work/archives.log)"; }
-log 'archives built'
-start disk-image disk_image
-start qualify-macos qualify_macos
+start host-linux-amd64 cross_host linux_amd64 x86_64-unknown-linux-gnu.2.17
+start host-linux-arm64 cross_host linux_arm64 aarch64-unknown-linux-gnu.2.17
+start host-windows-amd64 cross_host windows_amd64 x86_64-pc-windows-gnu
+start macos macos_image
 finish
+python3 scripts/rust-release.py build --target linux/amd64 --target linux/arm64 --target windows/amd64 --hosts "$work/hosts" \
+    --version "$version" --libraries "$libraries" --output "$dist"
+start qualify-macos qualify_macos
 start qualify-arm64 qualify_linux local
 start qualify-amd64 qualify_linux "$amd64_host"
 finish
