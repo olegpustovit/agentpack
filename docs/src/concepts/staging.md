@@ -10,7 +10,7 @@ Only `agentpack.toml` and `pack.lock` belong in version control. (Two opt-in exc
 
 ## Staging root
 
-The default staging root is a per-project directory in the system temp location:
+The default staging root is a per-project directory in the system temp location. On macOS it is in `$AGENTPACK_HOME/staging/` instead, because macOS deletes temp files unused for three days, even under a running agent:
 
 ```text
 <temp_dir>/agentpack-<project-hash>/

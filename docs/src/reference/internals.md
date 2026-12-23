@@ -14,6 +14,7 @@ This page holds the implementation reference that used to sit in `AGENTS.md`. Th
 | **`$AGENTPACK_HOME/logs/YYYY-MM-DD.db`** | Private plain SQLite diagnostic events and deduplicated stacks, retained for five days. Ordinary events have a 256 MiB daily budget; error samples are preserved. |
 | **`$AGENTPACK_HOME/logs/spool/*.ndjson`** | Private CLI/worker diagnostics awaiting gateway ingestion; 16 MiB oldest-first budget. Successful foreground launches write no diagnostics. |
 | **`$AGENTPACK_HOME/mcp-credentials.json`** | Gateway-written list (ID, label, URL, approved plugins; never secrets) of the MCP connections of the account bound to this machine. Staging routes matching servers through `agentpack mcp-bridge`; the launch fingerprint includes it. |
+| **`$AGENTPACK_HOME/staging/agentpack-<hash>/`** | macOS only: staged generations of a project, which macOS would delete from its temp directory. Rebuilt when missing. |
 | **`$AGENTPACK_HOME/projects/<hash>/environment.toml`** | Checkout-to-definition binding used by launchers. |
 | **`$AGENTPACK_HOME/environments/pack-<project-slug>-<hash>/`** | Local manifest, lock, and materialized revision stamp for a project pack. The Library holds its replicated history, and `project_packs` records the authoritative location. |
 | **`$AGENTPACK_HOME/projects/<hash>/mcp-logins.json`** | The login each remote MCP server uses in this project (canonical URL to connection ID); written by the gateway, read by staging, included in the launch fingerprint. Without a pick a server uses its first login. |
@@ -196,7 +197,7 @@ For Cursor specifically, **`$STAGING/cursor-home/.cursor/cli-config.json`** is m
 | Variable | Meaning |
 | --- | --- |
 | **`AGENTPACK_HOME`** | User agentpack root (`cache/`, `local/`, `projects/`, `index.db`). Overrides XDG / OS defaults. |
-| **`AGENTPACK_STAGING_ROOT`** | Staging root override (default: `temp_dir()/agentpack-<hash>`). |
+| **`AGENTPACK_STAGING_ROOT`** | Staging root override (default: `temp_dir()/agentpack-<hash>`; on macOS `$AGENTPACK_HOME/staging/agentpack-<hash>`). |
 | **`AGENTPACK_REQUIRE_VERIFIED`** | Set to **`1`** / **`true`** / **`yes`** to make **`sync`** and launchers refuse a lock that has packages without a `content_hash`. Default: stage them with a warning. |
 | **`AGENTPACK_FULL_VERIFY`** | Set to **`1`** / **`true`** / **`yes`** to hash every cache entry on every launch, including launches that skip the sync. |
 | **`AGENTPACK_KEEP_ATTRIBUTION`** | Set to **`1`** / **`true`** / **`yes`** to keep AI attribution settings (Co-Authored-By trailers, "Generated with X" footers) in staged harness configs. Default: drop attribution (see below). |

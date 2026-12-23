@@ -20,7 +20,7 @@ Point it at a network mount for a shared cache, or somewhere project-specific fo
 
 Root for per-harness, per-mode staging trees.
 
-**Default:** `<temp_dir>/agentpack-<project-hash>`.
+**Default:** `<temp_dir>/agentpack-<project-hash>`; on macOS `$AGENTPACK_HOME/staging/agentpack-<project-hash>`.
 
 ```sh
 export AGENTPACK_STAGING_ROOT=/tmp/agentpack-staging

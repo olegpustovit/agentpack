@@ -395,6 +395,15 @@ pub(crate) fn agentpack_home() -> Option<PathBuf> {
     trimmed_path("AGENTPACK_HOME").or_else(default_agentpack_home)
 }
 
+/// Where agents' files are staged unless AGENTPACK_STAGING_ROOT says otherwise.
+/// macOS deletes files unused for three days from its temp directory, also under a running agent.
+// shortcut: Linux cleans its temp directory after ten days or more; move it too when a chat there loses files.
+pub(crate) fn staging_parent() -> PathBuf {
+    agentpack_home()
+        .filter(|home| cfg!(target_os = "macos") && home.is_absolute())
+        .map_or_else(std::env::temp_dir, |home| home.join("staging"))
+}
+
 fn trimmed_path(key: &str) -> Option<PathBuf> {
     std::env::var(key)
         .ok()

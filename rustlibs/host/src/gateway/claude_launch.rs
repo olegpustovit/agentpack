@@ -718,7 +718,7 @@ fn staged_plugins(home: &Path, spec: &Admission, workspace: &Path) -> io::Result
             PathBuf::from(staging).join("projects").join(&digest)
         }
         Some(_) => return Err(invalid()),
-        None => std::env::temp_dir().join(format!("agentpack-{digest}")),
+        None => crate::libraries::staging_parent().join(format!("agentpack-{digest}")),
     };
     let mode = if spec.mode == "default" {
         spec.mode.clone()

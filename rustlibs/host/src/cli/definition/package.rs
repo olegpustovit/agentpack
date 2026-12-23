@@ -1181,7 +1181,7 @@ impl Staging {
     pub(crate) fn read(state: &Path, component: &str) -> Result<Self, String> {
         let hash = state.file_name().unwrap().to_string_lossy();
         let stage = env::var_os("AGENTPACK_STAGING_ROOT").map_or_else(
-            || env::temp_dir().join(format!("agentpack-{hash}")),
+            || crate::libraries::staging_parent().join(format!("agentpack-{hash}")),
             |path| PathBuf::from(path).join("projects").join(hash.as_ref()),
         );
         let modes = stage.join("modes");

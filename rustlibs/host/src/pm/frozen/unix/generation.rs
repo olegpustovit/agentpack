@@ -277,7 +277,7 @@ pub(super) fn locations(project: &Path) -> Result<(PathBuf, PathBuf, PathBuf), E
             PathBuf::from(path).join("projects").join(&hash)
         }
         Some(_) => return Err(unsupported("staging root must be absolute")),
-        None => std::env::temp_dir().join(format!("agentpack-{hash}")),
+        None => libraries::staging_parent().join(format!("agentpack-{hash}")),
     };
     Ok((home, state, root.join("modes")))
 }

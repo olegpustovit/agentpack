@@ -216,7 +216,7 @@ fn hooks(
     let hash: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
     let state = home.join("projects").join(&hash);
     let root = std::env::var_os("AGENTPACK_STAGING_ROOT").map_or_else(
-        || std::env::temp_dir().join(format!("agentpack-{hash}")),
+        || crate::libraries::staging_parent().join(format!("agentpack-{hash}")),
         |p| PathBuf::from(p).join("projects").join(&hash),
     );
     let modes = root.join("modes");
