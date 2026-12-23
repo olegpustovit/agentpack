@@ -1579,19 +1579,20 @@ mod tests {
         let patch = conversation.ingest(payload).unwrap().unwrap().patch;
         let Patch::Configuration(mut options) = patch else { panic!("expected chat configuration"); };
         let [model] = options.as_mut_slice() else { panic!("expected one model setting"); };
-        assert!(Selection::from_option(model, 0).is_none());
-        assert!(Selection::from_option(model, 2).is_none());
+        assert!(Selection::from_option(model, 0, None).is_none());
+        assert!(Selection::from_option(model, 2, None).is_none());
         let ConfigKind::Choice { choices, .. } = &model.kind else { panic!("expected model options") };
         assert_eq!(choices[2].disabled_reason.as_deref(), Some("No sign-in"));
-        let selected = Selection::from_option(model, 1).unwrap();
+        let selected = Selection::from_option(model, 1, None).unwrap();
         assert_eq!(serde_json::to_value(&selected).unwrap(), "large");
         selected.apply(model);
-        assert!(Selection::from_option(model, 1).is_none());
+        assert!(Selection::from_option(model, 1, None).is_none());
         assert!(conversation.ingest(br#"{"seq":2,"kind":"config_option_update","payload":{"_subagent":"helper","configOptions":[]}}"#).unwrap().is_none());
         let patch = conversation.ingest(br#"{"seq":3,"kind":"config_option_update","payload":{"configOptions":[{"type":"boolean","id":"verbose","currentValue":false}]}}"#).unwrap().unwrap().patch;
         let Patch::Configuration(options) = patch else { panic!("expected replacement options"); };
         let [toggle] = options.as_slice() else { panic!("expected one toggle"); };
-        assert_eq!(serde_json::to_value(Selection::from_option(toggle, 1).unwrap()).unwrap(), true);
+        assert_eq!(serde_json::to_value(Selection::from_option(toggle, 1, None).unwrap()).unwrap(), true);
+        assert!(matches!(Selection::from_option(toggle, 0, Some(1)), Some(Selection::Toggle(false))));
     }
 
     #[test]

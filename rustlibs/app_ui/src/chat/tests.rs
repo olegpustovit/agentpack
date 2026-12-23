@@ -379,7 +379,7 @@ fn model_menu_explains_disabled_models_and_keeps_toggles_open() {
     let mut config = ChatConfig::new(&store.chats[0]);
     let mut draw = |ui: &mut Ui| {
         ui.node("space", Node::DEFAULT.h_px(500.0));
-        if let Some(action) = config.draw(ui, &ConfigView { harness: "codex", options, pending: &|_| None, context: None, switch: false, missing: &[] }) { config.apply(action); }
+        if let Some(action) = config.draw(ui, &ConfigView { harness: "codex", options, pending: &|_| None, context: None, switch: false, missing: &[], omp_roles: None }) { config.apply(action); }
     };
     let mut ui = crate::doc::frames(0, &mut draw);
     for _ in 0..3 { config_frame(&mut ui, &[], &mut draw); }
@@ -390,4 +390,39 @@ fn model_menu_explains_disabled_models_and_keeps_toggles_open() {
     assert!(checked(&ui, "Small") && checked(&ui, "Brief") && !checked(&ui, "Fast mode"));
     click_config(&mut ui, Role::MenuItem, "Fast mode", &mut draw);
     assert!(checked(&ui, "Fast mode"));
+}
+
+#[test]
+fn omp_model_menu_picks_roles_and_opens_settings() {
+    use app_core::store::{ConfigChoice, ConfigKind, ConfigRole, ConfigSetting};
+    use pxui::ui::Node;
+
+    let select = |name: &str, role, ids: &[&str]| ConfigSetting {
+        id: name.into(), name: name.into(), role,
+        kind: ConfigKind::Choice { selected: 0, choices: ids.iter().map(|&id| ConfigChoice {
+            id: id.into(), name: id.into(), group: "".into(), unavailable: false, disabled_reason: None, dangerous: false,
+        }).collect() },
+    };
+    let options = [select("model", ConfigRole::Model, &["p/small", "p/large"]), select("effort", ConfigRole::Effort, &["low", "high"])];
+    let roles = [("Thinking", "p/large:high".into()), ("Fast", "p/small:medium".into()), ("Missing", "p/missing:high".into())];
+    for (name, expected) in [("Thinking · p/large", (1, Some((1, 1)))), ("Fast · p/small", (0, None)), ("Oh My Pi settings…", (2, None))] {
+        let mut config = ChatConfig::default();
+        let mut picked = None;
+        let mut draw = |ui: &mut Ui| {
+            ui.node("space", Node::DEFAULT.h_px(500.0));
+            match config.draw(ui, &ConfigView { harness: "omp", options: &options, pending: &|_| None, context: None, switch: false, missing: &[], omp_roles: Some(&roles) }) {
+                Some(ConfigAction::Role { model: (0, model), effort }) => picked = Some((model, effort)),
+                Some(ConfigAction::OmpSettings) => picked = Some((2, None)),
+                _ => {}
+            }
+        };
+        let mut ui = crate::doc::frames(0, &mut draw);
+        for _ in 0..3 { config_frame(&mut ui, &[], &mut draw); }
+        click_config(&mut ui, Role::Button, "p/small, low effort", &mut draw);
+        click_config(&mut ui, Role::Button, "Choose a model", &mut draw);
+        assert!(testing::find(&ui, Role::Label, "Roles").is_some());
+        assert!(testing::find(&ui, Role::MenuItem, "Missing · p/missing").is_none());
+        click_config(&mut ui, Role::MenuItem, name, &mut draw);
+        assert_eq!(picked, Some(expected));
+    }
 }

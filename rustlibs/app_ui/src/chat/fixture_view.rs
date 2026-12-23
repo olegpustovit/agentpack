@@ -185,7 +185,7 @@ impl ChatView {
                 let configuration = &mut self.configurations[self.chat];
                 let mut configured = None;
                 if let Some(edit) = composer.draw(ui, &ask, &mut |ui| {
-                    configured = configuration.draw(ui, &ConfigView { harness, options: &chat.config, pending: &|_| None, context: None, switch: true, missing: &[] });
+                    configured = configuration.draw(ui, &ConfigView { harness, options: &chat.config, pending: &|_| None, context: None, switch: true, missing: &[], omp_roles: None });
                 }) {
                     action = Some(Action::Compose(edit));
                 }

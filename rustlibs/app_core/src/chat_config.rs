@@ -10,10 +10,10 @@ pub enum Selection {
 }
 
 impl Selection {
-    pub fn from_option(option: &ConfigSetting, index: usize) -> Option<Self> {
+    pub fn from_option(option: &ConfigSetting, index: usize, pending: Option<usize>) -> Option<Self> {
         match &option.kind {
-            ConfigKind::Toggle(on) if index <= 1 && *on != (index != 0) => Some(Self::Toggle(index != 0)),
-            ConfigKind::Choice { selected, choices } if *selected != index => choices.get(index)
+            ConfigKind::Toggle(on) if index <= 1 && pending.unwrap_or(usize::from(*on)) != index => Some(Self::Toggle(index != 0)),
+            ConfigKind::Choice { selected, choices } if pending.unwrap_or(*selected) != index => choices.get(index)
                 .filter(|choice| !choice.unavailable).map(|choice| Self::Choice(choice.id.clone())),
             _ => None,
         }

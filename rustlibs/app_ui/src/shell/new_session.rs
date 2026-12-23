@@ -1158,7 +1158,7 @@ impl NewSheet {
                     let index = options.iter().position(|option| option.id == setting.id)?;
                     picks.iter().find(|(row, _)| *row == index).map(|(_, pick)| *pick)
                 };
-                let action = self.config.draw(ui, &ConfigView { harness: &self.harness, options, pending: &pending, context: None, switch: false, missing: &[] });
+                let action = self.config.draw(ui, &ConfigView { harness: &self.harness, options, pending: &pending, context: None, switch: false, missing: &[], omp_roles: None });
                 if let Some(ConfigAction::Choose(index, pick) | ConfigAction::Toggle(index, pick)) = action {
                     if let Some((_, value)) = self.option_picks.iter_mut().find(|(row, _)| *row == index) { *value = pick; } else { self.option_picks.push((index, pick)); }
                     dirty = true;

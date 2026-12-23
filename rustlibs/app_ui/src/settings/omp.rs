@@ -2,7 +2,7 @@
 use app_core::text::Text;
 use smallvec::SmallVec;
 use super::*;
-use app_core::readers::system_panes::{OmpAvailability, OmpCatalog, OmpModel};
+use app_core::readers::system_panes::{omp_role_model, OmpAvailability, OmpCatalog, OmpModel, OMP_LEVELS};
 use pxui::ui::{Align, Justify, Size};
 use pxui::Role;
 
@@ -37,7 +37,6 @@ const TABS: [(&str, &str); 10] = [("roles", "Models"), ("model", "Model"), ("int
     ("files", "Files"), ("shell", "Shell"), ("tools", "Tools"), ("tasks", "Tasks"), ("providers", "Providers")];
 const ROLES: [(&str, &str); 11] = [("@default", "Default role"), ("@smol", "Fast role"), ("@slow", "Thinking role"), ("@vision", "Vision role"), ("@plan", "Architect role"),
     ("@commit", "Commit role"), ("@tiny", "Tiny role"), ("@memory", "Memory role"), ("@task", "Subtask role"), ("@advisor", "Advisor role"), ("@widget", "Job widgets role")];
-const LEVELS: [&str; 8] = ["off", "minimal", "low", "medium", "high", "xhigh", "max", "auto"];
 
 /// The pane's own choices and the edit under way.
 #[derive(Default)]
@@ -56,12 +55,6 @@ impl OmpSetting {
     fn role(&self) -> bool { self.key.starts_with("modelRoles.") }
     fn matches(&self, words: &str) -> bool { words.split_whitespace().all(|word| self.search.contains(word)) }
     fn names_role(&self) -> bool { self.kind.as_ref() == "string" && ROLES.iter().any(|(id, _)| *id == self.editable.as_ref()) }
-}
-
-// "provider/id[:level]"; only a known level is a suffix, since an id may hold a colon.
-fn model_of(value: &str) -> Option<(&str, &str)> {
-    let slash = value.find('/')?;
-    Some(value.rsplit_once(':').filter(|(selector, level)| selector.len() > slash && LEVELS.contains(level)).unwrap_or((value, "")))
 }
 
 fn accepts(key: &str, kind: &str) -> bool {
@@ -145,7 +138,7 @@ impl Panes {
         let pending = self.omp_pending.as_ref().filter(|(key, _)| *key == row.key).map(|(_, change)| change);
         let changed = match pending { Some(change) => !matches!(change, OmpChange::Reset), None => row.inherited.is_some() };
         let send = |change| Some((self.view.draft.clone().filter(|(key, _)| *key != row.key), Some(PaneAction::Omp(row.key.clone(), change))));
-        let model = row.role().then(|| model_of(match pending { Some(OmpChange::Edit { value, .. }) => value, Some(OmpChange::Reset) => "", _ => &row.editable })).flatten();
+        let model = row.role().then(|| omp_role_model(match pending { Some(OmpChange::Edit { value, .. }) => value, Some(OmpChange::Reset) => "", _ => &row.editable })).flatten();
         let missing = model.and_then(|(selector, _)| availability(self.catalog(), selector));
         ui.id(pxui::ui::key_of(1, &row.key), |ui| { ui.column(Node::column().w(Size::Grow), |ui| {
             let mut sign_in = false;
@@ -281,7 +274,7 @@ impl Settings {
         };
         let query = Text::lowercase(&form.query);
         let shown: SmallVec<[&OmpModel; 32]> = catalog.models.iter().filter(|model| accepts(&form.key, &model.kind) && (Text::lowercase(&model.name).contains(query.as_str()) || Text::lowercase(&model.selector).contains(query.as_str()))).collect();
-        let users: SmallVec<[_; 64]> = self.panes.omp.iter().flatten().filter(|row| row.role()).filter_map(|row| Some((row.key.strip_prefix("modelRoles.")?, model_of(&row.editable)?.0))).collect();
+        let users: SmallVec<[_; 64]> = self.panes.omp.iter().flatten().filter(|row| row.role()).filter_map(|row| Some((row.key.strip_prefix("modelRoles.")?, omp_role_model(&row.editable)?.0))).collect();
         let tall = (ui.content_rect().h * 0.5).min(480.0);
         ui.column(Node::column().w(Size::Grow).margin(Edges::xy(-S[2], 0.0)), |ui| {
             columns(ui, 28.0, ["Model", "Input", "Ctx", "Max out", "$/M in·out"].map(|text| (text, META.size(12.0).weight(500))), |_| {});
@@ -329,7 +322,7 @@ impl Settings {
 fn thinking(ui: &mut Ui, level: &str) {
     if level.is_empty() { return; }
     ui.row(FIT.gap(S[1]).align(Align::Center), |ui| {
-        let rank = LEVELS[1..7].iter().position(|step| *step == level).unwrap_or(0);
+        let rank = OMP_LEVELS[1..7].iter().position(|step| *step == level).unwrap_or(0);
         if rank > 0 { for step in 0..5 { ui.node(step as i64, Node::DEFAULT.w_px(6.0).h_px(6.0).look(pxui::theme::Look::NONE.fill(ink(TEXT)).opacity(if step < rank { 1.0 } else { 0.35 }))); } }
         ui.label(level, META.weight(600));
     });
@@ -402,9 +395,9 @@ mod tests {
 
     #[test]
     fn settings_omp_reads_a_level_only_after_the_model() {
-        assert_eq!(model_of("fixture/fast:high"), Some(("fixture/fast", "high")));
-        assert_eq!(model_of("fixture/fast:2026"), Some(("fixture/fast:2026", "")));
-        assert_eq!(model_of("@smol"), None);
+        assert_eq!(omp_role_model("fixture/fast:high"), Some(("fixture/fast", "high")));
+        assert_eq!(omp_role_model("fixture/fast:2026"), Some(("fixture/fast:2026", "")));
+        assert_eq!(omp_role_model("@smol"), None);
         assert!(accepts("modelRoles.memory", "tiny") && !accepts("modelRoles.default", "tiny"));
     }
 

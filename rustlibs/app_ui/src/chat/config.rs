@@ -2,7 +2,7 @@
 use app_core::text::Text;
 use smallvec::SmallVec;
 use super::composer::small_edge;
-use super::popover::{chevron, menu, menu_width, popover, Picked, Row};
+use super::popover::{chevron, menu, menu_rows, popover, Picked, Row};
 use crate::kit::{self, ink, BODY, CTL, META, S, SMALL, SURFACE, TEXT, TEXT2};
 use crate::shell::session_head::harness_name;
 use app_core::store::{ConfigKind, ConfigRole, ConfigSetting};
@@ -14,6 +14,8 @@ use pxui::{Fill, KeyCode, Mods, Point, Pressable, Rect, Response, Rgba, Role, Ui
 pub enum ConfigAction {
     Choose(usize, usize),
     Toggle(usize, usize),
+    Role { model: (usize, usize), effort: Option<(usize, usize)> },
+    OmpSettings,
     /// The chat carries on with another agent.
     ContinueWith(&'static str),
     /// Sends the agent's own /compact or /context.
@@ -45,6 +47,8 @@ pub struct ConfigView<'a> {
     pub switch: bool,
     /// The agents its machine does not have.
     pub missing: &'a [Box<str>],
+    /// Oh My Pi chat roles, when the settings page can be opened from here.
+    pub omp_roles: Option<&'a [(&'static str, Box<str>)]>,
 }
 
 const LIT: States = States::of(Look::NONE.fill(ink(SURFACE)));
@@ -75,6 +79,8 @@ impl Config {
     /// The context popover is open, so its breakdown is wanted.
     pub fn shows_context(&self) -> bool { matches!(self.open, Some((Open::Context, _))) }
 
+    pub fn shows_models(&self) -> bool { matches!(self.open, Some((Open::Effort { models: true, .. }, _))) }
+
     /// The agents that could take over are listed, so which of them are installed is wanted.
     pub fn shows_agents(&self) -> bool { matches!(self.open, Some((Open::Effort { agents: true, .. }, _))) }
 
@@ -89,7 +95,7 @@ impl Config {
     /// Opens the model and effort popover, as its word does.
     pub fn show_model(&mut self) { self.wanted = true; }
 
-    pub fn draw(&mut self, ui: &mut Ui, view: &ConfigView<'_>) -> Option<ConfigAction> {
+    pub fn draw<'a>(&mut self, ui: &mut Ui, view: &ConfigView<'a>) -> Option<ConfigAction> {
         let mut action = None;
         let selected = |i: usize| {
             let option = &view.options[i];
@@ -180,43 +186,57 @@ impl Config {
                     self.lit = None;
                     action = Some(ConfigAction::Menu);
                 } else if models {
-                    let mut rows = SmallVec::<[_; 64]>::new();
-                    if let Some((option, at, choices)) = model {
-                        rows.push(Row::head("Model"));
-                        rows.extend(choices.iter().enumerate().map(|(i, choice)| Row::Item { text: &choice.name, note: choice.disabled_reason.as_deref().unwrap_or(if choice.unavailable { "Unavailable" } else { "" }), checked: Some(i == at), keys: "", danger: false, off: choice.unavailable, action: ConfigAction::Choose(option, i) }));
-                    }
-                    if let Some((option, at, choices)) = effort {
-                        if let Some(default) = choices.iter().position(|choice| &*choice.id == "default").filter(|default| *default != at) {
-                            if !rows.is_empty() { rows.push(Row::Gap(11.0)); }
-                            rows.push(Row::Item { text: "Default effort", note: "", checked: None, keys: "", danger: false, off: false, action: ConfigAction::Choose(option, default) });
-                        }
-                    }
-                    for (i, option) in view.options.iter().enumerate().filter(|(_, option)| matches!(option.role, ConfigRole::Other)) {
-                        if !rows.is_empty() { rows.push(Row::Gap(11.0)); }
-                        match &option.kind {
-                            ConfigKind::Toggle(on) => {
-                                let on = selected(i).map_or(*on, |at| at != 0);
-                                rows.push(Row::Item { text: &option.name, note: "", checked: Some(on), keys: "", danger: false, off: false, action: ConfigAction::Toggle(i, usize::from(!on)) });
+                    let rows = |emit: &mut dyn FnMut(Row<'a, ConfigAction>)| {
+                        let have_rows = std::cell::Cell::new(false);
+                        let mut push = |row| { emit(row); have_rows.set(true); };
+                        if let Some((option, at, choices)) = model {
+                            for &(name, ref value) in view.omp_roles.unwrap_or_default() {
+                                let Some((selector, level)) = app_core::readers::system_panes::omp_role_model(value) else { continue };
+                                let Some(index) = choices.iter().position(|choice| !choice.unavailable && choice.id.as_ref() == selector) else { continue };
+                                let effort = effort.and_then(|(option, _, choices)| choices.iter().position(|choice| !choice.unavailable && choice.id.as_ref() == level).map(|index| (option, index)));
+                                if !have_rows.get() { push(Row::head("Roles")); }
+                                push(Row::Item { text: name, note: &choices[index].name, checked: None, keys: level, danger: false, off: false, action: ConfigAction::Role { model: (option, index), effort } });
                             }
-                            ConfigKind::Choice { selected: current, choices } => {
-                                let current = selected(i).unwrap_or(*current);
-                                rows.push(Row::head(&option.name));
-                                rows.extend(choices.iter().enumerate().map(|(at, choice)| Row::Item { text: &choice.name, note: "", checked: Some(at == current), keys: "", danger: false, off: choice.unavailable, action: ConfigAction::Choose(i, at) }));
+                            if have_rows.get() { push(Row::Gap(11.0)); }
+                            push(Row::head("Model"));
+                            choices.iter().enumerate().map(|(i, choice)| Row::Item { text: &choice.name, note: choice.disabled_reason.as_deref().unwrap_or(if choice.unavailable { "Unavailable" } else { "" }), checked: Some(i == at), keys: "", danger: false, off: choice.unavailable, action: ConfigAction::Choose(option, i) }).for_each(&mut push);
+                        }
+                        if let Some((option, at, choices)) = effort {
+                            if let Some(default) = choices.iter().position(|choice| &*choice.id == "default").filter(|default| *default != at) {
+                                if have_rows.get() { push(Row::Gap(11.0)); }
+                                push(Row::Item { text: "Default effort", note: "", checked: None, keys: "", danger: false, off: false, action: ConfigAction::Choose(option, default) });
                             }
                         }
-                    }
-                    if view.switch {
-                        if !rows.is_empty() { rows.push(Row::Gap(11.0)); }
-                        rows.push(Row::More { text: "Continue with", open: agents, action: ConfigAction::Menu });
-                    }
+                        for (i, option) in view.options.iter().enumerate().filter(|(_, option)| matches!(option.role, ConfigRole::Other)) {
+                            if have_rows.get() { push(Row::Gap(11.0)); }
+                            match &option.kind {
+                                ConfigKind::Toggle(on) => {
+                                    let on = selected(i).map_or(*on, |at| at != 0);
+                                    push(Row::Item { text: &option.name, note: "", checked: Some(on), keys: "", danger: false, off: false, action: ConfigAction::Toggle(i, usize::from(!on)) });
+                                }
+                                ConfigKind::Choice { selected: current, choices } => {
+                                    let current = selected(i).unwrap_or(*current);
+                                    push(Row::head(&option.name));
+                                    choices.iter().enumerate().map(|(at, choice)| Row::Item { text: &choice.name, note: "", checked: Some(at == current), keys: "", danger: false, off: choice.unavailable, action: ConfigAction::Choose(i, at) }).for_each(&mut push);
+                                }
+                            }
+                        }
+                        if view.omp_roles.is_some() {
+                            if have_rows.get() { push(Row::Gap(11.0)); }
+                            push(Row::Item { text: "Oh My Pi settings…", note: "", checked: None, keys: "", danger: false, off: false, action: ConfigAction::OmpSettings });
+                        }
+                        if view.switch {
+                            if have_rows.get() { push(Row::Gap(11.0)); }
+                            push(Row::More { text: "Continue with", open: agents, action: ConfigAction::Menu });
+                        }
+                    };
                     let word = self.model;
-                    let picked = menu(ui, "model-menu", "Model", Point::new(word.x + word.w / 2.0, word.y - 6.0), 0.5, 224.0, true, &rows, &mut self.lit);
+                    let (picked, w) = menu_rows(ui, "model-menu", "Model", Point::new(word.x + word.w / 2.0, word.y - 6.0), 0.5, 224.0, true, &rows, &mut self.lit);
                     if agents {
                         let agent_rows = AGENTS.map(|id| {
                             let missing = view.missing.iter().any(|name| &**name == id);
                             Row::Item { text: harness_name(id), note: if missing { "Not installed" } else { "" }, checked: None, keys: "", danger: false, off: missing || id == view.harness, action: ConfigAction::ContinueWith(id) }
                         });
-                        let w = menu_width(ui, &rows, 224.0);
                         let mut lit = None;
                         let at = Point::new(word.x + (word.w + w) / 2.0 - 2.0, word.y - 6.0);
                         if let Picked::Row(ConfigAction::ContinueWith(id)) = menu(ui, "agents-menu", "Continue with", at, 0.0, 192.0, true, &agent_rows, &mut lit) {
@@ -314,6 +334,10 @@ impl Config {
     }
 
     pub fn apply(&mut self, action: ConfigAction) {
+        if matches!(action, ConfigAction::Role { .. } | ConfigAction::OmpSettings) {
+            self.open = None;
+            self.lit = None;
+        }
         if let ConfigAction::Choose(index, value) | ConfigAction::Toggle(index, value) = action {
             if let Some(choice) = self.choices.get_mut(index) { *choice = Some(value); }
             // Toggles and the effort slider can be adjusted again in place.
@@ -415,7 +439,7 @@ fn live_configuration_frame_shows_gateway_options_and_the_pending_choice() {
         }).collect() },
     }];
     let mut config = Config::default();
-    let view = |pending| ConfigView { harness: "claude", options: &options, pending, context: None, switch: false, missing: &[] };
+    let view = |pending| ConfigView { harness: "claude", options: &options, pending, context: None, switch: false, missing: &[], omp_roles: None };
     // The composer is at the bottom of the window: its menus open upwards.
     let low = |ui: &mut Ui| { ui.node("space", Node::DEFAULT.h_px(200.0)); };
     let mut ui = crate::doc::frames(2, &mut |ui| { low(ui); config.draw(ui, &view(&|_| None)); });
