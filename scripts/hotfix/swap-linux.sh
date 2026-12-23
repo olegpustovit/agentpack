@@ -17,6 +17,11 @@ for _ in $(seq 45); do
     sleep 2
     pid=$(gateway)
     if [ "$pid" != 0 ] && [ "$pid" != "$old" ] && healthy; then
+        # The command line's own copy, where its libraries match.
+        for cli in "$HOME/.local/bin/ap" "$HOME/.local/bin/agentpack"; do
+            [ -f "$cli" ] && "$release/ap" verify-installed "$HOME/.local/bin" >/dev/null || continue
+            cp -p "$release/ap" "$cli.new" && mv -f "$cli.new" "$cli"
+        done
         echo "$(hostname -s): healthy on $version"
         exit 0
     fi
