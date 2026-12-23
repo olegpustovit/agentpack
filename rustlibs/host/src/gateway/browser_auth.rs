@@ -158,10 +158,9 @@ pub(super) fn status(
         .and_then(|hash| browser_session(db, &hash).ok().flatten())
         .map_or_else(String::new, |session| session.email);
     let mut response = serde_json::json!({"claimed":claimed,"legacy":legacy,"authenticated":!email.is_empty(),"email":email});
-    if let Ok(name) = hostname::get() {
-        if !name.is_empty() {
-            response["node_name"] = name.to_string_lossy().as_ref().into();
-        }
+    let name = mesh::display_name();
+    if !name.is_empty() {
+        response["node_name"] = name.into();
     }
     if !join_peer.is_empty() {
         response["join_phase"] = if accounts {

@@ -5,6 +5,7 @@ use crate::state::obs;
 use std::collections::HashMap;
 use std::io::Write;
 
+pub(super) mod link;
 mod peers;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};

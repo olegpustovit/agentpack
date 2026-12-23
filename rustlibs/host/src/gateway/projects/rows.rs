@@ -10,7 +10,10 @@ use serde_json::json;
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
-    sync::{atomic::AtomicUsize, LazyLock, Mutex},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        LazyLock, Mutex,
+    },
     time::SystemTime,
 };
 
@@ -183,33 +186,75 @@ fn worktrees(
 
 type Status = (String, String, usize, usize);
 
+static STATUS: ListingCache<(PathBuf, String), Option<Status>> = Mutex::new(BTreeMap::new());
+
+fn listed_status(directory: &Path) -> Option<Status> {
+    let id = folder_identity(directory)?;
+    listing_cached(&STATUS, (directory.to_owned(), id), || checkout_status(directory))
+}
+
+// Git answers slowly for one checkout and a machine can hold hundreds, so a listing asks for several at once.
+fn read_statuses(directories: &[PathBuf]) {
+    let next = AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for _ in 0..directories.len().min(8) {
+            scope.spawn(|| {
+                while let Some(directory) = directories.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    listed_status(directory);
+                }
+            });
+        }
+    });
+}
+
 fn checkout_status(directory: &Path) -> Option<Status> {
-    let head = checkout::git(directory, &["rev-parse", "--verify", "HEAD"])?;
-    let branch = checkout::git(directory, &["symbolic-ref", "--quiet", "--short", "HEAD"])
-        .unwrap_or_default();
     let status = checkout::git(
         directory,
-        &["status", "--porcelain=v1", "-z", "--untracked-files=normal"],
+        &["status", "--porcelain=v2", "--branch", "--no-ahead-behind", "-z", "--untracked-files=normal"],
     )?;
-    let mut files = status.split_terminator('\0');
-    let mut dirty = 0;
-    let mut untracked = 0;
-    while let Some(file) = files.next() {
-        if file.starts_with("?? ") {
+    let (mut head, mut branch, mut dirty, mut untracked) = ("", "", 0, 0);
+    let mut entries = status.split_terminator('\0');
+    while let Some(entry) = entries.next() {
+        if let Some(oid) = entry.strip_prefix("# branch.oid ") {
+            head = oid;
+        } else if let Some(name) = entry.strip_prefix("# branch.head ") {
+            branch = name;
+        } else if entry.starts_with("? ") {
             untracked += 1;
-        } else {
+        } else if !entry.starts_with('#') {
             dirty += 1;
-            if file
-                .as_bytes()
-                .iter()
-                .take(2)
-                .any(|b| matches!(b, b'R' | b'C'))
-            {
-                files.next();
+            // A rename's old path follows as an entry of its own.
+            if entry.starts_with("2 ") {
+                entries.next();
             }
         }
     }
-    Some((head.trim().into(), branch.trim().into(), dirty, untracked))
+    let branch = if branch == "(detached)" { "" } else { branch };
+    (!head.is_empty() && head != "(initial)").then(|| (head.into(), branch.into(), dirty, untracked))
+}
+
+#[test]
+fn one_status_reads_the_head_branch_and_changes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let git = |args: &[&str]| {
+        let identity = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"];
+        assert!(std::process::Command::new("git").current_dir(dir).args(identity).args(args).output().unwrap().status.success());
+    };
+    git(&["init", "-q", "-b", "main"]);
+    assert!(checkout_status(dir).is_none(), "nothing is committed yet");
+    for name in ["old", "kept"] {
+        std::fs::write(dir.join(name), name.repeat(50)).unwrap();
+    }
+    git(&["add", "."]);
+    git(&["commit", "-qm", "first"]);
+    git(&["mv", "old", "new"]);
+    std::fs::write(dir.join("kept"), "changed").unwrap();
+    std::fs::write(dir.join("extra"), "").unwrap();
+    let (head, branch, dirty, untracked) = checkout_status(dir).unwrap();
+    assert_eq!((head.len(), branch.as_str(), dirty, untracked), (40, "main", 2, 1));
+    git(&["checkout", "-q", "--detach"]);
+    assert_eq!(checkout_status(dir).unwrap().1, "");
 }
 
 pub(in crate::gateway) fn projects(g: &mut Gateway, request: Request, call: &Call) {
@@ -389,6 +434,11 @@ pub(in crate::gateway) fn rows_for(
             }
         }
     }
+    if selected.is_none() {
+        let known = |checkout: &&Checkout| !checkout.branch.is_empty() && !background_read_blocked(&checkout.directory);
+        let checkouts = groups.values().flat_map(|group| group.checkouts.values());
+        read_statuses(&checkouts.filter(known).map(|checkout| checkout.directory.clone()).collect::<Vec<_>>());
+    }
     let mut result = Vec::new();
     for (id, group) in groups {
         let mut checkouts: Vec<_> = group.checkouts.into_values().collect();
@@ -463,14 +513,10 @@ pub(in crate::gateway) fn rows_for(
             if background_read_blocked(&checkout.directory) {
                 continue;
             }
-            static STATUS: ListingCache<(PathBuf, String), Option<Status>> =
-                Mutex::new(BTreeMap::new());
-            let read = || checkout_status(&checkout.directory);
             let status = if selected.is_none() {
-                folder_identity(&checkout.directory)
-                    .and_then(|id| listing_cached(&STATUS, (checkout.directory.clone(), id), read))
+                listed_status(&checkout.directory)
             } else {
-                read()
+                checkout_status(&checkout.directory)
             };
             if let Some((head, branch, dirty, untracked)) = status {
                 if checkout.directory == directory {

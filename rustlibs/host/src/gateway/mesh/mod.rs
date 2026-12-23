@@ -36,6 +36,21 @@ pub(super) fn self_names() -> (String, String) {
     }
 }
 
+/// This machine's name as its peers show it, asked of Tailscale until it answers once: a Mac's
+/// host name can be one the network made up.
+pub(super) fn display_name() -> String {
+    static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    if let Some(name) = NAME.get() {
+        return name.clone();
+    }
+    match local::snapshot() {
+        Ok(status) if !status.me.host_name.is_empty() => {
+            NAME.get_or_init(|| status.me.host_name).clone()
+        }
+        _ => local_hostname(),
+    }
+}
+
 fn local_hostname() -> String {
     hostname::get()
         .map(|h| h.to_string_lossy().into_owned())

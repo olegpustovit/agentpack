@@ -63,7 +63,7 @@ fn poll(hub: Hub, sender: mesh::Sender, stop: Arc<AtomicBool>) {
 
 struct Relay {
     target: (SocketAddr, bool),
-    agent: ureq::Agent,
+    link: link::Link,
     stop: mpsc::Sender<()>,
 }
 
@@ -75,17 +75,9 @@ impl Relay {
         address: SocketAddr,
         enrolled: bool,
     ) -> Self {
-        let agent = ureq::Agent::new_with_config(
-            ureq::Agent::config_builder()
-                .proxy(None)
-                .max_redirects(0)
-                .http_status_as_error(false)
-                .timeout_connect(Some(Duration::from_secs(5)))
-                .timeout_recv_response(Some(Duration::from_secs(5)))
-                .build(),
-        );
+        let link = link::Link::default();
         let (stop, closed) = mpsc::channel();
-        let run = (hub.clone(), sender.clone(), agent.clone());
+        let run = (hub.clone(), sender.clone(), link.clone());
         let path = if enrolled {
             "/api/sync/events"
         } else {
@@ -103,7 +95,7 @@ impl Relay {
         }
         Self {
             target: (address, enrolled),
-            agent,
+            link,
             stop,
         }
     }
@@ -112,14 +104,14 @@ impl Relay {
 impl Drop for Relay {
     fn drop(&mut self) {
         let _ = self.stop.send(());
-        self.agent.clone().shutdown();
+        self.link.close();
     }
 }
 
 fn relay(
     hub: Hub,
     sender: mesh::Sender,
-    agent: ureq::Agent,
+    link: link::Link,
     node: &str,
     url: &str,
     closed: Receiver<()>,
@@ -127,6 +119,7 @@ fn relay(
     let mut delay = Duration::from_secs(1);
     let mut failed = false;
     while matches!(closed.try_recv(), Err(mpsc::TryRecvError::Empty)) && sender.alive() {
+        let Some(agent) = link.agent() else { return };
         let result = agent.get(url).header("Accept", "text/event-stream").call();
         if let Ok(mut response) = result {
             if response.status() == 404 {
@@ -136,7 +129,10 @@ fn relay(
                 failed = false;
                 delay = Duration::from_secs(1);
                 read(
-                    &mut response.body_mut().with_config().limit(u64::MAX).reader(),
+                    link::watched(
+                        agent.clone(),
+                        response.body_mut().with_config().limit(u64::MAX).reader(),
+                    ),
                     |mut message| {
                         if message.topic == "state" {
                             let id = node.to_owned();

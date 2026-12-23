@@ -2,7 +2,10 @@
 // from its worker, its stored log, or the owning peer.
 use super::*;
 use crate::state::obs;
-use events::{Frame, Subscription};
+use events::{
+    link::{watched, Link},
+    Frame, Subscription,
+};
 use std::io::{BufRead, BufReader};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -31,7 +34,7 @@ struct Follow {
     peer: Option<SocketAddr>,
     user: (String, String),
     send: SyncSender<Frame>,
-    client: ureq::Agent,
+    link: Link,
     closed: Arc<AtomicBool>,
 }
 
@@ -39,7 +42,7 @@ struct Follow {
 pub(in crate::gateway) struct Cancel(Arc<Cancellation>);
 
 struct Cancellation {
-    client: ureq::Agent,
+    link: Link,
     closed: Arc<AtomicBool>,
     stream: SyncSender<Frame>,
     changes: SyncSender<Frame>,
@@ -48,7 +51,7 @@ struct Cancellation {
 impl Cancel {
     pub(in crate::gateway) fn close(&self) {
         if !self.0.closed.swap(true, Ordering::AcqRel) {
-            self.0.client.clone().shutdown();
+            self.0.link.close();
             let _ = self.0.changes.try_send(Frame::Closed);
             let _ = self.0.stream.try_send(Frame::Closed);
         }
@@ -88,17 +91,10 @@ pub(in crate::gateway) fn start(
         .filter(|node| mesh::node_id(g.db).is_ok_and(|local| local != *node));
     let peer = remote.and_then(|node| mesh::target(g, &node).ok());
     let user = viewer.map(|a| (a.email, a.incarnation)).unwrap_or_default();
-    let client = ureq::Agent::config_builder()
-        .proxy(None)
-        .max_redirects(0)
-        .http_status_as_error(false)
-        .timeout_connect(Some(Duration::from_secs(3)))
-        .timeout_recv_response(Some(Duration::from_secs(10)))
-        .build()
-        .new_agent();
+    let link = Link::default();
     let changes = g.events.listen();
     let cancel = Cancel(Arc::new(Cancellation {
-        client: client.clone(),
+        link: link.clone(),
         closed: Arc::default(),
         stream: subscription.sender(),
         changes: changes.sender(),
@@ -111,7 +107,7 @@ pub(in crate::gateway) fn start(
         peer,
         user,
         send: subscription.sender(),
-        client,
+        link,
         closed: Arc::clone(&cancel.0.closed),
     };
     let logs = g.logs.hook.logs();
@@ -311,7 +307,8 @@ impl Follow {
     }
 
     fn relay(&self, url: &str, bearer: Option<&str>, since: &mut i64) -> Result<(), Failed> {
-        let mut request = self.client.get(url).header("Accept", "text/event-stream");
+        let client = self.link.agent().ok_or(Failed::Closed)?;
+        let mut request = client.get(url).header("Accept", "text/event-stream");
         if let Some(bearer) = bearer {
             request = request.header("Authorization", bearer);
         } else if !self.user.0.is_empty() {
@@ -333,7 +330,10 @@ impl Follow {
             200 => {}
             status => return Err(Failed::Other(format!("conversation stream: HTTP {status}"))),
         }
-        let reader = BufReader::new(response.body_mut().with_config().limit(u64::MAX).reader());
+        let reader = BufReader::new(watched(
+            client.clone(),
+            response.body_mut().with_config().limit(u64::MAX).reader(),
+        ));
         let (mut id, mut kind, mut data) = (String::new(), String::new(), String::new());
         for line in reader.split(b'\n') {
             let line = line.map_err(|_| Failed::Other("peer unreachable".into()))?;
