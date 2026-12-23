@@ -83,10 +83,10 @@ pub struct Crew {
     pub clock: Clock,
 }
 
-pub struct Clock(pub fn(u64) -> String);
+pub struct Clock(pub fn(u64) -> app_core::text::Text);
 
 impl Default for Clock {
-    fn default() -> Self { Self(|_| String::new()) }
+    fn default() -> Self { Self(|_| Default::default()) }
 }
 
 /// What an open confirmation removes.
@@ -210,6 +210,8 @@ pub struct Draft {
     pub exclude_projects: Vec<Box<str>>,
     pub exclude_machines: Vec<Box<str>>,
     look: Look,
+    /// A look's key, and the body and eyes that name it best.
+    nearest: (u64, usize, usize),
     /// Saving was tried, so empty fields say what they need.
     tried: bool,
     /// More is open.

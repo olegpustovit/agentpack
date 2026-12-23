@@ -162,7 +162,7 @@ impl View {
                 let named = |id: &str| {
                     let bare = id.strip_prefix("session-").unwrap_or(id);
                     let row = store.sessions.iter().find(|row| row.id.strip_prefix("session-").unwrap_or(&row.id) == bare);
-                    row.map_or_else(|| bare.chars().take(8).collect(), crate::shell::build_list::session_label)
+                    row.map_or_else(|| bare.chars().take(8).collect(), |row| crate::shell::build_list::session_label(row).into())
                 };
                 let machine = |id: &str| store.gateways.iter().find(|node| node.id.as_ref() == id && !node.name.is_empty()).map_or(id, |node| &node.name).to_owned();
                 (view.title, view.detail) = tools::mcp_label(call, row.status == "in_progress", &named, &machine);

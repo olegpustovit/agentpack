@@ -81,14 +81,15 @@ impl System {
 
     /// The section a System route shows; any other anchor is a place inside Settings, and a machine's page belongs to Machines.
     fn section(&self, route: &Route) -> usize {
-        match route {
-            Route::System { anchor, .. } => match anchor.as_deref() {
-                None | Some("usage") => 0,
-                Some("machines") => 1,
-                Some("memory") if self.memory_available => 2,
-                _ => 3,
-            },
-            _ => 1,
+        match route { Route::System { anchor, .. } => self.section_at(anchor.as_deref()), _ => 1 }
+    }
+
+    fn section_at(&self, anchor: Option<&str>) -> usize {
+        match anchor {
+            None | Some("usage") => 0,
+            Some("machines") => 1,
+            Some("memory") if self.memory_available => 2,
+            _ => 3,
         }
     }
 
@@ -171,13 +172,12 @@ impl System {
         query: &SystemQuery,
         anchor: Option<&str>,
     ) -> Option<Route> {
-        let route = Route::System { query: query.clone(), anchor: anchor.map(Into::into) };
-        let selected = self.section(&route);
+        let selected = self.section_at(anchor);
         let mut next = None;
         let mut linked = None;
         let content = kit::page_of_parts(ui, SECTIONS[selected].0, |ui| {
             if kit::phone() {
-                ui.row(Node::row().w(Size::Grow).margin(Edges::new(0.0, S[4] - S[7], 0.0, S[5])), |ui| next = self.draw_nav(ui, &route));
+                ui.row(Node::row().w(Size::Grow).margin(Edges::new(0.0, S[4] - S[7], 0.0, S[5])), |ui| next = self.draw_nav(ui, &Route::System { query: query.clone(), anchor: anchor.map(Into::into) }));
             }
             if selected == 0 {
                 match self.usage.draw(ui, Range::from_query(query.range.as_deref())) {

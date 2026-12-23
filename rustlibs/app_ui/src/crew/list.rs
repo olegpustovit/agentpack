@@ -1,5 +1,7 @@
 //! The Agents list and the Crew page (web `threads/thread-list.tsx`, `crew/sheet.tsx`), and what a right click and a deletion ask on every
 //! Agents screen.
+use app_core::text::Text;
+use smallvec::SmallVec;
 use super::face::{face, Mood};
 use super::{clipped, Action, Agent, Confirming, Crew, Thread};
 use crate::kit::{self, Answer, BODY, CTL, LIST_PAD, LIST_W, META, S, TEXT, TEXT2, WASH};
@@ -187,8 +189,8 @@ impl Crew {
                     self.menu = None;
                     return None;
                 };
-                let members: Vec<_> = thread.members.iter().take(64).filter_map(|id| self.agents.iter().find(|agent| agent.id == *id)).collect();
-                let names: Vec<_> = members.iter().map(|agent| if thread.members.len() == 1 { "Agent settings…".into() } else { format!("{} settings…", agent.name) }).collect();
+                let members: SmallVec<[_; 16]> = thread.members.iter().take(64).filter_map(|id| self.agents.iter().find(|agent| agent.id == *id)).collect();
+                let names: SmallVec<[Text; 8]> = members.iter().map(|agent| if thread.members.len() == 1 { "Agent settings…".into() } else { text!("{} settings…", agent.name) }).collect();
                 items[0] = MenuItem::new("Open thread").id(-2);
                 items[1] = MenuItem::new("Copy link").id(-3);
                 for (index, name) in names.iter().enumerate() { items[2 + index] = MenuItem::new(name).id(index as i64); }

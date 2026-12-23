@@ -1,4 +1,5 @@
 //! Feedback for Build close and reopen actions.
+use app_core::text::Text;
 use app_core::client::{Error, ErrorKind};
 use app_core::store::{SessionRow, Store};
 use pxui::Ui;
@@ -84,16 +85,16 @@ impl Visibility {
     }
 
     pub(super) fn draw(&mut self, ui: &mut Ui, store: &Store) -> bool {
-        let title = |changes: &[Change], one: fn(String) -> String| match changes {
+        let title = |changes: &[Change], one: fn(Text) -> Text| match changes {
             [change] => one(store.session(&change.node, &change.session).map_or("chat".into(), session_label)),
-            _ => format!("{} sessions", changes.len()),
+            _ => text!("{} sessions", changes.len()),
         };
         let pressed = match self.feedback.as_mut() {
             Some(Feedback::Closed(undo, deadline)) => {
                 let until = *deadline.get_or_insert_with(|| ui.now() + 4.0);
                 if ui.now() < until {
                     ui.repaint_after(until - ui.now());
-                    let pressed = activity(ui, &format!("Closed {}", title(undo, |name| format!("“{name}”"))), false, &[("Undo", true)]);
+                    let pressed = activity(ui, &text!("Closed {}", title(undo, |name| text!("“{name}”"))), false, &[("Undo", true)]);
                     if pressed.is_some() { self.next = std::mem::take(undo); }
                     pressed
                 } else {
@@ -103,7 +104,7 @@ impl Visibility {
             Some(Feedback::Failed(action, error)) => {
                 let outdated = matches!(error.kind, ErrorKind::NeedsUpdate);
                 let verb = if action.iter().any(|change| change.closed) { "close" } else { "reopen" };
-                let message = format!("Couldn't {verb} {}{}", title(action, |name| name), if outdated { ": Needs update" } else { "" });
+                let message = text!("Couldn't {verb} {}{}", title(action, |name| name), if outdated { ": Needs update" } else { "" });
                 let pressed = activity(ui, &message, true, &[("Retry", !outdated), ("Copy trace", error.trace.is_some()), ("Dismiss", true)]);
                 match pressed {
                     Some("Copy trace") => {

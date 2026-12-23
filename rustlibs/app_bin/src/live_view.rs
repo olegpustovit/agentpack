@@ -691,7 +691,7 @@ impl LiveView {
         let plan = live.controls().map_or(&[][..], |controls| &controls.plan);
         if let Some(change) = self.goal.line(ui, goal, plan, editable, now) { action = Some(Action::Goal(change)); }
         if let Some(row) = session.filter(|row| &*row.conversation_state == "idle" && !row.waiting.is_empty()) {
-            let detail = row.waiting_for(now, &|id| store.sessions.iter().find(|row| *row.id == *id).map(|row| session_label(row)));
+            let detail = row.waiting_for(now, &|id| store.sessions.iter().find(|row| *row.id == *id).map(|row| session_label(row).into()));
             if !detail.is_empty() {
                 app_ui::chat::column(ui, pxui::ui::Edges::xy(0.0, 8.0), |ui| {
                     ui.label_fmt(format_args!("Waiting for {detail} · {agent} wakes by itself"), app_ui::kit::META.ellipsis());

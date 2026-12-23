@@ -51,7 +51,7 @@ pub(crate) fn picker_foot<'a, K: Into<Key>>(ui: &mut Ui, key: K, open: &mut Open
         let text = ui.label(value, style);
         kit::underline(ui, &text, style);
     });
-    ui.a11y_name(&word.handle, &format!("{name}: {value}"));
+    ui.a11y_name(&word.handle, &text!("{name}: {value}"));
     kit_expanded(ui, &word.handle, open.key == Some(key));
     if word.clicked {
         *open = if open.key == Some(key) { Open::default() } else { Open { key: Some(key), fresh: true, ..Open::default() } };

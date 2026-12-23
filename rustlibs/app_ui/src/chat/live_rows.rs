@@ -919,7 +919,7 @@ impl LiveRows {
         let row = ui.row(Node::row().w(Size::Grow).min_h(*CTL).gap(12.0).align(Align::Center), |ui| {
             kit::working_line(ui);
             ui.label(label, markdown::meta().ellipsis());
-            if at > 0 { elapsed(ui, at); } else { super::state::seconds(ui, ui.now() - since); }
+            if at > 0 { elapsed(ui, at); } else { super::state::seconds(ui, ui.now() - since, *META); }
         });
         ui.set_role(&row, pxui::Role::StatusBar, pxui::A11yStates::default());
         ui.a11y_name(&row, label);
@@ -965,7 +965,7 @@ pub fn helper_title(row: &Row) -> &str {
 fn helper(row: &Row) -> Option<&Helper> { match row.extra.as_deref() { Some(Extra::Helper(helper)) => Some(helper), _ => None } }
 
 /// The time since `at`, a Unix time in milliseconds.
-fn elapsed(ui: &mut Ui, at: i64) { super::state::seconds(ui, (app_core::time::now_ms() as i64 - at) as f64 / 1000.0); }
+fn elapsed(ui: &mut Ui, at: i64) { super::state::seconds(ui, (app_core::time::now_ms() as i64 - at) as f64 / 1000.0, *META); }
 
 fn sender_line(ui: &mut Ui, sender: &Sender) -> Option<Route> {
     let mut route = None;

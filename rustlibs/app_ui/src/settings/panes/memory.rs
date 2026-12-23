@@ -79,7 +79,7 @@ impl Panes {
         if self.live_fact(id).is_some_and(|row| matches!(pending(&row.id), Some(MemoryChange::Forget | MemoryChange::Dismiss))) { return; }
         let row = self.live_fact(id).map(|row| (row.id.clone(), row.text.clone(), row.line.clone(), row.state));
         let Some((live, text, line, state)) = row else {
-            loaded(ui, text, &format!("{scope} · loaded"), &mut |_| {});
+            loaded(ui, text, &text!("{scope} · loaded"), &mut |_| {});
             return;
         };
         ui.id(key_of(0, id), |ui| {
@@ -157,7 +157,7 @@ impl Panes {
                     let [before, after] = &row.meta;
                     let pin = match (pinned, over) { (false, _) => "", (_, true) => "pinned, over the 2,000-token cap · ", _ => "pinned · " };
                     let title = row.from.as_ref().map_or("", |(_, title)| title);
-                    let line = format!("{before}{pin}{after}{title}");
+                    let line = text!("{before}{pin}{after}{title}");
                     let from = (line.len() - title.len()) as u32;
                     let words = |ui: &mut Ui, hovered: bool| {
                         let style = meta.grow().wrap();

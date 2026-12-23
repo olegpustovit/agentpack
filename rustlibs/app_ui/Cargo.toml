@@ -14,6 +14,7 @@ fixtures = ["app_core/fixtures"]
 app_core = { path = "../app_core" }
 input = { path = "../../pxui/crates/open/input" }
 pxui = { path = "../../pxui/crates/public/pxui" }
+smallvec = "1"
 
 [dev-dependencies]
 app_core = { path = "../app_core", features = ["fixtures"] }

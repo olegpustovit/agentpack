@@ -535,7 +535,7 @@ impl ProjectPage {
     }
 
     /// The chat or folder pressed since last asked, and the machine it is on.
-    pub(super) fn take_open(&mut self) -> Option<(Box<str>, places::Open)> { self.target.as_ref().map(|target| target.machine.clone()).zip(self.open.take()) }
+    pub(super) fn take_open(&mut self) -> Option<(Box<str>, places::Open)> { self.open.take().and_then(|open| Some((self.target.as_ref()?.machine.clone(), open))) }
 
     pub fn draw(&mut self, ui: &mut Ui, store: &Store) -> bool {
         if self.connected {

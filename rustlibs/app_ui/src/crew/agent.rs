@@ -10,6 +10,7 @@ use crate::Route;
 use app_core::client::ErrorKind;
 use app_core::readers::crew::{Wake, WakeRun};
 use app_core::store::Store;
+use app_core::text::Text;
 use app_core::time::{now_ms, short_age, utc_time_ms};
 use pxui::ui::{key_of, Align, Edges, Node, Size};
 use pxui::{Fill, Handle, Pressable, Rect, Role, Ui};
@@ -18,7 +19,7 @@ use pxui::{Fill, Handle, Pressable, Rect, Role, Ui};
 const STATE: f32 = 96.0;
 
 /// The name of a server address: the company part of its host.
-fn server_name(address: &str) -> String {
+fn server_name(address: &str) -> Text {
     let host = address.split_once("://").map_or(address, |(_, rest)| rest).split(['/', ':', '?']).next().unwrap_or(address);
     let host = host.strip_prefix("mcp.").or_else(|| host.strip_prefix("api.")).unwrap_or(host);
     let name = host.rsplit('.').nth(1).unwrap_or(host);
@@ -159,7 +160,7 @@ impl Crew {
             };
             if wide { state(ui, &mut toggle); }
             ui.column(if wide { Node::column().w_px(SUBJECT).padding(Edges::ZERO.t(3.6)) } else { Node::column().w(Size::Grow) }, |ui| {
-                let words = format!("{} · {}", wake.name, when(wake));
+                let words = text!("{} · {}", wake.name, when(wake));
                 let line = BODY.line_height(20.0).grow().wrap();
                 let text = ui.label(&words, line);
                 let _ = ui.text_line_box(&text, &words, line, &[pxui::TextSpan::new(wake.name.len() as u32, words.len() as u32).color(kit::ink(TEXT2))]);
@@ -169,15 +170,16 @@ impl Crew {
                         toggle |= kit::text_button(ui, "resume", "Resume", meta.color(TEXT).weight(700), TEXT, if wide { 20.0 } else { *CTL }, true).clicked;
                     });
                 }
-                let at = |at: Option<&str>| at.and_then(utc_time_ms).map(|at| if at <= now { format!("{} ago", short_age(at, now)) } else { (self.clock.0)(at) });
+                let at = |at: Option<&str>| at.and_then(utc_time_ms).map(|at| if at <= now { text!("{} ago", short_age(at, now)) } else { (self.clock.0)(at) });
                 let due = at(wake.next_due.as_deref()).or_else(|| (wake.kind.as_ref() == "build_finished").then(|| "when one ends".into())).filter(|_| wake.enabled);
-                let last = [at(wake.last_slot.as_deref()), wake.last_status.as_deref().filter(|text| !text.is_empty()).map(str::to_owned)].into_iter().flatten().collect::<Vec<_>>().join(", ");
-                let rest = [due.map(|due| format!("next {due}")), (!last.is_empty()).then(|| format!("last {last}"))].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+                let last = [at(wake.last_slot.as_deref()), wake.last_status.as_deref().filter(|text| !text.is_empty()).map(Text::from)];
+                let last = Text::joined_some(", ", &last);
+                let rest = Text::joined_some(" · ", &[due.map(|due| text!("next {due}")), (!last.is_empty()).then(|| text!("last {last}"))]);
                 let style = meta.grow().wrap();
                 match self.threads.iter().find(|row| row.id == wake.thread_id) {
                     // One text, so the title wraps with the rest.
                     Some(thread) => {
-                        let line = format!("{} · {rest}", thread.title());
+                        let line = text!("{} · {rest}", thread.title());
                         let open = ui.pressable("wake-thread", Node::row().w(Size::Grow).role(Role::Link), &Pressable::DEFAULT, |ui, state| {
                             let text = ui.label(&line, style);
                             let title = pxui::TextSpan::new(0, thread.title().len() as u32);
@@ -191,7 +193,7 @@ impl Crew {
                 if let Some((_, since)) = self.running_wake.as_ref().filter(|(id, _)| id == &wake.id) { crate::chat::working(ui, *since, "Running trigger"); }
             });
             let run = kit::quiet(ui, "run-wake", "Run now");
-            ui.a11y_name(&run.handle, &format!("Run {} now", wake.name));
+            ui.a11y_name(&run.handle, &text!("Run {} now", wake.name));
             if run.clicked && self.running_wake.is_none() {
                 self.running_wake = Some((wake.id.clone(), ui.now()));
                 // A run whose answer was lost keeps its key, so it never runs twice.
@@ -312,23 +314,23 @@ fn on_off(ui: &mut Ui, name: &str, on: bool) -> bool {
 }
 
 /// When a trigger fires, in words.
-fn when(wake: &Wake) -> String {
+fn when(wake: &Wake) -> Text {
     let spec = &wake.spec;
     let project = (!spec.project_key.is_empty()).then(|| project_label(&spec.project_key));
-    let build = project.map_or_else(|| "a build".to_owned(), |name| {
-        format!("{} {name} build", if name.starts_with(['a', 'e', 'i', 'o', 'u', 'A', 'E', 'I', 'O', 'U']) { "an" } else { "a" })
+    let build = project.map_or_else(|| Text::from("a build"), |name| {
+        text!("{} {name} build", if name.starts_with(['a', 'e', 'i', 'o', 'u', 'A', 'E', 'I', 'O', 'U']) { "an" } else { "a" })
     });
-    let timed = |word: &str| if spec.time.is_empty() { word.to_owned() } else { format!("{word} {}", spec.time) };
+    let timed = |word: &str| if spec.time.is_empty() { word.into() } else { text!("{word} {}", spec.time) };
     match wake.kind.as_ref() {
-        "build_finished" => format!("when {build} ends"),
-        "build_needs_you" => format!("when {build} needs you"),
+        "build_finished" => text!("when {build} ends"),
+        "build_needs_you" => text!("when {build} needs you"),
         "daily" if spec.time.is_empty() || spec.tz.is_empty() => timed("daily"),
-        "daily" => format!("{} {}", timed("daily"), spec.tz),
+        "daily" => text!("{} {}", timed("daily"), spec.tz),
         "once" => timed("once"),
         _ => {
             let target = if spec.repo.is_empty() { project.unwrap_or("CI") } else { &spec.repo };
-            let branch = if spec.branch.is_empty() { String::new() } else { format!(" {}", spec.branch) };
-            format!("when {target}{branch} turns red")
+            let branch = if spec.branch.is_empty() { Text::default() } else { text!(" {}", spec.branch) };
+            text!("when {target}{branch} turns red")
         }
     }
 }

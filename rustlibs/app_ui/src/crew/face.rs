@@ -120,21 +120,27 @@ fn roll(seed: i64) -> (String, Look) {
 
 impl Look {
     /// The character of an agent CLI (web "MASCOTS").
-    pub fn mascot(harness: &str) -> Self {
-        let (seed, traits) = match harness {
-            "codex" => (33, r#"{"hue":268,"lobes":0,"peak":1,"lid":0.45,"mouth":"smirk","tilt":-4,"lumpy":0.1,"ears":"none","arms":false,"legs":false,"antenna":false,"sats":0,"squash":-0.1,"muzzle":false,"mouthShift":0.12}"#),
-            "cursor" => (21, r#"{"lid":0,"hue":162,"lobes":0,"arms":true,"antenna":true,"legs":false,"ears":"none","peak":0,"sats":0,"mouth":"wavy","eyeGap":0.36,"eyeSize":0.19,"tilt":8,"float":0.6,"muzzle":false,"squash":0.05}"#),
-            "grok" => (42, r#"{"lid":0,"hue":112,"lobes":0,"sats":4,"satMode":"rise","mouth":"blep","eyeSize":0.17,"tilt":6,"chaos":0.6,"ears":"none","peak":0,"arms":false,"legs":false,"antenna":false,"squash":0.12,"muzzle":false}"#),
-            "opencode" => (56, r#"{"lid":0,"hue":300,"lobes":0,"legs":true,"squash":0.25,"mouth":"o","eyeGap":0.58,"eyeSize":0.13,"ears":"none","peak":0,"arms":false,"antenna":false,"sats":0,"muzzle":false}"#),
-            "omp" => (18, "{}"),
-            "agy" => (27, "{}"),
-            _ => (4, "{}"),
+    pub fn mascot(harness: &str) -> &'static Self {
+        static LOOKS: [std::sync::OnceLock<Look>; 7] = [const { std::sync::OnceLock::new() }; 7];
+        let (at, seed, traits) = match harness {
+            "codex" => (0, 33, r#"{"hue":268,"lobes":0,"peak":1,"lid":0.45,"mouth":"smirk","tilt":-4,"lumpy":0.1,"ears":"none","arms":false,"legs":false,"antenna":false,"sats":0,"squash":-0.1,"muzzle":false,"mouthShift":0.12}"#),
+            "agent" | "cursor" => (1, 21, r#"{"lid":0,"hue":162,"lobes":0,"arms":true,"antenna":true,"legs":false,"ears":"none","peak":0,"sats":0,"mouth":"wavy","eyeGap":0.36,"eyeSize":0.19,"tilt":8,"float":0.6,"muzzle":false,"squash":0.05}"#),
+            "grok" => (2, 42, r#"{"lid":0,"hue":112,"lobes":0,"sats":4,"satMode":"rise","mouth":"blep","eyeSize":0.17,"tilt":6,"chaos":0.6,"ears":"none","peak":0,"arms":false,"legs":false,"antenna":false,"squash":0.12,"muzzle":false}"#),
+            "opencode" => (3, 56, r#"{"lid":0,"hue":300,"lobes":0,"legs":true,"squash":0.25,"mouth":"o","eyeGap":0.58,"eyeSize":0.13,"ears":"none","peak":0,"arms":false,"antenna":false,"sats":0,"muzzle":false}"#),
+            "omp" => (4, 18, "{}"),
+            "agy" => (5, 27, "{}"),
+            _ => (6, 4, "{}"),
         };
-        let mut look = Self::new(seed, &app_core::readers::crew::traits(traits));
-        let color = crate::theme::harness_color(if harness == "agent" { "cursor" } else { harness });
-        (look.tint, look.key) = (Some(color), look.key ^ (u64::from(color.0) + 1));
-        look
+        LOOKS[at].get_or_init(|| {
+            let mut look = Self::new(seed, &app_core::readers::crew::traits(traits));
+            let color = crate::theme::harness_color(if harness == "agent" { "cursor" } else { harness });
+            (look.tint, look.key) = (Some(color), look.key ^ (u64::from(color.0) + 1));
+            look
+        })
     }
+
+    /// Tells looks apart.
+    pub(super) fn key(&self) -> u64 { self.key }
 
     /// How much of `preset` this character has, from 0 to 1.
     pub(super) fn likeness(&self, preset: &Traits) -> f64 {
@@ -165,7 +171,7 @@ impl Look {
     pub fn new(seed: i64, traits: &Traits) -> Self {
         let mut p = roll(seed).1;
         let mut hash = std::hash::DefaultHasher::new();
-        (seed, traits.iter().map(|(key, value)| format!("{key}={value};")).collect::<String>()).hash(&mut hash);
+        (seed, traits).hash(&mut hash);
         p.key = hash.finish();
         let number = |key: &str, rolled: f64, low: f64, high: f64| {
             traits.get(key).map_or(rolled, |value| value.as_f64().unwrap_or(0.0)).clamp(low, high)

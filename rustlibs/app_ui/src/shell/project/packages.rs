@@ -161,7 +161,7 @@ impl Packages {
             let name = if pack.name.is_empty() { &pack.module } else { &pack.name };
             ui.id(key_of(0, &pack.module), |ui| {
                 super::line(ui, name, short_source(&pack.module), false, |_| {}, |ui, hot| {
-                    if write && super::rare(ui, "remove-package", "Remove", &format!("Remove {name}"), hot) { self.intent = Some(Intent::Remove(Removal::Package(i))); }
+                    if write && super::rare(ui, "remove-package", "Remove", &text!("Remove {name}"), hot) { self.intent = Some(Intent::Remove(Removal::Package(i))); }
                 });
             });
         }
@@ -292,15 +292,15 @@ impl Packages {
         let mut redraw = false;
         for (i, server) in row.mcp.iter().flatten().enumerate() {
             let (name, on) = (&*server.name, !server.disabled);
-            let from = if server.source.as_ref() == "plugin" { server.module.as_deref().map(|module| format!(" · from {}", module.rsplit('/').next().unwrap_or(module))) }
-                else { server.url.as_deref().and_then(host).map(|host| format!(" · {host}")) };
+            let from = if server.source.as_ref() == "plugin" { server.module.as_deref().map(|module| text!(" · from {}", module.rsplit('/').next().unwrap_or(module))) }
+                else { server.url.as_deref().and_then(host).map(|host| text!(" · {host}")) }.unwrap_or_default();
             ui.id(key_of(1, name), |ui| {
                 let mut toggled = false;
-                super::line(ui, name, &format!("MCP server{}", from.as_deref().unwrap_or("")), !on, |ui| {
+                super::line(ui, name, &text!("MCP server{from}"), !on, |ui| {
                     let style = if on { kit::SMALL.weight(700) } else { kit::SMALL.color(kit::TEXT2) };
                     if !write { ui.label(if on { "On" } else { "Off" }, style); return; }
                     let switch = kit::text_button(ui, "switch-mcp", if on { "On" } else { "Off" }, style, kit::TEXT, *CTL, true);
-                    ui.a11y_name(&switch.handle, &format!("Use {name}"));
+                    ui.a11y_name(&switch.handle, &text!("Use {name}"));
                     let states = pxui::A11yStates::CHECKABLE;
                     ui.set_role(&switch.handle, pxui::Role::Toggle, if on { states.with(pxui::A11yStates::CHECKED) } else { states });
                     toggled = switch.clicked;

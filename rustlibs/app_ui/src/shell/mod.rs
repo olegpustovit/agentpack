@@ -12,6 +12,7 @@ pub mod visibility;
 pub use alerts::{copy_trace, Alerts, Retry as HudRetry};
 pub use build_list::session_label;
 
+use app_core::text::Text;
 use app_core::store::{SessionRow, Store};
 use pxui::ui::{Align, Node, Size};
 use pxui::{KeyCode, Mods, Ui};
@@ -588,7 +589,7 @@ impl Shell {
         let crew = self.crew.has_agents();
         let system = matches!(self.route, Route::System { .. } | Route::Machine { .. });
         let agents = self.list == ListSwitch::Agents && crew;
-        let find = if agents { self.crew.find.clone() } else { self.build.query.find.clone() };
+        let find = if agents { &self.crew.find } else { &self.build.query.find }.as_deref().map(Text::from);
         let mut next = None;
         ui.column(Node::column().w(Size::Grow).pad_x(*LIST_PAD).padding(pxui::geom::Edges::new(*LIST_PAD, if phone { S[2] } else { S[6] }, *LIST_PAD, S[2])), |ui| {
             ui.row(Node::row().w(Size::Grow).h_px(if find.is_some() && list && !phone { 32.0 } else if list { f32::max(40.0, *CTL) } else { 40.0 }).gap(S[4]).align(Align::Center), |ui| {
@@ -607,7 +608,7 @@ impl Shell {
                 if find.is_none() && kit::quiet(ui, "find", "Find").clicked { next = Some(Some(Box::default())); }
             });
             if !list { return; }
-            if ui.key_pressed(KeyCode::Char('f'), palette::COMMAND) { next = Some(Some(find.clone().unwrap_or_default())); }
+            if ui.key_pressed(KeyCode::Char('f'), palette::COMMAND) { next = Some(Some(find.as_deref().map(|find| find.as_str()).unwrap_or_default().into())); }
             let Some(text) = &find else { return };
             let (name, placeholder) = if agents { ("Find a thread", "Title, agent, words") } else { ("Find a chat", "Name, project, machine") };
             let field = kit::field(ui, "find-text", text, &kit::Field { name, placeholder, underlined: true, grab: self.find_grab, ..Default::default() });
@@ -668,8 +669,6 @@ impl Shell {
             Route::Session {
                 machine,
                 id,
-                #[cfg(any(test, feature = "fixtures"))]
-                filters,
                 ..
             } => {
                 let row = store.session(machine, id);
@@ -686,8 +685,6 @@ impl Shell {
                     return back | dirty | asked.is_some();
                 }
                 let review = matches!(&self.route, Route::Session { filters, .. } if filters.review);
-                #[cfg(any(test, feature = "fixtures"))]
-                let filters = filters.clone();
                 let mut dirty = false;
                 let details = self.head.details && row.is_some();
                 // In a window up to 1040 px wide the details cover the chat instead of sharing its width.
@@ -710,7 +707,7 @@ impl Shell {
                                             self.chat = ChatView::new(store);
                                         }
                                         if let Some(chat) = &mut self.chat {
-                                            chat.sync_route(store, index, &filters);
+                                            if let Route::Session { filters, .. } = &self.route { chat.sync_route(store, index, filters); }
                                             ui.id(index as u64, |ui| self.chat_action = chat.frame(ui, store));
                                             self.chat_drawn = true;
                                         }

@@ -1,4 +1,6 @@
 //! A thread (web threads/thread-pane.tsx): its head, the parts of its log a chat does not have, and who the next message goes to.
+use app_core::text::Text;
+use smallvec::SmallVec;
 use super::face::{face, Mood};
 use super::field::{tagged_area, Area};
 use super::list::{landing, primary};
@@ -114,8 +116,7 @@ impl Crew {
     fn draw_head(&mut self, ui: &mut Ui, index: usize, context: Option<&str>, writable: bool) -> Option<Route> {
         let phone = kit::phone();
         let thread = &self.threads[index];
-        let id = thread.id.clone();
-        let harness = harness_label(thread, self.harness_pending.as_ref() == Some(&id));
+        let harness = harness_label(thread, self.harness_pending.as_ref() == Some(&thread.id));
         let (mut next, mut opened, mut stop) = (None, None, false);
         let back = kit::sticky_head(ui, "thread-head", "Back to Agents", |ui| {
             ui.row(Node::row().w(Size::Grow).gap(S[3]).align(Align::Center), |ui| {
@@ -142,7 +143,7 @@ impl Crew {
             self.action = Some(Action::ReadHarnesses);
         }
         if opened.is_some() { self.head_menu = opened; }
-        if stop { self.action = Some(Action::StopThread(id)); }
+        if stop { self.action = Some(Action::StopThread(self.threads[index].id.clone())); }
         if back { return Some(Route::Agents); }
         next.or_else(|| self.draw_head_menu(ui, index, context))
     }
@@ -265,7 +266,7 @@ impl Crew {
             ui.a11y_name(&link.handle, &agent.name);
             if link.clicked { next = Some(Route::CrewAgent { id: agent.id.clone(), oauth_login: None }); }
             let Some(context) = context else { return };
-            let own = format!("{}@{}", agent.id, post.id);
+            let own = text!("{}@{}", agent.id, post.id);
             // The bare agent means its latest reply.
             let shown = context == own || (context == agent.id.as_ref() && self.latest.as_ref().is_some_and(|(by, id)| *by == agent.id && *id == post.id));
             let show = ui.pressable("show-context", kit::FIT.role(Role::Button).min_h(if kit::phone() { *CTL } else { 0.0 }).align(Align::Center), &Pressable::DEFAULT.look(&kit::WASH).selected(shown), |ui, _| {
@@ -283,7 +284,7 @@ impl Crew {
     fn draw_build(&mut self, ui: &mut Ui, store: &Store, node: &str, id: &str, title: &str, state: &str, result: &str) {
         let live = store.sessions.iter().find(|row| row.id.as_ref() == id);
         let label = live.map(build_list::session_label);
-        let title = label.as_deref().unwrap_or(if title.is_empty() { "Build" } else { title });
+        let title = label.as_ref().map_or(if title.is_empty() { "Build" } else { title }, |label| label);
         let state = match live.map(|row| build_list::glyph(store, row, now_ms())) {
             Some(Glyph::NeedsYou) => "needs you",
             Some(Glyph::Running) => "working",
@@ -292,7 +293,7 @@ impl Crew {
         };
         let bold = !matches!(state, "done" | "completed");
         let chats = live.map_or(0, |row| started(store, &row.id));
-        let chats = match chats { 0 => String::new(), 1 => "1 chat".into(), _ => format!("{chats} chats") };
+        let chats = match chats { 0 => Text::default(), 1 => "1 chat".into(), _ => text!("{chats} chats") };
         let place = live.map_or([result, "", ""], |row| [chats.as_str(), build_list::project_label(row), build_list::machine_name(store, row)]);
         let node = live.map_or(node, |row| &row.node_id);
         let card = ui.pressable("build-card", Node::column().w(Size::Grow).padding(Edges::new(2.0 + S[4], S[0], 0.0, S[0])).role(Role::Link), &Pressable::DEFAULT.look(&kit::WASH), |ui, _| {
@@ -306,7 +307,7 @@ impl Crew {
                     ui.label(" · ", meta);
                     ui.label(state, if bold { meta.weight(700).color(kit::TEXT) } else { meta });
                 }
-                let rest = place.iter().filter(|text| !text.is_empty()).fold(String::new(), |mut all, text| { all.push_str(" · "); all.push_str(text); all });
+                let rest = place.iter().filter(|text| !text.is_empty()).fold(Text::default(), |mut all, text| { all.push_str(" · "); all.push_str(text); all });
                 ui.label(&rest, meta.grow().ellipsis());
             });
         });
@@ -327,7 +328,7 @@ impl Crew {
             super::clipped(ui, objective, *SMALL, ui.content_rect().w * 0.5);
             if !state.is_empty() { ui.label(state, SMALL.color(TEXT2)); }
         });
-        ui.a11y_name(&row.handle, &format!("{} → {}", self.name(from), self.name(to)));
+        ui.a11y_name(&row.handle, &text!("{} → {}", self.name(from), self.name(to)));
         if messages.is_empty() { return; }
         kit::expandable(ui, &row.handle, open);
         if row.clicked { self.toggle(id); }
@@ -412,10 +413,9 @@ impl Crew {
                     None if !who.is_empty() => { ui.label_fmt(format_args!("Waiting for {name} to start"), *ASIDE); }
                     None => { ui.label("Waiting to start", *ASIDE); }
                 });
-                ui.label(&app_core::time::clock(((ui.now() - since).max(0.0) * 1000.0) as u64), *ASIDE);
-                ui.repaint_after(1.0);
+                crate::chat::seconds(ui, ui.now() - since, *ASIDE);
             });
-            ui.a11y_name(&line, &format!("{name} is working"));
+            ui.a11y_name(&line, &text!("{name} is working"));
         } else if mood == Mood::Found {
             ui.row(row, |ui| {
                 shows(ui, mood);
@@ -522,15 +522,15 @@ impl Crew {
     // Returns the pick: a member of the thread, or its lead as `None`.
     fn draw_recipients(&self, ui: &mut Ui, id: &str, pick: &mut super::pick::Open) -> Option<Option<(Box<str>, Box<str>)>> {
         let thread = self.threads.iter().find(|row| row.id.as_ref() == id)?;
-        let members: Vec<_> = thread.members.iter().filter_map(|id| self.agent(id)).collect();
+        let members: SmallVec<[_; 16]> = thread.members.iter().filter_map(|id| self.agent(id)).collect();
         let Some(lead) = members.iter().position(|agent| agent.id == thread.lead).or((!members.is_empty()).then_some(0)) else { return None };
-        let mut order: Vec<_> = members.clone();
+        let mut order = members.clone();
         let first = order.remove(lead);
         order.insert(0, first);
         let here = self.addressing.thread.as_ref() == id;
         let tagged = self.addressing.member.filter(|_| here).and_then(|index| self.agents.get(index));
-        let outside: Vec<_> = self.addressing.outside.iter().filter(|_| here).filter_map(|index| Some(self.agents.get(*index)?.name.as_ref())).collect();
-        let lead_name = if members.len() > 1 { format!("{}, lead", first.name) } else { first.name.to_string() };
+        let outside = Text::joined(", ", self.addressing.outside.iter().filter(|_| here).filter_map(|index| Some(&self.agents.get(*index)?.name)));
+        let lead_name = if members.len() > 1 { text!("{}, lead", first.name) } else { (&*first.name).into() };
         let label = |index: usize| if index == 0 { lead_name.as_str() } else { order[index].name.as_ref() };
         let current = self.recipient(id).and_then(|id| order.iter().position(|agent| agent.id.as_ref() == id)).unwrap_or(0);
         let mut chosen = None;
@@ -542,7 +542,7 @@ impl Crew {
                 None => chosen = picker(ui, "recipient", pick, "To", label(current), *SMALL, (0..order.len()).map(|index| Choice { label: label(index), look: (index > 0).then(|| &order[index].look), detail: "" }), Some(current)),
             }
             if !outside.is_empty() {
-                ui.label_fmt(format_args!("· {} {} in this thread", outside.join(", "), if outside.len() > 1 { "aren't" } else { "isn't" }), SMALL.color(TEXT2));
+                ui.label_fmt(format_args!("· {} {} in this thread", outside, if self.addressing.outside.len() > 1 { "aren't" } else { "isn't" }), SMALL.color(TEXT2));
             }
         });
         chosen.map(|index| (index > 0).then(|| (Box::from(id), order[index].id.clone())))
@@ -550,49 +550,48 @@ impl Crew {
 
     /// New thread: who is in it and its first message. Returns whether it goes out.
     pub fn draw_new_thread(&mut self, ui: &mut Ui, with: Option<&str>, text: &mut String, fresh: bool) -> bool {
-        let mut members = self.new_members(with).to_vec();
-        let count = members.len();
         let mut pick = std::mem::take(&mut self.pick);
         let mut tag = std::mem::take(&mut self.tag);
+        let members = self.new_members(with);
+        let (mut gone, mut added, mut first) = (None, None, None);
+        let count = members.len();
         let mut submit = false;
-        let (ready, named) = (!text.trim().is_empty() && count > 0, self.named(text, &members));
+        let (ready, named) = (!text.trim().is_empty() && count > 0, self.named(text, members));
         kit::page(ui, "crew-pane", |ui| { ui.column(Node::column().w(Size::Grow).gap(S[5]), |ui| {
             kit::headline(ui, "New thread", false);
             ui.row(Node::row().w(Size::Grow).gap(S[3]).wrap(), |ui| {
                 let big = BODY.size(20.0).line_height(34.0).tracking(-0.015);
                 ui.label("With", big.color(TEXT2));
-                let mut gone = None;
                 for (index, id) in members.iter().enumerate() {
                     let name = self.name(id);
                     ui.id(key_of(0, id), |ui| { ui.row(kit::FIT.gap(S[2]), |ui| {
                         ui.label(name, big.weight(650));
                         let cross = ui.pressable("remove", kit::FIT.role(Role::Button).pad_x(S[1]), &Pressable::DEFAULT.look(&kit::WASH), |ui, _| { ui.label("×", big.weight(650)); });
-                        ui.a11y_name(&cross.handle, &format!("Remove {name}"));
+                        ui.a11y_name(&cross.handle, &text!("Remove {name}"));
                         if cross.clicked { gone = Some(index); }
                     }); });
                 }
-                if let Some(index) = gone { members.remove(index); }
-                let rest: Vec<_> = self.agents.iter().filter(|agent| !members.contains(&agent.id)).collect();
+                let rest: SmallVec<[_; 16]> = self.agents.iter().filter(|agent| !members.contains(&agent.id)).collect();
                 if !rest.is_empty() {
                     let items = rest.iter().map(|agent| Choice { label: &agent.name, look: Some(&agent.look), detail: &agent.job });
-                    if let Some(index) = picker(ui, "add-agent", &mut pick, "Add agent", "add", big.weight(650), items, None) { members.push(rest[index].id.clone()); }
+                    if let Some(index) = picker(ui, "add-agent", &mut pick, "Add agent", "add", big.weight(650), items, None) { added = Some(rest[index].id.clone()); }
                 }
             });
             ui.column(Node::column().w(Size::Grow), |ui| {
                 let max = ui.content_rect().h * 0.4;
-                let names: Vec<_> = members.iter().map(|id| self.name(id)).collect();
+                let names: SmallVec<[_; 16]> = members.iter().map(|id| self.name(id)).collect();
                 submit |= tagged_area(ui, "first-message", text, &Area { names: &names, name: "First message", placeholder: "Message", body: *kit::CHAT, line: 21.75, min: 120.0, max, pad: S[3], grab: fresh, enter: true }, &mut tag);
                 ui.row(Node::row().w(Size::Grow).justify(Justify::SpaceBetween).align(Align::Center).gap(S[5]).padding(Edges::ZERO.t(S[2])), |ui| {
                     ui.row(kit::FIT.gap(S[1]).align(Align::Center), |ui| {
                         if members.is_empty() { return; }
                         ui.label("To", *SMALL);
                         if !named.is_empty() || members.len() < 2 {
-                            let names = if named.is_empty() { self.name(&members[0]).to_owned() } else { named.iter().map(|id| self.name(id)).collect::<Vec<_>>().join(", ") };
+                            let names = if named.is_empty() { self.name(&members[0]).into() } else { Text::joined(", ", named.iter().map(|id| self.name(id))) };
                             ui.label(&names, *SMALL);
                         } else {
                             let current = self.first_to.as_ref().and_then(|to| members.iter().position(|id| id == to)).unwrap_or(0);
                             let items = members.iter().map(|id| Choice { label: self.name(id), look: self.agent(id).map(|agent| &agent.look), detail: self.agent(id).map_or("", |agent| &agent.job) });
-                            if let Some(index) = picker(ui, "first-to", &mut pick, "To", self.name(&members[current]), SMALL.weight(650), items, Some(current)) { self.first_to = Some(members[index].clone()); }
+                            if let Some(index) = picker(ui, "first-to", &mut pick, "To", self.name(&members[current]), SMALL.weight(650), items, Some(current)) { first = Some(members[index].clone()); }
                         }
                     });
                     submit |= primary(ui, "start-thread", "Start", !ready).clicked;
@@ -603,11 +602,15 @@ impl Crew {
                 }
             });
         }); });
-        (self.pick, self.tag) = (pick, tag);
-        if members != self.new_members(with) {
+        if gone.is_some() || added.is_some() {
+            let mut members = members.to_vec();
+            if let Some(index) = gone { members.remove(index); }
+            members.extend(added);
             self.new_members = Some(members);
             ui.request_frame();
         }
+        if first.is_some() { self.first_to = first; }
+        (self.pick, self.tag) = (pick, tag);
         if submit { self.tried = !ready; }
         submit && ready
     }
@@ -627,15 +630,15 @@ fn context_route(thread: &Thread, context: Option<&str>) -> Route {
     Route::Thread { id: thread.id.clone(), context: if context.is_some() { None } else { thread.context.as_ref().map(|row| Box::from(row.key.split('@').next().unwrap_or_default())).or_else(|| thread.replied.last().cloned()) } }
 }
 
-fn harness_label(thread: &Thread, pending: bool) -> String {
+fn harness_label(thread: &Thread, pending: bool) -> Text {
     if pending { return "Changing…".into(); }
     if !thread.harness.is_empty() { return harness_name(&thread.harness).into(); }
-    thread.context.as_ref().and_then(|row| row.harness.as_deref()).map_or_else(|| "Auto".into(), |harness| format!("Auto · {}", harness_name(harness)))
+    thread.context.as_ref().and_then(|row| row.harness.as_deref()).map_or_else(|| "Auto".into(), |harness| text!("Auto · {}", harness_name(harness)))
 }
 
 /// How many open chats `id` and those it started have started.
 fn started(store: &Store, id: &str) -> usize {
-    let mut family = vec![id];
+    let mut family: SmallVec<[&str; 16]> = smallvec::smallvec![id];
     let mut at = 0;
     while let Some(parent) = family.get(at).copied() {
         for row in store.sessions.iter().filter(|row| row.closed_at.is_none() && row.parent_id.as_ref() == parent) {

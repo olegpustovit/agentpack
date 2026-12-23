@@ -1,3 +1,5 @@
+use app_core::text::Text;
+use std::fmt::Write as _;
 use app_core::client::ErrorKind;
 use app_core::readers::project::{
     Apps,
@@ -188,14 +190,14 @@ impl AppPane {
         let running = instance.is_some_and(Instance::running);
         let busy = instance.is_some_and(Instance::busy);
         let failed = instance.filter(|row| row.state.as_ref() == "failed");
-        let mut status = failed.map_or_else(|| instance.map_or("Stopped", Instance::state_label), Instance::failure_label).to_owned();
+        let mut status: Text = failed.map_or_else(|| instance.map_or("Stopped", Instance::state_label), Instance::failure_label).into();
         if let Some(row) = failed {
-            if let Some(port) = row.port.filter(|port| *port != 0 && row.error_code.as_deref() == Some("port_busy")) { status += &format!(" · port {port}"); }
-            if let Some(code) = row.exit_code { status += &format!(" · exit {code}"); }
-            if let Some(trace) = row.trace_id.as_deref().filter(|trace| !trace.is_empty()) { status += &format!(" · Trace {trace}"); }
+            if let Some(port) = row.port.filter(|port| *port != 0 && row.error_code.as_deref() == Some("port_busy")) { let _ = write!(status, " · port {port}"); }
+            if let Some(code) = row.exit_code { let _ = write!(status, " · exit {code}"); }
+            if let Some(trace) = row.trace_id.as_deref().filter(|trace| !trace.is_empty()) { let _ = write!(status, " · Trace {trace}"); }
         }
         let url = instance.and_then(|row| row.url.as_deref()).filter(|_| running);
-        if let Some(url) = url { status += &format!(" · {}", url.split_once("://").map_or(url, |(_, rest)| rest).trim_end_matches('/')); }
+        if let Some(url) = url { let _ = write!(status, " · {}", url.split_once("://").map_or(url, |(_, rest)| rest).trim_end_matches('/')); }
         let on = running || busy;
         let logs = !busy && instance.and_then(|row| row.run_id.as_ref()).is_some_and(|id| !id.is_empty());
         let mut intent = None;
@@ -204,15 +206,15 @@ impl AppPane {
             if j.is_some() || !write { return; }
             let style = if on { kit::SMALL.weight(700) } else { kit::SMALL.color(kit::TEXT2) };
             let switch = kit::text_button(ui, "run-app", if on { "On" } else { "Off" }, style, kit::TEXT, *kit::CTL, true);
-            ui.a11y_name(&switch.handle, &format!("Run {name}"));
+            ui.a11y_name(&switch.handle, &text!("Run {name}"));
             if switch.clicked && !busy { run = Some(Intent::Run(i, j, !running)); }
         }, |ui, hot| {
             if url.is_some() && kit::word(ui, "open-app", "Open").clicked { intent = Some(Intent::Open(i, j)); }
             if write && j.is_none() {
                 let seen = hot || self.menu.is_some_and(|(at, _)| at == i) || ui.box_of_key("more-app").is_some_and(|more| ui.focused(&more));
-                if let Some(anchor) = more_button(ui, "more-app", &format!("More for {name}"), seen) { self.menu = Some((i, anchor)); }
+                if let Some(anchor) = more_button(ui, "more-app", &text!("More for {name}"), seen) { self.menu = Some((i, anchor)); }
             }
-            if logs && if failed.is_some() { kit::word(ui, "read-app-logs", "Logs").clicked } else { super::rare(ui, "read-app-logs", "Logs", &format!("Logs of {name}"), hot) } { intent = Some(Intent::Logs(i, j)); }
+            if logs && if failed.is_some() { kit::word(ui, "read-app-logs", "Logs").clicked } else { super::rare(ui, "read-app-logs", "Logs", &text!("Logs of {name}"), hot) } { intent = Some(Intent::Logs(i, j)); }
             if write && j.is_some() && running && kit::quiet(ui, "stop-app", "Stop").clicked { intent = Some(Intent::Run(i, j, false)); }
         });
         if let Some(intent) = run.or(intent) { self.intent = Some(intent); }

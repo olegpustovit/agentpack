@@ -1,6 +1,8 @@
 pub mod github;
 pub mod packages;
 
+use app_core::text::Text;
+use smallvec::SmallVec;
 use app_core::client::{Error, ErrorKind};
 use app_core::readers::{
     agents::AgentAccount,
@@ -772,7 +774,8 @@ impl NewSheet {
         const FOOT: [&str; 3] = ["Browse folders…", "Find projects on this machine…", "Clone from GitHub…"];
         let mut dirty = false;
         ui.label("In", PLAIN);
-        let project = if self.source == Source::Github { self.github.start().map(|(repo, _)| &*repo.name) } else { self.project_name() }.unwrap_or("a folder").to_owned();
+        let project = if self.source == Source::Github { self.github.start().map(|(repo, _)| &*repo.name) } else { self.project_name() }.unwrap_or("a folder");
+        let project = Text::from(project);
         let open = self.recent.iter().filter(|row| row.available);
         let current = open.clone().position(|row| row.directory == self.directory);
         let count = open.clone().count();
@@ -805,7 +808,7 @@ impl NewSheet {
         // The gateway lists its peers, never itself.
         let status = store.status.as_ref();
         let own = status.and_then(|status| status.node_name.as_deref()).unwrap_or("this machine");
-        let machines: Vec<(&str, &str)> = std::iter::once((LOCAL, own)).chain(store.gateways.iter().filter(|row| row.online).map(|row| (&*row.id, &*row.name))).collect();
+        let machines: SmallVec<[(&str, &str); 64]> = std::iter::once((LOCAL, own)).chain(store.gateways.iter().filter(|row| row.online).map(|row| (&*row.id, &*row.name))).collect();
         let current = machines.iter().position(|(id, _)| *id == &*self.node).or_else(|| store.gateways.iter().all(|row| row.id != self.node).then_some(0));
         let machine = current.map_or_else(|| store.gateways.iter().find(|row| row.id == self.node).map_or(own, |row| &*row.name), |index| machines[index].1);
         if machines.len() == 1 { ui.label(machine, PLAIN.color(kit::TEXT)); }
@@ -815,8 +818,7 @@ impl NewSheet {
         }
         ui.label("with", PLAIN);
         let agent = if self.harness.is_empty() { "an agent" } else { harness_name(&self.harness) };
-        let agent = match &self.own { Some(own) => own.name.to_string(), None if self.terminal => format!("{agent} in a terminal"), None => agent.to_owned() };
-        let mascots: Vec<_> = self.agents.iter().filter(|row| row.installed).map(|row| Look::mascot(&row.harness)).collect();
+        let agent = match &self.own { Some(own) => (&*own.name).into(), None if self.terminal => text!("{agent} in a terminal"), None => agent.into() };
         let own = crew.agents.len();
         let agents = self.agents.iter().filter(|row| row.installed);
         let count = agents.clone().count();
@@ -828,7 +830,7 @@ impl NewSheet {
         let foot = [if own == 0 { "Create an agent" } else { "New agent…" }, other];
         let foot = if crew.available() { &foot[..] } else { &foot[1..] };
         let items = crew.agents.iter().map(|row| Choice { detail: &row.job, look: Some(&row.look), ..Choice::new(&row.name) })
-            .chain(agents.clone().zip(&mascots).map(|(row, look)| Choice { look: Some(look), ..Choice::new(harness_name(&row.harness)) }));
+            .chain(agents.clone().map(|row| Choice { look: Some(Look::mascot(&row.harness)), ..Choice::new(harness_name(&row.harness)) }));
         if let Some(index) = picker_foot(ui, "start-agent", picking, "Agent", &agent, WORD, items, current, foot) {
             if let Some(row) = crew.agents.get(index) {
                 self.own = Some(OwnAgent { id: row.id.clone(), name: row.name.clone(), instructions: row.instructions.clone() });
@@ -908,7 +910,7 @@ impl NewSheet {
         let window = ui.content_rect();
         let below = anchor.y + anchor.h + S[1];
         let overlay = Overlay::DEFAULT.name("Folders").w_px(384.0f32.min(window.w - S[6])).max_h_px((window.h - below - S[3]).min(480.0)).padding(0.0).at(Point::new(anchor.x, below));
-        let chosen = self.directory().to_owned();
+        let chosen = Text::from(self.directory());
         let open = kit::popup(ui, "folder-source", &overlay, false, |ui| {
             ui.column(Node::column().w(Size::Grow).pad_x(S[3]).pad_y(S[2]).gap(S[1]), |ui| {
                 if self.reading { ui.label(if self.source == Source::Github { "Loading repositories" } else { "Loading folders" }, *META); }
@@ -933,7 +935,7 @@ impl NewSheet {
                 }
             });
         }).open;
-        if !open || self.directory() != chosen && !self.directory().is_empty() { self.panel = false; dirty = true; }
+        if !open || *chosen != self.directory() && !self.directory().is_empty() { self.panel = false; dirty = true; }
         dirty
     }
 
@@ -1076,7 +1078,7 @@ impl NewSheet {
         };
         ui.label_fmt(format_args!("{} · {}", base.branch.as_deref().unwrap_or_default(), base.directory), META.grow().wrap());
         let Some(count) = base.dirty.filter(|count| *count > 0) else { return false; };
-        let text = format!("Bring {count} uncommitted change{}", if count == 1 { "" } else { "s" });
+        let text = text!("Bring {count} uncommitted change{}", if count == 1 { "" } else { "s" });
         let mut clicked = false;
         ui.row(Node::row().gap(S[3]).align(Align::Center), |ui| {
             clicked = kit::switch(ui, "carry-worktree", &text, self.carry).clicked;

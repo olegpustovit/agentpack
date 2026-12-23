@@ -1,5 +1,6 @@
 //! The card shown while there is no signed-in gateway: sign in, claim, join and "couldn't reach" (web `features/auth`), and the
 //! gateway's address, which only an app has to ask for.
+use app_core::text::Text;
 use app_core::auth::{AuthError, login_errors};
 use app_core::readers::status::Status;
 use pxui::geom::Edges;
@@ -103,11 +104,12 @@ impl GatewayForm {
 
     fn draw_sign_in(&mut self, ui: &mut Ui, busy: bool, next: Option<&str>) -> Option<GatewayAction> {
         let known = self.status.is_some();
-        let status = self.status.clone().unwrap_or_else(|| Status { claimed: true, ..Default::default() });
-        let (claim, legacy, ready) = (!status.claimed, !status.claimed && status.legacy, status.join_phase.as_deref() == Some("ready"));
+        let status = self.status.as_ref();
+        let claim = status.is_some_and(|status| !status.claimed);
+        let (legacy, ready) = (claim && status.is_some_and(|status| status.legacy), status.and_then(|status| status.join_phase.as_deref()) == Some("ready"));
+        let node = status.and_then(|status| status.node_name.as_deref()).filter(|_| claim).map(Text::from);
         ui.column(Node::column().w(Size::Grow).gap(S[1]), |ui| {
-            let node = status.node_name.as_deref().filter(|_| claim);
-            title(ui, &if claim { format!("Claim {}", node.unwrap_or("your gateway")) } else if ready { "Ready to sign in".into() } else { "Sign in to Agentpack".into() });
+            title(ui, &if claim { text!("Claim {}", node.as_ref().map_or("your gateway", |node| node)) } else if ready { "Ready to sign in".into() } else { "Sign in to Agentpack".into() });
             if node.is_some() { small(ui, "This machine"); }
             note(ui, if claim { "Create the first owner account for this gateway." } else if ready { "Use your existing Agentpack account on this mesh." } else { "Use your email and password to open your sessions." });
             if claim {

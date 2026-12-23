@@ -56,7 +56,7 @@ impl Env {
                         let word = kit::text_button(ui, "set-var", "Not set", kit::SMALL.weight(700).color(color), color, *kit::CTL, true);
                         if word.clicked { self.menu = Some((Some(i), ui.rect(&word.handle))); }
                     }
-                    if write && super::rare(ui, "remove-var", "Remove", &format!("Remove {}", row.name), hot) { self.intent = Some(Intent::Remove(i)); }
+                    if write && super::rare(ui, "remove-var", "Remove", &text!("Remove {}", row.name), hot) { self.intent = Some(Intent::Remove(i)); }
                 });
             });
         }

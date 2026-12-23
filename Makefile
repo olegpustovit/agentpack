@@ -134,6 +134,8 @@ apns-key:
 	@printf '%s' "$$APNS_KEY_P8" | base64 --decode | ap gateway push apns-key "$$APNS_KEY_ID" "$$APPLE_TEAM_ID" space.microapps.agentpack
 
 app-perf: override APP_PROFILE = release
+# Line tables name what allocated.
+app-perf: export CARGO_PROFILE_RELEASE_STRIP = none
 app-perf: override COUNTING = 1
 app-perf: app-build
 	@result=0; \

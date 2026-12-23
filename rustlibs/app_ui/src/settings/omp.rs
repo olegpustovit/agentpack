@@ -1,4 +1,6 @@
 //! Oh My Pi's network-wide settings, opened in New chats: the web's `features/settings/omp-pane.tsx`.
+use app_core::text::Text;
+use smallvec::SmallVec;
 use super::*;
 use app_core::readers::system_panes::{OmpAvailability, OmpCatalog, OmpModel};
 use pxui::ui::{Align, Justify, Size};
@@ -100,10 +102,10 @@ impl Panes {
                 let bar = if phone() { Node::column().align(Align::End) } else { Node::row().align(Align::Center).justify(Justify::End) };
                 let bar = ui.node("omp-bar", bar.w(Size::Grow).gap(S[2]));
                 ui.within(&bar, &mut |ui| {
-                    let count = format!("Changed · {changed}");
+                    let count = text!("Changed · {changed}");
                     if let Some(chosen) = kit::words(ui, "omp-show", "Show", &["All", &count], Some(usize::from(self.view.changed)), *BODY) { self.view.changed = chosen == 1; }
                     ui.row(Node::row().w(if phone() { Size::Grow } else { Size::Px(224.0) }), |ui| {
-                        let hint = format!("Search {} settings", rows.iter().filter(|row| !row.role()).count());
+                        let hint = text!("Search {} settings", rows.iter().filter(|row| !row.role()).count());
                         if let Some(query) = ui.search_field("omp-search", &self.view.query, &kit::search("Search Oh My Pi settings", &hint)).changed.map(str::to_owned) { self.view.query = query; }
                     });
                 });
@@ -169,7 +171,7 @@ impl Panes {
                     if row.role() {
                         let (name, color) = model.map_or(("Automatic", TEXT2), |(selector, _)| self.catalog().and_then(|catalog| catalog.models.iter().find(|model| model.selector.as_ref() == selector)).map_or((selector, TEXT), |model| (&model.name, TEXT)));
                         let node = FIT.h_px(*CTL).max_w(320.0).pad_x(18.0).gap(S[2]).align(Align::Center).justify(Justify::Center);
-                        let press = kit::press(ui, "model", &format!("{} model", row.label), node, &pxui::Pressable::DEFAULT.look(&kit::EDGE), |ui, _| {
+                        let press = kit::press(ui, "model", &text!("{} model", row.label), node, &pxui::Pressable::DEFAULT.look(&kit::EDGE), |ui, _| {
                             ui.label(name, BODY.weight(600).color(color).ellipsis());
                             if let Some((_, level)) = model { thinking(ui, level); }
                         });
@@ -266,7 +268,7 @@ impl Settings {
     }
 
     fn model_choice(&mut self, ui: &mut Ui, form: &mut ModelPicker) -> bool {
-        ledger::sheet_head(ui, &format!("{} model", form.role), &format!("Used by every Oh My Pi session for the {} role.", form.role.to_lowercase()));
+        ledger::sheet_head(ui, &text!("{} model", form.role), &text!("Used by every Oh My Pi session for the {} role.", Text::lowercase(&form.role)));
         if let Some(query) = kit::field(ui, "omp-models-search", &form.query, &Field { name: "Search models", placeholder: "Search models", grab: self.open.fresh, ..Field::default() }).changed { form.query = query; }
         let catalog = match &self.panes.omp_models {
             Some(Ok(catalog)) => catalog,
@@ -277,9 +279,9 @@ impl Settings {
             }
             None => return ledger::sheet_foot(ui, &self.open, "Cancel", "", true, false).0,
         };
-        let query = form.query.to_lowercase();
-        let shown: Vec<_> = catalog.models.iter().filter(|model| accepts(&form.key, &model.kind) && (model.name.to_lowercase().contains(&query) || model.selector.to_lowercase().contains(&query))).collect();
-        let users: Vec<_> = self.panes.omp.iter().flatten().filter(|row| row.role()).filter_map(|row| Some((row.key.strip_prefix("modelRoles.")?, model_of(&row.editable)?.0))).collect();
+        let query = Text::lowercase(&form.query);
+        let shown: SmallVec<[&OmpModel; 32]> = catalog.models.iter().filter(|model| accepts(&form.key, &model.kind) && (Text::lowercase(&model.name).contains(query.as_str()) || Text::lowercase(&model.selector).contains(query.as_str()))).collect();
+        let users: SmallVec<[_; 64]> = self.panes.omp.iter().flatten().filter(|row| row.role()).filter_map(|row| Some((row.key.strip_prefix("modelRoles.")?, model_of(&row.editable)?.0))).collect();
         let tall = (ui.content_rect().h * 0.5).min(480.0);
         ui.column(Node::column().w(Size::Grow).margin(Edges::xy(-S[2], 0.0)), |ui| {
             columns(ui, 28.0, ["Model", "Input", "Ctx", "Max out", "$/M in·out"].map(|text| (text, META.size(12.0).weight(500))), |_| {});
@@ -300,6 +302,7 @@ impl Settings {
             if shown.is_empty() { ui.row(FIT.pad(S[2]), |ui| { ledger::note(ui, format_args!("{}", if catalog.models.is_empty() { "No machine reports any Oh My Pi models. Sign in to a provider on a machine first." } else { "No models match." })); }); }
         });
         for message in [&catalog.older, &catalog.unavailable] { if !message.is_empty() { ui.label(message, META.grow().wrap()); } }
+        drop((shown, users));
         let picked = form.picked.as_ref().and_then(|picked| catalog.models.iter().find(|model| model.selector == *picked));
         ui.row(Node::row().w(Size::Grow).min_h(*CTL).gap(S[2]).align(Align::Center).wrap(), |ui| match picked {
             Some(model) if !model.thinking.is_empty() => {
@@ -313,7 +316,7 @@ impl Settings {
         });
         let level = picked.filter(|model| model.thinking.contains(&form.level)).map_or("", |_| form.level.as_ref());
         if let Some(error) = &self.open.error { ledger::refusal(ui, "Couldn't save this setting.", error); }
-        let (cancel, apply) = ledger::sheet_foot(ui, &self.open, "Cancel", &format!("Use for {}", form.role), form.picked.is_some(), false);
+        let (cancel, apply) = ledger::sheet_foot(ui, &self.open, "Cancel", &text!("Use for {}", form.role), form.picked.is_some(), false);
         if let Some(picked) = form.picked.as_ref().filter(|_| apply) {
             let value = if level.is_empty() { picked.to_string() } else { format!("{picked}:{level}") };
             self.send(PaneAction::Omp(form.key.clone(), OmpChange::Edit { kind: "string".into(), value }));
@@ -360,8 +363,8 @@ fn model_row(ui: &mut Ui, model: &OmpModel, shown: &[&OmpModel], users: &[(&str,
     let (color, quiet) = if selected { (BG, BG) } else { (TEXT, TEXT2) };
     const INKED: pxui::theme::States = pxui::theme::States::of(pxui::theme::Look::NONE.fill(ink(TEXT)));
     let press = kit::press(ui, pxui::ui::key_of(0, &model.selector), &model.name, Node::row().w(Size::Grow), &pxui::Pressable::DEFAULT.look(if selected { &INKED } else { &WASH }).selected(selected), |ui, _| {
-        let tokens = |n: u64| match n { 0 => "—".to_owned(), n if n >= 1_000_000 => format!("{}M", (n as f64 / 1e5).round() / 10.0), n => format!("{}K", (n as f64 / 1e3).round()) };
-        let price = model.cost.as_ref().map_or_else(|| "—".to_owned(), |cost| if cost.input == 0.0 && cost.output == 0.0 { "free".into() } else { format!("${}·{}", cost.input, cost.output) });
+        let tokens = |n: u64| match n { 0 => Text::from("—"), n if n >= 1_000_000 => text!("{}M", (n as f64 / 1e5).round() / 10.0), n => text!("{}K", (n as f64 / 1e3).round()) };
+        let price = model.cost.as_ref().map_or_else(|| Text::from("—"), |cost| if cost.input == 0.0 && cost.output == 0.0 { "free".into() } else { text!("${}·{}", cost.input, cost.output) });
         let (context, output) = (tokens(model.context_window), tokens(model.max_tokens));
         let small = BODY.color(quiet);
         columns(ui, *ROW, [(&model.name, BODY.color(color)), (if model.input.iter().any(|kind| kind.as_ref() == "image") { "text, image" } else { "text" }, small), (&context, small), (&output, small), (&price, small)], |ui| {

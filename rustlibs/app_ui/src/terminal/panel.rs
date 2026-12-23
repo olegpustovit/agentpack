@@ -383,7 +383,7 @@ impl TerminalPane {
                             ui.label(name, if on { META.weight(700).color(TEXT) } else { META.ellipsis() });
                             if row.worktree_of.is_some() { ui.label(" · worktree", *META); }
                             let looks = if on || state.hovered { &QUIET } else { const { &States::of(Look::NONE.opacity(0.0)) } };
-                            let close = kit::press(ui, "close", &format!("Close {name} terminal"), kit::FIT.w_px(small()).h_px(small()).align(Align::Center).justify(Justify::Center), &Pressable::DEFAULT.look(looks).disabled(!can_close || host.offline), |ui, _| {
+                            let close = kit::press(ui, "close", &text!("Close {name} terminal"), kit::FIT.w_px(small()).h_px(small()).align(Align::Center).justify(Justify::Center), &Pressable::DEFAULT.look(looks).disabled(!can_close || host.offline), |ui, _| {
                                 ui.label("×", if on { META.weight(700) } else { *META });
                             });
                             if close.clicked { self.closing = Some(index); dirty = true; }

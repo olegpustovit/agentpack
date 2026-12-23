@@ -332,7 +332,7 @@ fn copied(ui: &mut Ui, key: &'static str) -> bool {
 pub(super) fn session_card(ui: &mut Ui, store: &Store, session: Option<&SessionRow>, name: &str, kind: &str) -> pxui::Response {
     use crate::shell::build_list::{machine_name, project_label};
     let label = session.map(crate::shell::build_list::session_label);
-    let title = label.as_deref().unwrap_or(name);
+    let title = label.as_ref().map_or(name, |label| label);
     let press = kit::press(ui, "session", title, Node::column().w(Size::Grow).padding(Edges::new(14.0, 2.0, 0.0, 2.0)), &Pressable::DEFAULT.look(&WASH), |ui, _| {
         let label = kit::SMALL.weight(650).line_height(20.0).ellipsis();
         let text = ui.label(title, label);

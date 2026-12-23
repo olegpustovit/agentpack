@@ -1,5 +1,6 @@
 //! The lime slab where the agent asks: permissions, questions, forms, links and sign-ins (web "request-cards.tsx").
 pub use app_core::chat_controls::Input as Value;
+use app_core::text::Text;
 use crate::kit::{self, ink, BODY, CTL, META, ON_SIGNAL, S, SIGNAL, SMALL};
 use app_core::store::{Request, RequestFieldKind, RequestKind};
 use pxui::ui::{Align, Edges, Flags, Justify, Look, Node, Size, States};
@@ -87,18 +88,18 @@ fn flow(ui: &mut Ui, stacked: bool, f: impl FnMut(&mut Ui)) {
 }
 
 // "run this command" for a tool the agent named, or its own sentence.
-fn title(request: &Request, agent: &str) -> String {
+fn title(request: &Request, agent: &str) -> Text {
     let tool = &*request.title;
     if request.kind != RequestKind::Permission || tool.contains(' ') { return tool.into(); }
-    let does = match tool {
+    let does: Text = match tool {
         "execute" | "terminal" | "Bash" => "run this command".into(),
         "edit" => "edit this file".into(),
         "read" => "read this file".into(),
         "fetch" => "fetch this page".into(),
         "" | "Permission" => "continue".into(),
-        _ => format!("use {tool}"),
+        _ => text!("use {tool}"),
     };
-    format!("Allow {} to {does}?", if agent.is_empty() { "the agent" } else { agent })
+    text!("Allow {} to {does}?", if agent.is_empty() { "the agent" } else { agent })
 }
 
 impl Dock {

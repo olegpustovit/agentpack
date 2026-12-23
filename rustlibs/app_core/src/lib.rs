@@ -22,6 +22,7 @@ pub mod review;
 pub mod snapshot;
 pub mod store;
 pub mod terminal;
+pub mod text;
 pub mod time;
 
 #[cfg(any(feature = "fixtures", test))]

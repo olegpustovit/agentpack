@@ -1,4 +1,5 @@
 //! Everything stored for agents: the web's `vault-agents.tsx`, `connections-pane.tsx` and `vault-secrets.tsx`.
+use app_core::text::Text;
 use super::*;
 use app_core::readers::{project::valid_env_name, system_panes::{can_share_with_agents, SecretKind, AGENT_APPROVAL}};
 use pxui::ui::{Align, Size};
@@ -453,7 +454,7 @@ impl SecretForm {
     pub(super) fn fill(&mut self, value: &str) { self.fields[0].2 = value.into(); }
 
     fn draw(&mut self, ui: &mut Ui, open: &Open, taken: bool) -> (bool, Option<PaneAction>) {
-        let title = if self.id.is_some() { format!("Replace values for “{}”", self.label) } else { "Add secret".into() };
+        let title = if self.id.is_some() { text!("Replace values for “{}”", self.label) } else { "Add secret".into() };
         ledger::sheet_head(ui, &title, "Saved for every enrolled machine. Values are never shown again, only replaced.");
         let mut result = (false, None);
         ui.column(Node::column().w(Size::Grow).gap(S[4]), |ui| {
@@ -465,7 +466,7 @@ impl SecretForm {
                 });
             }
             let repeated = self.fields.iter().enumerate().any(|(i, (_, name, _))| self.fields[..i].iter().any(|(_, known, _)| known.trim() == name.trim()));
-            let refused: Vec<_> = self.fields.iter().map(|(_, name, _)| name.trim().to_owned()).filter(|name| self.share && !can_share_with_agents(name)).collect();
+            let refused = Text::joined(", ", self.fields.iter().map(|(_, name, _)| name.trim()).filter(|name| self.share && !can_share_with_agents(name)));
             ui.column(Node::column().w(Size::Grow).gap(S[2]), |ui| {
                 ui.label("Variables", *META);
                 let (mut remove, several) = (None, self.fields.len() > 1);
@@ -474,7 +475,7 @@ impl SecretForm {
                         let pair = ui.node("pair", if phone() { Node::column() } else { FIT }.w(Size::Grow).gap(S[2]));
                         ui.within(&pair, &mut |ui| {
                             for (key, text, hint, secure) in [("name", &mut *name, "NAME", false), ("value", &mut *value, "Value", true)] {
-                                let label = format!("{} {}", if secure { "Value" } else { "Variable" }, index + 1);
+                                let label = text!("{} {}", if secure { "Value" } else { "Variable" }, index + 1);
                                 let input = kit::field(ui, key, text, &Field { name: &label, placeholder: hint, secure, grab: open.fresh && self.id.is_some() && index == 0 && !secure, ..Field::default() });
                                 enter |= input.focused && ui.key_pressed(pxui::KeyCode::Enter, pxui::Mods::NONE);
                                 if let Some(edited) = input.changed { *text = edited; }
@@ -485,7 +486,7 @@ impl SecretForm {
                 }
                 if let Some(index) = remove { self.fields.remove(index); }
                 if self.tried && repeated { ledger::problem(ui, "Give each variable its own name."); }
-                if self.tried && !refused.is_empty() { ledger::problem(ui, &format!("{} can’t be given to agents. Rename it or turn the switch off.", refused.join(", "))); }
+                if self.tried && !refused.is_empty() { ledger::problem(ui, &format!("{} can’t be given to agents. Rename it or turn the switch off.", refused)); }
                 if let Some(error) = &open.error { ledger::refusal(ui, "Couldn't save the secret:", error); }
                 ui.row(FIT.padding(Edges::ZERO.b(1.0)), |ui| if ledger::small_with(ui, "add-variable", "Add variable", Level::Edge, false, ledger::plus).clicked {
                     self.fields.push((self.next_id, String::new(), String::new()));

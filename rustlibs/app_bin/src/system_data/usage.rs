@@ -75,10 +75,10 @@ pub(crate) fn set_local_time() {
 }
 
 /// "9:05 PM"
-pub(super) fn clock(at: i64) -> Option<String> {
+pub(super) fn clock(at: i64) -> Option<app_core::text::Text> {
     let time = local(at)?;
     let (hour, half) = twelve(time.hour);
-    Some(format!("{hour}:{:02} {half}", time.seconds / 60))
+    Some(app_core::text!("{hour}:{:02} {half}", time.seconds / 60))
 }
 
 /// "12/22/2026, 8:47:25 PM"

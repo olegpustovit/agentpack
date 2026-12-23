@@ -1,5 +1,8 @@
 #![forbid(unsafe_code)]
 
+#[macro_use(text)]
+extern crate app_core;
+
 pub mod chat;
 pub mod crew;
 #[cfg(test)]

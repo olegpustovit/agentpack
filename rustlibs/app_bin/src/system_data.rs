@@ -1333,7 +1333,7 @@ impl CrewFeed {
 }
 
 /// "9:05 PM", here, for a Unix time in milliseconds.
-pub(super) fn hour_and_minute(at: u64) -> String { usage::clock(at as i64 / 1000).unwrap_or_default() }
+pub(super) fn hour_and_minute(at: u64) -> app_core::text::Text { usage::clock(at as i64 / 1000).unwrap_or_default() }
 
 /// The messages with which an agent takes the word.
 fn replies(items: &[threads::Item]) -> impl Iterator<Item = &threads::Item> {

@@ -1,4 +1,5 @@
 //! What one turn was given (web threads/inspector.tsx): a 320 px column beside the thread, or over it in a narrow window.
+use app_core::text::Text;
 use super::{harness_name, Action, Context, Crew};
 use crate::kit::{self, BODY, CTL, GROUP, MARGIN, META, S, SMALL, TEXT2};
 use crate::settings::Panes;
@@ -11,13 +12,13 @@ use pxui::{Fill, Pressable, Rect, Role, Ui};
 fn estimate(text: &str) -> u64 { text.encode_utf16().count().div_ceil(4) as u64 }
 
 /// "800", "8k", "1.2k".
-pub(super) fn tokens(count: u64) -> String {
-    if count < 1000 { return count.to_string(); }
-    let short = format!("{:.1}", count as f64 / 1000.0);
-    format!("{}k", short.strip_suffix(".0").unwrap_or(&short))
+pub(super) fn tokens(count: u64) -> Text {
+    if count < 1000 { return text!("{count}"); }
+    let short = text!("{:.1}", count as f64 / 1000.0);
+    text!("{}k", short.strip_suffix(".0").unwrap_or(&short))
 }
 
-fn plural(count: usize, one: &str, many: &str) -> String { format!("{count} {}", if count == 1 { one } else { many }) }
+fn plural(count: usize, one: &str, many: &str) -> Text { text!("{count} {}", if count == 1 { one } else { many }) }
 
 fn section(ui: &mut Ui, title: &str, size: Option<u64>, mut f: impl FnMut(&mut Ui)) {
     ui.id(key_of(0, title), |ui| {
@@ -57,7 +58,7 @@ impl Crew {
         let node = if over { Node::column().w(Size::Grow) } else { Node::column().w_px(320.0) };
         let pad = if phone { *MARGIN } else { S[5] };
         let aside = ui.node("context", node.h(Size::Grow).look(pxui::theme::Look::NONE.fill(kit::ink(kit::BG))).role(Role::Group));
-        ui.a11y_name(&aside, &format!("{}'s context", agent.name));
+        ui.a11y_name(&aside, &text!("{}'s context", agent.name));
         ui.within(&aside, &mut |ui| {
             kit::scroll(ui, "context-details", Node::column().w(Size::Grow).h(Size::Grow).padding(Edges::new(if over { pad } else { pad + 1.0 }, 0.0, pad, S[5])), |ui| {
                 ui.row(Node::row().w(Size::Grow).h_px(if phone { 44.0 } else { 40.0 }).justify(Justify::SpaceBetween).align(Align::Center), |ui| {
@@ -146,12 +147,12 @@ impl Crew {
             });
         }
         if let Some(count) = detail.posts_count {
-            section(ui, "Posts", detail.posts_tokens, |ui| line(ui, &format!("From “{}'s context starts here”", agent.name), &count.to_string()));
+            section(ui, "Posts", detail.posts_tokens, |ui| line(ui, &text!("From “{}'s context starts here”", agent.name), &text!("{count}")));
         }
         if let Some(results) = detail.results.as_ref().filter(|rows| !rows.is_empty()) {
             let size = |tokens: Option<u64>, bytes: Option<u64>| tokens.unwrap_or_else(|| bytes.unwrap_or(0).div_ceil(4));
             section(ui, "Build results", detail.results_tokens.or_else(|| Some(results.iter().map(|row| size(row.tokens, row.bytes)).sum())), |ui| {
-                for row in results { line(ui, row.name.as_deref().unwrap_or("Build result"), &format!("≈{}", tokens(size(row.tokens, row.bytes)))); }
+                for row in results { line(ui, row.name.as_deref().unwrap_or("Build result"), &text!("≈{}", tokens(size(row.tokens, row.bytes)))); }
             });
         }
     }

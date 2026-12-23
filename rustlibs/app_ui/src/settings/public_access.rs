@@ -1,4 +1,5 @@
 //! The Public access row and its setup: the web's `features/settings/public-access.tsx`.
+use app_core::text::Text;
 use super::*;
 use app_core::readers::{
     system_actions::{PublicChange, PublicReport, PublicResult},
@@ -88,7 +89,7 @@ impl PublicForm {
         let locked = public.pinned || !can_manage;
         let on = public.enabled && !matches!(self.pending, Some(PublicAction::Disable));
         let host = self.address.trim().trim_start_matches("https://").trim_start_matches("http://").trim_end_matches('/');
-        let candidate = match &public.candidate { Some(candidate) => candidate.to_string(), None if public.catch_all && !host.is_empty() => format!("https://{host}"), None => String::new() };
+        let candidate = match &public.candidate { Some(candidate) => Text::from(&**candidate), None if public.catch_all && !host.is_empty() => text!("https://{host}"), None => Text::default() };
         let checked = self.checked.clone().filter(|(requested, _)| **requested == *candidate);
         let note: &dyn fmt::Display = if public.pinned { &"AGENTPACK_PUBLIC_URL manages this setting." }
             else if !can_manage { &"Only the gateway owner can change public access." }

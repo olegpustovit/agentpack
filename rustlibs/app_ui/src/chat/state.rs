@@ -15,16 +15,16 @@ fn working_at(ui: &mut Ui, now: f64, since: f64, step: &str) {
 
 fn draw_step(ui: &mut Ui, now: f64, since: f64, step: &str) {
     ui.label(step, META.ellipsis());
-    seconds(ui, now - since);
+    seconds(ui, now - since, *META);
 }
 
 /// "45s", "12m 05s", "1h 30m", counting.
-pub(super) fn seconds(ui: &mut Ui, elapsed: f64) {
+pub(crate) fn seconds(ui: &mut Ui, elapsed: f64, style: pxui::Label) {
     let seconds = elapsed.max(0.0) as u64;
     match seconds / 60 {
-        0 => ui.label_digits(format_args!("{seconds}s"), *META),
-        minutes @ 1..60 => ui.label_digits(format_args!("{minutes}m {:02}s", seconds % 60), *META),
-        minutes => ui.label_digits(format_args!("{}h {:02}m", minutes / 60, minutes % 60), *META),
+        0 => ui.label_digits(format_args!("{seconds}s"), style),
+        minutes @ 1..60 => ui.label_digits(format_args!("{minutes}m {:02}s", seconds % 60), style),
+        minutes => ui.label_digits(format_args!("{}h {:02}m", minutes / 60, minutes % 60), style),
     };
     ui.repaint_after(1.0);
 }

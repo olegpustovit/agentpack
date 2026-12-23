@@ -174,7 +174,7 @@ impl Settings {
     // The sheet's own steps. Whether it closes.
     pub(super) fn sign_in_sheet(&mut self, ui: &mut Ui, harness: &str) -> bool {
         let name = vault::harness_name(harness);
-        ledger::sheet_head(ui, &format!("Sign in to {name}"), &format!("{name} sign-ins are shared with every enrolled machine. Sign-in links expire if not completed in time."));
+        ledger::sheet_head(ui, &text!("Sign in to {name}"), &text!("{name} sign-ins are shared with every enrolled machine. Sign-in links expire if not completed in time."));
         if self.login.is_some() { return self.draw_login(ui, None); }
         let agent = self.agents.as_ref().and_then(|agents| agents.iter().find(|agent| agent.harness.as_ref() == harness));
         let mut start = None;
@@ -203,7 +203,7 @@ impl Settings {
         let Some(login) = &self.login else { return false };
         let github = login.github_identity.is_some();
         let name = if github { "GitHub" } else { vault::harness_name(&login.target.harness) };
-        let machine = place.or(self.agents.as_ref().and_then(|agents| agents.iter().find(|agent| agent.target() == login.target)).map(|agent| agent.machine.as_ref()))
+        let machine = place.or(self.agents.as_ref().and_then(|agents| agents.iter().find(|agent| agent.harness == login.target.harness && agent.node == login.target.node)).map(|agent| agent.machine.as_ref()))
             .or(login.target.node.as_deref()).or(self.machine.as_ref().map(|machine| machine.name.as_ref())).unwrap_or("this machine");
         // The card's words stand in the thread, whose lines are taller than a sheet's.
         let (body, code) = if place.is_some() { (thread_body(), 35.2) } else { (*BODY, 31.9) };

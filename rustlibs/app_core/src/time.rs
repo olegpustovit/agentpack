@@ -1,5 +1,7 @@
 //! Gateway timestamps, and the short times the lists show.
 
+use crate::text::Text;
+
 /// Gateway timestamps are UTC, with an optional fractional second.
 pub fn utc_time_ms(timestamp: &str) -> Option<u64> {
     let utc = timestamp.strip_suffix('Z').or_else(|| timestamp.strip_suffix("+00:00"))?;
@@ -36,25 +38,37 @@ pub fn now_ms() -> u64 {
 }
 
 /// "now", "4 m", "3 h", "12 d": how long ago `at` was.
-pub fn short_age(at: u64, now: u64) -> String {
+pub fn short_age(at: u64, now: u64) -> Text {
     let minutes = (now.saturating_sub(at) + 30_000) / 60_000;
     match minutes {
         0 => "now".into(),
-        1..60 => format!("{minutes} m"),
+        1..60 => crate::text!("{minutes} m"),
         _ => match (minutes + 30) / 60 {
-            hours @ 0..48 => format!("{hours} h"),
-            hours => format!("{} d", (hours + 12) / 24),
+            hours @ 0..48 => crate::text!("{hours} h"),
+            hours => crate::text!("{} d", (hours + 12) / 24),
         },
     }
 }
 
+/// How long until [`short_age`] of `at` reads differently.
+pub fn next_age(at: u64, now: u64) -> u64 {
+    const MINUTE: u64 = 60_000;
+    let age = now.saturating_sub(at) + MINUTE / 2;
+    let (age, step) = match age / MINUTE {
+        0..60 => (age, MINUTE),
+        minutes if minutes + 30 < 48 * 60 => (age + 30 * MINUTE, 60 * MINUTE),
+        _ => (age + 30 * MINUTE + 12 * 60 * MINUTE, 24 * 60 * MINUTE),
+    };
+    step - age % step
+}
+
 /// "45s", "12m 05s", "1h 30m".
-pub fn clock(ms: u64) -> String {
+pub fn clock(ms: u64) -> Text {
     let seconds = ms / 1000;
     match seconds / 60 {
-        0 => format!("{seconds}s"),
-        minutes @ 1..60 => format!("{minutes}m {:02}s", seconds % 60),
-        minutes => format!("{}h {:02}m", minutes / 60, minutes % 60),
+        0 => crate::text!("{seconds}s"),
+        minutes @ 1..60 => crate::text!("{minutes}m {:02}s", seconds % 60),
+        minutes => crate::text!("{}h {:02}m", minutes / 60, minutes % 60),
     }
 }
 
@@ -65,10 +79,10 @@ pub fn set_local_midnight(ms: u64) { LOCAL_MIDNIGHT.store(ms, std::sync::atomic:
 
 /// "17:59" on this machine's clock.
 // shortcut: one offset for every day, an hour off across a clock change; ask the host per time when that matters.
-pub fn local_clock(ms: u64) -> String {
+pub fn local_clock(ms: u64) -> Text {
     const DAY: i64 = 86_400_000;
     let minutes = (ms as i64 - LOCAL_MIDNIGHT.load(std::sync::atomic::Ordering::Relaxed) as i64).rem_euclid(DAY) / 60_000;
-    format!("{:02}:{:02}", minutes / 60, minutes % 60)
+    crate::text!("{:02}:{:02}", minutes / 60, minutes % 60)
 }
 
 #[cfg(test)]
@@ -84,5 +98,10 @@ fn gateway_time_accepts_utc_and_rejects_an_invalid_day() {
 fn short_times_round_like_the_web() {
     let ages = [0, 29, 30, 59 * 60 + 29, 90 * 60, 47 * 3600, 48 * 3600].map(|seconds| short_age(0, seconds * 1000));
     assert_eq!(ages, ["now", "now", "1 m", "59 m", "2 h", "47 h", "2 d"]);
+    for age in [0, 29_999, 59 * 60_000, 100 * 60_000, 47 * 3_600_000 + 1_800_000, 100 * 3_600_000] {
+        let next = next_age(0, age);
+        assert_eq!(short_age(0, age + next - 1), short_age(0, age));
+        assert_ne!(short_age(0, age + next), short_age(0, age));
+    }
     assert_eq!([45_000, 725_000, 5_400_000].map(clock), ["45s", "12m 05s", "1h 30m"]);
 }

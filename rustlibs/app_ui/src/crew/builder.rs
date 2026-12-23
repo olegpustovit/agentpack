@@ -49,24 +49,22 @@ fn eyes(index: usize) -> Traits {
 }
 
 /// The words of a line that carry its meaning.
-fn keywords(line: &str) -> Vec<String> {
+fn keywords(line: &str) -> impl Iterator<Item = &str> {
     const STOP: [&str; 13] = ["about", "and", "the", "for", "with", "that", "this", "from", "into", "only", "your", "their", ""];
-    let line = line.to_lowercase();
-    let mut words: Vec<_> = line.split(|letter: char| !letter.is_ascii_alphanumeric()).filter(|word| word.len() > 2 && !STOP.contains(word))
-        .map(|word| word.strip_suffix('s').unwrap_or(word).to_owned()).collect();
-    words.sort();
-    words.dedup();
-    words
+    line.split(|letter: char| !letter.is_ascii_alphanumeric()).filter(|word| word.len() > 2 && !STOP.iter().any(|stop| stop.eq_ignore_ascii_case(word)))
+        .map(|word| word.strip_suffix(['s', 'S']).unwrap_or(word))
+}
+
+/// Whether two lines have two keywords in common.
+fn alike(a: &str, b: &str) -> bool {
+    let mut shared = keywords(a).filter(|word| keywords(b).any(|other| other.eq_ignore_ascii_case(word)));
+    shared.next().is_some_and(|first| shared.any(|word| !word.eq_ignore_ascii_case(first)))
 }
 
 /// The first other agent that already handles something this draft asks for, and that line.
 fn overlap<'a>(draft: &Draft, agents: &'a [Agent]) -> Option<(&'a str, &'a str)> {
-    let mine: Vec<_> = std::iter::once(draft.job.as_str()).chain(draft.handles.lines()).map(keywords).collect();
     agents.iter().filter(|agent| draft.id.as_ref() != Some(&agent.id)).find_map(|agent| {
-        let line = agent.handles.iter().find(|theirs| {
-            let words = keywords(theirs);
-            mine.iter().any(|set| words.iter().filter(|word| set.contains(word)).count() >= 2)
-        })?;
+        let line = agent.handles.iter().find(|theirs| std::iter::once(draft.job.as_str()).chain(draft.handles.lines()).any(|mine| alike(theirs, mine)))?;
         Some((agent.name.as_ref(), line.as_ref()))
     })
 }
@@ -119,7 +117,7 @@ impl Crew {
                         });
                     });
                 });
-                draft.name = draft.name.chars().take(18).collect();
+                if let Some((end, _)) = draft.name.char_indices().nth(18) { draft.name.truncate(end); }
                 ui.column(Node::column().w(Size::Grow), |ui| {
                     let max = ui.content_rect().h * 0.4;
                     let mut example = None;
@@ -173,13 +171,13 @@ impl Crew {
         let page = || Route::CrewAgent { id: id.into(), oauth_login: None };
         kit::page(ui, "crew-pane", |ui| {
             ui.column(Node::column().w(Size::Grow).gap(S[4]), |ui| {
-                if head(ui, &format!("‹ {}", saved.name), &saved.name) { next = Some(page()); }
+                if head(ui, &text!("‹ {}", saved.name), &saved.name) { next = Some(page()); }
                 ui.column(Node::column().w(Size::Grow).gap(S[1]), |ui| {
                     row(ui, "Name", |ui| {
                         submit |= line(ui, "agent-name", "Name", "", &mut draft.name, Size::Grow, false);
                         if draft.tried && draft.name.trim().is_empty() { error(ui, "Give the agent a name."); }
                     });
-                    draft.name = draft.name.chars().take(18).collect();
+                    if let Some((end, _)) = draft.name.char_indices().nth(18) { draft.name.truncate(end); }
                     row(ui, "Job", |ui| {
                         area(ui, "agent-job", &mut draft.job, &Area { name: "Job", body: *BODY, ..Area::DEFAULT });
                         if draft.tried && draft.job.trim().is_empty() { error(ui, "Give the agent a job."); }
@@ -226,11 +224,14 @@ fn character(ui: &mut Ui, pick: &mut super::pick::Open, draft: &mut Draft) {
             if kit::word(ui, "shuffle", "Shuffle").clicked {
                 (draft.seed, draft.traits, changed) = (random_seed(), Traits::new(), true);
             }
+            let look = draft.look;
             let nearest = |count: usize, preset: fn(usize) -> Traits| {
-                let score = |index| draft.look.likeness(&preset(index));
+                let score = |index| look.likeness(&preset(index));
                 (1..count).fold(0, |best, index| if score(index) > score(best) { index } else { best })
             };
-            let shown = [nearest(BODIES.len(), body), nearest(EYES.len(), eyes), draft.look.mouth_index()];
+            // The look moves only when it is picked anew.
+            if draft.nearest.0 != look.key() { draft.nearest = (look.key(), nearest(BODIES.len(), body), nearest(EYES.len(), eyes)); }
+            let shown = [draft.nearest.1, draft.nearest.2, look.mouth_index()];
             for (at, (label, names)) in [("Body", &BODIES[..]), ("Eyes", &EYES), ("Mouth", &MOUTHS)].into_iter().enumerate() {
                 let Some(index) = choose(ui, pick, label, names, shown[at]) else { continue };
                 changed = true;

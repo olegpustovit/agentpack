@@ -1,5 +1,6 @@
 //! The line over an open session: its name and place on the left, its actions on the right (web `StickyHead`, `ChatActionsMenu`).
 pub use super::build_list::{harness_name, machine_name, session_label};
+use app_core::text::Text;
 use super::{palette::session_route, session_tools::GitItem, visibility, ListSwitch, Shell};
 use super::build_list::Glyph;
 use crate::chat::Reference;
@@ -34,7 +35,7 @@ pub struct ChatHead {
     /// The worker cannot save the history now.
     pub unsaved: bool,
     subject: Box<str>,
-    place: String,
+    place: Text,
     menu: Option<Rect>,
 }
 
@@ -207,10 +208,10 @@ impl Shell {
 }
 
 /// The project of a session, and its machine when that is another one.
-pub(super) fn place(store: &Store, row: &SessionRow) -> String {
+pub(super) fn place(store: &Store, row: &SessionRow) -> Text {
     let project = app_core::readers::session_actions::basename(row.worktree_of.as_deref().unwrap_or(&row.directory));
     match store.gateways.iter().find(|peer| peer.id == row.node_id).filter(|peer| store.status.as_ref().is_none_or(|status| status.node_name.as_ref() != Some(&peer.name))) {
-        Some(peer) => format!("{project} · {}", peer.name),
+        Some(peer) => text!("{project} · {}", peer.name),
         None => project.into(),
     }
 }

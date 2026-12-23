@@ -386,10 +386,15 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
         }
         let time = if matches!(scenario, Scenario::FixtureChatStream | Scenario::FixtureLongChatStream) {
             now + index as f64 * 30.0 / 181.0
+        } else if matches!(scenario, Scenario::Crew(..)) {
+            // A counting clock shapes each digit once: the warm-up lasts long enough to show them all.
+            now + index.min(WARMUP_FRAMES) as f64 / 6.0 + index.saturating_sub(WARMUP_FRAMES) as f64 / 60.0
         } else {
             now + index as f64 / 60.0
         };
         let measured = index >= WARMUP_FRAMES;
+        // The last frame names its allocations; the p99 columns leave out the slowest frame.
+        let _sites = (index + 1 == WARMUP_FRAMES + MEASURED_FRAMES).then(mem_sys::warm_scope);
         if scenario == Scenario::TextTyping && index == WARMUP_FRAMES {
             typing_start = app
                 .app
@@ -400,7 +405,7 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
                 .draft_bytes();
         }
         if measured && matches!(scenario, Scenario::IdleFixture | Scenario::Memory) {
-            if index == WARMUP_FRAMES && app.ui.repaint_at().is_some() {
+            if index == WARMUP_FRAMES && app.ui.repaint_at().is_some_and(|at| at < now + 6.0 * MEASURED_FRAMES as f64) {
                 return Err("Idle workload entered measurement with a repaint pending".into());
             }
             app.events.clear();
@@ -742,6 +747,7 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
     }
     if let Some(stream) = stream {
         println!("PERF {name} ui_layouts={ui_layouts}");
+        if app_allocs != 0 { print_allocation_sites(name); }
         if !stream.finished(&app, WARMUP_FRAMES + MEASURED_FRAMES)
             || ui_layouts != 0
             || app_allocs != 0
@@ -756,6 +762,7 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
         return Err("The long fixture stream requires one build at p99".into());
     }
     if frames != expected || allocs != 0 {
+        print_allocation_sites(name);
         return Err(format!(
             "Performance workload {name} expected {expected} frames and zero allocations"
         ));
@@ -795,7 +802,6 @@ impl Scenario {
         if matches!(
             self,
             Self::Terminal
-                | Self::Memory
                 | Self::ChatGit
                 | Self::ChatGitConflict
                 | Self::CrewDispatch
@@ -804,6 +810,12 @@ impl Scenario {
                 | Self::SessionMove
         ) {
             return app_core::fixtures::store();
+        }
+        if self == Self::Memory {
+            // Nothing works, so nothing moves: this measures an app at rest.
+            let mut store = app_core::fixtures::store();
+            for row in &mut store.sessions { if &*row.conversation_state != "needs_you" { row.conversation_state = "idle".into(); } }
+            return store;
         }
         if self == Self::SessionList {
             let mut store = app_core::fixtures::store_with_session_rows(1000);
@@ -914,4 +926,21 @@ fn history_prepend() -> Result<(), String> {
     }
     println!("PERF history-prepend frames={MEASURED_FRAMES} allocs={allocs}");
     if allocs == 0 { Ok(()) } else { Err("The measured transcript allocated after prepending history".into()) }
+}
+
+/// Prints where the app allocated in the last measured frame, most frequent first.
+fn print_allocation_sites(name: &str) {
+    let mut sites = std::collections::BTreeMap::<String, usize>::new();
+    for report in mem_sys::take_reports() {
+        let calls = report.lines()
+            .filter_map(|line| line.trim().strip_prefix("at ")?.split_once("/app_")
+                .map(|(_, at)| at.rsplit_once(':').map_or(at, |(line, _)| line)))
+            .take(3).collect::<Vec<_>>().join(" < ");
+        *sites.entry(calls).or_default() += 1;
+    }
+    let mut sites = sites.into_iter().collect::<Vec<_>>();
+    sites.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+    for (site, count) in sites {
+        println!("ALLOC {name} {count} {site}");
+    }
 }

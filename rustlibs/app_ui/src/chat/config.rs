@@ -1,4 +1,6 @@
 //! The words under the composer: permissions, model and effort, context, with their menus (web "chat-config.tsx", "context-meter.tsx").
+use app_core::text::Text;
+use smallvec::SmallVec;
 use super::composer::small_edge;
 use super::popover::{chevron, menu, menu_width, popover, Picked, Row};
 use crate::kit::{self, ink, BODY, CTL, META, S, SMALL, SURFACE, TEXT, TEXT2};
@@ -96,7 +98,7 @@ impl Config {
         });
         let (permissions, model, effort) = (choice(ConfigRole::Permissions), choice(ConfigRole::Model), choice(ConfigRole::Effort));
         let fast = view.options.iter().enumerate().any(|(i, option)| {
-            matches!(option.kind, ConfigKind::Toggle(on) if selected(i).map_or(on, |at| at != 0)) && option.name.to_ascii_lowercase().contains("fast")
+            matches!(option.kind, ConfigKind::Toggle(on) if selected(i).map_or(on, |at| at != 0)) && Text::lowercase(&option.name).contains("fast")
         });
         let model_name = model.map_or_else(|| harness_name(view.harness), |(_, at, choices)| recommended(&choices[at].name));
         let mut open = None;
@@ -105,12 +107,13 @@ impl Config {
             if word.clicked { open = Some((Open::Permissions, ui.rect(&word.handle))); }
         }
         if !view.options.is_empty() || view.switch {
-            let level = effort.filter(|(_, at, choices)| &*choices[*at].id != "default").map(|(_, at, choices)| level_label(&choices[at].name).to_lowercase());
-            let mut words = Vec::with_capacity(3);
+            let level = effort.filter(|(_, at, choices)| &*choices[*at].id != "default").map(|(_, at, choices)| Text::lowercase(level_label(&choices[at].name)));
+            let mut words = SmallVec::<[&str; 16]>::new();
             if fast { words.push("fast"); }
             words.push(model_name);
             if let Some(level) = &level { words.push(level); }
-            let name = [model_name.to_owned(), level.as_ref().map(|level| format!("{level} effort")).unwrap_or_default(), if fast { "Fast mode".into() } else { String::new() }].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(", ");
+            let effort = level.as_ref().map(|level| text!("{level} effort")).unwrap_or_default();
+            let name = Text::joined(", ", [model_name, &effort, if fast { "Fast mode" } else { "" }]);
             let word = chosen(ui, "model-effort", &name, &words, TEXT);
             if std::mem::take(&mut self.wanted) || word.clicked { open = Some((Open::Effort { models: false, agents: false }, ui.rect(&word.handle))); }
         }

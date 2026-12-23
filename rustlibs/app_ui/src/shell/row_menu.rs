@@ -155,23 +155,22 @@ impl RowMenu {
             (2, Act::Close, if closed { "Reopen" } else { "Close" }, if closed { "" } else if COMMAND == pxui::Mods::META { "⌘⌫" } else { "Ctrl+Del" },
                 free && !changing_visibility && row.reachable && row.archived_at.is_none()),
         ];
-        let mut acts = Vec::with_capacity(items.len());
-        let mut rows = Vec::with_capacity(items.len());
+        let mut acts = [None; 24];
+        let mut rows = [MenuItem::new(""); 24];
+        let mut count = 0;
         let mut last = 0;
         for (group, act, text, shortcut, shown) in items {
             if !shown { continue; }
-            if group != last && !rows.is_empty() {
-                rows.push(MenuItem::new(""));
-                acts.push(None);
-            }
+            // An empty item is a line between two groups.
+            if group != last && count > 0 { count += 1; }
             last = group;
             let item = MenuItem::new(text).shortcut(shortcut);
-            rows.push(if act == Act::Stop { item.danger() } else { item });
-            acts.push(Some(act));
+            (rows[count], acts[count]) = (if act == Act::Stop { item.danger() } else { item }, Some(act));
+            count += 1;
         }
         let chosen = match at {
-            MenuAt::Point(at) => kit::menu(ui, "session-context", at, "Session actions", &rows),
-            MenuAt::Under(anchor) => kit::menu_under(ui, "session-context", anchor, true, "Session actions", &rows),
+            MenuAt::Point(at) => kit::menu(ui, "session-context", at, "Session actions", &rows[..count]),
+            MenuAt::Under(anchor) => kit::menu_under(ui, "session-context", anchor, true, "Session actions", &rows[..count]),
         };
         match chosen.chosen {
             Some(at) => Some(acts[at]),
