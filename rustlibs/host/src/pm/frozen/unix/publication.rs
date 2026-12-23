@@ -520,20 +520,30 @@ pub(super) fn write_document(path: &Path, bytes: Option<&[u8]>, mode: u32) -> Re
     sync_directory(parent)
 }
 
+/// Flushes a tree from leaves to root; `sync_directory` of its root last makes all of it durable.
 pub(super) fn sync_tree(path: &Path) -> Result<(), Error> {
+    sync_entries(path)?;
+    sync_directory(path)
+}
+
+fn sync_entries(path: &Path) -> Result<(), Error> {
     for entry in fs::read_dir(path).map_err(|error| io_error(path, error))? {
         let entry = entry.map_err(|error| io_error(path, error))?;
         let path = entry.path();
         let kind = entry.file_type().map_err(|error| io_error(&path, error))?;
         if kind.is_dir() {
-            sync_tree(&path)?;
+            sync_entries(&path)?;
+            #[cfg(unix)]
+            fsops::sync_entry(&path).map_err(|error| io_error(&path, error))?;
+            #[cfg(windows)]
+            sync_directory(&path)?;
         } else if kind.is_file() {
-            fsops::sync_file(&path).map_err(|error| io_error(&path, error))?;
+            fsops::sync_entry(&path).map_err(|error| io_error(&path, error))?;
         } else if !kind.is_symlink() {
             return Err(rejected("generation changed before publication"));
         }
     }
-    sync_directory(path)
+    Ok(())
 }
 
 pub(super) fn sync_trees<'a>(roots: impl Iterator<Item = &'a Path>) -> Result<(), Error> {

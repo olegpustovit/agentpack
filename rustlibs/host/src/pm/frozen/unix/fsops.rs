@@ -299,8 +299,12 @@ pub(super) fn sync_dir(path: &Path) -> io::Result<()> {
     }
 }
 
-pub(super) fn sync_file(path: &Path) -> io::Result<()> {
-    #[cfg(unix)]
+/// Hands one file or directory of a tree to the disk. On macOS `sync_all` also empties the drive's own cache, 5 ms each time,
+/// so a tree does that once, at its root.
+pub(super) fn sync_entry(path: &Path) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    return Ok(rustix::fs::fsync(open(path)?)?);
+    #[cfg(all(unix, not(target_os = "macos")))]
     return open(path)?.sync_all();
     #[cfg(windows)]
     return staging::open_for_sync(path)?.sync_all();
