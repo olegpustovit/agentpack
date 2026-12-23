@@ -185,7 +185,6 @@ fn readers_history_filters_helpers_and_detects_legacy_list() {
     let page = decode_history(Body {
         bytes: br#"{"sessions":[{"id":"root"},{"parent_id":"root"}],"next":"cursor"}"#,
         trace: None,
-        truncated: false,
     })
     .unwrap();
     assert_eq!(page.sessions.len(), 1);
@@ -195,7 +194,6 @@ fn readers_history_filters_helpers_and_detects_legacy_list() {
         let Err(error) = decode_history(Body {
             bytes,
             trace: Some("fixture-trace".into()),
-            truncated: false,
         }) else {
             panic!("legacy history accepted");
         };

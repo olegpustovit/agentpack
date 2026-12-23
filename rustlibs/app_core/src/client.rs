@@ -33,9 +33,10 @@ pub(crate) struct Options<'a> {
     pub(crate) mime: Option<&'a str>,
 }
 
+pub(crate) const MAX_RESPONSE: u64 = 64 * 1024 * 1024;
+
 pub(crate) struct Body<'a> {
     pub(crate) bytes: &'a [u8],
-    pub(crate) truncated: bool,
     pub(crate) trace: Option<Box<str>>,
 }
 
@@ -233,12 +234,7 @@ impl Client {
     ) -> Result<Body<'_>, Error> {
         let mut response = self.open(method, path, body, options)?;
         let trace = trace(&response);
-        let truncated = response
-            .headers()
-            .get("X-Agentpack-Truncated")
-            .is_some_and(|value| value == "true");
         self.buffer.clear();
-        const MAX_RESPONSE: u64 = 64 * 1024 * 1024;
         response
             .body_mut()
             .as_reader()
@@ -256,7 +252,6 @@ impl Client {
         }
         Ok(Body {
             bytes: &self.buffer,
-            truncated,
             trace,
         })
     }

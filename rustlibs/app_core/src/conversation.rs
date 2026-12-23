@@ -1075,8 +1075,8 @@ impl Conversation {
     /// Reads everything after the last event seen and publishes it as one change, so what was missed is not played back.
     fn catch_up(&mut self, client: &mut Client, history: &str, node: &str, publish: &mut dyn FnMut(RowsChanged)) -> Result<(), Error> {
         let through = self.through;
-        let page = client.history_page(&format!("{history}?since={through}"), node, None, Timeout::Long)?;
-        if page.before.is_some_and(|before| before > through + 1) {
+        let page = client.history_page(history, node, None, Some(through), Timeout::Long)?;
+        if page.before.is_some_and(|before| before > through.saturating_add(1)) {
             return self.load_newest(client, history, node, publish);
         }
         let mut changes = Vec::new();

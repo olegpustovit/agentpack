@@ -1,9 +1,11 @@
 use super::{valid_id, Conversation, Row};
-use crate::client::{Client, Error, ErrorKind, Timeout};
+use crate::client::{Client, Error, ErrorKind, MAX_RESPONSE, Options, Timeout, trace};
 use crate::review::{self, DiffBlock, DiffFile};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashSet;
+use std::io::{BufRead, BufReader, Read};
+use ureq::http::Method;
 
 #[derive(Default)]
 pub struct Details {
@@ -59,7 +61,7 @@ impl Client {
         let mut pages = Vec::new();
         let mut before = None;
         loop {
-            let page = self.history_page(&endpoint, node, before, Timeout::Minute)?;
+            let page = self.history_page(&endpoint, node, before, None, Timeout::Minute)?;
             let mut events = page.events;
             if before.is_some() {
                 // Older pages contribute turn boundaries and diffs. The latest page supplies inspector context.
@@ -115,7 +117,7 @@ impl Client {
     }
 
     pub(super) fn turn_page(&mut self, path: &str, node: &str, before: Option<u64>) -> Result<HistoryPage, Error> {
-        let mut page = self.history_page(path, node, before, Timeout::Long)?;
+        let mut page = self.history_page(path, node, before, None, Timeout::Long)?;
         if page.before.is_none() || !begins_inside_turn(&page.events) {
             return Ok(page);
         }
@@ -124,7 +126,7 @@ impl Client {
         // Bound the lookback on old or unreachable peers and on unusually large turns.
         for _ in 0..8 {
             let Some(cursor) = page.before else { break };
-            let Ok(mut prefix) = self.history_page(path, node, Some(cursor), Timeout::Default) else { break };
+            let Ok(mut prefix) = self.history_page(path, node, Some(cursor), None, Timeout::Default) else { break };
             let Some(budget) = remaining.checked_sub(prefix.bytes) else { break };
             if prefix.events.is_empty() { break; }
             remaining = budget;
@@ -145,25 +147,45 @@ impl Client {
         Ok(page)
     }
 
-    pub(super) fn history_page(&mut self, path: &str, node: &str, before: Option<u64>, timeout: Timeout) -> Result<HistoryPage, Error> {
-        let url = before.map(|seq| format!("{path}?before={seq}"));
-        let body = self.read(url.as_deref().unwrap_or(path), Some(node), timeout)?;
-        let invalid = || Error { kind: ErrorKind::InvalidResponse, trace: body.trace.clone() };
+    pub(super) fn history_page(&mut self, path: &str, node: &str, before: Option<u64>, since: Option<u64>, timeout: Timeout) -> Result<HistoryPage, Error> {
+        if self.auth() != crate::auth::Auth::SignedIn {
+            return Err(ErrorKind::SignedOut.into());
+        }
+        let query = before.map(|seq| format!("{path}?before={seq}"))
+            .or_else(|| since.map(|seq| format!("{path}?since={seq}")));
+        let mut response = self.open(Method::GET, query.as_deref().unwrap_or(path), None, Options {
+            node: Some(node), timeout: Some(timeout.duration()), ..Options::default()
+        })?;
+        let trace = trace(&response);
+        let truncated = response.headers().get("X-Agentpack-Truncated").is_some_and(|value| value == "true");
+        let invalid = || Error { kind: ErrorKind::InvalidResponse, trace: trace.clone() };
+        let mut reader = BufReader::new(response.body_mut().as_reader().take(MAX_RESPONSE + 1));
+        let mut bytes = 0;
+        let mut line = Vec::new();
         let mut events = Vec::new();
         let mut first = None;
         let mut previous = 0;
-        for line in body.bytes.split(|&byte| byte == b'\n').filter(|line| !line.is_empty()) {
-            let event: Value = serde_json::from_slice(line).map_err(|_| invalid())?;
+        loop {
+            line.clear();
+            let count = reader.read_until(b'\n', &mut line).map_err(|_| Error { kind: ErrorKind::Unreachable, trace: trace.clone() })?;
+            if count == 0 { break; }
+            bytes += count;
+            if bytes as u64 > MAX_RESPONSE { return Err(invalid()); }
+            if line == b"\n" { continue; }
+            let event: Value = serde_json::from_slice(&line).map_err(|_| invalid())?;
             let seq = event["seq"].as_u64()
                 .filter(|&seq| seq > previous && before.is_none_or(|limit| seq < limit))
                 .ok_or_else(invalid)?;
+            // The first event proves the missed range exceeds the response window.
+            if first.is_none() && truncated && since.is_some_and(|through| seq > through.saturating_add(1)) {
+                return Ok(HistoryPage { events, before: Some(seq), trace, bytes });
+            }
             first.get_or_insert(seq);
             previous = seq;
             events.push(event);
         }
         Ok(HistoryPage {
-            events, before: first.filter(|&seq| body.truncated && seq > 1),
-            trace: body.trace, bytes: body.bytes.len(),
+            events, before: first.filter(|&seq| truncated && seq > 1), trace, bytes,
         })
     }
 }
