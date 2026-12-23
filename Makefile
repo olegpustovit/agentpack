@@ -338,5 +338,5 @@ testflight:
 	@test -n "$(VERSION)" && test -n "$(BUILD)" || (echo "VERSION= and BUILD= required" >&2; exit 1)
 	$(PYTHON) ios/asc.py preflight
 	$(PYTHON) ios/ios.py archive --distribution app-store --marketing-version $(VERSION) --build-number $(BUILD) --upload
-	$(PYTHON) ios/asc.py wait IOS $(BUILD)
-	$(PYTHON) ios/asc.py testflight IOS $(BUILD) ios/WhatToTest.txt
+	$(PYTHON) ios/asc.py wait IOS $(VERSION) $(BUILD)
+	$(PYTHON) ios/asc.py testflight IOS $(VERSION) $(BUILD) ios/WhatToTest.txt

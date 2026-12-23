@@ -10,8 +10,9 @@ Signs the ES256 token with openssl, so it needs no third-party modules. Never pr
   asc.py preflight                      everything a TestFlight release needs on Apple's side, before anything is built
   asc.py enable-push                    enable push notifications for the Agentpack bundle ID
   asc.py mac-profile                    create and download a MAC_APP_STORE profile for the bundle ID
-  asc.py wait PLATFORM BUILD            wait until the build has processed (IOS or MAC_OS)
-  asc.py testflight PLATFORM BUILD FILE set What to Test from FILE and add the build to the internal groups
+  asc.py wait PLATFORM VERSION BUILD    wait until the build has processed (IOS or MAC_OS)
+  asc.py testflight PLATFORM VERSION BUILD FILE
+                                        set What to Test from FILE and add the build to the internal groups
   asc.py --self-test                    offline check of the signature conversion
 """
 import base64
@@ -217,18 +218,17 @@ def mac_profile():
     print(path)
 
 
-def find_build(platform, number):
-    for build, marketing in builds(app_id(), platform, number):
-        return build, marketing
-    return None, None
+def find_build(platform, version, number):
+    """Build numbers restart with every version, so the number alone can name an older build."""
+    return next((build for build, marketing in builds(app_id(), platform, number) if marketing == version), None)
 
 
-def wait(platform, number):
+def wait(platform, version, number):
     deadline = time.time() + 3600
     while time.time() < deadline:
-        build, marketing = find_build(platform, number)
+        build = find_build(platform, version, number)
         state = build["attributes"]["processingState"] if build else "NOT_FOUND"
-        print(f"{platform} {marketing} ({number}): {state}", flush=True)
+        print(f"{platform} {version} ({number}): {state}", flush=True)
         if state == "VALID":
             return
         if state in ("FAILED", "INVALID"):
@@ -237,8 +237,8 @@ def wait(platform, number):
     sys.exit("Timed out waiting for processing")
 
 
-def testflight(platform, number, notes_file):
-    build, _ = find_build(platform, number)
+def testflight(platform, version, number, notes_file):
+    build = find_build(platform, version, number)
     if not build:
         sys.exit("Build not found")
     state = build["attributes"]["processingState"]
@@ -256,10 +256,10 @@ def testflight(platform, number, notes_file):
                                                          "relationships": {"build": {"data": {"type": "builds", "id": build["id"]}}}}})
     for group in groups:
         if group["attributes"].get("hasAccessToAllBuilds"):
-            print(f"internal group {group['attributes']['name']} gets {platform} ({number}) by itself")
+            print(f"internal group {group['attributes']['name']} gets {platform} {version} ({number}) by itself")
             continue
         call("POST", f"betaGroups/{group['id']}/relationships/builds", {"data": [{"type": "builds", "id": build["id"]}]})
-        print(f"added {platform} ({number}) to internal group {group['attributes']['name']}")
+        print(f"added {platform} {version} ({number}) to internal group {group['attributes']['name']}")
 
 
 def self_test():

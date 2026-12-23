@@ -303,27 +303,32 @@ class PushCapabilityTests(unittest.TestCase):
     def test_wait_exits_nonzero_for_rejected_builds(self):
         for state in ("VALID", "FAILED", "INVALID"):
             build = {"attributes": {"processingState": state}}
-            with self.subTest(state=state), patch.object(asc, "find_build", return_value=(build, "1.2.3")), patch.object(asc.sys, "argv", ["asc.py", "wait", "IOS", "7"]), contextlib.redirect_stdout(io.StringIO()):
+            with self.subTest(state=state), patch.object(asc, "find_build", return_value=build), patch.object(asc.sys, "argv", ["asc.py", "wait", "IOS", "1.2.3", "7"]), contextlib.redirect_stdout(io.StringIO()):
                 if state == "VALID":
                     asc.main()
                 else:
                     with self.assertRaisesRegex(SystemExit, state):
                         asc.main()
 
+    def test_a_build_number_used_by_an_older_version_is_not_mistaken_for_this_one(self):
+        with patch.object(asc, "app_id", return_value="app"), patch.object(asc, "builds", return_value=[("old", "1.2.2"), ("new", "1.2.3")]):
+            self.assertEqual(asc.find_build("IOS", "1.2.3", "1"), "new")
+            self.assertIsNone(asc.find_build("IOS", "1.2.4", "1"))
+
     def test_testflight_rejects_unprocessed_builds(self):
         for state in ("PROCESSING", "FAILED", "INVALID"):
             build = {"id": "build", "attributes": {"processingState": state}}
-            with self.subTest(state=state), patch.object(asc, "find_build", return_value=(build, "1.2.3")), patch.object(asc, "call") as call:
+            with self.subTest(state=state), patch.object(asc, "find_build", return_value=build), patch.object(asc, "call") as call:
                 with self.assertRaisesRegex(SystemExit, state):
-                    asc.testflight("IOS", "7", "notes.txt")
+                    asc.testflight("IOS", "1.2.3", "7", "notes.txt")
                 call.assert_not_called()
 
     def test_testflight_adds_the_build_only_to_internal_groups_that_do_not_take_every_build(self):
         group = lambda name, internal, every: {"id": name, "attributes": {"name": name, "isInternalGroup": internal, "hasAccessToAllBuilds": every}}
         groups = [group("outside", False, False), group("every", True, True), group("chosen", True, False)]
         build = {"id": "build", "attributes": {"processingState": "VALID"}}
-        with contextlib.redirect_stdout(io.StringIO()), patch.object(asc, "find_build", return_value=(build, "1.2.3")), patch.object(asc, "app_id", return_value="app"), patch.object(asc.Path, "read_text", return_value="Notes"), patch.object(asc, "call", side_effect=lambda method, path, *args, **kwargs: {"data": groups if path == "betaGroups" else []}) as call:
-            asc.testflight("IOS", "7", "notes.txt")
+        with contextlib.redirect_stdout(io.StringIO()), patch.object(asc, "find_build", return_value=build), patch.object(asc, "app_id", return_value="app"), patch.object(asc.Path, "read_text", return_value="Notes"), patch.object(asc, "call", side_effect=lambda method, path, *args, **kwargs: {"data": groups if path == "betaGroups" else []}) as call:
+            asc.testflight("IOS", "1.2.3", "7", "notes.txt")
         self.assertEqual([args.args[1] for args in call.call_args_list if "relationships/builds" in args.args[1]], ["betaGroups/chosen/relationships/builds"])
 
     def test_preflight_makes_the_internal_group_a_release_needs(self):
