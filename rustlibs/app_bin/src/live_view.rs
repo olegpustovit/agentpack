@@ -682,11 +682,14 @@ impl LiveView {
         let mut next = false;
         if let Some(controls) = live.controls() {
             app_ui::chat::column(ui, pxui::ui::Edges::ZERO, |ui| { ui.column(pxui::ui::Node::column().w(pxui::Size::Grow).gap(4.0), |ui| {
-                for (i, queued) in controls.queue.iter().enumerate().filter(|(_, row)| !queue_changing(live, row)) {
+                for (i, queued) in controls.queue.iter().enumerate().filter(|(_, row)| !row.from_agent && !queue_changing(live, row)) {
                     next |= !queued.steering;
                     let row = Queued { key: i as u64, text: &queued.text, images: queued.files.len(), steering: queued.steering, editable };
                     if let Some(edit) = composer.queue_row(ui, &row) { action = Some(Action::Queue(i, edit)); }
                 }
+                // Replies of helpers reach the agent by themselves: how many are waiting is all there is to know.
+                let waiting = controls.queue.iter().filter(|row| row.from_agent).count();
+                if waiting > 0 { ui.label_fmt(format_args!("{waiting} {} from other agents waiting", if waiting == 1 { "message" } else { "messages" }), app_ui::kit::META.ellipsis()); }
             }); });
         }
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |time| time.as_millis() as i64);

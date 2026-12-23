@@ -672,6 +672,7 @@ impl Conversation {
                     text: text_of(payload).into(),
                     files,
                     steering: payload["steer"] == true || payload["delivered"] == true,
+                    from_agent: !payload["from"].is_null(),
                 };
                 if let Some(old) = self.queue.iter_mut().find(|old| &*old.id == id) {
                     *old = item;
@@ -1719,7 +1720,11 @@ mod tests {
             (&*queued.queue[0].id, queued.queue[0].files[0].as_ref()),
             ("queue-1", "report.pdf")
         );
-        let permission = controls(br#"{"seq":2,"kind":"permission_request","payload":{"requestId":"req","tool":"Read","summary":"notes.md","options":[{"id":"allow","label":"Allow","kind":"allow_once"}]}}"#);
+        assert!(!queued.queue[0].from_agent);
+        let replies = controls(br#"{"seq":2,"kind":"queued_prompt","payload":{"queueId":"reply-1","steer":true,"from":{"kind":"reply","name":"Helper"},"text":{"text":"Done"}}}"#);
+        assert!(replies.queue[1].from_agent);
+        controls(br#"{"seq":3,"kind":"dequeued_prompt","payload":{"queueId":"reply-1"}}"#);
+        let permission = controls(br#"{"seq":4,"kind":"permission_request","payload":{"requestId":"req","tool":"Read","summary":"notes.md","options":[{"id":"allow","label":"Allow","kind":"allow_once"}]}}"#);
         assert_eq!(
             (
                 &*permission.requests[0].id,
@@ -1728,10 +1733,10 @@ mod tests {
             ("req", "allow")
         );
         let removed =
-            controls(br#"{"seq":3,"kind":"dequeued_prompt","payload":{"queueId":"queue-1"}}"#);
+            controls(br#"{"seq":5,"kind":"dequeued_prompt","payload":{"queueId":"queue-1"}}"#);
         assert!(removed.queue.is_empty());
         assert_eq!(removed.requests.len(), 1);
-        let resolved = controls(br#"{"seq":4,"kind":"permission_result","payload":{"requestId":"req","optionId":"allow"}}"#);
+        let resolved = controls(br#"{"seq":6,"kind":"permission_result","payload":{"requestId":"req","optionId":"allow"}}"#);
         assert!(resolved.requests.is_empty() && !resolved.unsaved);
         assert!(controls(br#"{"seq":5,"kind":"persistence","payload":{"failing":true}}"#).unsaved);
         assert_eq!(settled, ["Allowed: notes.md"], "an answered request leaves one line");

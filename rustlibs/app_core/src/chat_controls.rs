@@ -20,6 +20,8 @@ pub struct QueuedPrompt {
     pub text: Box<str>,
     pub files: Vec<Box<str>>,
     pub steering: bool,
+    /// Another chat's agent sent it, not the person.
+    pub from_agent: bool,
 }
 
 pub(crate) fn sign_in(payload: &Value) -> Option<Request> {
