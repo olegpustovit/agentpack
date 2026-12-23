@@ -1114,6 +1114,45 @@ mod tests {
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::{TcpListener, TcpStream};
 
+    #[test]
+    fn selected_terminal_reconnect_queues_a_fresh_attach() {
+        use crate::terminal_live::{LiveTerminal, Request};
+        use app_core::store::Store;
+        use app_ui::{Route, shell::Shell};
+
+        let (commands, inbox) = mpsc::sync_channel(2);
+        let net = NetWorker {
+            commands,
+            messages: mpsc::channel().1,
+            worker: thread::current(),
+            activity: Arc::new(Activity {
+                revision: AtomicU64::new(1),
+                events: Mutex::new(None),
+                chat: Mutex::new(None),
+                signed_out: AtomicBool::new(false),
+            }),
+            stop: Arc::new(AtomicBool::new(false)),
+        };
+        let row = SessionRow { id: "terminal".into(), node_id: "local".into(), transport: "terminal".into(), reachable: true, ..Default::default() };
+        let key = ChatKey::from_row(&row);
+        let store = Store { auth: Auth::SignedIn, sessions: vec![row], ..Default::default() };
+        let mut shell = Shell::new(Route::Session { machine: key.node.clone(), id: key.session.clone(), filters: Default::default() });
+        let mut terminal = LiveTerminal::new(Arc::new(|| {}));
+        let attach = || match inbox.try_recv().unwrap() {
+            Command::Terminal(tag, Request::Attach(target), _) => { assert_eq!(target, key); tag }
+            _ => panic!("expected a terminal attach"),
+        };
+        terminal.sync(&store, &mut shell, &net);
+        let first = attach();
+        terminal.sync(&store, &mut shell, &net);
+        assert!(inbox.try_recv().is_err());
+        shell.terminal.request_reconnect();
+        terminal.sync(&store, &mut shell, &net);
+        assert!(attach() > first);
+        terminal.sync(&store, &mut shell, &net);
+        assert!(inbox.try_recv().is_err());
+    }
+
     const TRACE: &str = "0123456789abcdef0123456789abcdef";
 
     fn incoming(server: &TcpListener, path: &str) -> (TcpStream, Option<String>, String) {

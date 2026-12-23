@@ -54,6 +54,7 @@ pub struct History {
 pub struct Project {
     pub directory: Box<str>,
     pub name: Box<str>,
+    pub last_used: Box<str>,
     pub key: Option<Box<str>>,
     pub project_origin: Option<Box<str>>,
     pub folder_id: Box<str>,

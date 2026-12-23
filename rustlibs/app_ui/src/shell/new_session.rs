@@ -71,6 +71,10 @@ enum Source {
     Github,
 }
 
+pub(super) fn worktree_checkout(row: &Checkout) -> bool {
+    row.kind.as_ref() != "worktree" && row.branch.as_ref().is_some_and(|branch| !branch.is_empty())
+}
+
 /// This gateway's own machine.
 pub(crate) const LOCAL: &str = "local";
 
@@ -318,6 +322,19 @@ impl NewSheet {
         self.choose_machine(node);
     }
 
+    pub(super) fn launch(&mut self, launch: super::new_menu::Launch, place: Option<(Box<str>, Box<str>)>) {
+        use super::new_menu::Launch;
+        if let Some((node, folder)) = place { self.place(&node, folder); }
+        self.terminal = launch == Launch::Terminal;
+        (self.resuming, self.resume) = (false, None);
+        if launch == Launch::Worktree {
+            if self.node.is_empty() || self.source == Source::Github { self.choose_machine(LOCAL); }
+            self.checkout = "new".into();
+        } else if self.checkout.as_ref() == "new" {
+            self.checkout = "".into();
+        }
+    }
+
     pub fn reset(&mut self) {
         let generation = self.generation.wrapping_add(1);
         *self = Self {
@@ -543,7 +560,9 @@ impl NewSheet {
         match folder {
             Some(folder) => {
                 let harness = (!self.picked_agent).then(|| std::mem::take(&mut self.harness)).unwrap_or_default();
+                let worktree = self.checkout.as_ref() == "new";
                 self.pick_project(folder);
+                if worktree { self.checkout = "new".into(); }
                 if self.harness.is_empty() { self.harness = harness; }
             }
             None => self.mode = "default".into(),
@@ -725,9 +744,7 @@ impl NewSheet {
     }
 
     fn worktree_base(&self) -> Option<&Checkout> {
-        self.checkouts().iter().find(|row| row.directory == self.directory
-            && row.kind.as_ref() != "worktree"
-            && row.branch.as_ref().is_some_and(|branch| !branch.is_empty()))
+        self.checkouts().iter().find(|row| row.directory == self.directory && worktree_checkout(row))
     }
 
     fn has_message(&self) -> bool { !self.prompt.trim().is_empty() || !self.images.is_empty() }

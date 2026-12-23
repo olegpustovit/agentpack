@@ -44,6 +44,7 @@ pub struct TerminalPane {
     open: bool,
     view: Option<TerminalView>,
     intent: Option<PanelIntent>,
+    reconnect: bool,
     root: Option<Handle>,
     /// Give the screen the keyboard once it shows.
     focus: bool,
@@ -94,6 +95,16 @@ impl TerminalPane {
 
     pub fn take_intent(&mut self) -> Option<PanelIntent> {
         self.intent.take()
+    }
+
+    pub fn request_reconnect(&mut self) {
+        self.reconnect = true;
+        self.clear_view();
+        self.set_live_status(Some(TerminalStatus::Connecting));
+    }
+
+    pub fn take_reconnect(&mut self) -> bool {
+        std::mem::take(&mut self.reconnect)
     }
 
     pub fn set_live_status(&mut self, status: Option<TerminalStatus>) {
