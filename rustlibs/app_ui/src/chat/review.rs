@@ -230,7 +230,7 @@ impl Review {
             let (fill, strong, text) = if line.deleted { (kit::DEL, kit::DEL_STRONG, kit::DANGER) } else { (kit::ADD, kit::ADD_STRONG, TEXT2) };
             let mono = META.font(kit::MONO);
             let row = ui.row(Node::row().w(Size::Grow).pad_x(S[1]).pad_y(1.0).gap(S[1]).look(Look::NONE.fill(ink(fill))).flags(super::CONTEXT_HIT), |ui| {
-                ui.row(kit::FIT.w_px(40.0).justify(Justify::End), |ui| { ui.label_fmt(format_args!("{}", line.number), mono); });
+                ui.row(kit::FIT.w_px(40.0).justify(Justify::End), |ui| { ui.label_digits(format_args!("{}", line.number), mono); });
                 ui.row(kit::FIT.w_px(16.0), |ui| { ui.label(if line.deleted { "−" } else { "+" }, mono.color(text)); });
                 let content = &line.text[2..];
                 let style = mono.color(text).wrap().grow();

@@ -987,8 +987,8 @@ mod frame_tests {
         shell.receive_session_move_preview(MovePreview {
             node: row.node_id.clone(), session: row.id.clone(), branch: "topic · 2 commits · 1 changed file".into(),
             destinations: vec![
-                MoveDestination { node: "here".into(), local_name: Some("This laptop".into()), summary: "Has project".into(), needs_update: false },
-                MoveDestination { node: "destination".into(), local_name: None, summary: "Clones project".into(), needs_update: false },
+                MoveDestination { node: "here".into(), local: Some(app_core::store::Gateway { id: "here".into(), name: "This laptop".into(), online: true, ..Default::default() }), summary: "Has project".into(), needs_update: false },
+                MoveDestination { node: "destination".into(), local: None, summary: "Clones project".into(), needs_update: false },
             ],
         });
         frame(&mut ui, &mut shell, &[]);

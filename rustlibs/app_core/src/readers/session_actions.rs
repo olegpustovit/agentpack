@@ -127,7 +127,7 @@ pub struct MovePreview {
 pub struct MoveDestination {
     pub node: Box<str>,
     /// Set for the machine this app runs on, which the gateway list leaves out.
-    pub local_name: Option<Box<str>>,
+    pub local: Option<crate::store::Gateway>,
     pub summary: Box<str>,
     pub needs_update: bool,
 }
@@ -151,7 +151,7 @@ fn move_destination(node: Box<str>, project: &str, origin: Option<&str>, rows: R
         Err(_) if needs_update => "Needs update".into(),
         Err(_) => "Checkout unavailable".into(),
     };
-    MoveDestination { node, local_name: None, summary, needs_update }
+    MoveDestination { node, local: None, summary, needs_update }
 }
 
 #[test]
@@ -203,7 +203,7 @@ impl Client {
         }).collect();
         if let Some(local) = self.identity().ok().map(|identity| identity.node).filter(|local| !local.id.is_empty() && local.id != row.node_id && destinations.iter().all(|peer| peer.node != local.id)) {
             let projects = self.projects(None);
-            destinations.insert(0, MoveDestination { local_name: Some(local.name), ..move_destination(local.id, project, origin.as_deref(), projects) });
+            destinations.insert(0, MoveDestination { local: Some(crate::store::Gateway { id: local.id.clone(), name: local.name, online: true, ..Default::default() }), ..move_destination(local.id, project, origin.as_deref(), projects) });
         }
         MovePreview { node: row.node_id, session: row.id, branch: carried_work(git), destinations }
     }
