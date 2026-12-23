@@ -1605,3 +1605,98 @@ fn stop_uses_the_prepared_turn_even_after_steering_or_helper_prompts() {
     assert!(matches!(stop_operation(&rows[..3]), Operation::Stop(Some(id)) if id.as_ref() == prepared));
     assert!(matches!(stop_operation(&rows), Operation::Stop(None)));
 }
+
+#[cfg(test)]
+#[test]
+fn a_260_kb_page_costs_the_main_thread_under_8_ms_and_shapes_only_visible_rows() {
+    use app_core::conversation::Conversation;
+    use pxui::FrameIn;
+    use std::time::Instant;
+    let paragraph = "A paragraph of **markdown** with `code`, a [link](https://example.test) and enough words to wrap across several lines in the transcript. ";
+    let mut decoder = Conversation::default();
+    let (mut seq, mut bytes, mut events) = (0, 0, 0);
+    let started = Instant::now();
+    for turn in 0..80 {
+        let message = paragraph.repeat(20);
+        let lines = [
+            format!(r#"{{"seq":{},"kind":"prompt","payload":{{"text":"Question {turn} about the build"}}}}"#, { seq += 1; seq }),
+            format!(r#"{{"seq":{},"kind":"tool_call","payload":{{"toolCallId":"t{turn}","status":"completed","title":"Read notes","rawOutput":"{}"}}}}"#, { seq += 1; seq }, "x".repeat(150)),
+            format!(r#"{{"seq":{},"kind":"tool_call","payload":{{"toolCallId":"u{turn}","status":"completed","title":"Run tests","rawOutput":"{}"}}}}"#, { seq += 1; seq }, "y".repeat(150)),
+            format!(r#"{{"seq":{},"kind":"agent_message_chunk","payload":{{"text":"{message}"}}}}"#, { seq += 1; seq }),
+        ];
+        for line in lines {
+            bytes += line.len();
+            events += 1;
+            decoder.ingest(line.as_bytes()).unwrap();
+        }
+    }
+    let reducer = started.elapsed();
+    let started = Instant::now();
+    let rows = decoder.rows().to_vec();
+    let apply = started.elapsed();
+    let mut view = LiveRows::default();
+    let started = Instant::now();
+    view.prepare(&[], &rows, "");
+    let prepare = started.elapsed();
+    let images = Images::default();
+    let store = Store::default();
+    let mut ui = Ui::new(&pxui::UiDesc::DEFAULT).unwrap();
+    let mut frame = |ui: &mut Ui, view: &mut LiveRows| {
+        let before = ui.text_layout_count();
+        let started = Instant::now();
+        ui.frame(&FrameIn::new(900.0, 600.0), &mut |ui| {
+            ui.column(Node::column().h(Size::Grow), |ui| { view.draw(ui, &[], &rows, &images, &store, None); });
+        }).unwrap();
+        (started.elapsed(), ui.text_layout_count() - before)
+    };
+    let (first, shaped) = frame(&mut ui, &mut view);
+    let (second, _) = frame(&mut ui, &mut view);
+    eprintln!("page: {events} events, {} KB; reducer {reducer:?} (chat thread), row copy {apply:?}, prepare {prepare:?}, first frame {first:?} ({shaped} of {} rows shaped), second frame {second:?}", bytes / 1024, rows.len());
+    assert!(bytes > 250 * 1024);
+    assert!(prepare.as_secs_f64() < 0.008, "prepare {prepare:?}");
+    assert!(first.as_secs_f64() < 0.016, "first frame {first:?}");
+    assert!((shaped as usize) < rows.len() / 4, "{shaped} of {} rows shaped in the first frame", rows.len());
+}
+
+#[cfg(test)]
+#[test]
+fn a_chat_opened_before_draws_its_cached_rows_in_the_first_frame_after_the_click() {
+    use app_core::conversation::Row;
+    use app_core::snapshot::CachedChat;
+    use pxui::{testing, FrameIn, Role};
+    use std::path::PathBuf;
+    use std::sync::Arc;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let gateway = app_core::gateway::Gateway::new(&format!("http://{}", listener.local_addr().unwrap()), "", "fixture").unwrap();
+    drop(listener);
+    let data = PathBuf::from(std::env::var_os("AGENTPACK_TEST_HOME").expect("run with cargo t"));
+    let storage = app_core::auth::TokenStorage { save: |_, _| Ok(()), load: |_| Ok(None) };
+    let client = app_core::client::Client::new(gateway.clone(), storage).unwrap();
+    let mut runtime = Runtime::start(
+        Arc::new(|| {}),
+        crate::startup::Setup { gateway, data, snapshot_sign_in: None },
+        crate::startup::Ready { client, storage, sessions: None },
+        "fixture@example.test".into(),
+    ).unwrap();
+    let mut store = Store::default();
+    store.cached_chats.push(CachedChat {
+        node: "desk".into(), session: "chat".into(),
+        rows: vec![Row { id: 1, kind: Kind::User, text: "Cached question".into(), ..Row::default() }],
+    });
+    let route = app_ui::parse("/sessions/desk/chat").unwrap();
+    let mut app = app_ui::AppUi::new(route.clone());
+    let mut ui = Ui::new(&pxui::UiDesc::DEFAULT).unwrap();
+    ui.set_a11y(true);
+    let images = Images::default();
+    let mut view = LiveView::default();
+    // The click: selection, then one frame.
+    assert!(runtime.select(&mut ui, Some(("desk", "chat"))));
+    view.select(runtime.selected.as_ref());
+    view.prepare(&store, &mut runtime, &route, 0.0);
+    ui.frame(&FrameIn::new(900.0, 600.0), &mut |ui| {
+        app.frame_with_session(ui, &store, &mut |ui, selected, part| {
+            if matches!(part, app_ui::shell::ChatPart::Chat(_)) { view.draw(ui, &store, &runtime, &images, selected, part); }
+        });
+    }).unwrap();
+    assert!(testing::find(&ui, Role::Label, "Cached question").is_some());
+}
