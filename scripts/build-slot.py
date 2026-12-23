@@ -6,6 +6,8 @@ Several agents compiling at once on one machine make every build slower; heavy e
 """
 import fcntl
 import os
+import signal
+import subprocess
 import sys
 import time
 
@@ -31,9 +33,13 @@ while True:
         os.write(fd, f"{os.getpid()} {os.getcwd()} {' '.join(command)}\n".encode())
         if waited is not None:
             print(f"build-slot: got slot {slot} after {time.time() - waited:.0f}s", file=sys.stderr)
-        os.set_inheritable(fd, True)  # the lock lives as long as the command
         os.environ["AP_BUILD_SLOT"] = str(slot)
-        os.execvp(command[0], command)
+        # This process keeps the lock, not the command: a daemon the command leaves behind would hold the slot for hours.
+        child = subprocess.Popen(command)
+        for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            signal.signal(number, lambda received, _: child.send_signal(received))
+        code = child.wait()
+        sys.exit(code if code >= 0 else 128 - code)
     if waited is None:
         waited = time.time()
         holders = []
