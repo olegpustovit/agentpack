@@ -106,12 +106,16 @@ pub(super) enum Action {
 }
 
 // The line over the transcript that offers earlier history.
-pub(super) fn draw_earlier(ui: &mut Ui, loading: &mut app_ui::LoadingRows, cursor: u64, reads: &crate::runtime::ChatReads) -> Option<Action> {
+pub(super) fn draw_earlier(ui: &mut Ui, loading: &mut app_ui::LoadingRows, cursor: impl Into<Option<u64>>, reads: &crate::runtime::ChatReads) -> Option<Action> {
     if loading.lines(ui, reads.earlier_pending, "Loading earlier messages", 1) || reads.earlier_pending { return None; }
     if let Some(label) = reads.earlier_unavailable {
         ui.label(label, *kit::META);
         return None;
     }
+    let Some(cursor) = cursor.into() else {
+        ui.label("Beginning of conversation", *kit::META);
+        return None;
+    };
     if reads.earlier_failed { ui.label("Couldn't load earlier messages", kit::META.weight(600).color(kit::DANGER)); }
     kit::quiet(ui, "earlier", if reads.earlier_failed { "Retry" } else { "Load earlier messages" }).clicked.then_some(Action::Earlier(cursor))
 }
@@ -627,7 +631,7 @@ impl LiveView {
                 self.rows.stopped = parent && session.is_some_and(|row| row.ended_at.is_some());
                 let (mut load, mut sent, mut way) = (None, None, None);
                 let loading = &mut self.earlier_loading;
-                let mut offer = |ui: &mut Ui| load = before.and_then(|before| draw_earlier(ui, loading, before, reads)).or(load.take());
+                let mut offer = |ui: &mut Ui| load = draw_earlier(ui, loading, before, reads).or(load.take());
                 let mut sends = |ui: &mut Ui| sent = draw_sends(ui, store, live).or(sent.take());
                 let sign_in = live.sign_in_request().filter(|_| parent).zip(session);
                 let mut card = |ui: &mut Ui| if let Some((request, row)) = sign_in {
@@ -635,7 +639,7 @@ impl LiveView {
                 };
                 let around = Around {
                     card: sign_in.is_some().then_some(&mut card),
-                    earlier: before.is_some().then_some(&mut offer),
+                    earlier: (before.is_some() || reads.before == Some(None)).then_some(&mut offer),
                     sending: (filters.sub.is_none() && sending(live).next().is_some()).then_some(&mut sends),
                     row: None,
                     model: ChatConfig::model_name(live.configuration()),
@@ -644,6 +648,9 @@ impl LiveView {
                     action = Some(Action::Navigate(next));
                 }
                 action = load.or(sent).or(way.map(Action::SignIn)).or(action.take());
+                if action.is_none() && !reads.earlier_pending && !reads.earlier_failed && self.rows.near_top(ui) {
+                    action = before.map(Action::Earlier);
+                }
                 if let Some(message) = self.rows.take_message_action() {
                     action = Some(Action::Message(message));
                 }
@@ -1380,16 +1387,18 @@ fn earlier_history_delays_the_placeholder_keeps_rows_and_offers_retry() {
         (1.32, false, true, false),
         (1.35, true, false, false),
         (1.4, false, false, false),
+        (1.5, false, false, false),
     ] {
         ui.frame(&FrameIn::new(740.0, 960.0).time(time), &mut |ui| {
             let mut reads = crate::runtime::ChatReads::default();
             (reads.earlier_pending, reads.earlier_failed) = (pending, failed);
-            draw_earlier(ui, &mut loading, 7, &reads);
+            draw_earlier(ui, &mut loading, (time < 1.5).then_some(7), &reads);
             ui.label("Visible message", Label::BODY);
         }).unwrap();
         assert_eq!(testing::find(&ui, Role::StatusBar, "Loading earlier messages").is_some(), visible);
         assert_eq!(testing::find(&ui, Role::Button, "Retry").is_some(), failed);
         assert!(testing::find(&ui, Role::Label, "Visible message").is_some());
+        assert_eq!(testing::find(&ui, Role::Label, "Beginning of conversation").is_some(), time == 1.5);
     }
 }
 

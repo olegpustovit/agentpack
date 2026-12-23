@@ -520,6 +520,13 @@ impl LiveRows {
         }));
     }
 
+    pub fn near_top(&self, ui: &Ui) -> bool {
+        self.list.is_some_and(|list| {
+            let height = ui.rect(&list).h;
+            height > 0.0 && ui.scroll(&list).settled < height
+        })
+    }
+
     pub fn finish(&mut self, ui: &Ui) -> bool {
         let Some(list) = self.list else { return false };
         let rect = ui.rect(&list);
@@ -1221,8 +1228,10 @@ fn history_prepend_retains_the_reading_row_at_the_same_offset() {
         prepended
     };
     for _ in 0..3 { render(&mut view, &mut ui, &[]); }
+    assert!(!view.near_top(&ui));
     ui.set_scroll_offset(&view.list.unwrap(), 11.0);
     for _ in 0..2 { render(&mut view, &mut ui, &[]); }
+    assert!(view.near_top(&ui));
     let reading = |ui: &Ui| testing::find(ui, Role::Label, "Message 11").map(|rect| rect.y);
     let before = reading(&ui).expect("message 11 is visible before the page arrives");
     assert!(render(&mut view, &mut ui, &earlier));
