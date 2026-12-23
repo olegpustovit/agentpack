@@ -25,7 +25,7 @@ const WARMUP_DELTAS: usize = super::WARMUP_FRAMES * DELTAS / HZ;
 #[cfg(target_os = "macos")]
 pub(crate) const HISTORY_ROWS: usize = 10_000;
 /// pxui's 26 glyph, paint and GPU buffers may each double four times while one message grows to 12 KB.
-pub(super) const BUFFER_GROWTH: u64 = 4 * 26;
+pub(crate) const BUFFER_GROWTH: u64 = 4 * 26;
 // Rounded up from the Linux counting run with 6,000 deltas (2.7 events, 39,297 layout per 1,000).
 const EVENTS_ALLOCS_PER_1000: u64 = 3;
 const LAYOUT_ALLOCS_PER_1000: u64 = 40_000;
