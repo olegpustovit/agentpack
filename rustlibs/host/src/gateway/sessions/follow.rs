@@ -31,7 +31,7 @@ struct Follow {
     id: String,
     owner: String,
     home: std::path::PathBuf,
-    peer: Option<SocketAddr>,
+    remote: Option<String>,
     user: (String, String),
     send: SyncSender<Frame>,
     link: Link,
@@ -77,7 +77,6 @@ pub(in crate::gateway) fn start(
         since = since.max(conversation::cursor(seq));
     }
     let owner = call.arg("owner").unwrap_or_default().to_owned();
-    // The owning peer is resolved once; a stream that outlives a peer address change reconnects.
     let row = saved_sessions::lookup(g.db, &id, false, "").ok().flatten();
     let viewer = account(g.db, call).ok();
     // A chat the caller cannot read falls back to its pages, which answer not found.
@@ -89,7 +88,6 @@ pub(in crate::gateway) fn start(
         .filter(|node| !node.is_empty())
         .or_else(|| (!owner.is_empty() && owner != "local").then(|| owner.clone()))
         .filter(|node| mesh::node_id(g.db).is_ok_and(|local| local != *node));
-    let peer = remote.and_then(|node| mesh::target(g, &node).ok());
     let user = viewer.map(|a| (a.email, a.incarnation)).unwrap_or_default();
     let link = Link::default();
     let changes = g.events.listen();
@@ -104,7 +102,7 @@ pub(in crate::gateway) fn start(
         id,
         owner,
         home: g.archive.home.to_owned(),
-        peer,
+        remote,
         user,
         send: subscription.sender(),
         link,
@@ -128,8 +126,10 @@ impl Follow {
         };
         let mut delay = Duration::from_secs(1);
         let mut last_failure = String::new();
+        let mut again = false;
         while !self.closed.load(Ordering::Acquire) {
-            let (live, result) = self.read(&mut db, &mut since);
+            let (live, result) = self.read(&mut db, &mut since, again);
+            again = true;
             if self.closed.load(Ordering::Acquire) {
                 return;
             }
@@ -155,7 +155,7 @@ impl Follow {
                 // The worker is restarting or exiting.
                 self.wait(changes, Duration::from_secs(1), |_| false)
             } else if !last_failure.is_empty() {
-                let waiting = self.wait(changes, delay, |_| false);
+                let waiting = self.wait(changes, delay, |m| m.topic == "nodes");
                 delay = (delay * 2).min(MAX_DELAY);
                 waiting
             } else {
@@ -217,7 +217,7 @@ impl Follow {
     }
 
     // readConversationStream: live reports that an upstream stream was open.
-    fn read(&self, db: &mut Handle, since: &mut i64) -> (bool, Result<(), Failed>) {
+    fn read(&self, db: &mut Handle, since: &mut i64, again: bool) -> (bool, Result<(), Failed>) {
         let row = match saved_sessions::lookup(db, &self.id, false, "") {
             Ok(row) => row,
             Err(_) => return (false, Err(Failed::Other("read session".into()))),
@@ -232,7 +232,7 @@ impl Follow {
         if row.as_ref().is_some_and(|r| r.ended_at.is_some()) {
             return (false, self.stored(db, since));
         }
-        if self.peer.is_none() {
+        let Some(remote) = &self.remote else {
             let local = row
                 .as_ref()
                 .map(|r| r.node_id.clone())
@@ -256,15 +256,19 @@ impl Follow {
             );
             return (
                 true,
-                self.relay(&url, Some(&format!("Bearer {}", record.secret)), since),
+                self.relay(&url, Some(&format!("Bearer {}", record.secret)), since, again),
             );
-        }
+        };
+        // Looked up each time: a chat opened while offline finds its peer once there is a network.
+        let Some(peer) = mesh::resolve(db)(remote) else {
+            return (false, Err(Failed::Unavailable));
+        };
         let url = format!(
             "http://{}/api/sessions/{}/conversation?since={since}&stream=1",
-            self.peer.unwrap(),
+            peer,
             self.id
         );
-        (true, self.relay(&url, None, since))
+        (true, self.relay(&url, None, since, again))
     }
 
     fn stored(&self, db: &mut Handle, since: &mut i64) -> Result<(), Failed> {
@@ -306,7 +310,7 @@ impl Follow {
         Ok(())
     }
 
-    fn relay(&self, url: &str, bearer: Option<&str>, since: &mut i64) -> Result<(), Failed> {
+    fn relay(&self, url: &str, bearer: Option<&str>, since: &mut i64, again: bool) -> Result<(), Failed> {
         let client = self.link.agent().ok_or(Failed::Closed)?;
         let mut request = client.get(url).header("Accept", "text/event-stream");
         if let Some(bearer) = bearer {
@@ -329,6 +333,10 @@ impl Follow {
             200 if !event_stream => return Err(Failed::Unsupported),
             200 => {}
             status => return Err(Failed::Other(format!("conversation stream: HTTP {status}"))),
+        }
+        if again {
+            // The reader takes what it missed in one read; the entries below then only fill in what is newer.
+            self.frame("conversation_gap", 0, String::new())?;
         }
         let reader = BufReader::new(watched(
             client.clone(),

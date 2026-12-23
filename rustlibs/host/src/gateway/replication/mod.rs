@@ -206,6 +206,7 @@ pub(super) fn start(
     managed: bool,
     logs: &diagnostics::Logs,
     sender: mesh::Sender,
+    events: super::events::Hub,
 ) -> Result<Replication, String> {
     let mut replication = Replication::default();
     if !managed {
@@ -240,7 +241,7 @@ pub(super) fn start(
     let logs = logs.hook.logs.clone();
     std::thread::Builder::new()
         .name("gateway.state_sync".into())
-        .spawn(move || background(&home, rx, signal, contacts, moves, logs, sender))
+        .spawn(move || background(&home, rx, signal, contacts, moves, logs, sender, events))
         .map_err(|e| e.to_string())?;
     Ok(replication)
 }
@@ -252,6 +253,7 @@ fn background(
     moves: moves::Moves,
     logs: Arc<Runtime>,
     sender: mesh::Sender,
+    events: super::events::Hub,
 ) {
     let Ok(mut db) = connection() else {
         failure(&logs, "gateway.state_sync", "open replication database");
@@ -296,10 +298,11 @@ fn background(
                 let effects = effects.clone();
                 let diagnostics = logs.clone();
                 let sender = sender.clone();
+                let events = events.clone();
                 let signal = signal.clone();
                 match std::thread::Builder::new()
                     .name("gateway.state_peer".into())
-                    .spawn(move || state_peer(&node, pulls, contacts, effects, signal, diagnostics, sender))
+                    .spawn(move || state_peer(&node, pulls, contacts, effects, signal, diagnostics, sender, events))
                 {
                     Ok(thread) => {
                         workers.insert(id, (wake, thread));
@@ -359,6 +362,7 @@ fn state_peer(
     signal: std::sync::Weak<mpsc::SyncSender<Wake>>,
     logs: Arc<Runtime>,
     sender: mesh::Sender,
+    events: super::events::Hub,
 ) {
     let mut db = loop {
         match connection() {
@@ -379,6 +383,9 @@ fn state_peer(
             return;
         }
         let mut changed = HashSet::new();
+        // The first pull of a peer that was away can bring many pages.
+        let away = contacts.lock().unwrap().get(peer).is_none_or(|contact| contact["reachable"] != true);
+        let mut catching_up = None;
         let result = mesh::resolve(&mut db)(peer)
             .ok_or_else(|| "peer is offline".to_string())
             .and_then(|addr| {
@@ -391,6 +398,9 @@ fn state_peer(
                         .get(format!("http://{addr}{path}"))
                         .call()
                         .map_err(|_| "peer is unreachable")?;
+                    if away && response.status() == 200 && catching_up.is_none() {
+                        catching_up = Some(events.catch_up());
+                    }
                     match response.status().as_u16() {
                         200 => response
                             .body_mut()
@@ -404,6 +414,7 @@ fn state_peer(
                     }
                 })
             });
+        drop(catching_up);
         if !changed.is_empty() {
             if let Some(home) = crate::libraries::agentpack_home() {
                 if changed.iter().any(|table| table.starts_with("registry_") || table == "project_packs") {

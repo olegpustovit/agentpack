@@ -135,6 +135,7 @@ pub(super) fn status(
     request: &Request,
     home: &Path,
     call: &Call,
+    offline: bool,
 ) -> Result<Reply, Failure> {
     let mut state = None;
     bound_rows(
@@ -161,6 +162,9 @@ pub(super) fn status(
     let name = mesh::display_name();
     if !name.is_empty() {
         response["node_name"] = name.into();
+    }
+    if offline {
+        response["offline"] = true.into();
     }
     if !join_peer.is_empty() {
         response["join_phase"] = if accounts {

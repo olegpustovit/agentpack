@@ -62,7 +62,7 @@ impl Shell {
         head.place = place(store, row);
         if !row.reachable {
             head.place = machine_name(store, row).into();
-            if !head.last_seen.is_empty() { let _ = write!(head.place, " · Last seen {}", head.last_seen); }
+            if !head.last_seen.is_empty() && !store.offline() { let _ = write!(head.place, " · Last seen {}", head.last_seen); }
         }
         if !self.session_tools.branch().is_empty() { let _ = write!(head.place, " · {}", self.session_tools.branch()); }
         let (subagent, writable) = match &self.route {
@@ -107,6 +107,8 @@ impl Shell {
                     }
                     if row.archived_at.is_some() {
                         ui.label("In History · read-only", *META);
+                    } else if !row.reachable && store.offline() {
+                        ui.label("This machine is offline · saved history", META.ellipsis());
                     } else if !row.reachable {
                         let seen = if head.last_seen.is_empty() { "" } else { " · last seen " };
                         ui.label(&format!("Offline · saved history{seen}{}", head.last_seen), META.ellipsis());

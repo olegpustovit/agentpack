@@ -725,6 +725,7 @@ impl Shell {
                                 directory: row.map_or("", |row| &row.directory),
                                 worktree_of: row.and_then(|row| row.worktree_of.as_deref()),
                                 offline: row.is_some_and(|row| !row.reachable),
+                                no_network: store.offline(),
                             };
                             dirty |= self.terminal.draw_panel(ui, &host, room);
                         });

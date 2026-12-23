@@ -44,6 +44,7 @@ pub(super) struct ChatInbox {
     source: RowSource,
     row_order_changed: bool,
     history_ready: bool,
+    caught_up: bool,
     pub controls: Controls,
     context: Option<app_core::conversation::ContextUse>,
     commands: Vec<app_core::conversation::Command>,
@@ -60,6 +61,7 @@ impl ChatInbox {
             source: RowSource::Live(worker),
             row_order_changed: false,
             history_ready: false,
+            caught_up: false,
             controls: Controls::default(),
             context: None,
             commands: Vec::new(),
@@ -77,6 +79,7 @@ impl ChatInbox {
             source: RowSource::Perf(rows),
             row_order_changed: false,
             history_ready: true,
+            caught_up: false,
             controls: Controls::default(),
             context: None,
             commands: Vec::new(),
@@ -110,16 +113,25 @@ impl ChatInbox {
                 layout.install(ui);
             }
             for change in delivery.changes.into_iter().flatten() {
-                if let Patch::History(changes) = change.patch {
-                    rows.clear();
-                    self.row_order_changed = true;
-                    self.history_ready = true;
-                    count += 1 + changes.len();
-                    for change in changes { self.take(change, rows, &mut acknowledged); }
-                } else {
-                    count += 1;
-                    if let Some(recycled) = self.take(change, rows, &mut acknowledged) { self.receiver().recycle(recycled); }
-                }
+                let changes = match change.patch {
+                    Patch::History(changes) => {
+                        rows.clear();
+                        self.row_order_changed = true;
+                        self.history_ready = true;
+                        changes
+                    }
+                    Patch::CaughtUp(changes) => {
+                        self.caught_up = true;
+                        changes
+                    }
+                    _ => {
+                        count += 1;
+                        if let Some(recycled) = self.take(change, rows, &mut acknowledged) { self.receiver().recycle(recycled); }
+                        continue;
+                    }
+                };
+                count += 1 + changes.len();
+                for change in changes { self.take(change, rows, &mut acknowledged); }
             }
         }
         Ok(count)
@@ -1969,6 +1981,10 @@ impl Runtime {
         )));
     }
 
+    pub fn take_chat_caught_up(&mut self) -> bool {
+        self.chat.as_mut().is_some_and(|chat| std::mem::take(&mut chat.caught_up))
+    }
+
     pub fn take_chat_row_order_change(&mut self) -> bool {
         self.chat.as_mut().is_some_and(ChatInbox::take_row_order_change)
     }
@@ -2288,6 +2304,7 @@ impl Runtime {
                         });
                     }
                     store.apply_refresh(update);
+                    shell.alerts.machine_offline(store.offline());
                     if !was_signed_in && store.auth == Auth::SignedIn && self.selected.is_some() {
                         self.reopen();
                     }

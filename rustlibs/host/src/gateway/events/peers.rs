@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Read};
 use std::net::SocketAddr;
 
@@ -27,13 +28,22 @@ fn poll(hub: Hub, sender: mesh::Sender, stop: Arc<AtomicBool>) {
     let mut relays = HashMap::<String, Relay>::new();
     let mut last = String::new();
     let mut failed = false;
+    let mut answered = HashSet::new();
     while sender.alive() && !stop.load(Ordering::Acquire) {
-        match mesh::event_peers(&mut db) {
-            Ok((nodes, peers)) => {
+        let routed = mesh::routed();
+        match mesh::event_peers(&mut db, &mut answered) {
+            Ok(mesh::EventPeers { nodes, mut peers, offline }) => {
                 failed = false;
-                if last != nodes {
+                let was_offline = hub.offline.swap(offline, Ordering::AcqRel);
+                if last != nodes || was_offline != offline {
                     last = nodes;
                     hub.emit(Message::topic("nodes"));
+                }
+                // Back online: the relays and the state pulls start afresh instead of sitting out their delays.
+                if offline {
+                    peers.clear();
+                } else if was_offline {
+                    sender.post(Box::new(|g, _| g.replication.wake_peer(String::new())));
                 }
                 relays.retain(|node, relay| {
                     peers.iter().any(|(id, addr, enrolled)| {
@@ -55,8 +65,13 @@ fn poll(hub: Hub, sender: mesh::Sender, stop: Arc<AtomicBool>) {
             }
         }
         let deadline = Instant::now() + INTERVAL;
+        let mut looked = Instant::now();
         while sender.alive() && !stop.load(Ordering::Acquire) && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(100));
+            if looked.elapsed() >= Duration::from_secs(1) {
+                looked = Instant::now();
+                if mesh::routed() != routed { break; }
+            }
         }
     }
 }

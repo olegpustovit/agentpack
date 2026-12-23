@@ -1056,6 +1056,7 @@ impl App {
             }
             if changed {
                 if runtime.take_chat_row_order_change() { self.live_view.rows.invalidate_index(); }
+                if runtime.take_chat_caught_up() { self.live_view.rows.settle(); }
                 self.live_view.rows.changed();
                 self.crew_view.rows.changed();
                 self.redraw = true;

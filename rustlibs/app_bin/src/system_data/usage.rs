@@ -312,7 +312,7 @@ pub(super) fn usage(client: &mut Client) -> Result<system::UsageReport, Error> {
         }).collect(),
         limits: Some(Box::new(move |now| agent_limits(&limits, &signed_out, now))),
         reporting,
-        offline: (!offline.is_empty()).then(|| format!("May be missing recent turns from {}.", offline.join(", ")).into()),
+        offline: if client.status()?.offline { Some("This machine is offline. Recent turns on other machines are missing.".into()) } else { (!offline.is_empty()).then(|| format!("May be missing recent turns from {}.", offline.join(", ")).into()) },
     })
 }
 

@@ -165,7 +165,7 @@ impl Machines {
                 let job = self.maintenance.job(&row.gateway.id);
                 let mut add = false;
                 let words = if job.is_some() { &row.updating_words } else { &row.words };
-                ui.id(index as i64, |ui| next = machine_line(ui, &row.gateway, row.member, words, job, running(&row.gateway.id), |ui| {
+                ui.id(index as i64, |ui| next = machine_line(ui, &row.gateway, state(store, &row.gateway, row.local), row.member, words, job, running(&row.gateway.id), |ui| {
                     add = row.can_add && kit::word(ui, "add", if row.member { "Approve" } else { "Add to sync" }).clicked;
                 }).or(next.take()));
                 if add {
@@ -181,7 +181,7 @@ impl Machines {
             }
             // Names known from the chats, until the machines themselves are read.
             for (index, row) in store.gateways.iter().enumerate().filter(|_| !self.loaded) {
-                ui.id(index as i64, |ui| next = machine_line(ui, row, true, "", None, running(&row.id), |_| ()).or(next.take()));
+                ui.id(index as i64, |ui| next = machine_line(ui, row, state(store, row, false), true, "", None, running(&row.id), |_| ()).or(next.take()));
             }
         });
         ui.a11y_name(&list, "Machines");
@@ -215,8 +215,8 @@ impl Machines {
             self.running.set(running, || format!("{running} running"));
             let name = &row.gateway.name;
             ledger::group(ui, "This machine", Line::Fact, |ui| {
-                let state = if gateway.online { "Online" } else { "Offline" };
-                ledger::fact(ui, "State", detail.map_or(state, |detail| &detail.state));
+                let state = state(store, gateway, row.local);
+                ledger::fact(ui, "State", detail.filter(|_| !store.offline()).map_or(state, |detail| &detail.state));
                 if running == 0 { ledger::fact(ui, "Running", "None"); } else { ledger::row(ui, "Running", "", Line::Acts, |ui| {
                     if kit::value(ui, "running", &self.running.1, *BODY, *CTL).clicked {
                         next = Some(Route::Sessions { filters: SessionQuery { on: Some(id.into()), ..Default::default() } });
@@ -337,8 +337,17 @@ fn line(ui: &mut Ui, mut cell: impl FnMut(&mut Ui, usize)) {
     });
 }
 
+/// Without a network this machine is the one offline, and nothing is known of the others.
+fn state(store: &Store, gateway: &Gateway, local: bool) -> &'static str {
+    match (store.offline(), local) {
+        (true, true) => "Offline",
+        (true, false) => "Unknown",
+        _ => if gateway.online { "Online" } else { "Offline" },
+    }
+}
+
 fn machine_line(
-    ui: &mut Ui, gateway: &Gateway, member: bool, words: &str, job: Option<(&'static str, std::time::Instant)>, running: usize, mut action: impl FnMut(&mut Ui),
+    ui: &mut Ui, gateway: &Gateway, state: &str, member: bool, words: &str, job: Option<(&'static str, std::time::Instant)>, running: usize, mut action: impl FnMut(&mut Ui),
 ) -> Option<Route> {
     let mut open = false;
     let color = if gateway.online { kit::TEXT } else { TEXT2 };
@@ -355,7 +364,7 @@ fn machine_line(
             if !words.is_empty() { ui.label(words, META.grow().ellipsis()); }
             if let Some((label, since)) = job { super::working(ui, label, since); }
         }
-        1 => { ui.label(if gateway.online { "Online" } else { "Offline" }, BODY.color(color)); }
+        1 => { ui.label(state, BODY.color(color)); }
         2 => if running > 0 { ui.label_fmt(format_args!("{running}{}", if kit::phone() { " running" } else { "" }), *BODY); },
         3 => { ui.label(gateway.version.as_deref().unwrap_or_default(), BODY.color(TEXT2).grow().ellipsis()); }
         _ => action(ui),

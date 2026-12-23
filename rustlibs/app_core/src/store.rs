@@ -37,6 +37,9 @@ impl Store {
         }
     }
 
+    /// The gateway's own machine has no network: what other machines do is unknown, not offline.
+    pub fn offline(&self) -> bool { self.status.as_ref().is_some_and(|status| status.offline) }
+
     pub fn apply_refresh(&mut self, update: crate::events::Update) {
         match update {
             crate::events::Update::Sessions(Ok(sessions)) => {

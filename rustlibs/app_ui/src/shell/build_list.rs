@@ -30,7 +30,8 @@ pub(crate) enum Glyph { Stopped, Offline, Starting, Idle, NeedsYou, Waiting, Run
 pub(crate) fn glyph(store: &Store, row: &SessionRow, now: u64) -> Glyph {
     let chat = row.transport.as_ref() == "acp";
     if row.closed_at.is_some() || row.archived_at.is_some() { return Glyph::Stopped; }
-    if offline(store, row) { return Glyph::Offline; }
+    // Without a network here every other machine looks gone; the line over the list says so once.
+    if offline(store, row) { return if store.offline() { Glyph::Idle } else { Glyph::Offline }; }
     let ended = row.ended_at.is_some();
     match row.conversation_state.as_ref() {
         "starting" if !ended => Glyph::Starting,
@@ -293,6 +294,7 @@ pub struct BuildList {
     moved: u64,
     /// The peers the rows were built with: they order, name and gray them.
     machines: Vec<(Box<str>, Box<str>, bool)>,
+    offline: bool,
     /// The root each family chat is listed under.
     roots: HashMap<usize, usize>,
     history: Paging,
@@ -331,6 +333,7 @@ impl BuildList {
             rows_revision: 0,
             moved: 0,
             machines: Vec::new(),
+            offline: false,
             roots: HashMap::new(),
             history: Paging::default(),
             query_changed: false,
@@ -446,7 +449,8 @@ impl BuildList {
     }
 
     fn rebuild(&mut self, store: &Store, now: u64) -> bool {
-        if !store.gateways.iter().map(|peer| (&peer.id, &peer.name, peer.online)).eq(self.machines.iter().map(|(id, name, online)| (id, name, *online))) {
+        let was_offline = std::mem::replace(&mut self.offline, store.offline());
+        if was_offline != self.offline || !store.gateways.iter().map(|peer| (&peer.id, &peer.name, peer.online)).eq(self.machines.iter().map(|(id, name, online)| (id, name, *online))) {
             self.machines = store.gateways.iter().map(|peer| (peer.id.clone(), peer.name.clone(), peer.online)).collect();
             self.invalidate();
         }

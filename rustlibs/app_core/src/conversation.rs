@@ -230,6 +230,8 @@ pub enum Patch {
     Configuration(Vec<crate::store::ConfigSetting>),
     /// All of the saved history at once: it takes the place of what was shown.
     History(Vec<RowsChanged>),
+    /// What a gap in the stream missed, applied in one frame.
+    CaughtUp(Vec<RowsChanged>),
 }
 
 pub struct RowsChanged {
@@ -260,6 +262,10 @@ impl RowsChanged {
             Patch::SignIn(_) | Patch::MoveStarted(_) | Patch::Context(..) | Patch::Commands(_) | Patch::Configuration(_) => None,
             Patch::History(changes) => {
                 rows.clear();
+                for change in changes { change.apply(rows); }
+                None
+            }
+            Patch::CaughtUp(changes) => {
                 for change in changes { change.apply(rows); }
                 None
             }
@@ -995,6 +1001,12 @@ impl Conversation {
             initial(before);
             checkpoint(self);
             self.history_loaded = true;
+        } else {
+            match self.catch_up(client, &history, node, publish) {
+                // The stream can still serve a chat whose missed page cannot be read now.
+                Err(error) if matches!(error.kind, ErrorKind::Status(_)) => {}
+                result => result?,
+            }
         }
         let mut saved = self.through;
         let mut next = Instant::now() + Duration::from_secs(5);
@@ -1012,10 +1024,7 @@ impl Conversation {
                     stream = Sse::open(client, &path, Some(node))?;
                     legacy = true;
                 }
-                "conversation_gap" | "gap" => {
-                    let path = format!("{history}?since={}", self.through);
-                    self.fetch(client, &path, node, publish)?;
-                }
+                "conversation_gap" | "gap" => self.catch_up(client, &history, node, publish)?,
                 kind if kind == "conversation" || (legacy && kind.is_empty()) => {
                     if let Some(change) = self.ingest(data.as_bytes())? {
                         publish(change);
@@ -1034,22 +1043,27 @@ impl Conversation {
         Ok(legacy && stream.finite)
     }
 
-    fn fetch(
-        &mut self,
-        client: &mut Client,
-        path: &str,
-        node: &str,
-        publish: &mut dyn FnMut(RowsChanged),
-    ) -> Result<(), Error> {
-        let body = client.read(path, Some(node), Timeout::Long)?;
-        for line in body.bytes.split(|byte| *byte == b'\n').filter(|line| !line.is_empty()) {
-            let event: Value = serde_json::from_slice(line).map_err(|_| Error {
-                kind: ErrorKind::InvalidResponse,
-                trace: body.trace.clone(),
-            })?;
-            self.publish_event(&event, &body.trace, publish)?;
-        }
-        Ok(())
+    /// Reads everything after the last event seen and publishes it as one change, so what was missed is not played back.
+    // shortcut: a gap over 4 MiB keeps its newest part, reload the tail page when a chat can miss more.
+    fn catch_up(&mut self, client: &mut Client, history: &str, node: &str, publish: &mut dyn FnMut(RowsChanged)) -> Result<(), Error> {
+        let body = client.read(&format!("{history}?since={}", self.through), Some(node), Timeout::Long)?;
+        let mut changes = Vec::new();
+        let mut appended = std::collections::BTreeSet::new();
+        // The pooled buffers are for the live stream: missed text arrives in whole rows.
+        let pool = self.returned.take();
+        let result = body.bytes.split(|byte| *byte == b'\n').filter(|line| !line.is_empty()).try_for_each(|line| {
+            let event: Value = serde_json::from_slice(line).map_err(|_| Error { kind: ErrorKind::InvalidResponse, trace: body.trace.clone() })?;
+            self.publish_event(&event, &body.trace, &mut |change| match change.patch {
+                Patch::Append { .. } => { appended.insert(change.first); }
+                _ => changes.push(change),
+            })
+        });
+        self.returned = pool;
+        // The window's copy of a row has no spare room, so its next text replaces it.
+        self.current_capacity = 0;
+        changes.extend(appended.into_iter().map(|first| RowsChanged { first, count: 1, patch: Patch::Update(self.rows[first].clone()) }));
+        if !changes.is_empty() { publish(RowsChanged { first: 0, count: 0, patch: Patch::CaughtUp(changes) }); }
+        result
     }
 
     fn publish_event(
@@ -1158,8 +1172,8 @@ pub fn row_channel<T: Send + 'static>(
                         continue;
                     }
                 };
-                if let Ok(RowsChanged { patch: Patch::History(changes), .. }) = &message {
-                    // The rows a chat opens on are laid out before it shows them.
+                if let Ok(RowsChanged { patch: Patch::History(changes) | Patch::CaughtUp(changes), .. }) = &message {
+                    // The rows a chat opens on or catches up to are laid out before it shows them.
                     let texts = changes.iter().rev().filter_map(|change| match &change.patch {
                         Patch::Insert(row) | Patch::Update(row) if matches!(row.kind, Kind::Agent | Kind::User) => Some(row),
                         _ => None,

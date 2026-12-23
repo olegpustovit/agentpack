@@ -121,6 +121,52 @@ fn recorded_gateway_event_relay() {
 }
 
 #[test]
+fn a_returning_owner_sends_a_gap_before_what_was_missed() {
+    let replay = Replay::new();
+    let Some(library) = pin_home(&replay.home, "db") else {
+        return;
+    };
+    let mut db = gateway_db(&replay, &library);
+    seed_mesh_owner(&mut db);
+    let (_peer, remote) = mesh::FakeServer::tcp(move |incoming| {
+        let Some(since) = incoming.url().strip_prefix("/api/sessions/session-chat/conversation?since=")
+            .and_then(|rest| rest.strip_suffix("&stream=1")?.parse::<i64>().ok())
+        else {
+            return mesh::discovery(incoming);
+        };
+        // The stream breaks after each entry.
+        let seq = since + 1;
+        let body = format!("id: {seq}\ndata: {{\"seq\":{seq},\"kind\":\"prompt\",\"payload\":{{}}}}\n\n");
+        let _ = incoming.respond(
+            Response::from_string(body)
+                .with_header(Header::from_bytes("Content-Type", "text/event-stream").unwrap()),
+        );
+    });
+    let network = mesh::Mesh::new(remote);
+    let mut command = replay.command();
+    command.args(["gateway", "serve", "--listen", "127.0.0.1:0"]);
+    network.configure(&mut command);
+    let (_gateway, address) = serve(command);
+    await_state(&mut db, "SELECT json(count(*)) FROM registry_peers WHERE node_id='go-node' AND mesh=1 AND removed=0", &json!(1));
+    let origin = format!("http://{address}");
+    let client = ureq::Agent::new_with_config(
+        ureq::Agent::config_builder().proxy(None).timeout_global(Some(Duration::from_secs(3))).build(),
+    );
+    let response = client
+        .get(format!("{origin}/api/events?session=session-chat&owner=go-node&since=0"))
+        .header("Origin", &origin)
+        .header("Cookie", "agentpack_session=viewer")
+        .call()
+        .unwrap();
+    let kinds: Vec<_> = BufReader::new(response.into_body().into_reader())
+        .lines()
+        .filter_map(|line| line.unwrap().strip_prefix("event: conversation").map(str::to_owned))
+        .take(3)
+        .collect();
+    assert_eq!(kinds, ["", "_gap", ""]);
+}
+
+#[test]
 fn event_session_rows_expose_native_notification_signal() {
     let mut replay = Replay::new();
     let Some((library, _)) = replay.pin("db") else {

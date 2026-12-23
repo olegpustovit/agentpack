@@ -50,6 +50,7 @@ pub struct Alerts {
     pub confirm: Confirm,
     stream: Option<StreamState>,
     disconnected_at: Option<f64>,
+    machine_offline: bool,
     retry_events: bool,
     retry: Option<Retry>,
     clicked_retry: Option<Retry>,
@@ -111,6 +112,9 @@ impl Alerts {
         }
     }
 
+    /// The gateway answers but its machine has no network. It is the one thing to say: other machines' states are unknown.
+    pub fn machine_offline(&mut self, offline: bool) { self.machine_offline = offline; }
+
     pub fn take_event_retry(&mut self) -> bool {
         std::mem::take(&mut self.retry_events)
     }
@@ -121,6 +125,7 @@ impl Alerts {
     }
 
     fn event_label(&self, now: f64) -> Option<&'static str> {
+        if self.machine_offline && self.stream == Some(StreamState::Connected) { return Some("This machine is offline"); }
         match self.stream? {
             StreamState::NeedsUpdate => Some("Needs update"),
             state if self.disconnected_at.is_some_and(|since| now >= since + 10.0) => {
@@ -148,6 +153,8 @@ impl Alerts {
         };
         ui.row(Node::row().w(Size::Grow).h_px(*CTL).pad_x(*MARGIN).gap(S[0]).align(Align::Center).role(Role::StatusBar), |ui| {
             ui.label(label, META.weight(600).color(TEXT));
+            // Nothing to try again: the gateway sees the network return by itself.
+            if self.stream == Some(StreamState::Connected) { return; }
             ui.label(" · ", META.weight(600).color(TEXT).role(Role::Unknown));
             self.retry_events |= kit::text_button(ui, "retry-live-events", "retry", META.weight(700).color(TEXT), TEXT, *CTL, false).clicked;
         });
@@ -232,6 +239,10 @@ fn live_events_offer_retry_after_ten_seconds_and_clear_on_reconnect() {
     assert_eq!(alerts.event_label(12.0), Some("Needs update"));
     alerts.live_events(StreamState::Connected, 12.0);
     assert_eq!(alerts.event_label(12.0), None);
+    alerts.machine_offline(true);
+    ui.frame(&FrameIn::new(700.0, 400.0).time(12.0), &mut |ui| { alerts.draw_connection(ui); }).unwrap();
+    assert!(testing::find(&ui, Role::Label, "This machine is offline").is_some());
+    assert!(testing::find(&ui, Role::Button, "retry").is_none());
 }
 
 #[test]

@@ -9,6 +9,8 @@ pub struct Status {
     pub node_name: Option<Box<str>>,
     pub claimed: bool,
     pub legacy: bool,
+    /// The gateway's machine has no network, so it cannot tell whether any other machine is online.
+    pub offline: bool,
     pub authenticated: bool,
     pub email: Box<str>,
 }

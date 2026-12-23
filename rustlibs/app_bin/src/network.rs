@@ -1648,11 +1648,11 @@ mod tests {
         for (path, body) in [
             ("/api/sessions", sessions.as_str()),
             ("/api/projects", "[]"),
-            ("/api/nodes", "[]"),
             (
                 "/api/status",
                 r#"{"authenticated":true,"email":"native-fixture@example.com"}"#,
             ),
+            ("/api/nodes", "[]"),
             ("/api/limits?cached=1", r#"{"limits":[]}"#),
             ("/api/crew/threads", r#"{"threads":[]}"#),
         ] {
@@ -1728,11 +1728,26 @@ mod tests {
                 r#"{"seq":1,"kind":"prompt","payload":{"text":"Before reconnect"}}"#, "\n"
             ));
             drop(incoming(&server, "/api/events?session=chat&owner=desk&since=1").0);
-            let (mut wire, _, _) = incoming(&server, "/api/events?session=chat&owner=desk&since=1");
+            answer(incoming(&server, "/api/sessions/chat/conversation?since=1&node=desk").0, "200 OK", concat!(
+                r#"{"seq":2,"kind":"agent_message_chunk","payload":{"text":"Missed"}}"#, "\n",
+                r#"{"seq":3,"kind":"agent_message_chunk","payload":{"text":" text"}}"#, "\n",
+                r#"{"seq":4,"kind":"prompt","payload":{"text":"Missed prompt"}}"#, "\n"
+            ));
+            let (mut wire, _, _) = incoming(&server, "/api/events?session=chat&owner=desk&since=4");
             wire.write_all(concat!(
                 "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
                 "event: conversation\ndata: ",
-                r#"{"seq":2,"kind":"agent_message_chunk","payload":{"text":"After reconnect"}}"#, "\n\n"
+                r#"{"seq":5,"kind":"agent_message_chunk","payload":{"text":"After"}}"#, "\n\n",
+                "event: conversation_gap\ndata: {}\n\n"
+            ).as_bytes()).unwrap();
+            // The owner came back: what the stream then repeats was already read whole.
+            answer(incoming(&server, "/api/sessions/chat/conversation?since=5&node=desk").0, "200 OK", concat!(
+                r#"{"seq":6,"kind":"agent_message_chunk","payload":{"text":" the"}}"#, "\n",
+                r#"{"seq":7,"kind":"agent_message_chunk","payload":{"text":" gap"}}"#, "\n"
+            ));
+            wire.write_all(concat!(
+                "event: conversation\ndata: ", r#"{"seq":6,"kind":"agent_message_chunk","payload":{"text":" the"}}"#, "\n\n",
+                "event: conversation\ndata: ", r#"{"seq":8,"kind":"agent_message_chunk","payload":{"text":", live"}}"#, "\n\n"
             ).as_bytes()).unwrap();
         });
         let client = Client::new(gateway, TokenStorage {
@@ -1740,16 +1755,21 @@ mod tests {
         }).unwrap();
         let (wake, inbox) = mpsc::channel();
         let chat = ConversationWorker::start(&client, "desk", "chat", Arc::new(move || { let _ = wake.send(()); }), |_| {}, |_| ()).unwrap();
-        let mut rows = Vec::new();
-        while rows.len() < 2 {
+        let mut rows: Vec<app_core::conversation::Row> = Vec::new();
+        let mut shown = Vec::new();
+        while rows.last().is_none_or(|row| row.text != "After the gap, live") {
             inbox.recv_timeout(Duration::from_secs(2)).unwrap();
             while let Ok(changes) = chat.rows.try_recv() {
                 for change in changes.unwrap().changes.into_iter().flatten() {
                     change.apply(&mut rows);
+                    shown.push(rows.iter().map(|row| row.text.as_str()).collect::<Vec<_>>().join("|"));
                 }
             }
         }
-        assert_eq!(rows.iter().map(|row| row.text.as_str()).collect::<Vec<_>>(), ["Before reconnect", "After reconnect"]);
+        assert_eq!(shown, [
+            "Before reconnect", "Before reconnect|Missed text|Missed prompt", "Before reconnect|Missed text|Missed prompt|After",
+            "Before reconnect|Missed text|Missed prompt|After the gap", "Before reconnect|Missed text|Missed prompt|After the gap, live",
+        ]);
         drop(chat);
         server.join().unwrap();
     }

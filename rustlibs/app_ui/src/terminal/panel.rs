@@ -29,6 +29,8 @@ pub(crate) struct Host<'a> {
     pub directory: &'a str,
     pub worktree_of: Option<&'a str>,
     pub offline: bool,
+    /// It is this machine that has no network.
+    pub no_network: bool,
 }
 
 const PANEL_HEIGHT: f32 = 260.0;
@@ -336,7 +338,7 @@ impl TerminalPane {
     fn draw_shells(&mut self, ui: &mut Ui, host: &Host<'_>) -> bool {
         let mut dirty = self.draw_tabs(ui, host);
         if host.offline {
-            kit::banner(ui, "offline", kit::Tone::Info, &format!("{} is offline. Its shells come back when it reconnects.", host.machine), "");
+            kit::banner(ui, "offline", kit::Tone::Info, &if host.no_network { "This machine is offline. The shells come back when it reconnects.".into() } else { format!("{} is offline. Its shells come back when it reconnects.", host.machine) }, "");
             return dirty;
         }
         let directory = self.child_index.and_then(|index| self.children.get(index)).map_or(host.directory, |row| &row.directory);
@@ -531,7 +533,7 @@ fn zoom_button(ui: &mut Ui, key: &'static str, name: &str, on: bool, mut f: impl
 }
 
 #[cfg(test)]
-const CHAT: Host<'_> = Host { machine: "cube", directory: "/work/demo", worktree_of: None, offline: false };
+const CHAT: Host<'_> = Host { machine: "cube", directory: "/work/demo", worktree_of: None, offline: false, no_network: false };
 
 #[cfg(test)]
 fn open_panel(names: &[&str]) -> TerminalPane {

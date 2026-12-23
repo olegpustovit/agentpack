@@ -156,7 +156,7 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
     }
     let hub = events::Hub::new(&home, logs.hook.logs());
     let mut gateway = Gateway {
-        replication: replication::start(&mut db, &home, managed, &logs, mesh.sender.clone())?,
+        replication: replication::start(&mut db, &home, managed, &logs, mesh.sender.clone(), hub.clone())?,
         db: &mut db,
         mesh,
         diagnostics: Some(Box::new(logs.hook.clone())),
@@ -346,7 +346,8 @@ fn config(g: &mut Gateway, request: &mut Request, _: &Call) -> Result<Reply, Fai
 }
 
 fn status(g: &mut Gateway, request: &mut Request, call: &Call) -> Result<Reply, Failure> {
-    browser_auth::status(g.db, request, g.archive.home, call)
+    let offline = g.events.offline();
+    browser_auth::status(g.db, request, g.archive.home, call, offline)
 }
 
 fn claim(g: &mut Gateway, request: &mut Request, _: &Call) -> Result<Reply, Failure> {

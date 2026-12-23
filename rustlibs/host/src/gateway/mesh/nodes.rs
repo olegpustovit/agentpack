@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::HashSet;
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -22,7 +23,26 @@ fn zero(n: &i64) -> bool {
     *n == 0
 }
 
-type Hits = HashMap<String, Node>;
+pub(super) type Hits = HashMap<String, Node>;
+
+/// Whether this machine has a way out at all. Connecting a UDP socket only looks up the route; nothing is sent.
+pub(in crate::gateway) fn routed() -> bool {
+    [("0.0.0.0:0", "1.1.1.1:53"), ("[::]:0", "[2606:4700:4700::1111]:53")]
+        .iter()
+        .any(|(from, to)| std::net::UdpSocket::bind(from).and_then(|socket| socket.connect(to)).is_ok())
+}
+
+/// The peers that answered last, remembered while any does. Several going silent together, while Tailscale still lists
+/// them online, means this machine lost its network and not that each of them did.
+fn cut_off(answered: &mut HashSet<String>, online: &HashSet<String>, hits: &Hits) -> bool {
+    if !hits.is_empty() {
+        answered.clear();
+        answered.extend(hits.keys().cloned());
+        return false;
+    }
+    answered.retain(|node| online.contains(node));
+    answered.len() > 1
+}
 
 pub(super) struct Probe {
     started: Instant,
@@ -182,11 +202,19 @@ fn nodes_reply(nodes: Vec<Node>) -> Result<Reply, Failure> {
     ))
 }
 
+pub(in crate::gateway) struct EventPeers {
+    pub nodes: String,
+    pub peers: Vec<(String, SocketAddr, bool)>,
+    pub offline: bool,
+}
+
 pub(in crate::gateway) fn event_peers(
     db: &mut Handle,
-) -> Result<(String, Vec<(String, SocketAddr, bool)>), Failure> {
+    answered: &mut HashSet<String>,
+) -> Result<EventPeers, Failure> {
     let sharing = Sharing::read(db)?;
-    let status = if sharing.enabled {
+    let routed = routed();
+    let status = if sharing.enabled && routed {
         Some(local::snapshot())
     } else {
         None
@@ -194,6 +222,11 @@ pub(in crate::gateway) fn event_peers(
     let live = status.as_ref().and_then(|s| s.as_ref().ok());
     let hits = live.map(|s| probe(s, &sharing)).unwrap_or_default();
     pair(db, &sharing, &hits)?;
+    let offline = !routed
+        || live.is_some_and(|s| {
+            let online = s.peers().filter(|p| p.online).map(|p| p.id.clone()).collect();
+            !s.me.online || cut_off(answered, &online, &hits)
+        });
     let nodes = known(db, live, hits, status.as_ref().is_some_and(|s| s.is_err()))?;
     let mut peers = Vec::new();
     for node in &nodes {
@@ -201,10 +234,28 @@ pub(in crate::gateway) fn event_peers(
             peers.push((node.id.clone(), address, enrolled(db, &node.id)?));
         }
     }
-    Ok((
-        serde_json::to_string(&nodes).map_err(|_| UNAVAILABLE)?,
+    Ok(EventPeers {
+        nodes: serde_json::to_string(&nodes).map_err(|_| UNAVAILABLE)?,
         peers,
-    ))
+        offline,
+    })
+}
+
+#[test]
+fn peers_that_fall_silent_together_mean_this_machine_is_offline() {
+    let names = |list: &[&str]| list.iter().map(|id| id.to_string()).collect::<HashSet<_>>();
+    let hits = |list: &[&str]| list.iter().map(|id| (id.to_string(), Node::default())).collect::<Hits>();
+    let mut answered = HashSet::new();
+    let online = names(&["mini", "vm", "phone"]);
+    // Devices without a gateway never answered, so their silence says nothing.
+    assert!(!cut_off(&mut answered, &online, &hits(&[])));
+    assert!(!cut_off(&mut answered, &online, &hits(&["mini", "vm"])));
+    assert!(cut_off(&mut answered, &online, &hits(&[])));
+    assert!(cut_off(&mut answered, &online, &hits(&[])));
+    assert!(!cut_off(&mut answered, &online, &hits(&["vm"])));
+    // One silent peer, or peers Tailscale knows are off, are offline themselves.
+    assert!(!cut_off(&mut answered, &online, &hits(&[])));
+    assert!(!cut_off(&mut names(&["mini", "vm"]), &names(&["phone"]), &hits(&[])));
 }
 
 fn map(db: &mut Handle, status: &Status, sharing: &Sharing, hits: &Hits) -> Result<Reply, Failure> {

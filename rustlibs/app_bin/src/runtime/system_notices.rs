@@ -53,6 +53,11 @@ impl SystemNotices {
                 if !std::mem::replace(&mut self.seen_nodes, true) {
                     return;
                 }
+                // Every machine gone at once is this one losing its network, even before the gateway has said so.
+                let online = |nodes: &[app_core::store::Gateway]| nodes.iter().filter(|node| node.id.as_ref() != "local" && node.online).count();
+                if before.offline() || online(nodes) == 0 && online(&before.gateways) > 1 {
+                    return;
+                }
                 for node in nodes
                     .iter()
                     .filter(|node| node.id.as_ref() != "local" && !node.online)
@@ -206,6 +211,10 @@ fn alerts_remember_baselines_and_only_report_new_crossings() {
             ),
         ]
     );
+
+    let machines = |online| Update::Nodes(Ok(["desk", "vm"].map(|id| Gateway { id: id.into(), online, ..Default::default() }).into()));
+    store.apply_refresh(machines(true));
+    policy.observe(&machines(false), &store, 5_000, |_| panic!("this machine lost its network, not both others"));
 
     let (Update::Limits(Ok(mut limits)), _) = rows(25.0, true) else {
         unreachable!()

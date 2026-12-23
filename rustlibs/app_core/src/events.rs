@@ -180,7 +180,7 @@ impl EventStream {
             let message: Message = serde_json::from_slice(data.as_bytes())?;
             let queries = match message.topic.as_ref() {
                 "state" => state_queries(message.tables.as_deref()),
-                "nodes" => Queries::NODES.union(Queries::SESSIONS),
+                "nodes" => Queries::NODES.union(Queries::SESSIONS).union(Queries::STATUS),
                 "limits" => Queries::LIMITS,
                 "projects" => Queries::PROJECTS,
                 "crew_progress" => Queries::CREW_PROGRESS,
@@ -391,11 +391,12 @@ pub fn refetch(client: &mut Client, queries: Queries, publish: &mut dyn FnMut(Up
     if queries.contains(Queries::PROJECTS) {
         publish(Update::Projects(client.projects(None)));
     }
-    if queries.contains(Queries::NODES) {
-        publish(Update::Nodes(client.nodes()));
-    }
+    // Whether this machine is offline decides what the other machines' states mean, so it is known first.
     if queries.contains(Queries::STATUS) {
         publish(Update::Status(client.status()));
+    }
+    if queries.contains(Queries::NODES) {
+        publish(Update::Nodes(client.nodes()));
     }
     if queries.contains(Queries::LIMITS) {
         publish(Update::Limits(client.cached_limits()));

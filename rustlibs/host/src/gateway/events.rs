@@ -17,6 +17,7 @@ const IDLE_GRACE: Duration = Duration::from_secs(5);
 const PING: Duration = Duration::from_secs(25);
 const AUTH_CHECK: Duration = Duration::from_secs(30);
 const MAX_STREAMS: usize = 64;
+const CATCH_UP: Duration = Duration::from_secs(10);
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct Message {
@@ -86,6 +87,17 @@ pub(super) struct Hub {
     home: std::path::PathBuf,
     logs: Arc<obs::runtime::Runtime>,
     streams: Arc<AtomicUsize>,
+    offline: Arc<AtomicBool>,
+    catching_up: Arc<AtomicUsize>,
+}
+
+/// Held while a peer's missed changes are being written: lists are read again once they are all there.
+pub(super) struct CatchUp(Arc<AtomicUsize>);
+
+impl Drop for CatchUp {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 pub(super) struct Subscription {
@@ -130,7 +142,19 @@ impl Hub {
             home: home.to_owned(),
             logs,
             streams: Arc::default(),
+            offline: Arc::default(),
+            catching_up: Arc::default(),
         }
+    }
+
+    pub(super) fn catch_up(&self) -> CatchUp {
+        self.catching_up.fetch_add(1, Ordering::AcqRel);
+        CatchUp(self.catching_up.clone())
+    }
+
+    /// Whether this machine has no network, so that no peer can answer.
+    pub(super) fn offline(&self) -> bool {
+        self.offline.load(Ordering::Acquire) || !mesh::routed()
     }
 
     // listen hears emitted events without starting the pollers.
@@ -246,7 +270,16 @@ impl Hub {
         };
         let mut last = String::new();
         let mut failed = false;
+        let mut held = None;
         while !stop.load(Ordering::Acquire) {
+            // Half of what a peer did while it was away is no state to show, though a long catch-up still shows progress.
+            if topic.name == "state" && self.catching_up.load(Ordering::Acquire) > 0
+                && held.get_or_insert_with(Instant::now).elapsed() < CATCH_UP
+            {
+                std::thread::sleep(Duration::from_millis(100).min(interval));
+                continue;
+            }
+            held = None;
             match (topic.digest)(&mut db, &self.home) {
                 Ok(digest) if digest != last => {
                     failed = false;

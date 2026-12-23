@@ -155,6 +155,8 @@ pub struct LiveRows {
     thread: bool,
     /// The newest entry there when the chat was shown: later ones arrive, history holds still.
     shown: u64,
+    /// The newest entries were missed, not written now: they hold still too.
+    settle: bool,
     /// When a message was last on its way: its record takes its place without moving.
     sent: f64,
 }
@@ -204,6 +206,7 @@ impl Default for LiveRows {
             meta: (0, String::new()),
             thread: false,
             shown: 0,
+            settle: false,
             sent: f64::NEG_INFINITY,
         }
     }
@@ -253,6 +256,9 @@ impl LiveRows {
         self.indexed = None;
         self.selection_revision = self.selection_revision.wrapping_add(1);
     }
+
+    /// What was missed while the gateway was away stands in the next frame, without arriving.
+    pub fn settle(&mut self) { self.settle = true; }
 
     pub fn changed(&mut self) {
         self.phase = None;
@@ -393,7 +399,7 @@ impl LiveRows {
         let mut entries = std::mem::take(&mut self.entries);
         let count = entries.len();
         let news = motion::news(ui);
-        if !news { self.shown = entries[count - 1].id; }
+        if std::mem::take(&mut self.settle) || !news { self.shown = entries[count - 1].id; }
         if around.sending.is_some() { self.sent = ui.now(); }
         let (shown, taken) = (self.shown, ui.now() - self.sent < 2.0);
         self.mounted = count..0;
