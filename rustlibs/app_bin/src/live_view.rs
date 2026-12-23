@@ -542,9 +542,7 @@ impl LiveView {
         let seen: Box<str> = seen.map_or_else(Box::default, |at| crate::system_data::relative_time((at / 1000) as i64, (app_core::time::now_ms() / 1000) as i64).into());
         let moved = std::mem::replace(&mut head.last_seen, seen) != head.last_seen;
         if std::mem::take(&mut head.stop) && writable(store, live) { live.send(stop_operation(selected_rows(store, live))); }
-        let stopping = live.sends.iter().any(|send| Some(&send.key) == live.selected.as_ref()
-            && send.state == SendState::Pending && matches!(send.operation(), Some(Operation::Stop(_))));
-        head.working = !stopping && writable(store, live) && session(store, live).is_some_and(|row| &*row.conversation_state == "working");
+        head.working = can_stop(store, live);
         let rows = selected_rows(store, live);
         let mut paths: Vec<&str> = earlier_rows(live, rows).iter().chain(rows).filter(|row| row.subagent.is_empty())
             .flat_map(|row| &row.diffs).map(Box::as_ref).collect();
@@ -674,7 +672,10 @@ impl LiveView {
                 action = Some(Action::Goal(change));
             }
         }
-        action
+        action.or_else(|| {
+            if reads.file.is_some() || self.goal_open { return None; }
+            chat_shortcut(ui, machine, id, filters, can_stop(store, live))
+        })
     }
 
     // Everything under the transcript: waiting messages, the goal, requests, the message field.
@@ -1136,6 +1137,28 @@ fn terminal_switch(row: &SessionRow) -> Option<(Box<str>, app_core::readers::lau
     }))
 }
 
+fn chat_shortcut(ui: &Ui, machine: &str, id: &str, filters: &SessionQuery, can_stop: bool) -> Option<Action> {
+    use pxui::{KeyCode, Mods};
+    if can_stop && !ui.key_down(KeyCode::Alt) && !ui.key_down(KeyCode::Shift)
+        && [Mods::META, Mods::CTRL].into_iter().any(|mods| ui.key_pressed(KeyCode::Char('.'), mods))
+    {
+        return Some(Action::Message(MessageAction::Stop));
+    }
+    if filters.sub.is_some() && !ui.text_input_focused() && ui.key_pressed(KeyCode::Escape, Mods::NONE) {
+        return Some(Action::Navigate(Route::Session {
+            machine: machine.into(), id: id.into(), filters: SessionQuery { sub: None, ..filters.clone() },
+        }));
+    }
+    None
+}
+
+fn can_stop(store: &Store, live: &Runtime) -> bool {
+    writable(store, live)
+        && session(store, live).is_some_and(|row| &*row.conversation_state == "working")
+        && !live.sends.iter().any(|send| Some(&send.key) == live.selected.as_ref()
+            && send.state == SendState::Pending && matches!(send.operation(), Some(Operation::Stop(_))))
+}
+
 fn stop_operation(rows: &[Row]) -> Operation {
     Operation::Stop(rows.iter().rev().find(|row| {
         row.kind == Kind::User && row.subagent.is_empty() && !row.steered
@@ -1476,6 +1499,25 @@ fn crew_ask_click(asks: &[crew::Ask], button: &str) -> (u64, Box<str>) {
     }
     let Some(Action::CrewAnswer(seq, answer)) = action else { panic!("expected an answer to the request") };
     (seq, answer)
+}
+
+#[test]
+fn chat_shortcuts_leave_helpers_and_stop_only_live_turns() {
+    use input::{Event, Key};
+    use pxui::{KeyCode, testing};
+    let filters = SessionQuery { sub: Some("helper".into()), ..Default::default() };
+    let mut ui = pxui::doc::frames(1, &mut |_| {});
+    testing::key(&mut ui, KeyCode::Escape, &mut |ui| {
+        assert!(matches!(chat_shortcut(ui, "desk", "chat", &filters, true), Some(Action::Navigate(Route::Session { filters: SessionQuery { sub: None, .. }, .. }))));
+    });
+    let mut events = pxui_host::Events::default();
+    for modifier in [Key::Ctrl, Key::Meta] {
+        testing::frame(&mut ui, events.encode(&[Event::KeyPressed(modifier), Event::KeyPressed(Key::KeyChar('.'))]), &mut |ui| {
+            assert!(matches!(chat_shortcut(ui, "desk", "chat", &filters, true), Some(Action::Message(MessageAction::Stop))));
+            assert!(chat_shortcut(ui, "desk", "chat", &filters, false).is_none());
+        });
+        testing::frame(&mut ui, events.encode(&[Event::KeyReleased(modifier), Event::KeyReleased(Key::KeyChar('.'))]), &mut |_| {});
+    }
 }
 
 #[test]
