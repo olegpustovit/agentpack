@@ -1,3 +1,4 @@
+use app_core::{client::Error, store::SessionRow};
 use app_core::readers::{
     project::drafts::{self, Draft, Review},
     project::packages::{Catalog, CatalogItem, PackageAction, Server, ServerSpec},
@@ -32,6 +33,7 @@ pub(super) struct Packages {
     draft_review: Option<Review>,
     discard_draft: Option<Box<str>>,
     draft_changed: bool,
+    draft_restart: bool,
     draft_notice: &'static str,
     drafts_asked: bool,
 }
@@ -119,6 +121,7 @@ impl Packages {
             drafts::Reply::Review(review) => {
                 self.draft_review = Some(review);
                 self.draft_changed = false;
+                self.draft_restart = false;
             }
             drafts::Reply::ReviewChanged(review) => {
                 self.draft_review = Some(review);
@@ -209,29 +212,6 @@ impl Packages {
             }
         }
         if !self.find.trim().is_empty() { self.draw_results(ui, row, write, enabled); }
-        if let Some(review) = &self.draft_review {
-            let mut cancel = false;
-            let overlay = kit::modal(ui, "review-install-draft", &Overlay::DEFAULT.name("Review pending install"), |ui| {
-                ui.label(&review.draft.item, Label::TITLE);
-                if self.draft_changed {
-                    ui.label("Changed since you reviewed. Check the updated changes below and confirm again.", Label::CAPTION);
-                }
-                ui.label(&review.reason, Label::BODY);
-                if let Some(diff) = &review.diff {
-                    for (label, pins) in [("Add", &diff.add), ("Update", &diff.update), ("Remove", &diff.remove)] {
-                        if !pins.is_empty() { ui.label(label, Label::TITLE); }
-                        for pin in pins { ui.label(pin, Label::CAPTION); }
-                    }
-                }
-                ui.row(Node::row().gap(8.0), |ui| {
-                    cancel = ui.button("cancel-draft-review", "Cancel", &Button::DEFAULT).clicked;
-                    if ui.button("apply-install-draft", "Apply", &Button::DEFAULT.disabled(!write || review.digest().is_none())).clicked {
-                        self.intent = Some(Intent::ApplyDraft);
-                    }
-                });
-            });
-            if cancel || !overlay.open { self.draft_review = None; redraw = true; }
-        }
         if let Some(editor) = &mut self.editor {
             let mut cancel = false;
             let result = kit::modal(ui, "edit-mcp-server", &Overlay::DEFAULT.name("Edit MCP server"), |ui| {
@@ -360,6 +340,57 @@ impl Packages {
     }
 
     /// What the typed text finds or adds: a pasted GitHub source or server first, then the catalog.
+    pub fn draw_review(&mut self, ui: &mut Ui, write: bool, sessions: Option<&[SessionRow]>, error: Option<&Error>, since: Instant, retry: &mut bool) -> bool {
+        let Some(review) = &self.draft_review else { return false; };
+        let restore = review.draft.pack_id.is_some();
+        let ready = review.digest().is_some();
+        let mut cancel = false;
+        let overlay = kit::modal(ui, "review-install-draft", &Overlay::DEFAULT.name("Review pending change"), |ui| {
+            ui.label(&review.draft.item, Label::TITLE);
+            if self.draft_changed {
+                ui.label("Changed since you reviewed. Check the updated changes below and confirm again.", Label::CAPTION);
+            }
+            ui.label(&review.reason, Label::BODY);
+            if let Some(diff) = &review.diff {
+                for (label, pins) in [("Add", &diff.add), ("Update", &diff.update), ("Remove", &diff.remove)] {
+                    if !pins.is_empty() { ui.label(label, Label::TITLE); }
+                    for pin in pins { ui.label(pin, Label::CAPTION); }
+                }
+            }
+            if ready {
+                if restore {
+                    let mut affected = sessions.into_iter().flatten().filter(|row| row.directory == review.draft.directory
+                        && row.running && (row.interactive == Some(true) || row.transport.as_ref() == "acp")).peekable();
+                    if affected.peek().is_some() {
+                        ui.label("Affected sessions", Label::TITLE);
+                        for row in affected { ui.label(if row.name.is_empty() { &row.harness } else { &row.name }, Label::CAPTION); }
+                    }
+                    if let Some(error) = error {
+                        *retry |= super::chat_read_error(ui, "Couldn't check affected sessions", error, write);
+                    } else if sessions.is_none() {
+                        super::chat_skeleton(ui, since);
+                    }
+                }
+                let label = if restore { "Restart affected agents after restore" } else { "Restart affected agents after install" };
+                if ui.checkbox("restart-affected-agents", label, self.draft_restart, &pxui::Checkbox::DEFAULT.disabled(!write)).changed {
+                    self.draft_restart = !self.draft_restart;
+                }
+            }
+            let apply = match (restore, self.draft_changed) {
+                (true, true) => "Confirm restore", (true, false) => "Restore",
+                (false, true) => "Confirm install", (false, false) => "Install",
+            };
+            ui.row(Node::row().gap(8.0), |ui| {
+                cancel = ui.button("cancel-draft-review", "Cancel", &Button::DEFAULT).clicked;
+                if ui.button("apply-install-draft", apply, &Button::DEFAULT.disabled(!write || !ready)).clicked {
+                    self.intent = Some(Intent::ApplyDraft);
+                }
+            });
+        });
+        if cancel || !overlay.open { self.draft_review = None; return true; }
+        false
+    }
+
     fn draw_results(&mut self, ui: &mut Ui, row: &Project, write: bool, enabled: bool) {
         let mut install = |ui: &mut Ui, name: &str, note: &str, intent: Intent| {
             ui.id(key_of(2, name), |ui| super::line(ui, name, note, false, |_| {}, |ui, _| {
@@ -472,7 +503,7 @@ impl Packages {
                 }
                 PackageAction::EditServer { previous: editor.previous.clone(), spec }
             }
-            Intent::ApplyDraft => PackageAction::Draft(drafts::Action::Apply(self.draft_review.take()?)),
+            Intent::ApplyDraft => PackageAction::Draft(drafts::Action::Apply { review: self.draft_review.take()?, restart: self.draft_restart }),
             Intent::ListDrafts | Intent::ReviewDraft(_) | Intent::DiscardDraft => unreachable!(),
         })
     }
@@ -588,10 +619,11 @@ fn project_packages_review_an_exact_pin_and_preserve_mcp_arguments() {
         diff: Some(drafts::Diff { add: vec!["github.com/example/package".into()], update: Vec::new(), remove: Vec::new(),
             preview_digest: Some("accepted".into()) }),
     });
-    let ui = doc::frames(2, &mut |ui| { packages.draw(ui, &row, &[], true); });
+    let ui = doc::frames(2, &mut |ui| { packages.draw_review(ui, true, None, None, Instant::now(), &mut false); });
     assert!(testing::find(&ui, Role::Label, "github.com/example/package").is_some());
+    assert!(testing::find(&ui, Role::CheckBox, "Restart affected agents after install").is_some());
     packages.intent = Some(Intent::ApplyDraft);
-    assert!(matches!(packages.take(&row, &[]), Some(PackageAction::Draft(drafts::Action::Apply(review)))
+    assert!(matches!(packages.take(&row, &[]), Some(PackageAction::Draft(drafts::Action::Apply { review, restart: false }))
         if review.digest() == Some("accepted")));
 }
 
@@ -660,4 +692,35 @@ fn project_packages_names_pending_change_before_discard() {
     let confirm = testing::find(&ui, Role::Button, "Discard").unwrap();
     testing::click(&mut ui, f64::from(confirm.x + 5.0), f64::from(confirm.y + 5.0), &mut draw);
     assert!(matches!(packages.take(&row, &[]), Some(PackageAction::Draft(drafts::Action::Discard(id))) if id.as_ref() == "pending"));
+}
+
+#[test]
+fn project_packages_restore_review_names_affected_sessions_and_keeps_restart_opt_in() {
+    use app_core::client::ErrorKind;
+    use pxui::{Role, doc, testing};
+    let row = Project { available: true, ..Default::default() };
+    let mut packages = Packages::default();
+    packages.install_drafts(drafts::Reply::Review(Review {
+        draft: Draft { id: "restore".into(), item: "Fixture pack".into(), node: "desk".into(), directory: "/project".into(),
+            reason: "Saved for review".into(), revision: None, pack_id: Some("fixture".into()) },
+        ready: true, folder_match: true, reason: "Ready".into(),
+        diff: Some(drafts::Diff { add: Vec::new(), update: Vec::new(), remove: Vec::new(), preview_digest: Some("accepted".into()) }),
+    }), &mut None);
+    let sessions = [
+        SessionRow { name: "Running chat".into(), directory: "/project".into(), running: true, transport: "acp".into(), ..Default::default() },
+        SessionRow { name: "Stopped chat".into(), directory: "/project".into(), transport: "acp".into(), ..Default::default() },
+    ];
+    let error = Error::from(ErrorKind::Status(503));
+    let mut retry = false;
+    let mut draw = |ui: &mut Ui| { packages.draw_review(ui, true, Some(&sessions), Some(&error), Instant::now(), &mut retry); };
+    let mut ui = doc::frames(2, &mut draw);
+    assert!(testing::find(&ui, Role::Label, "Running chat").is_some());
+    assert!(testing::find(&ui, Role::Label, "Stopped chat").is_none());
+    let request = testing::find(&ui, Role::Button, "Retry").unwrap();
+    testing::click(&mut ui, f64::from(request.x + 5.0), f64::from(request.y + 5.0), &mut draw);
+    let check = testing::find(&ui, Role::CheckBox, "Restart affected agents after restore").unwrap();
+    testing::click(&mut ui, f64::from(check.x + 5.0), f64::from(check.y + 5.0), &mut draw);
+    assert!(retry);
+    packages.intent = Some(Intent::ApplyDraft);
+    assert!(matches!(packages.take(&row, &[]), Some(PackageAction::Draft(drafts::Action::Apply { restart: true, .. }))));
 }

@@ -1328,10 +1328,10 @@ fn native_pending_restore_recovers_and_reconfirms_after_checkout_changes() {
     let old = accepted.digest().unwrap().to_owned();
     let edited = "[dependencies]\n# changed after review\n";
     std::fs::write(&manifest, edited).unwrap();
-    let Reply::ReviewChanged(fresh) = client.project_drafts(&place, Action::Apply(accepted)).unwrap() else { panic!("stale approval must request review again") };
+    let Reply::ReviewChanged(fresh) = client.project_drafts(&place, Action::Apply { review: accepted, restart: false }).unwrap() else { panic!("stale approval must request review again") };
     assert_ne!(fresh.digest().unwrap(), old);
     assert_eq!(std::fs::read_to_string(&manifest).unwrap(), edited);
-    let Reply::Applied { cleanup, .. } = client.project_drafts(&place, Action::Apply(fresh)).unwrap() else { panic!("expected confirmed restore to apply") };
+    let Reply::Applied { cleanup, .. } = client.project_drafts(&place, Action::Apply { review: fresh, restart: false }).unwrap() else { panic!("expected confirmed restore to apply") };
     assert!(cleanup.is_none());
     assert_eq!(std::fs::read_to_string(&manifest).unwrap(), saved);
     assert!(matches!(client.project_drafts(&place, Action::List).unwrap(), Reply::List(rows) if rows.is_empty()));

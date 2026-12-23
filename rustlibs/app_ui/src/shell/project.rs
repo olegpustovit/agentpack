@@ -587,6 +587,7 @@ impl ProjectPage {
             });
         }
         if let Some(row) = row { dirty |= self.snapshots.draw(ui, Some(row), self.busy); }
+        dirty |= self.packages.draw_review(ui, ready && !self.busy, self.chat_rows.as_deref(), self.chats_error.as_ref(), self.chats_loading_at, &mut self.read_chats);
         dirty |= open.is_some() || self.reload || self.read_chats;
         if open.is_some() { self.open = open; }
         dirty
