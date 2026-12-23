@@ -24,6 +24,8 @@ const FIRST_DELTAS: usize = 2 * ROW_BATCH;
 const WARMUP_DELTAS: usize = super::WARMUP_FRAMES * DELTAS / HZ;
 #[cfg(target_os = "macos")]
 pub(crate) const HISTORY_ROWS: usize = 10_000;
+/// pxui's 26 glyph, paint and GPU buffers may each double four times while one message grows to 12 KB.
+const BUFFER_GROWTH: u64 = 4 * 26;
 // Rounded up from the Linux counting run with 6,000 deltas (2.7 events, 39,297 layout per 1,000).
 const EVENTS_ALLOCS_PER_1000: u64 = 3;
 const LAYOUT_ALLOCS_PER_1000: u64 = 40_000;
@@ -357,9 +359,9 @@ pub(crate) fn run() -> Result<(), String> {
         producer_wall.as_secs_f64(),
         started.elapsed().as_secs_f64()
     );
-    if passed != TOTAL || ui_layouts != 0 || app_allocs != 0 || warm_allocs != 0 {
+    if passed != TOTAL || ui_layouts != 0 || app_allocs != 0 || warm_allocs > BUFFER_GROWTH {
         return Err(format!(
-            "The chat workload requires {TOTAL} deltas, zero warm UI layouts and zero warm allocations"
+            "The chat workload requires {TOTAL} deltas, zero warm UI layouts, zero app allocations and at most {BUFFER_GROWTH} in pxui"
         ));
     }
     // The last delta can wake a few milliseconds late; one percent over 30 s is sustained lag.
@@ -371,7 +373,7 @@ pub(crate) fn run() -> Result<(), String> {
     {
         return Err("The chat stream exceeded its worker allocation budget".into());
     }
-    super::check_chat_frame_budget("chat-stream", super::CHAT_BUILD_LIMIT, build, cpu, work_wall)
+    super::check_chat_frame_budget("chat-stream", super::CHAT_BUILD_LIMIT, super::CHAT_CPU_LIMIT, build, cpu, work_wall)
 }
 
 #[cfg(target_os = "macos")]

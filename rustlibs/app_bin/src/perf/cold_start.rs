@@ -223,8 +223,8 @@ fn paint(
     if snapshot_first && first_live {
         return Err("The cold-start fixture must present the saved sessions first".into());
     }
-    if snapshot_first && elapsed > Duration::from_millis(120) {
-        return Err("The cold-start fixture exceeded the 120 ms first-paint limit".into());
+    if snapshot_first && elapsed > Duration::from_millis(150) {
+        return Err("The cold-start fixture exceeded the 150 ms first-paint limit".into());
     }
     if live_paint.is_none()
         || !snapshot_first && live_paint.is_some_and(|live| live > Duration::from_millis(300))

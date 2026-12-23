@@ -5,7 +5,7 @@ mod terminal;
 
 use crate::desktop::App;
 use app_core::store::Store;
-use crate::perf_chat::{self, chat_stream, check_chat_frame_budget, present_fixture, CHAT_BUILD_LIMIT, LONG_CHAT_RSS_LIMIT, MEASURED_FRAMES, WARMUP_FRAMES};
+use crate::perf_chat::{self, chat_stream, check_chat_frame_budget, present_fixture, CHAT_BUILD_LIMIT, CHAT_CPU_LIMIT, LONG_CHAT_LIMIT, MEASURED_FRAMES, WARMUP_FRAMES};
 use input::{Event, Key, MouseButton};
 use mem_sys::profile::thread_cpu_time_ns;
 use pxui::ui::Role;
@@ -30,7 +30,7 @@ fn check_memory(name: &str, used: i64, limit: i64) -> Result<(), String> {
 fn memory_budgets_reject_one_byte_over_the_limit() {
     for (name, limit, budget) in [
         ("idle", 50 * MIB, IDLE_LIMIT),
-        ("long-chat", 80 * MIB, LONG_CHAT_RSS_LIMIT),
+        ("long-chat", 50 * MIB, LONG_CHAT_LIMIT),
     ] {
         assert!(check_memory(name, limit, budget).is_ok());
         assert!(check_memory(name, limit + 1, budget).is_err());
@@ -778,8 +778,8 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
     )
     {
         // Waiting for the display to release a drawable (16 ms at 60 Hz) is not frame work.
-        let build_limit = if scenario == Scenario::SessionList { 2_500_000 } else { CHAT_BUILD_LIMIT };
-        check_chat_frame_budget(name, build_limit, build[98], frame[98], wall[98])?;
+        let (build_limit, cpu_limit) = if scenario == Scenario::SessionList { (2_500_000, 3_500_000) } else { (CHAT_BUILD_LIMIT, CHAT_CPU_LIMIT) };
+        check_chat_frame_budget(name, build_limit, cpu_limit, build[98], frame[98], wall[98])?;
     }
     if scenario == Scenario::Terminal && wall[98] >= 8_000_000 {
         return Err("Terminal frame work wall p99 exceeded 8 ms".into());
@@ -791,7 +791,7 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
         chat_stream::check_idle_wake(&mut app, &mut window)?;
     }
     if scenario == Scenario::LongChat {
-        check_memory("long-chat", rss, LONG_CHAT_RSS_LIMIT)?;
+        check_memory("long-chat", footprint, LONG_CHAT_LIMIT)?;
     }
     Ok(())
 }

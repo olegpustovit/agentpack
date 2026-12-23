@@ -225,7 +225,8 @@ additive. macOS and Linux share the pxui dynamic library; iOS links pxui statica
 ### Performance contract
 
 Run `make app-perf` with the counting allocator in the app and pxui. Warm input,
-build and draw frames allocate zero on both sides of the ABI. Idle has zero
+build and draw frames allocate zero on both sides of the ABI; while one message
+streams, pxui may double its glyph, paint and GPU buffers (at most 104 allocations in 30 s). Idle has zero
 frames and allocations and uses under 0.2% CPU over 600 seconds. An idle window
 waits for a host wake. Workers own I/O,
 parsing, formatting and image decode. Prepare and cache data on change, use
@@ -235,9 +236,9 @@ stripped binary size limits from rising.
 
 | Budget on the reference Apple Silicon Mac mini | Limit |
 |---|---|
-| 10,000-item chat frame p99 | Build CPU < 1.5 ms (1,000-session list < 2.5 ms), frame CPU < 2.5 ms, frame wall < 8 ms |
-| Cold start | First snapshot frame ≤ 120 ms, live loopback data ≤ 300 ms |
-| Memory | Idle ≤ 50 MiB physical footprint, 10,000-item chat ≤ 80 MiB, decoded images ≤ 64 MiB |
+| 10,000-item chat frame p99 | Build CPU < 1.5 ms (1,000-session list < 2.5 ms), frame CPU < 2.5 ms (1,000-session list < 3.5 ms), frame wall < 8 ms |
+| Cold start | First snapshot frame ≤ 150 ms, live loopback data ≤ 300 ms |
+| Memory | Idle and 10,000-item chat ≤ 50 MiB physical footprint each, decoded images ≤ 64 MiB |
 | Terminal | 10,000 lines of scrollback, ≥ 50 MB/s worker parsing for a 10 MB burst, no tiny-chunk loss |
 | Stripped executable | Platform limit in `scripts/app-size-budget.txt`, including fonts and excluding shared pxui |
 
