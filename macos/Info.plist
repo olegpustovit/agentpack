@@ -41,6 +41,8 @@
     <string>q1spUfIwm+OZs2kWVkHRdGk/ieeYILSjWhHeifyPxhs=</string>
     <key>SUEnableAutomaticChecks</key>
     <true/>
+    <key>SUScheduledCheckInterval</key>
+    <integer>3600</integer>
     <key>SUVerifyUpdateBeforeExtraction</key>
     <true/>
     <key>SURequireSignedFeed</key>
