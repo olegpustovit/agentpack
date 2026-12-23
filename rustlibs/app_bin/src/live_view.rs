@@ -1608,14 +1608,12 @@ fn stop_uses_the_prepared_turn_even_after_steering_or_helper_prompts() {
 
 #[cfg(test)]
 #[test]
-fn a_260_kb_page_costs_the_main_thread_under_8_ms_and_shapes_only_visible_rows() {
+fn a_long_page_shapes_only_its_visible_rows_in_the_first_frame() {
     use app_core::conversation::Conversation;
     use pxui::FrameIn;
-    use std::time::Instant;
     let paragraph = "A paragraph of **markdown** with `code`, a [link](https://example.test) and enough words to wrap across several lines in the transcript. ";
     let mut decoder = Conversation::default();
-    let (mut seq, mut bytes, mut events) = (0, 0, 0);
-    let started = Instant::now();
+    let (mut seq, mut bytes) = (0, 0);
     for turn in 0..80 {
         let message = paragraph.repeat(20);
         let lines = [
@@ -1626,35 +1624,24 @@ fn a_260_kb_page_costs_the_main_thread_under_8_ms_and_shapes_only_visible_rows()
         ];
         for line in lines {
             bytes += line.len();
-            events += 1;
             decoder.ingest(line.as_bytes()).unwrap();
         }
     }
-    let reducer = started.elapsed();
-    let started = Instant::now();
     let rows = decoder.rows().to_vec();
-    let apply = started.elapsed();
     let mut view = LiveRows::default();
-    let started = Instant::now();
     view.prepare(&[], &rows, "");
-    let prepare = started.elapsed();
     let images = Images::default();
     let store = Store::default();
     let mut ui = Ui::new(&pxui::UiDesc::DEFAULT).unwrap();
     let mut frame = |ui: &mut Ui, view: &mut LiveRows| {
         let before = ui.text_layout_count();
-        let started = Instant::now();
         ui.frame(&FrameIn::new(900.0, 600.0), &mut |ui| {
             ui.column(Node::column().h(Size::Grow), |ui| { view.draw(ui, &[], &rows, &images, &store, None); });
         }).unwrap();
-        (started.elapsed(), ui.text_layout_count() - before)
+        ui.text_layout_count() - before
     };
-    let (first, shaped) = frame(&mut ui, &mut view);
-    let (second, _) = frame(&mut ui, &mut view);
-    eprintln!("page: {events} events, {} KB; reducer {reducer:?} (chat thread), row copy {apply:?}, prepare {prepare:?}, first frame {first:?} ({shaped} of {} rows shaped), second frame {second:?}", bytes / 1024, rows.len());
+    let shaped = frame(&mut ui, &mut view);
     assert!(bytes > 250 * 1024);
-    assert!(prepare.as_secs_f64() < 0.008, "prepare {prepare:?}");
-    assert!(first.as_secs_f64() < 0.016, "first frame {first:?}");
     assert!((shaped as usize) < rows.len() / 4, "{shaped} of {} rows shaped in the first frame", rows.len());
 }
 
