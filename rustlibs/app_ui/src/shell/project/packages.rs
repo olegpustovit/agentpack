@@ -30,6 +30,7 @@ pub(super) struct Packages {
     editor: Option<ServerEditor>,
     drafts: Option<Vec<Draft>>,
     draft_review: Option<Review>,
+    discard_draft: Option<Box<str>>,
     draft_changed: bool,
     draft_notice: &'static str,
     drafts_asked: bool,
@@ -57,7 +58,7 @@ enum Intent {
     ListDrafts,
     ReviewDraft(usize),
     ApplyDraft,
-    DiscardDraft(usize),
+    DiscardDraft,
 }
 
 struct ServerEditor {
@@ -169,13 +170,23 @@ impl Packages {
         if enabled && !self.drafts_asked && self.login.is_none() && self.intent.is_none() && self.find.is_empty() {
             (self.drafts_asked, self.intent) = (true, Some(Intent::ListDrafts));
         }
+        let mut discard = None;
         for (i, draft) in self.drafts.iter().flatten().enumerate() {
-            ui.id(key_of(3, &draft.id), |ui| super::line(ui, &draft.item, &format!("Pending change · {}", draft.reason), false, |_| {}, |ui, hot| {
+            ui.id(key_of(3, &draft.id), |ui| super::line(ui, &draft.item, &text!("Pending change · {}", draft.reason), false, |_| {}, |ui, hot| {
                 if !enabled { return; }
                 if kit::word(ui, "review-draft", "Review again").clicked { self.intent = Some(Intent::ReviewDraft(i)); }
-                if super::rare(ui, "discard-draft", "Discard", &format!("Discard {}", draft.item), hot) { self.intent = Some(Intent::DiscardDraft(i)); }
+                if super::rare(ui, "discard-draft", "Discard", &text!("Discard {}", draft.item), hot) { discard = Some(draft.id.clone()); }
             }));
         }
+        if let Some(id) = discard { self.discard_draft = Some(id); redraw = true; }
+        if let Some(draft) = self.discard_draft.as_ref().and_then(|id| self.drafts.iter().flatten().find(|draft| draft.id == *id)) {
+            match kit::confirm(ui, "discard-pending-change", &text!("Discard the pending change for {}?", draft.item),
+                "Nothing is installed or restored. Save it again from the install or restore sheet.", "Discard", true) {
+                kit::Answer::Confirmed if enabled => self.intent = Some(Intent::DiscardDraft),
+                kit::Answer::Cancelled => { self.discard_draft = None; redraw = true; }
+                _ => {}
+            }
+        } else { self.discard_draft = None; }
         if !self.draft_notice.is_empty() { ui.label(self.draft_notice, META.grow().wrap()); }
         ui.row(Node::row().w(Size::Grow).padding(Edges::ZERO.t(S[2])), |ui| {
             let search = kit::field(ui, "catalog-search", &self.find, &kit::Field {
@@ -397,7 +408,7 @@ impl Packages {
         match intent {
             Intent::ListDrafts => return Some(PackageAction::Draft(drafts::Action::List)),
             Intent::ReviewDraft(index) => return Some(PackageAction::Draft(drafts::Action::Review(self.drafts.as_ref()?.get(index)?.id.clone()))),
-            Intent::DiscardDraft(index) => return Some(PackageAction::Draft(drafts::Action::Discard(self.drafts.as_ref()?.get(index)?.id.clone()))),
+            Intent::DiscardDraft => return Some(PackageAction::Draft(drafts::Action::Discard(self.discard_draft.take()?))),
             _ => {}
         }
         if !row.available || !row.error.is_empty() {
@@ -462,7 +473,7 @@ impl Packages {
                 PackageAction::EditServer { previous: editor.previous.clone(), spec }
             }
             Intent::ApplyDraft => PackageAction::Draft(drafts::Action::Apply(self.draft_review.take()?)),
-            Intent::ListDrafts | Intent::ReviewDraft(_) | Intent::DiscardDraft(_) => unreachable!(),
+            Intent::ListDrafts | Intent::ReviewDraft(_) | Intent::DiscardDraft => unreachable!(),
         })
     }
 }
@@ -632,4 +643,21 @@ fn project_packages_frame_gates_removal_and_mcp_when_offline() {
     assert!(testing::find(&ui, Role::Label, "Fixture").is_some());
     assert!(testing::find(&ui, Role::Button, "Remove Fixture").is_none());
     assert!(testing::find(&ui, Role::Toggle, "Use MCP").is_none());
+}
+
+#[test]
+fn project_packages_names_pending_change_before_discard() {
+    use pxui::{Role, doc, testing};
+    let row = Project { available: true, ..Default::default() };
+    let mut packages = Packages {
+        drafts: Some(vec![Draft { id: "pending".into(), item: "fixture package".into(), node: "local".into(),
+            directory: "/project".into(), reason: "Saved for review".into(), revision: None, pack_id: None }]),
+        discard_draft: Some("pending".into()), drafts_asked: true, ..Default::default()
+    };
+    let mut draw = |ui: &mut Ui| { packages.draw(ui, &row, &[], true); };
+    let mut ui = doc::frames(2, &mut draw);
+    assert!(testing::find(&ui, Role::Heading, "Discard the pending change for fixture package?").is_some());
+    let confirm = testing::find(&ui, Role::Button, "Discard").unwrap();
+    testing::click(&mut ui, f64::from(confirm.x + 5.0), f64::from(confirm.y + 5.0), &mut draw);
+    assert!(matches!(packages.take(&row, &[]), Some(PackageAction::Draft(drafts::Action::Discard(id))) if id.as_ref() == "pending"));
 }
