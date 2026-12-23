@@ -157,7 +157,8 @@ pub(in crate::gateway) fn edit(
     let creates_definition =
         action == "add" && (!specs.is_empty() || settings.is_some_and(|s| !s.servers.is_empty()));
     let initial = if creates_definition && repo_definition.is_none() && definition == workspace {
-        pack::InitialInstall::begin(home, &workspace).map_err(|_| FAILED)?
+        pack::InitialInstall::begin(home, &workspace)
+            .map_err(|_| (409, "This project's pack is still being set up on this machine. Try again in a minute."))?
     } else {
         None
     };

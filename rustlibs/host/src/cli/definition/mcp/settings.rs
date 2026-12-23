@@ -73,6 +73,8 @@ fn verified_lock(
 ) -> Result<Option<Lock>, Error> {
     let lock = definition::lock::load(pm, root).map_err(|_| FAILED)?;
     if let Some(lock) = &lock {
+        definition::fetch_missing(pm, home, lock)
+            .map_err(|_| (503, "A package this project pins could not be downloaded. Check this machine's GitHub access and try again."))?;
         for pin in &lock.packages {
             definition::package::verify(pm, home, pin).map_err(|_| FAILED)?;
         }

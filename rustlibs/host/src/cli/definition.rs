@@ -252,6 +252,25 @@ pub(crate) fn artifact_definition(
 }
 
 /// Checks the pinned trees before a Library restore changes the working definition.
+fn missing<'a>(home: &Path, lock: &'a lock::Lock) -> impl Iterator<Item = &'a lock::Package> {
+    let cache = home.join("cache");
+    lock.packages.iter().filter(move |pin| package::valid_cache_key(&pin.cache_key) && cache.join(&pin.cache_key).symlink_metadata().is_err())
+}
+
+/// Download the pinned packages this machine has never cached. Every pin stays as recorded.
+pub(crate) fn fetch_missing(pm: &mut Handle, home: &Path, lock: &lock::Lock) -> Result<(), String> {
+    let mut client = github::Client::with_timeout(home, std::time::Duration::from_secs(60));
+    for pin in missing(home, lock) {
+        ensure_home(home)?;
+        if pin.module.starts_with("library/") {
+            package::library_pin(pm, home, &format!("{}@{}", pin.module, pin.commit), false)?;
+        } else if !pin.commit.is_empty() {
+            client.package(pm, github::Source::from_spec(&pin.module)?, &pin.commit, Some(pin), false, false).map_err(String::from)?;
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn verify_restore(
     home: &Path,
     root: &Path,
@@ -710,4 +729,16 @@ fn a_chat_uses_the_project_pack_kept_outside_its_checkout() {
     // A definition inside the checkout still wins.
     fs::write(checkout.join(MANIFEST), "").unwrap();
     assert_eq!(launch_definition(&home, &nested).unwrap(), checkout);
+}
+
+#[cfg(test)]
+#[test]
+fn only_pins_missing_from_the_cache_are_fetched() {
+    let home = tempfile::tempdir().unwrap();
+    let mut lock = lock::empty("fixture", "0.0.1");
+    let keys = ["a".repeat(64), "b".repeat(64), "../escape".into()];
+    lock.packages = keys.iter().map(|key| lock::Package { cache_key: key.clone(), ..Default::default() }).collect();
+    fs::create_dir_all(home.path().join("cache").join(&keys[0])).unwrap();
+    let left: Vec<_> = missing(home.path(), &lock).map(|pin| pin.cache_key.as_str()).collect();
+    assert_eq!(left, [keys[1].as_str()]);
 }
