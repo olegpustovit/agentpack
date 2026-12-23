@@ -610,7 +610,7 @@ fn decode(harness: Harness, bytes: &[u8], snapshot: &mut Snapshot) -> Result<Vec
             // A CLI from before the report writes the same as text.
             if event["type"] == "result" {
                 for line in text(&event["result"]).lines() {
-                    add(&[line])?;
+                    add(&[&without_day(line)])?;
                 }
             }
         }
@@ -727,6 +727,11 @@ fn decode(harness: Harness, bytes: &[u8], snapshot: &mut Snapshot) -> Result<Vec
         Harness::Claude => unreachable!(),
     }
     Ok(windows)
+}
+
+/// Claude's main week also names its day, "day 1 of 7", which the text parser does not know.
+fn without_day(line: &str) -> String {
+    line.split(" · ").filter(|part| !part.starts_with("day ")).collect::<Vec<_>>().join(" · ")
 }
 
 /// One limit of Claude's usage report, named as its text report names it.
@@ -1123,4 +1128,5 @@ fn claude_reports_the_main_week_beside_a_model_with_exact_resets() {
     assert_eq!(windows.iter().map(|window| (window.id.as_str(), window.remaining_percent)).collect::<Vec<_>>(),
         [("current-session", Some(80.)), ("current-week-all-models", Some(60.)), ("current-week-fable", Some(93.5))]);
     assert_eq!(windows[1].reset_at.as_deref(), Some("2026-12-30T07:00:00Z"));
+    assert_eq!(without_day("Current week (all models): 9% used · day 1 of 7 · resets Dec 30, 9am"), "Current week (all models): 9% used · resets Dec 30, 9am");
 }

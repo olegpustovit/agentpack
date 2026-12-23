@@ -412,7 +412,7 @@ fn limit(ui: &mut Ui, row: &LimitRow) {
                     ui.a11y_name(&bar, spoken);
                 };
                 let reset = |ui: &mut Ui| {
-                    ui.label(&window.reset, BODY.color(TEXT2));
+                    ui.label(&window.reset, BODY.color(TEXT2).ellipsis());
                     if let Some(pace) = &window.pace { ui.label(pace, META.weight(700).color(TEXT)); }
                 };
                 let line = Node::row().w(Size::Grow).gap(S[4]).align(Align::Center);
@@ -426,7 +426,7 @@ fn limit(ui: &mut Ui, row: &LimitRow) {
                     ui.row(line.min_h(24.0).padding(Edges::ZERO.l(10.0 + S[3])), |ui| {
                         label(ui, BODY.w_px(152.0));
                         percent(ui);
-                        ui.column(Node::column().w_px(168.0), reset);
+                        ui.column(Node::column().w_px(200.0), reset);
                         bar(ui);
                     });
                 });
