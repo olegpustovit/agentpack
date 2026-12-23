@@ -10,6 +10,7 @@ use app_core::readers::session_actions::SessionChange;
 use app_core::store::{SessionRow, Store};
 use pxui::ui::{Flags, MenuItem, Node, Size};
 use pxui::{Rect, Ui};
+use smallvec::SmallVec;
 use std::fmt::Write;
 
 /// What the host knows of the open chat, shown in its header and details panel.
@@ -146,7 +147,7 @@ impl Shell {
         if pxui::ui::context_clicked(&signal) { context = Some(pxui::Point::new(signal.release_point.0, signal.release_point.1)); }
 
         if let Some(anchor) = head.menu {
-            let mut rows = Vec::with_capacity(8);
+            let mut rows = SmallVec::<[_; 16]>::new();
             if row.archived_at.is_none() && row.conversation_state.as_ref() != "starting" { rows.push((Item::Rename, MenuItem::new("Rename"))); }
             if SessionChange::can_move(row) { rows.push((Item::Move, MenuItem::new("Move to…"))); }
             if !head.changed.is_empty() { rows.push((Item::Review, MenuItem::new("Review changes"))); }
@@ -158,10 +159,12 @@ impl Shell {
             if let Some((_, origin)) = &origin { rows.push((Item::Origin, MenuItem::new(&origin.label))); }
             if writable { rows.push((Item::Close, MenuItem::new("Close chat"))); }
             rows.extend(self.session_tools.menu().map(|(item, text, enabled)| (Item::Git(item), MenuItem::new(text).disabled(!enabled))));
-            let items: Vec<_> = rows.iter().map(|(_, item)| *item).collect();
+            let items: SmallVec<[_; 16]> = rows.iter().map(|(_, item)| *item).collect();
             let menu = kit::menu_under(ui, "chat-actions", anchor, true, "Chat actions", &items);
             if menu.dismissed || menu.chosen.is_some() { head.menu = None; }
-            match menu.chosen.map(|index| rows[index].0) {
+            let chosen = menu.chosen.map(|index| rows[index].0);
+            drop((rows, items));
+            match chosen {
                 Some(Item::Rename) => self.build.begin_rename(row),
                 Some(Item::Move) => self.row_menu.move_sheet(row),
                 Some(Item::Review) => review = true,
