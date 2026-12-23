@@ -1142,6 +1142,8 @@ impl Conversation {
             .map(|first| RowsChanged { first, count: 1, patch: Patch::Update(self.rows[first].clone()) });
         let new = self.rows.iter().enumerate().skip(shown)
             .map(|(first, row)| RowsChanged { first, count: 1, patch: if move_ended == Some(first) { Patch::MoveEnded(row.clone()) } else { Patch::Insert(row.clone()) } });
+        // A prompt later in the page left the queue without a change of its own.
+        for patch in &mut sides { if let Patch::Controls(controls, _) = patch { controls.queue.clone_from(&self.queue); } }
         let sides = sides.into_iter().map(|patch| RowsChanged { first: 0, count: 0, patch });
         let changes = old.chain(new).chain(sides).collect();
         result.map(|()| changes)
@@ -1169,6 +1171,20 @@ fn a_page_reads_like_its_events_and_projects_the_cells_once() {
     assert!(started.elapsed() < Duration::from_millis(500), "{:?}", started.elapsed());
     for event in &events { single.ingest_event(event).unwrap(); }
     assert!(shown == single.rows && page.rows == single.rows);
+}
+
+#[test]
+fn a_page_leaves_no_delivered_message_waiting() {
+    let events = [
+        serde_json::json!({"seq": 1, "kind": "queued_prompt", "payload": {"queueId": "sent", "steer": true, "text": {"text": "Delivered"}}}),
+        serde_json::json!({"seq": 2, "kind": "queued_prompt", "payload": {"queueId": "held", "text": {"text": "Waiting"}}}),
+        serde_json::json!({"seq": 3, "kind": "prompt", "payload": {"queueId": "sent", "steered": true, "text": {"text": "Delivered"}}}),
+    ];
+    let queue = Conversation::default().ingest_page(&events).unwrap().into_iter().rev().find_map(|change| match change.patch {
+        Patch::Controls(controls, _) => Some(controls.queue),
+        _ => None,
+    }).unwrap();
+    assert_eq!(queue.iter().map(|item| &*item.id).collect::<Vec<_>>(), ["held"]);
 }
 
 #[test]

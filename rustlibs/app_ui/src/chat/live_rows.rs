@@ -121,6 +121,9 @@ pub struct LiveRows {
     width: f32,
     follow: bool,
     reveal: bool,
+    /// Where the list stood in the last frame, and whether it follows the end without having reached it.
+    offset: f32,
+    short: bool,
     helpers: Option<usize>,
     earliest: Option<u64>,
     prepended: usize,
@@ -183,6 +186,8 @@ impl Default for LiveRows {
             width: 0.0,
             follow: true,
             reveal: true,
+            offset: 0.0,
+            short: false,
             helpers: None,
             earliest: None,
             prepended: 0,
@@ -453,11 +458,12 @@ impl LiveRows {
                     let mut next = None;
                     ui.row(Node::row().w(Size::Grow).justify(Justify::Center).pad_x(*ORIGIN), |ui| {
                         let column = ui.column(node, |ui| {
-                            let drawn = match (&mut around.row, &entry.body) { (Some(draw), Body::Row(_)) => draw(ui, entry.id), _ => true };
-                            if drawn && entry.id > shown {
-                                let mine = matches!(&entry.body, Body::Row(i) if source.at(*i).kind == Kind::User);
-                                motion::live(ui, "arriving", Move::Lift, !(mine && taken), |ui| next = self.entry(ui, entry, &source).or(next.take()));
-                            } else if drawn { next = self.entry(ui, entry, &source).or(next.take()); }
+                            let (fresh, mine) = (entry.id > shown, matches!(&entry.body, Body::Row(i) if source.at(*i).kind == Kind::User));
+                            let mut body = |ui: &mut Ui| {
+                                let drawn = match (&mut around.row, &entry.body) { (Some(draw), Body::Row(_)) => draw(ui, entry.id), _ => true };
+                                if drawn { next = self.entry(ui, entry, &source).or(next.take()); }
+                            };
+                            if fresh { motion::live(ui, "arriving", Move::Lift, !(mine && taken), body); } else { body(ui); }
                             if more { ui.column(Node::column().w(Size::Grow).padding(Edges::ZERO.t(gap)), |ui| self.draw_end(ui, &source, &mut around)); }
                         });
                         self.width = ui.rect(&column).w;
@@ -553,10 +559,14 @@ impl LiveRows {
             end.h > 0.0 && end.y + end.h <= rect.y + rect.h + END_TOLERANCE
         });
         let previous = self.follow;
+        let last = std::mem::replace(&mut self.offset, ui.scroll(&list).settled);
+        // Only a move up leaves the end: rows that measure taller than expected do not.
         if !self.reveal {
-            self.follow = at_end;
+            self.follow = at_end || self.follow && self.offset > last - 0.5;
         }
-        std::mem::take(&mut self.redraw) || std::mem::take(&mut self.folds.redraw) || self.reveal || previous != self.follow
+        let short = self.follow && !at_end;
+        let catch_up = !std::mem::replace(&mut self.short, short) && short || short && self.offset != last;
+        std::mem::take(&mut self.redraw) || std::mem::take(&mut self.folds.redraw) || self.reveal || previous != self.follow || catch_up
     }
 
     pub fn prewarm(&mut self, earlier: &[Row], rows: &[Row], width: f32,
@@ -1234,10 +1244,22 @@ fn live_rows_follow_growth_until_the_reader_scrolls_up() {
     assert_tail(&view, &ui);
     assert!(ui.scroll(&view.list.unwrap()).settled > offset);
 
+    // A frame that ends short of the last row without the reader moving still follows.
+    rows.push(row(10_002));
+    view.prepare(&[], &rows, "");
+    view.follow = false;
+    ui.frame(&FrameIn::new(500.0, 300.0), &mut |ui| {
+        ui.column(Node::column().h(Size::Grow), |ui| { view.draw(ui, &[], &rows, &images, &Store::default(), None); });
+    }).unwrap();
+    view.follow = true;
+    assert!(view.finish(&ui) && view.follow);
+    render(&mut view, &mut ui, &rows);
+    assert_tail(&view, &ui);
+
     ui.set_scroll_offset(&view.list.unwrap(), 0.0);
     render(&mut view, &mut ui, &rows);
     assert!(!view.follow);
-    rows.push(row(10_002));
+    rows.push(row(10_003));
     view.changed();
     render(&mut view, &mut ui, &rows);
     assert_eq!(ui.scroll(&view.list.unwrap()).settled, 0.0);

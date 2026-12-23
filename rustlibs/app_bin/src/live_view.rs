@@ -1536,6 +1536,45 @@ fn crew_timeline_draws_build_wake_handoff_and_saved_skill() {
 
 #[cfg(test)]
 #[test]
+fn a_crew_reply_and_a_note_arrive_at_the_end_of_the_thread() {
+    use pxui::FrameIn;
+
+    let mut feed = crate::system_data::CrewFeed::default();
+    let say = |feed: &mut crate::system_data::CrewFeed, id: u64, kind: crew::PostKind| {
+        let text = format!("Message {id}. {}", "It wraps over a few lines of the thread. ".repeat(id as usize % 5 * 9 + 3));
+        feed.rows.push(app_core::conversation::Row { id, text, kind: app_core::conversation::Kind::Agent, ..Default::default() });
+        feed.posts.push(crew::Post { id, by: "scout".into(), kind });
+        feed.span = (1, id);
+    };
+    for id in 1..=21 { say(&mut feed, id, crew::PostKind::Reply { first: true }); }
+    let (mut view, mut crew, mut panes, image, store) = (LiveView::default(), crew::crew_fixture(), Panes::default(), Images::default(), Store::default());
+    let route = Route::Thread { id: crew.threads[0].id.clone(), context: None };
+    let mut ui = Ui::new(&app_ui::Theme::ui_desc()).unwrap();
+    ui.set_a11y(true);
+    let mut at = 0.0;
+    let mut run = |ui: &mut Ui, crew: &mut Crew, feed: &crate::system_data::CrewFeed, frames: usize| for _ in 0..frames {
+        at += 1.0 / 60.0;
+        ui.frame(&FrameIn::new(740.0, 600.0).time(at), &mut |ui| {
+            view.draw_crew(ui, &route, (crew, &mut panes), CrewLog { feed: Some(feed), ..CrewLog::default() }, &store, &image);
+        }).unwrap();
+        view.rows.finish(ui);
+    };
+    crew.threads[0].working = true;
+    run(&mut ui, &mut crew, &feed, 120);
+    crew.threads[0].working = false;
+    for (id, kind) in [(22, crew::PostKind::Reply { first: true }), (23, crew::PostKind::Line("Message 23. joined".into()))] {
+        say(&mut feed, id, kind);
+        let end = |ui: &Ui| ui.a11y_nodes().iter().find(|node| ui.a11y_name_of(node).starts_with(&format!("Message {id}."))).map(|node| node.rect.y + node.rect.h).expect("the new post is in view");
+        run(&mut ui, &mut crew, &feed, 1);
+        let first = end(&ui);
+        run(&mut ui, &mut crew, &feed, 60);
+        assert!((first - end(&ui) - 4.0).abs() < 0.1, "post {id} rises into place");
+        assert!((560.0..600.0).contains(&end(&ui)), "post {id} ends at {}", end(&ui));
+    }
+}
+
+#[cfg(test)]
+#[test]
 fn crew_asks_hide_answered_questions_and_submit_the_open_build_request() {
     let asks = crate::system_data::crew_ask_fixture();
     assert_eq!(asks.iter().map(|ask| ask.seq).collect::<Vec<_>>(), [6]);
