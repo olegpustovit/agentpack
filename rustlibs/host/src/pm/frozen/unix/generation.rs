@@ -293,11 +293,13 @@ pub(super) fn lease_recorded(
             .file_name()
             .and_then(|name| name.to_str())
             .is_some_and(|name| matches_generation(name, component))
-        || !super::exists(root)?
     {
         return Ok(None);
     }
     let guard_path = modes.join(format!("{component}.current.lock"));
+    if !intact(root, &guard_path)? {
+        return Ok(None);
+    }
     let guard = open_lock(&guard_path, owner, false)?;
     guard
         .lock_shared()
@@ -305,7 +307,14 @@ pub(super) fn lease_recorded(
     lease_root(root, owner)
 }
 
+/// Whether a generation is still whole. macOS deletes files unused for days from its temp directory,
+/// starting with the empty locks: what lost one is rebuilt.
+fn intact(root: &Path, guard: &Path) -> Result<bool, Error> {
+    Ok(super::exists(root)? && super::exists(&root.with_extension("lease"))? && super::exists(guard)?)
+}
+
 fn lease_root(root: &Path, owner: u32) -> Result<Option<LockedFile>, Error> {
+    // A reclaimer may have removed it before the guard was held.
     if !super::exists(root)? {
         return Ok(None);
     }
@@ -339,6 +348,9 @@ fn published(
     let owner = fsops::owner();
     private_dir(modes, owner)?;
     let guard_path = pointer.with_extension("current.lock");
+    if !intact(&modes.join(read_pointer_file(&pointer, owner, component)?), &guard_path)? {
+        return Ok(None);
+    }
     let guard = open_lock(&guard_path, owner, false)?;
     guard
         .lock_shared()
@@ -659,6 +671,9 @@ mod tests {
         ));
         drop(lease);
         reclaimer.try_lock().unwrap();
+        fs::remove_file(root.with_extension("lease")).unwrap();
+        assert!(lease_published(directory, directory, "debug-0b8e9e99").unwrap().is_none());
+        assert!(lease_recorded(directory, "debug-0b8e9e99", &root, owner).unwrap().is_none());
     }
 
     #[test]
