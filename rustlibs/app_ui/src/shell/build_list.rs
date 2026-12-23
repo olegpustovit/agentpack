@@ -2,6 +2,7 @@
 //! (web `features/sessions/{group,session-status}.ts`, `session-{list,row}.tsx`).
 use app_core::text::Text;
 use smallvec::SmallVec;
+use std::cell::Cell;
 use std::rc::Rc;
 use app_core::store::{SessionRow, Store};
 use app_core::time::{clock, local_clock, next_age, now_ms, short_age, utc_time_ms};
@@ -286,6 +287,11 @@ pub struct BuildList {
     pub query: SessionQuery,
     rows: Vec<Listed>,
     folded: Vec<Rc<str>>,
+    folds_changed: bool,
+    /// The list while it is drawn, where it stood when it last was, and whether it goes back there.
+    list: Cell<Option<pxui::Handle>>,
+    scroll: f32,
+    restore: Cell<bool>,
     family: Option<(Box<str>, Box<str>)>,
     show_all: bool,
     selected: Option<(Box<str>, Box<str>)>,
@@ -330,6 +336,10 @@ impl BuildList {
             query: SessionQuery::default(),
             rows: Vec::new(),
             folded: Vec::new(),
+            folds_changed: false,
+            list: Cell::new(None),
+            scroll: 0.0,
+            restore: Cell::new(false),
             family: None,
             show_all: false,
             selected: None,
@@ -407,7 +417,18 @@ impl BuildList {
     fn finding(&self) -> &str { self.query.find.as_deref().unwrap_or_default().trim() }
 
     /// The list comes back into its column.
-    pub(super) fn arrive(&mut self) { self.shown += 1; self.dirty = true; }
+    pub(super) fn arrive(&mut self) { self.shown += 1; self.dirty = true; self.keep_place(); }
+
+    /// A phone takes the list off the screen behind a chat; it comes back where it stood.
+    pub(super) fn keep_place(&self) { self.restore.set(true); }
+
+    #[cfg(test)]
+    pub(super) fn list_handle(&self) -> Option<pxui::Handle> { self.list.get() }
+
+    pub fn set_folded(&mut self, folded: Vec<Rc<str>>) { self.folded = folded; self.dirty = true; }
+
+    /// The folded groups, once after a change.
+    pub fn take_folds(&mut self) -> Option<&[Rc<str>]> { std::mem::take(&mut self.folds_changed).then_some(&self.folded) }
 
     pub(super) fn query_changed(&mut self) -> bool { std::mem::take(&mut self.query_changed) }
 
@@ -593,6 +614,7 @@ impl BuildList {
             self.draw_rows(ui, store, crew, shown, Some(&mut paging), &mut |picked| action = Some(picked));
         }
         self.history = history;
+        if let Some(list) = self.list.get() { self.scroll = ui.scroll(&list).settled; }
         if let Some(rename) = &mut self.rename { rename.grab = false; }
         self.step = None;
         let Some(action) = action else { return asked | menu; };
@@ -619,10 +641,10 @@ impl BuildList {
                 self.show_all = false;
                 if !open { self.focus_root = Some(root); }
             }
-            RowAction::Fold(key) => match self.folded.iter().position(|folded| *folded == key) {
+            RowAction::Fold(key) => { self.folds_changed = true; match self.folded.iter().position(|folded| *folded == key) {
                 Some(at) => { self.folded.swap_remove(at); }
                 None => self.folded.push(key),
-            },
+            } },
             RowAction::Project(at, point) => if let Some(Listed::Heading { text, fold: Some(Fold { key, root: Some(root), .. }) }) = self.rows.get(at) {
                 let row = &store.sessions[*root];
                 self.project_menu = Some(ProjectMenu { key: key.clone(), label: text.clone(), node: row.node_id.clone(), folder: project_directory(row).into(), at: point });
@@ -670,8 +692,8 @@ impl BuildList {
             Some(0) => self.place = Some(Place::NewChat { node, folder }),
             Some(1) => { let _ = ui.request_clipboard_write(&folder); }
             Some(2) => self.place = Some(Place::Settings { node, folder }),
-            Some(_) if folded => self.folded.retain(|other| *other != key),
-            Some(_) => self.folded.push(key),
+            Some(_) if folded => { self.folded.retain(|other| *other != key); self.folds_changed = true; }
+            Some(_) => { self.folded.push(key); self.folds_changed = true; }
             None => {}
         }
         true
@@ -750,6 +772,8 @@ impl BuildList {
             let first = first.get_or_insert(at);
             self.motion.draw(ui, &row, self.row_key(store, at) as u64, at - *first);
         });
+        if self.restore.take() { ui.set_scroll_offset(&list.handle, self.scroll); }
+        self.list.set(Some(list.handle));
         if let Some(at) = self.step { ui.reveal(&list.handle, at); }
     }
 

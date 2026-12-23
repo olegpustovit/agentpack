@@ -111,6 +111,12 @@ bool ap_service_version_changed(void) {
     }
 }
 
+void ap_set_badge(size_t count) {
+    @autoreleasepool {
+        NSApp.dockTile.badgeLabel = count > 0 ? [NSString stringWithFormat:@"%zu", count] : nil;
+    }
+}
+
 void ap_show_about_panel(void) {
     @autoreleasepool {
         if (NSApp != nil) {

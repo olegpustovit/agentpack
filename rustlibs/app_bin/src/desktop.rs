@@ -44,6 +44,9 @@ pub(super) struct App {
     theme_preference: ThemePreference,
     theme_config: Option<std::path::PathBuf>,
     terminal_sizes: app_core::preferences::TerminalSizes,
+    /// The count on the Dock icon.
+    #[cfg(target_os = "macos")]
+    badge: usize,
     runtime: Option<Runtime>,
     pending_runtime: Option<PendingRuntime>,
     startup_focus: bool,
@@ -112,6 +115,7 @@ impl App {
         let mut app = AppUi::new(route);
         let terminal_sizes = theme_config.as_deref().map(app_core::preferences::load_terminal_sizes).unwrap_or_default();
         app.shell_mut().terminal.set_sizes(terminal_sizes);
+        app.shell_mut().build.set_folded(theme_config.as_deref().map(app_core::preferences::load_folded).unwrap_or_default());
         let mut sign_outs = SignOutWorker::default();
         if let Some(data) = &theme_config {
             if sign_outs.start(Some(data.clone())).is_err() {
@@ -140,6 +144,8 @@ impl App {
             theme_preference,
             theme_config,
             terminal_sizes,
+            #[cfg(target_os = "macos")]
+            badge: 0,
             runtime: None,
             pending_runtime: None,
             startup_focus: false,
@@ -1066,6 +1072,11 @@ impl App {
             if was_signed_in && self.store.auth == Auth::SignedOut {
                 signed_out = true;
             }
+            #[cfg(target_os = "macos")]
+            if changed || signed_out {
+                let count = if signed_out { 0 } else { app_ui::shell::Shell::needs_you(&self.store) };
+                if std::mem::replace(&mut self.badge, count) != count { crate::apple::service::set_badge(count); }
+            }
             runtime.sync_terminal(&self.store, self.app.shell_mut());
             self.redraw |= runtime
                 .terminal
@@ -1300,6 +1311,7 @@ impl App {
             self.terminal_sizes = sizes;
             if let Some(config) = &self.theme_config { let _ = app_core::preferences::save_terminal_sizes(config, sizes); }
         }
+        if let (Some(folded), Some(config)) = (self.app.shell_mut().build.take_folds(), &self.theme_config) { let _ = app_core::preferences::save_folded(config, folded); }
         self.refresh_theme()?;
         if let (Some(connection), Some(action)) = (&mut self.connection, gateway_action) {
             if matches!(action, app_ui::gateway::GatewayAction::ViewSessions) {

@@ -836,6 +836,7 @@ impl Conversation {
                 }
                 let row = &mut self.rows[first];
                 update_row(row, payload, text, ts);
+                helper_chat(row);
                 return Ok(Some(RowsChanged {
                     first,
                     count: 1,
@@ -868,6 +869,7 @@ impl Conversation {
             }
         }
         update_row(&mut row, payload, text, ts);
+        helper_chat(&mut row);
         row.prepare_markdown(chunk);
         if chunk {
             self.current = Some(first);
@@ -1554,6 +1556,23 @@ fn notice_text(text: &str) -> String {
     }
 }
 
+/// A call that started a helper chat becomes that chat's card. Its target is "helper:" and the chat's ID; the session list knows how it is doing.
+fn helper_chat(row: &mut Row) {
+    let Some(tool) = row.tool().filter(|_| row.kind == Kind::Tool && row.subagent.is_empty() && row.status != "failed") else { return };
+    let Some(call) = tool.mcp(&row.title).filter(|call| call.server == "agentpack") else { return };
+    if call.tool != "run_helper" && (call.tool != "start_session" || call.args["top_level"] == true) { return; }
+    // The result can also name the folder and the parent chat.
+    let Some(id) = row.text.match_indices("session-").find_map(|(at, _)| {
+        row.text[..at].trim_end_matches([' ', ':', '"', '\\']).strip_suffix("id")?.strip_suffix('"')?;
+        row.text[at..].split(|c: char| !c.is_ascii_alphanumeric() && c != '-').next()
+    }) else { return };
+    let helper = Helper { title: field(&call.args, "name").into(), harness: field(&call.args, "agent").into(), idle: true, started: row.ts, ..Helper::default() };
+    row.target = format!("helper:{id}");
+    row.kind = Kind::Subagent;
+    row.extra = Some(Box::new(Extra::Helper(helper)));
+    row.text.clear();
+}
+
 fn update_row(row: &mut Row, payload: &Value, text: &str, ts: i64) {
     let words;
     let mut text = text;
@@ -1876,6 +1895,29 @@ mod tests {
         assert!(mirror.iter().all(|row| row.kind != Kind::Notice || row.hidden && row.extra.is_none()), "the reply ended the retry");
         assert!(mirror.iter().any(|row| row.kind == Kind::Tool && row.hidden), "a card stands in for the call it is linked to");
         assert_eq!(mirror.last().unwrap().extra.as_deref(), Some(&Extra::Turn(Turn { ms: 13000, tokens: 0, cents: 0 })));
+    }
+
+    #[test]
+    fn a_call_that_starts_a_helper_chat_becomes_its_card() {
+        let mut chat = Conversation::default();
+        let mut seq = 0;
+        let mut feed = |kind: &str, payload: Value| {
+            seq += 1;
+            chat.ingest(serde_json::json!({"seq": seq, "ts": seq, "kind": kind, "payload": payload}).to_string().as_bytes()).unwrap();
+        };
+        let result = serde_json::json!({"session": {"directory": "/worktrees/session-dir", "id": "session-h1", "parent_id": "session-p"}}).to_string();
+        for (id, title, input) in [
+            ("run", "mcp__agentpack__run_helper", serde_json::json!({"name": "Find the bug", "agent": "codex"})),
+            ("top", "mcp__agentpack__start_session", serde_json::json!({"top_level": true})),
+            ("list", "mcp__agentpack__list_sessions", serde_json::json!({})),
+        ] {
+            feed("tool_call", serde_json::json!({"toolCallId": id, "title": title, "status": "in_progress", "rawInput": input}));
+            feed("tool_call_update", serde_json::json!({"toolCallId": id, "status": "completed", "rawOutput": result}));
+        }
+        let rows = chat.rows();
+        assert_eq!(rows.iter().map(|row| row.kind).collect::<Vec<_>>(), [Kind::Subagent, Kind::Tool, Kind::Tool]);
+        let Some(Extra::Helper(helper)) = rows[0].extra.as_deref() else { panic!("a card") };
+        assert_eq!((rows[0].target.as_str(), helper.title.as_ref(), helper.harness.as_ref()), ("helper:session-h1", "Find the bug", "codex"));
     }
 
     #[test]

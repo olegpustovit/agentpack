@@ -37,6 +37,13 @@ extern "C" {
     fn ap_service_can_register() -> bool;
     fn ap_service_version_changed() -> bool;
     fn ap_show_about_panel();
+    fn ap_set_badge(count: usize);
+}
+
+/// The Dock icon counts the chats that need the person; none shows no badge.
+pub(crate) fn set_badge(count: usize) {
+    // SAFETY: called on the main thread; the count is a plain value.
+    unsafe { ap_set_badge(count) }
 }
 
 fn read_error(buf: &[c_char]) -> String {

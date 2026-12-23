@@ -74,6 +74,8 @@ impl<'a> Source<'a> {
         self.approvals.and_then(|approval| approval(subagent))
     }
 
+    fn running(&self, row: &Row) -> bool { self.sub.map_or_else(|| helper(row).is_some_and(|helper| !helper.idle), |(node, ..)| helper_running(row, self.store, node)) }
+
     fn at(&self, i: usize) -> &'a Row { self.earlier.get(i).unwrap_or_else(|| &self.rows[i - self.earlier.len()]) }
 }
 
@@ -671,7 +673,7 @@ impl LiveRows {
             }
             Body::Cards(cards) => {
                 let mut route = None;
-                let running = cards.iter().any(|&i| helper(at(i)).is_some_and(|helper| !helper.idle));
+                let running = cards.iter().any(|&i| source.running(at(i)));
                 ui.column(Node::column().w(Size::Grow).gap(4.0), |ui| {
                     if cards.len() > 1 { ui.label_fmt(format_args!("{} helpers{}", cards.len(), if running { " in parallel" } else { "" }), markdown::meta()); }
                     for &i in cards.iter() { ui.id(at(i).id, |ui| route = self.card(ui, at(i), source).or(route.take())); }
@@ -851,16 +853,20 @@ impl LiveRows {
         let separate = source.sub.and_then(|(node, id, _)| {
             source.store.session(node, separate_id.unwrap_or(&row.target)).filter(|chat| &*chat.parent_id == id)
         });
+        // A helper chat's own row in the session list says how it is doing.
+        let chat = separate.filter(|_| separate_id.is_some());
+        let running = source.running(row);
+        let needs_you = helper.needs_you || running && chat.is_some_and(|chat| chat.conversation_state.as_ref() == "needs_you");
         let harness = [&*helper.harness, separate.map_or("", |chat| &chat.harness), parent.map_or("", |chat| &chat.harness)]
             .into_iter().find(|harness| !harness.is_empty()).unwrap_or_default();
         let harness = crate::shell::build_list::harness_name(harness);
-        let title = helper_title(row);
-        let state = if helper.needs_you { "needs you" } else if helper.stop.as_ref() == "error" { "failed" } else if helper.stop.as_ref() == "cancelled" { "stopped" } else { "done" };
+        let title = chat.map(|chat| chat.name.as_ref()).filter(|name| !name.is_empty()).unwrap_or_else(|| helper_title(row));
+        let state = if needs_you { "needs you" } else if helper.stop.as_ref() == "error" { "failed" } else if helper.stop.as_ref() == "cancelled" { "stopped" } else { "done" };
         let card = ui.row(Node::row().w(Size::Grow).min_h(*ROW_LIST).gap(12.0).align(Align::Center).padding(Edges::ZERO.l(14.0)), |ui| {
             ui.column(Node::column().w(Size::Grow), |ui| {
                 ui.label(title, BODY.line_height(if phone() { 27.2 } else { 22.4 }).weight(600).grow().ellipsis());
                 let name = [harness, if harness.is_empty() { "" } else { " · " }];
-                if !helper.idle && !helper.needs_you {
+                if running && !needs_you {
                     ui.row(Node::row().w(Size::Grow).gap(6.0).align(Align::Center), |ui| {
                         kit::working_line(ui);
                         let (doing, tool) = if helper.last_tool.is_empty() { ("working", "") } else { ("now: ", helper.last_tool.as_ref()) };
@@ -881,12 +887,12 @@ impl LiveRows {
                 if open.clicked {
                     route = Some(Route::Session {
                         machine: machine.into(),
-                        id: id.into(),
-                        filters: SessionQuery { sub: Some(row.target.as_str().into()), review: false, file: None, ..filters.clone() },
+                        id: separate_id.unwrap_or(id).into(),
+                        filters: SessionQuery { sub: separate_id.is_none().then(|| row.target.as_str().into()), review: false, file: None, ..filters.clone() },
                     });
                 }
             }
-            if self.quote && !helper.idle && helper.cancellable && !row.target.starts_with("tool:") {
+            if self.quote && running && (helper.cancellable || chat.is_some()) && !row.target.starts_with("tool:") {
                 let stop = kit::quiet(ui, "stop", "Stop");
                 ui.a11y_name(&stop.handle, &app_core::text!("Stop {title}"));
                 if stop.clicked { self.action = Some(MessageAction::StopHelper(row.target.as_str().into())); }
@@ -976,7 +982,7 @@ impl LiveRows {
         let turn = self.progress_step == "Working";
         if turn && self.phase.is_none() {
             let rows = source.earlier.iter().chain(source.rows).filter(|row| row.subagent == self.subagent);
-            let (label, mut at) = work::phase(rows);
+            let (label, mut at) = work::phase(rows, &|row| source.running(row));
             if at == 0 { at = helper_of(source.earlier.iter().chain(source.rows), &self.subagent).map_or(0, |helper| helper.started); }
             self.phase = Some((label, at));
             self.retrying = source.rows.iter().rposition(|row| matches!(row.extra.as_deref(), Some(Extra::Retry(_))));
@@ -1025,6 +1031,14 @@ pub fn helper_foot(ui: &mut Ui, agent: &str) -> bool {
         });
     });
     stop
+}
+
+/// Whether a subagent, or the helper chat a call started on `node`, is working.
+pub fn helper_running(row: &Row, store: &Store, node: &str) -> bool {
+    match row.target.strip_prefix("helper:") {
+        Some(id) => store.session(node, id).is_some_and(|chat| chat.running && chat.ended_at.is_none() && chat.conversation_state.as_ref() != "idle"),
+        None => helper(row).is_some_and(|helper| !helper.idle),
+    }
 }
 
 pub fn helper_title(row: &Row) -> &str {

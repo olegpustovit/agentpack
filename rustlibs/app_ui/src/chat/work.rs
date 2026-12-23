@@ -523,13 +523,13 @@ fn draw_diff(ui: &mut Ui, diff: &Diff, place: &Place<'_>, copy: &mut Option<Copy
 }
 
 /// What the agent is doing now, for the Working line, and since when.
-pub(super) fn phase<'a>(rows: impl DoubleEndedIterator<Item = &'a Row> + Clone) -> (Cow<'static, str>, i64) {
+pub(super) fn phase<'a>(rows: impl DoubleEndedIterator<Item = &'a Row> + Clone, running: &dyn Fn(&Row) -> bool) -> (Cow<'static, str>, i64) {
     let tools = rows.clone().filter(|row| row.kind == Kind::Tool);
     if let Some((row, cell)) = tools.clone().rev().find_map(|row| row.cell.as_ref().filter(|cell| cell.error.is_empty() && (cell.running || row.status == "in_progress")).map(|cell| (row, cell))) {
         let call = cell.calls().rfind(|call| call.status == "in_progress");
         return (cell.running_label().into(), call.map_or(row.ts, |call| call.ts));
     }
-    let helpers = rows.clone().filter(|row| matches!(row.extra.as_deref(), Some(app_core::conversation::Extra::Helper(helper)) if !helper.idle)).count();
+    let helpers = rows.clone().filter(|row| row.kind == Kind::Subagent && running(row)).count();
     if helpers > 0 { return (format!("{helpers} {} working", if helpers == 1 { "helper" } else { "helpers" }).into(), 0); }
     let last = rows.clone().rfind(|row| !matches!(row.kind, Kind::Plan | Kind::Goal));
     let compacting = last.filter(|row| row.status == "in_progress" && matches!(row.extra.as_deref(), Some(app_core::conversation::Extra::Notice(notice)) if notice.code.as_ref() == "compaction"));

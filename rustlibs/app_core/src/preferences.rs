@@ -41,6 +41,30 @@ pub fn save_terminal_sizes(config: &Path, sizes: TerminalSizes) -> io::Result<()
     crate::disk::replace(&config.join("terminal"), format!("{height} {zoom}\n").as_bytes())
 }
 
+/// The groups folded in the Build list.
+pub fn load_folded(config: &Path) -> Vec<std::rc::Rc<str>> {
+    let keys: Vec<Box<str>> = fs::read(config.join("folded")).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+    keys.into_iter().map(Into::into).collect()
+}
+
+pub fn save_folded(config: &Path, keys: &[std::rc::Rc<str>]) -> io::Result<()> {
+    let keys: Vec<&str> = keys.iter().map(AsRef::as_ref).collect();
+    crate::disk::replace(&config.join("folded"), &serde_json::to_vec(&keys)?)
+}
+
+#[cfg(test)]
+#[test]
+fn folded_groups_round_trip_and_ignore_a_damaged_file() {
+    let config = std::env::temp_dir().join(format!("ap-folded-{}", std::process::id()));
+    assert!(load_folded(&config).is_empty());
+    let keys = ["/work/a \"b\"\n".into(), "agents".into()];
+    save_folded(&config, &keys).unwrap();
+    assert_eq!(load_folded(&config), keys);
+    fs::write(config.join("folded"), "[1").unwrap();
+    assert!(load_folded(&config).is_empty());
+    fs::remove_dir_all(config).unwrap();
+}
+
 #[cfg(test)]
 #[test]
 fn terminal_sizes_round_trip_and_ignore_what_is_no_size() {

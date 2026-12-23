@@ -573,12 +573,13 @@ impl LiveView {
         }
         if std::mem::take(&mut head.show_helpers) { self.rows.show_helpers(); }
         let sub = match route { Route::Session { filters, .. } => filters.sub.as_deref(), _ => None };
+        let node = match route { Route::Session { machine, .. } => Some(&**machine), _ => None };
         let mut title = "Subagent";
         head.helpers = (0, 0);
         for row in earlier_rows(live, rows).iter().chain(rows).filter(|row| row.kind == Kind::Subagent) {
             if sub == Some(&row.target) { title = app_ui::chat::helper_title(row); }
             if !row.subagent.is_empty() { continue; }
-            head.helpers.0 += u16::from(matches!(row.extra.as_deref(), Some(Extra::Helper(helper)) if !helper.idle));
+            head.helpers.0 += u16::from(node.is_some_and(|node| app_ui::chat::helper_running(row, store, node)));
             head.helpers.1 += 1;
         }
         if sub.is_some() && *head.subagent != *title {
@@ -874,7 +875,9 @@ impl LiveView {
                 if let Some(row) = session(store, runtime) { shell.fork_session(row); }
             }
             Action::Message(MessageAction::Stop) if writable(store, runtime) => { runtime.send(stop_operation(selected_rows(store, runtime))); }
-            Action::Message(MessageAction::StopHelper(id)) if writable(store, runtime) => { runtime.send(Operation::StopHelper(id)); }
+            Action::Message(MessageAction::StopHelper(id)) if writable(store, runtime) => {
+                if let Some(chat) = id.strip_prefix("helper:") { runtime.stop_chat(chat); } else { runtime.send(Operation::StopHelper(id)); }
+            }
             Action::Message(MessageAction::HelperPermission { request_id, option_id }) if writable(store, runtime) => {
                 let available = runtime.controls().is_some_and(|controls| controls.requests.iter().any(|request| {
                     request.id == request_id && helper_permission(request) && !request_sending(runtime, request)

@@ -412,6 +412,43 @@ fn helper_card_prefers_its_harness_and_omits_separate_chat_tool_count() {
     assert!(testing::find(&ui, Role::Label, "OpenCode · done").is_some());
 }
 
+#[test]
+fn a_helper_chat_s_card_follows_the_chat_and_opens_it() {
+    use crate::chat::{LiveRows, MessageAction};
+    use app_core::conversation::{Extra, Helper, Kind, Row};
+    use app_core::store::{SessionRow, Store};
+    let rows = [Row { id: 1, kind: Kind::Subagent, target: "helper:child".into(), extra: Some(Box::new(Extra::Helper(Helper { idle: true, ..Default::default() }))), ..Default::default() }];
+    let mut store = Store::default();
+    store.sessions = vec![
+        SessionRow { node_id: "node".into(), id: "parent".into(), ..Default::default() },
+        SessionRow { node_id: "node".into(), id: "child".into(), parent_id: "parent".into(), name: "Find the bug".into(), running: true, conversation_state: "working".into(), ..Default::default() },
+    ];
+    let filters = crate::SessionQuery::default();
+    let images = pxui::images::Images::default();
+    let mut view = LiveRows::default();
+    view.allow_message_actions(true, false, false, false);
+    view.prepare(&[], &rows, "");
+    let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
+    ui.set_a11y(true);
+    let mut route = None;
+    let mut frame = |ui: &mut Ui, view: &mut LiveRows, events: &[pxui::Event], store: &Store| {
+        let time = ui.now() + 1.0;
+        ui.frame(&FrameIn::new(900.0, 700.0).time(time).events(events), &mut |ui| { route = view.draw(ui, &[], &rows, &images, store, Some(("node", "parent", &filters))).or(route.take()); }).unwrap();
+    };
+    for _ in 0..3 { frame(&mut ui, &mut view, &[], &store); }
+    for name in ["Stop Find the bug", "Open Find the bug"] {
+        let at = testing::find(&ui, Role::Button, name).unwrap();
+        let (x, y) = (f64::from(at.x + at.w / 2.0), f64::from(at.y + at.h / 2.0));
+        for kind in [pxui::Event::POINTER_PRESSED, pxui::Event::POINTER_RELEASED] { frame(&mut ui, &mut view, &[pxui::Event::pointer(kind, 0, x, y)], &store); }
+        frame(&mut ui, &mut view, &[], &store);
+    }
+    assert!(matches!(view.take_message_action(), Some(MessageAction::StopHelper(id)) if &*id == "helper:child"));
+    store.sessions[1].conversation_state = "idle".into();
+    for _ in 0..3 { frame(&mut ui, &mut view, &[], &store); }
+    assert!(testing::find(&ui, Role::Button, "Stop Find the bug").is_none());
+    assert!(matches!(route, Some(crate::Route::Session { id, filters, .. }) if &*id == "child" && filters.sub.is_none()));
+}
+
 fn config_frame(ui: &mut Ui, events: &[pxui::Event], draw: &mut dyn FnMut(&mut Ui)) {
     ui.frame(&FrameIn::new(640.0, 600.0).events(events), draw).unwrap();
 }

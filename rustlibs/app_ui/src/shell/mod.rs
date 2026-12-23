@@ -226,7 +226,11 @@ impl Shell {
         self.column = column(&self.route, self.list);
         // What the column shows arrives when it changes.
         if self.column != before { self.build.arrive(); self.crew.shown += 1; }
+        if matches!(self.route, Route::Sessions { .. }) { self.build.keep_place(); }
     }
+
+    /// How many chats need the person, for the app's badge.
+    pub fn needs_you(store: &Store) -> usize { store.sessions.iter().filter(|row| palette::needs_you(row)).count() }
 
     pub fn shortcuts(&mut self, ui: &mut Ui) -> bool {
         let pressed = |number| {
@@ -1103,6 +1107,27 @@ mod frame_tests {
         assert_eq!(shell.take_visibility_action(), Some(visibility::Change {
             node: "peer".into(), session: "earlier".into(), closed: false,
         }));
+    }
+
+    #[test]
+    fn the_phone_list_comes_back_where_it_stood() {
+        let mut store = fixtures::store();
+        let row = store.sessions[0].clone();
+        for at in 0..60 { store.sessions.push(app_core::store::SessionRow { id: format!("more-{at}").into(), project_key: format!("/work/{at}").into(), directory: format!("/work/{at}").into(), ..row.clone() }); }
+        let mut shell = Shell::new(Route::Sessions { filters: Default::default() });
+        let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
+        let mut frames = |ui: &mut Ui, shell: &mut Shell, from: f64| for at in 0..4 {
+            ui.frame(&FrameIn::new(390.0, 800.0).time(from + at as f64), &mut |ui| { shell.frame(ui, &store); }).unwrap();
+        };
+        frames(&mut ui, &mut shell, 1.0);
+        let list = shell.build.list_handle().unwrap();
+        ui.set_scroll_offset(&list, 700.0);
+        frames(&mut ui, &mut shell, 10.0);
+        shell.navigate(Route::Session { machine: row.node_id.clone(), id: row.id.clone(), filters: Default::default() });
+        frames(&mut ui, &mut shell, 20.0);
+        shell.navigate(Route::Sessions { filters: Default::default() });
+        frames(&mut ui, &mut shell, 30.0);
+        assert_eq!(ui.scroll(&shell.build.list_handle().unwrap()).settled, 700.0);
     }
 
     #[test]

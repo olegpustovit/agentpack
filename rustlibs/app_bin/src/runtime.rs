@@ -2061,6 +2061,12 @@ impl Runtime {
         self.send_to(key, operation, None)
     }
 
+    /// Ends the turn of a helper chat, which runs on the machine of the chat that started it.
+    pub fn stop_chat(&mut self, id: &str) -> bool {
+        let Some(node) = self.selected.as_ref().map(|key| key.node.clone()) else { return false };
+        self.send_to(ChatKey { node, session: id.into() }, Operation::Stop(None), None)
+    }
+
     pub fn retry_after_stop(&mut self, stop: Operation, prompt: Operation) {
         if let Some(key) = self.selected.clone() {
             self.send_to(key, stop, Some(Box::new(prompt)));
