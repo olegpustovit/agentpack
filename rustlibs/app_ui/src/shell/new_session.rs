@@ -146,6 +146,8 @@ pub struct NewSheet {
     asked: Box<str>,
     listed: bool,
     folder_fresh: bool,
+    folder_choice: usize,
+    folder_field: Option<pxui::Handle>,
     agents: Vec<AgentAccount>,
     identities: Vec<GitIdentity>,
     git: Option<CommitsAs>,
@@ -442,6 +444,7 @@ impl NewSheet {
     fn resumed(&self) -> Option<&PastChat> { self.past.get(self.resume.filter(|_| self.resuming && !self.terminal && self.source != Source::Github)?) }
 
     fn browsed(&mut self, page: FolderPage) {
+        self.folder_choice = 0;
         self.folder = Some(page);
         self.listed = true;
     }
@@ -454,6 +457,7 @@ impl NewSheet {
 
     /// Reads the folder the typed path is in; its last part only filters.
     fn type_path(&mut self) {
+        self.folder_choice = 0;
         let (folder, _) = split_path(&self.path);
         if folder.is_empty() || *folder == *self.asked && (self.listed || self.reading) { return; }
         (self.asked, self.listed) = (folder.into(), false);
@@ -1066,7 +1070,8 @@ impl NewSheet {
         let below = anchor.y + anchor.h + S[1];
         let overlay = Overlay::DEFAULT.name("Folders").w_px(384.0f32.min(window.w - S[6])).max_h_px((window.h - below - S[3]).min(480.0)).padding(0.0).at(Point::new(anchor.x, below));
         let chosen = Text::from(self.directory());
-        let open = crate::chat::popover::popover(ui, "folder-source", &overlay, false, 1.0, |ui| {
+        let mut reveal = None;
+        let popup = crate::chat::popover::popover(ui, "folder-source", &overlay, false, 1.0, |ui| {
             ui.column(Node::column().w(Size::Grow).pad_x(S[3]).pad_y(S[2]).gap(S[1]), |ui| {
                 if self.reading { ui.label(if self.source == Source::Github { "Loading repositories" } else { "Loading folders" }, *META); }
                 match self.source {
@@ -1080,18 +1085,40 @@ impl NewSheet {
                     }
                     _ => {
                         if let Some(wanted) = &self.wanted { ui.label_fmt(format_args!("{} isn't on this machine. Choose a folder.", wanted.name), *META); }
-                        dirty |= self.draw_folder(ui);
+                        dirty |= self.draw_folder(ui, &mut reveal);
                     }
                 }
             });
-        }).open;
-        if !open || *chosen != self.directory() && !self.directory().is_empty() { self.panel = false; dirty = true; }
+        });
+        if let Some(row) = reveal.filter(|_| popup.open) { ui.reveal_descendant(&popup.handle, &row); }
+        if !popup.open || *chosen != self.directory() && !self.directory().is_empty() { self.panel = false; dirty = true; }
         dirty
     }
 
     /// The folder browser: a path whose last part filters, what to do with that folder, then the folders in it.
-    fn draw_folder(&mut self, ui: &mut Ui) -> bool {
-        let field = kit::field(ui, "folder-path", &self.path, &kit::Field { name: "Folder path", placeholder: "Type a name or path", underlined: true, literal: true, grab: std::mem::take(&mut self.folder_fresh), ..Default::default() });
+    fn draw_folder(&mut self, ui: &mut Ui, reveal: &mut Option<pxui::Handle>) -> bool {
+        use pxui::{Key, KeyCode, Mods};
+        let parent = self.path.strip_suffix(['/', '\\']).and_then(|path| {
+            let (parent, _) = split_path(path);
+            (!parent.is_empty() && path != "~").then_some(parent)
+        });
+        let back = parent.is_some() && ui.key_pressed(KeyCode::Backspace, Mods::NONE) && self.folder_field.filter(|field| ui.focused(field)).is_some_and(|field| {
+            let edit = ui.load_text_edit(Key::Resolved(field.box_key), &self.path);
+            edit.caret.min(edit.anchor) == self.path.len()
+        });
+        let (_, typed) = split_path(&self.path);
+        let keep_tab = self.listed && self.folder.as_ref().is_some_and(|page| {
+            let current = usize::from(typed.is_empty());
+            self.folder_choice.checked_sub(current).is_some_and(|choice| folder_entries(page, typed).nth(choice).is_some())
+        });
+        let field = kit::field(ui, "folder-path", &self.path, &kit::Field { name: "Folder path", placeholder: "Type a name or path", underlined: true, keep_tab, literal: true, grab: std::mem::take(&mut self.folder_fresh), ..Default::default() });
+        self.folder_field = Some(field.handle);
+        if let Some(parent) = parent.filter(|_| back && field.focused) {
+            self.folder_fresh = true;
+            let parent = Box::<str>::from(parent);
+            self.enter(&parent);
+            return true;
+        }
         let mut dirty = field.changed.is_some();
         if let Some(path) = field.changed { self.path = path; self.type_path(); }
         if let Some((read @ Read::Browse(_), error)) = &self.failed_read {
@@ -1104,23 +1131,32 @@ impl NewSheet {
             }
             return dirty;
         }
-        let Some(page) = &self.folder else { return dirty; };
+        let Some(page) = self.folder.as_ref().filter(|_| self.listed) else { return dirty; };
         let (_, typed) = split_path(&self.path);
-        let filter = if self.listed { typed.to_lowercase() } else { String::new() };
-        let shown = || page.entries.iter().filter(|row| (!row.hidden || filter.starts_with('.')) && row.name.to_lowercase().starts_with(&filter));
+        let shown = || folder_entries(page, typed);
+        let current = usize::from(typed.is_empty());
+        let count = current + shown().count();
         let (mut next, mut picked) = (None, None);
-        let entered = field.focused && self.listed && ui.key_pressed(pxui::KeyCode::Enter, pxui::Mods::NONE);
-        if filter.is_empty() {
+        let pressed = |key| field.focused && ui.key_pressed(key, Mods::NONE);
+        let (down, up, enter, tab) = (pressed(KeyCode::ArrowDown), pressed(KeyCode::ArrowUp), pressed(KeyCode::Enter), pressed(KeyCode::Tab));
+        let moved = count > 0 && (down || up);
+        self.folder_choice = self.folder_choice.min(count.saturating_sub(1));
+        if moved { self.folder_choice = (self.folder_choice + if down { 1 } else { count - 1 }) % count; }
+        if !page.parent.is_empty() && kit::quiet(ui, "parent-folder", "Parent folder").clicked { next = Some(page.parent.clone()); }
+        if current == 1 {
             let name = page.path.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().filter(|name| !name.is_empty()).unwrap_or(&page.path);
-            if folder_row(ui, -2, "Use this folder", name) || entered { picked = Some(page.path.clone()); }
-            if !page.parent.is_empty() && folder_row(ui, -1, "Parent folder", "") { next = Some(page.parent.clone()); }
-        } else if entered {
-            next = shown().next().map(|entry| join_folder(&page.path, &entry.name));
+            let on = field.focused && self.folder_choice == 0;
+            let row = folder_row(ui, -2, "Use this folder", name, on);
+            if moved && on { *reveal = Some(row.handle); }
+            if row.clicked || on && enter { picked = Some(page.path.clone()); }
         }
         for (i, entry) in shown().enumerate() {
-            if folder_row(ui, i as i64, &entry.name, "") { next = Some(join_folder(&page.path, &entry.name)); }
+            let on = field.focused && self.folder_choice == current + i;
+            let row = folder_row(ui, i as i64, &entry.name, "", on);
+            if moved && on { *reveal = Some(row.handle); }
+            if row.clicked || on && (enter || tab) { next = Some(join_folder(&page.path, &entry.name)); }
         }
-        if shown().next().is_none() { if filter.is_empty() { ui.label("No folders here.", *META); } else { ui.label_fmt(format_args!("No folder starting with “{typed}”."), *META); } }
+        if count == current { if current == 1 { ui.label("No folders here.", *META); } else { ui.label_fmt(format_args!("No folder starting with “{typed}”."), *META); } }
         if page.truncated { ui.label("More folders are available by path", *META); }
         let mut create = None;
         if let Some(name) = &mut self.new_folder {
@@ -1255,12 +1291,20 @@ impl NewSheet {
     }
 }
 
+fn folder_entries<'a>(page: &'a FolderPage, typed: &'a str) -> impl Iterator<Item = &'a app_core::readers::launch::FolderEntry> + 'a {
+    page.entries.iter().filter(move |row| {
+        if row.hidden && !typed.starts_with('.') { return false; }
+        let mut name = row.name.chars().flat_map(char::to_lowercase);
+        typed.chars().flat_map(char::to_lowercase).all(|ch| name.next() == Some(ch))
+    })
+}
+
 /// A folder of the list: its name, and its path or nothing.
-fn folder_row(ui: &mut Ui, key: i64, name: &str, path: &str) -> bool {
-    kit::press(ui, key, name, Node::row().w(Size::Grow).min_h(*kit::CTL).gap(S[2]).align(Align::Center), &pxui::Pressable::DEFAULT.look(&kit::WASH), |ui, _| {
-        ui.label(name, BODY.grow().ellipsis());
+fn folder_row(ui: &mut Ui, key: i64, name: &str, path: &str, on: bool) -> pxui::Response {
+    kit::press(ui, key, name, Node::row().w(Size::Grow).min_h(*kit::CTL).gap(S[2]).align(Align::Center), &pxui::Pressable::DEFAULT.look(&kit::WASH).selected(on), |ui, _| {
+        ui.label(name, BODY.weight(if on { 650 } else { 400 }).grow().ellipsis());
         if !path.is_empty() { ui.column(Node::column().w(Size::Fit).max_w(200.0), |ui| { ui.label(path, META.ellipsis()); }); }
-    }).clicked
+    })
 }
 
 fn draw_start_failure(ui: &mut Ui, error: &Error) -> bool {
@@ -1845,4 +1889,38 @@ fn another_machine_keeps_the_project_and_the_list_finds_every_machines() {
         for _ in 0..3 { testing::frame(&mut ui, &[], &mut |ui| { sheet.draw(ui, &store, &Crew::default()); }); }
     }
     assert_eq!((&*sheet.node, &*sheet.directory), ("mini", "/m/tool"));
+}
+
+#[test]
+fn folder_browser_keys_move_enter_commit_and_go_up() {
+    use app_core::readers::launch::FolderEntry;
+    use pxui::{testing, Event};
+
+    let store = Store::default();
+    let mut sheet = browse_fixture();
+    sheet.path = "/work/agentpack/".into();
+    sheet.asked = sheet.path.as_str().into();
+    sheet.folder_fresh = true;
+    sheet.folder.as_mut().unwrap().entries = ["docs", "src"].map(|name| FolderEntry { name: name.into(), ..Default::default() }).into();
+    let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
+    crate::Theme::open(false).unwrap().apply(&mut ui).unwrap();
+    for _ in 0..3 { testing::frame(&mut ui, &[], &mut |ui| { sheet.draw(ui, &store, &Crew::default()); }); }
+    let mut key = |sheet: &mut NewSheet, key: input::Key| {
+        for kind in [Event::KEY_PRESSED, Event::KEY_RELEASED] {
+            testing::frame(&mut ui, &[Event::key(kind, key.code())], &mut |ui| { sheet.draw(ui, &store, &Crew::default()); });
+        }
+    };
+    key(&mut sheet, input::Key::ArrowUp);
+    assert_eq!(sheet.folder_choice, 2);
+    key(&mut sheet, input::Key::ArrowDown);
+    key(&mut sheet, input::Key::ArrowDown);
+    key(&mut sheet, input::Key::Tab);
+    assert_eq!(sheet.path, "/work/agentpack/docs/");
+    sheet.browsed(FolderPage { path: "/work/agentpack/docs".into(), parent: "/work/agentpack".into(), ..Default::default() });
+    key(&mut sheet, input::Key::Backspace);
+    assert_eq!(sheet.path, "/work/agentpack/");
+    sheet.browsed(FolderPage { path: "/work/agentpack".into(), parent: "/work".into(), ..Default::default() });
+    key(&mut sheet, input::Key::Enter);
+    assert_eq!(sheet.directory(), "/work/agentpack");
+    assert!(!sheet.panel);
 }

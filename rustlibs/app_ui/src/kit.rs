@@ -259,6 +259,8 @@ pub struct Field<'a> {
     pub placeholder: &'a str,
     /// Bare with a 2 px ink rule under it, in place of the fill.
     pub underlined: bool,
+    /// A focused underlined field can keep Tab for a choice it can complete.
+    pub keep_tab: bool,
     pub secure: bool,
     pub email: bool,
     /// Typed exactly: no capitals or corrections. An email is.
@@ -301,7 +303,7 @@ pub fn labelled_field<K: Into<Key>>(ui: &mut Ui, key: K, value: &str, field: &Fi
 pub fn field<K: Into<Key>>(ui: &mut Ui, key: K, value: &str, field: &Field<'_>) -> FieldResponse {
     // The editor only starts text at the left, so a number's starts where it ends at the right: the points go in the variant.
     let lead = field.number.map_or(0, |w| (w - 2.0 * S[4] - 4.0 - ui.text_service().width(value, *BODY, None).unwrap_or(0.0)).max(0.0) as u16);
-    let mut options = TextField::DEFAULT.name(field.name).secure(field.secure).email_keyboard(field.email).variant(if field.underlined { 1 } else if field.near { NEAR } else if field.invalid { 2 } else if field.quiet { QUIET + lead } else { 0 });
+    let mut options = TextField::DEFAULT.name(field.name).secure(field.secure).email_keyboard(field.email).variant(if field.underlined { if field.keep_tab { RULED_TAB } else { 1 } } else if field.near { NEAR } else if field.invalid { 2 } else if field.quiet { QUIET + lead } else { 0 });
     if field.email || field.literal { options = options.autocorrect(false).capitalization(Capitalize::None); }
     if field.grab { options = options.grab(field.select); }
     let mut out = None;
@@ -339,15 +341,18 @@ const EDIT_LIFT: f32 = 4.0;
 // The variant of a quiet field, plus how far in its text starts.
 const QUIET: u16 = 4;
 const NEAR: u16 = 3;
+const RULED_TAB: u16 = u16::MAX;
 
 fn editor(ui: &mut Ui, row: &Handle, variant: u16, state: State, lift: f32) -> Handle {
+    let keep_tab = variant == RULED_TAB;
+    let variant = if keep_tab { 1 } else { variant };
     let ruled = variant == 1;
     let pad = if ruled { 0.0 } else if variant == NEAR { S[3] - 2.0 } else { S[4] };
     ui.set_node_layout(row, &Node::row().w(Size::Grow).h(Size::Grow).padding(Edges::xy(pad, 0.0)));
     ui.style(row, match variant { 1 => &RULED, 2 => &REFUSED, _ => &FILLED }, State::default().focused(state.focused));
     let margin = if ruled { Edges::ZERO.l(-2.0).b(lift + 2.0) } else { Edges::ZERO.l(f32::from(variant.saturating_sub(QUIET))).b(lift) };
     let look = if variant >= QUIET { FIELD_TEXT.text(ink(TEXT2)) } else { *FIELD_TEXT };
-    ui.part(Part::EDITOR, Node::DEFAULT.w(Size::Grow).h(Size::Grow).margin(margin).inset(Edges::ZERO.l(2.0)).look(look))
+    ui.part(Part::EDITOR, Node::DEFAULT.flags(if keep_tab { Flags::KEEP_TAB } else { Flags::NONE }).w(Size::Grow).h(Size::Grow).margin(margin).inset(Edges::ZERO.l(2.0)).look(look))
 }
 
 fn text_field_body(ui: &mut Ui, config: &TextFieldConfig) {
