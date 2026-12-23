@@ -362,7 +362,7 @@ impl App {
         shell.receive_session_move_preview(MovePreview {
             node: row.node_id.clone(), session: row.id.clone(), branch: "topic · 2 commits · 1 changed file".into(),
             destinations: self.store.gateways.iter().filter(|peer| peer.id != row.node_id).map(|peer| MoveDestination {
-                node: peer.id.clone(), summary: "Has fixture checkout".into(), needs_update: false,
+                node: peer.id.clone(), local_name: None, summary: "Has fixture checkout".into(), needs_update: false,
             }).collect(),
         });
     }

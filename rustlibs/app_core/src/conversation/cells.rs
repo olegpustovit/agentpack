@@ -144,6 +144,11 @@ impl Cells {
         true
     }
 
+    pub(super) fn row(&self, index: usize) -> Option<&Row> {
+        let position = self.0.binary_search_by_key(&index, |(key, _)| *key).ok()?;
+        Some(&self.0[position].1.row)
+    }
+
     pub(super) fn project(&self, rows: &[Row]) -> Vec<(usize, Row)> {
         let mut projected = Vec::with_capacity(self.0.len());
         let mut owners = HashMap::new();

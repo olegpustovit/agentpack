@@ -135,6 +135,8 @@ pub struct LiveRows {
     folds: Folds,
     redraw: bool,
     preview: Option<(u64, usize)>,
+    /// The size of each picture shown so far: it keeps its room while its pixels are not held.
+    pictures: std::collections::HashMap<Box<str>, (u32, u32)>,
     file: Option<Box<str>>,
     action_menu: Option<(u64, Point)>,
     /// The row the open menu is about.
@@ -194,6 +196,7 @@ impl Default for LiveRows {
             folds: Folds::default(),
             redraw: false,
             preview: None,
+            pictures: Default::default(),
             file: None,
             action_menu: None,
             menu_row: 0,
@@ -802,13 +805,27 @@ impl LiveRows {
                         chip(ui, &file.name);
                         return;
                     }
-                    let Some(image) = pixels(source.images, &file.sha, &file.sha, width) else { return };
-                    let (w, h) = (image.width.max(1) as f32, image.height.max(1) as f32);
+                    let mut image = None;
+                    if !self.pictures.contains_key(&file.sha) {
+                        image = pixels(source.images, &file.sha, &file.sha, width);
+                        let Some(image) = &image else { return };
+                        self.pictures.insert(file.sha.clone(), (image.width, image.height));
+                    }
+                    let (w, h) = self.pictures[&file.sha];
+                    let (w, h) = (w.max(1) as f32, h.max(1) as f32);
                     let scale = (width / w).min(320.0 / h).min(1.0);
                     let (w, h) = (w * scale, h * scale);
                     let press = kit::press(ui, "preview", &format!("Preview {}", if file.name.is_empty() { "image" } else { &file.name }), FIT.w_px(w).h_px(h), &Pressable::DEFAULT, |_, _| {});
-                    // Drawn by hand, since an image widget has a frame.
-                    ui.canvas(&press.handle, move |paint, rect| { let _ = paint.image(rect, &image, &ImageStyle::DEFAULT); });
+                    // The list builds rows past the view. Asking for their pictures too would evict the ones on screen, in turn, for ever.
+                    let at = ui.rect(&press.handle);
+                    if image.is_none() && (at.h <= 0.0 || at.y < ui.view_size().height + 160.0 && at.y + at.h > -160.0) {
+                        image = pixels(source.images, &file.sha, &file.sha, width);
+                    }
+                    if let Some(image) = image {
+                        self.pictures.insert(file.sha.clone(), (image.width, image.height));
+                        // Drawn by hand, since an image widget has a frame.
+                        ui.canvas(&press.handle, move |paint, rect| { let _ = paint.image(rect, &image, &ImageStyle::DEFAULT); });
+                    }
                     if press.clicked { self.preview = Some((row.id, i)); }
                 });
             }

@@ -553,3 +553,39 @@ fn composer_context_offers_attach_and_pastes_into_the_message() {
     testing::click(&mut ui, (paste.x + paste.w / 2.0).into(), (paste.y + paste.h / 2.0).into(), &mut build);
     assert!(ui.paste_requested());
 }
+
+#[test]
+fn a_chat_with_more_pictures_than_memory_settles() {
+    use crate::chat::LiveRows;
+    use app_core::conversation::{Attachment, Kind, Row};
+    const HELD: usize = 6;
+    let rows = vec![Row { kind: Kind::Agent, image: Some(Attachment { sha: "".into(), name: "".into(), size: None, file: false }), ..Default::default() }; 14].into_iter().enumerate().map(|(i, mut row)| {
+        row.id = i as u64 + 1;
+        row.image.as_mut().unwrap().sha = format!("{:016x}{:048x}", i + 1, 0).into();
+        row
+    }).collect::<Vec<_>>();
+    let store = app_core::store::Store::default();
+    let mut images = pxui::images::Images::default();
+    images.configure(2.0, pxui::images::MAX_SIDE);
+    let mut view = LiveRows::default();
+    view.prepare(&[], &rows, "");
+    let mut ui = crate::doc::frames(1, &mut |_| {});
+    let mut request = pxui::images::Request::default();
+    let (mut held, mut loads) = (0, Vec::new());
+    for turn in 0..40 {
+        ui.frame(&FrameIn::new(900.0, 700.0).time(turn as f64), &mut |ui| {
+            view.draw(ui, &[], &rows, &images, &store, None);
+        }).unwrap();
+        images.requests(Some(&ui), &mut request);
+        loads.push(request.wants().len());
+        for want in request.wants() {
+            if held == HELD { let oldest = images.oldest_image().unwrap(); images.remove(oldest); held -= 1; }
+            let mut image = pxui::Image::default();
+            (image.width, image.height) = (1024, 640);
+            images.store(*want, Some(image));
+            held += 1;
+        }
+    }
+    assert!(loads[0] > 0, "no picture was asked for");
+    assert_eq!(loads[20..], [0; 20], "pictures keep replacing each other: {loads:?}");
+}

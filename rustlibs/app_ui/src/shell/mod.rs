@@ -986,9 +986,13 @@ mod frame_tests {
         assert_eq!(shell.take_session_move_preview(&store).unwrap().id, row.id);
         shell.receive_session_move_preview(MovePreview {
             node: row.node_id.clone(), session: row.id.clone(), branch: "topic · 2 commits · 1 changed file".into(),
-            destinations: vec![MoveDestination { node: "destination".into(), summary: "Clones project".into(), needs_update: false }],
+            destinations: vec![
+                MoveDestination { node: "here".into(), local_name: Some("This laptop".into()), summary: "Has project".into(), needs_update: false },
+                MoveDestination { node: "destination".into(), local_name: None, summary: "Clones project".into(), needs_update: false },
+            ],
         });
         frame(&mut ui, &mut shell, &[]);
+        assert!(testing::find(&ui, Role::Radio, "This laptop").is_some());
         assert!(testing::find(&ui, Role::Label, "Clones project").is_some());
         assert!(testing::find(&ui, Role::Label, "topic · 2 commits · 1 changed file").is_some());
         click(&mut ui, &mut shell, Role::Radio, "Destination");

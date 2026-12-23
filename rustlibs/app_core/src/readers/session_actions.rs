@@ -126,6 +126,8 @@ pub struct MovePreview {
 
 pub struct MoveDestination {
     pub node: Box<str>,
+    /// Set for the machine this app runs on, which the gateway list leaves out.
+    pub local_name: Option<Box<str>>,
     pub summary: Box<str>,
     pub needs_update: bool,
 }
@@ -149,7 +151,7 @@ fn move_destination(node: Box<str>, project: &str, origin: Option<&str>, rows: R
         Err(_) if needs_update => "Needs update".into(),
         Err(_) => "Checkout unavailable".into(),
     };
-    MoveDestination { node, summary, needs_update }
+    MoveDestination { node, local_name: None, summary, needs_update }
 }
 
 #[test]
@@ -195,10 +197,14 @@ impl Client {
         } else {
             Some(row.project_key.clone())
         };
-        let destinations = peers.into_iter().filter(|peer| peer.online && peer.id != row.node_id).map(|peer| {
+        let mut destinations: Vec<_> = peers.into_iter().filter(|peer| peer.online && peer.id != row.node_id).map(|peer| {
             let projects = if peer.needs_update { Err(ErrorKind::NeedsUpdate.into()) } else { self.projects(Some(&peer.id)) };
             move_destination(peer.id, project, origin.as_deref(), projects)
         }).collect();
+        if let Some(local) = self.identity().ok().map(|identity| identity.node).filter(|local| !local.id.is_empty() && local.id != row.node_id && destinations.iter().all(|peer| peer.node != local.id)) {
+            let projects = self.projects(None);
+            destinations.insert(0, MoveDestination { local_name: Some(local.name), ..move_destination(local.id, project, origin.as_deref(), projects) });
+        }
         MovePreview { node: row.node_id, session: row.id, branch: carried_work(git), destinations }
     }
 

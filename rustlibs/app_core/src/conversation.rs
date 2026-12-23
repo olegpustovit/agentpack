@@ -360,6 +360,8 @@ pub struct Conversation {
     prompt: Option<Turn>,
     /// The row that holds the retry the agent reported last.
     retry: Option<usize>,
+    /// While a page is read: the rows whose Markdown waits for its end, and whether each still streams.
+    page: Option<Vec<(usize, bool)>>,
 }
 
 impl Conversation {
@@ -923,6 +925,11 @@ impl Conversation {
 
     fn append(&mut self, first: usize, text: &str) -> RowsChanged {
         let row = &mut self.rows[first];
+        if let Some(page) = &mut self.page {
+            row.text.push_str(text);
+            if page.last() != Some(&(first, true)) { page.push((first, true)); }
+            return RowsChanged { first, count: 1, patch: Patch::Append { text: String::new(), markdown: None } };
+        }
         // Once markup appears, later text can complete or alter the existing Markdown.
         let markdown = row.markdown.is_some() || has_markdown(text);
         row.text.push_str(text);
@@ -950,6 +957,11 @@ impl Conversation {
     }
 
     fn project_cells(&mut self, first: usize) -> Option<RowsChanged> {
+        if self.page.is_some() {
+            // Projection reads every call of the chat, so a page projects once at its end.
+            if first == self.rows.len() { self.rows.push(self.cells.row(first)?.clone()); }
+            return None;
+        }
         let changes = self.cells.project(&self.rows);
         if changes.is_empty() { return None; }
         for (index, row) in &changes {
@@ -964,6 +976,10 @@ impl Conversation {
 
     fn finalized_row(&mut self) -> Option<(usize, Row)> {
         let first = self.current.take()?;
+        if let Some(page) = &mut self.page {
+            page.push((first, false));
+            return None;
+        }
         let row = &mut self.rows[first];
         row.markdown.as_ref()?;
         row.prepare_markdown(false);
@@ -1059,10 +1075,7 @@ impl Conversation {
             history_loaded: true,
             ..Self::default()
         };
-        let mut changes = Vec::new();
-        for event in page.events {
-            next.publish_event(&event, &page.trace, &mut |change| changes.push(change))?;
-        }
+        let changes = next.ingest_page(&page.events).map_err(|kind| Error { kind, trace: page.trace.clone() })?;
         if next.through < self.through {
             return Err(ErrorKind::Unreachable.into());
         }
@@ -1079,35 +1092,80 @@ impl Conversation {
         if page.before.is_some_and(|before| before > through.saturating_add(1)) {
             return self.load_newest(client, history, node, publish);
         }
-        let mut changes = Vec::new();
-        let mut appended = std::collections::BTreeSet::new();
-        // The pooled buffers are for the live stream: missed text arrives in whole rows.
-        let pool = self.returned.take();
-        let result = page.events.iter().try_for_each(|event| {
-            self.publish_event(event, &page.trace, &mut |change| match change.patch {
-                Patch::Append { .. } => { appended.insert(change.first); }
-                _ => changes.push(change),
-            })
-        });
-        self.returned = pool;
-        // The window's copy of a row has no spare room, so its next text replaces it.
-        self.current_capacity = 0;
-        changes.extend(appended.into_iter().map(|first| RowsChanged { first, count: 1, patch: Patch::Update(self.rows[first].clone()) }));
+        let changes = self.ingest_page(&page.events).map_err(|kind| Error { kind, trace: page.trace.clone() })?;
         if !changes.is_empty() { publish(RowsChanged { first: 0, count: 0, patch: Patch::CaughtUp(changes) }); }
-        result
-    }
-
-    fn publish_event(
-        &mut self,
-        event: &Value,
-        trace: &Option<Box<str>>,
-        publish: &mut dyn FnMut(RowsChanged),
-    ) -> Result<(), Error> {
-        if let Some(change) = self.ingest_event(event).map_err(|kind| Error { kind, trace: trace.clone() })? {
-            publish(change);
-        }
         Ok(())
     }
+
+    /// Reads recorded events and returns each changed row once, in its final state.
+    fn ingest_page(&mut self, events: &[Value]) -> Result<Vec<RowsChanged>, ErrorKind> {
+        let shown = self.rows.len();
+        let mut touched = std::collections::BTreeSet::new();
+        let mut sides = Vec::new();
+        self.page = Some(Vec::new());
+        let result = events.iter().try_for_each(|event| {
+            if matches!(field(event, "kind"), "agent_message_chunk" | "tool_call" | "tool_call_update") && event["payload"]["_subagent"].is_null() {
+                sides.retain(|patch| !matches!(patch, Patch::SignIn(_)));
+            }
+            let Some(change) = self.ingest_event(event)? else { return Ok(()) };
+            match change.patch {
+                Patch::Insert(_) | Patch::Update(_) | Patch::Append { .. } => { touched.insert(change.first); }
+                Patch::Tools(rows) => touched.extend(rows.into_iter().map(|(index, _)| index)),
+                Patch::Controls(controls, rows) => {
+                    touched.extend(rows.into_iter().map(|(index, _)| index));
+                    sides.retain(|patch| !matches!(patch, Patch::Controls(..)));
+                    sides.push(Patch::Controls(controls, Vec::new()));
+                }
+                patch => {
+                    if !matches!(patch, Patch::MoveStarted(_) | Patch::MoveEnded(_)) {
+                        sides.retain(|old| std::mem::discriminant(old) != std::mem::discriminant(&patch));
+                    }
+                    sides.push(patch);
+                }
+            }
+            Ok(())
+        });
+        for (index, streaming) in self.page.take().unwrap_or_default().into_iter().collect::<std::collections::BTreeMap<_, _>>() {
+            self.rows[index].prepare_markdown(streaming);
+            touched.insert(index);
+        }
+        for (index, row) in self.cells.project(&self.rows) {
+            self.rows[index] = row;
+            touched.insert(index);
+        }
+        // The window's copy of a row has no spare room, so its next text replaces it.
+        self.current_capacity = 0;
+        let old = touched.into_iter().take_while(|index| *index < shown)
+            .map(|first| RowsChanged { first, count: 1, patch: Patch::Update(self.rows[first].clone()) });
+        let new = self.rows.iter().enumerate().skip(shown)
+            .map(|(first, row)| RowsChanged { first, count: 1, patch: Patch::Insert(row.clone()) });
+        let sides = sides.into_iter().map(|patch| RowsChanged { first: 0, count: 0, patch });
+        let changes = old.chain(new).chain(sides).collect();
+        result.map(|()| changes)
+    }
+}
+
+#[test]
+fn a_page_reads_like_its_events_and_projects_the_cells_once() {
+    let mut events = vec![serde_json::json!({"seq": 1, "kind": "prompt", "payload": {"text": "Go"}})];
+    let mut add = |kind: &str, payload: Value| events.push(serde_json::json!({"seq": events.len() + 1, "kind": kind, "payload": payload}));
+    for cell in 0..300 {
+        add("agent_message_chunk", serde_json::json!({"text": {"text": "Some **bo"}}));
+        add("agent_message_chunk", serde_json::json!({"text": {"text": "ld** text"}}));
+        let id = format!("script-cell-{cell}");
+        add("tool_call", serde_json::json!({"toolCallId": id, "title": "execute", "status": "in_progress", "rawInput": {"code": "text(1)"}}));
+        add("tool_call", serde_json::json!({"toolCallId": format!("child-{cell}"), "_cell": id, "title": "sh", "status": "completed", "rawOutput": "x".repeat(4096)}));
+        add("tool_call_update", serde_json::json!({"toolCallId": id, "status": "completed", "rawOutput": {"cell_id": cell.to_string(), "output": "done"}}));
+    }
+    add("turn_end", serde_json::json!({}));
+    let (mut page, mut single) = (Conversation::default(), Conversation::default());
+    let mut shown = Vec::new();
+    let started = Instant::now();
+    for change in page.ingest_page(&events[..700]).unwrap().into_iter().chain(page.ingest_page(&events[700..]).unwrap()) { change.apply(&mut shown); }
+    // One projection per event took seconds here.
+    assert!(started.elapsed() < Duration::from_millis(500), "{:?}", started.elapsed());
+    for event in &events { single.ingest_event(event).unwrap(); }
+    assert!(shown == single.rows && page.rows == single.rows);
 }
 
 #[test]

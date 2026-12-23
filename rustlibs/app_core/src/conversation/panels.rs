@@ -110,9 +110,7 @@ impl Client {
         }
         let page = self.turn_page(&format!("/api/sessions/{id}/conversation"), node, Some(before))?;
         let mut conversation = Conversation::default();
-        for event in page.events {
-            conversation.ingest_event(&event).map_err(|kind| Error { kind, trace: page.trace.clone() })?;
-        }
+        conversation.ingest_page(&page.events).map_err(|kind| Error { kind, trace: page.trace.clone() })?;
         Ok(Earlier { rows: conversation.rows, before: page.before })
     }
 

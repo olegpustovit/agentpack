@@ -1,7 +1,7 @@
 //! A chat's actions: its menu, the alert before work would be lost, and the sheet that moves it.
 use app_core::client::Error;
 use app_core::readers::session_actions::{MovePreview, SessionChange, SessionCommand};
-use app_core::store::{SessionRow, Store};
+use app_core::store::{Gateway, SessionRow, Store};
 use pxui::ui::{Align, Look, MenuItem, Node, Role, Size};
 use pxui::{Fill, Pressable, Ui};
 
@@ -146,7 +146,7 @@ impl RowMenu {
             (0, Act::Rename, "Rename…", "F2", free && row.archived_at.is_none() && row.conversation_state.as_ref() != "starting"),
             (0, Act::CopyId, "Copy session ID", "", true),
             (1, Act::Restart, if resumes(row) { "Resume" } else { "Restart…" }, "", change(if resumes(row) { SessionChange::Resume(None) } else { SessionChange::Restart })),
-            (1, Act::Move, "Move to…", "", free && SessionChange::can_move(row) && store.gateways.iter().any(|peer| peer.online && peer.id != row.node_id)),
+            (1, Act::Move, "Move to…", "", free && SessionChange::can_move(row) && store.gateways.iter().any(|peer| peer.online)),
             (1, Act::Install, "Install package…", "", row.reachable && !row.directory.is_empty()),
             (1, Act::Settings, "Project settings…", "", row.reachable && !row.directory.is_empty()),
             (1, Act::Tools, if row.tools { "agentpack tools: on" } else { "agentpack tools: off" }, "", change(SessionChange::Tools(!row.tools))),
@@ -220,7 +220,9 @@ impl RowMenu {
                 ui.label(&session_label(row), META.grow().ellipsis());
             });
             ui.column(Node::column().w(Size::Grow).gap(S[1]), |ui| {
-                for (at, peer) in store.gateways.iter().enumerate().filter(|(_, peer)| peer.id != row.node_id) {
+                let local = self.move_preview.iter().flat_map(|preview| &preview.destinations)
+                    .find_map(|checkout| Some(Gateway { id: checkout.node.clone(), name: checkout.local_name.clone()?, online: true, ..Gateway::default() }));
+                for (at, peer) in local.iter().chain(&store.gateways).enumerate().filter(|(_, peer)| peer.id != row.node_id) {
                     let checkout = self.move_preview.as_ref().and_then(|preview| preview.destinations.iter().find(|row| row.node == peer.id));
                     let outdated = peer.needs_update || checkout.is_some_and(|checkout| checkout.needs_update);
                     let summary = if !peer.online { "Offline" } else if outdated { "Needs update" } else { checkout.map_or("", |row| row.summary.as_ref()) };
