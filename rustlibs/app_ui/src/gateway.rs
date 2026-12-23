@@ -76,7 +76,10 @@ impl GatewayForm {
         let mut action = None;
         let next = next.and_then(destination);
         let view = ui.view_size();
-        let [top, right, bottom, left] = ui.environment().safe_area;
+        let [top, right, _, left] = ui.environment().safe_area;
+        // What the keyboard covers is not page: the card stays centred above it.
+        let content = ui.content_rect();
+        let bottom = view.height - content.y - content.h;
         let edge = S[7];
         kit::scroll(ui, "gateway", Node::column().w(Size::Grow).h(Size::Grow), |ui| {
             let side = edge - 2.0;
@@ -327,6 +330,15 @@ fn gateway_claim_fits_inside_the_phone_safe_area() {
     let action = testing::find(&ui, Role::Button, "Claim gateway").unwrap();
     assert!(title.y >= 54.0);
     assert!(action.y >= title.y + title.h && action.y + action.h < 852.0 - 34.0);
+
+    entry.status = Some(Status { claimed: true, ..Status::default() });
+    let keyboard = pxui::Keyboard::new(pxui::Rect::new(0.0, 516.0, 393.0, 336.0), pxui::Keyboard::VALID);
+    for _ in 0..3 {
+        ui.frame(&frame.keyboard(keyboard), &mut |ui| { entry.draw(ui, false, None); }).unwrap();
+    }
+    let title = testing::find(&ui, Role::Heading, "Sign in to Agentpack").unwrap();
+    let password = ui.a11y_nodes().iter().filter(|node| node.is_role(Role::TextField)).last().unwrap().rect;
+    assert!(title.y >= 54.0 && password.y + password.h <= 516.0, "the keyboard covers no field: {title:?} {password:?}");
 }
 
 #[cfg(test)]
