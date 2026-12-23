@@ -1102,6 +1102,7 @@ impl Conversation {
         let shown = self.rows.len();
         let mut touched = std::collections::BTreeSet::new();
         let mut sides = Vec::new();
+        let mut move_ended = None;
         self.page = Some(Vec::new());
         let result = events.iter().try_for_each(|event| {
             if matches!(field(event, "kind"), "agent_message_chunk" | "tool_call" | "tool_call_update") && event["payload"]["_subagent"].is_null() {
@@ -1116,10 +1117,12 @@ impl Conversation {
                     sides.retain(|patch| !matches!(patch, Patch::Controls(..)));
                     sides.push(Patch::Controls(controls, Vec::new()));
                 }
+                Patch::MoveEnded(_) => {
+                    sides.retain(|patch| !matches!(patch, Patch::MoveStarted(_)));
+                    move_ended = Some(change.first);
+                }
                 patch => {
-                    if !matches!(patch, Patch::MoveStarted(_) | Patch::MoveEnded(_)) {
-                        sides.retain(|old| std::mem::discriminant(old) != std::mem::discriminant(&patch));
-                    }
+                    sides.retain(|old| std::mem::discriminant(old) != std::mem::discriminant(&patch));
                     sides.push(patch);
                 }
             }
@@ -1138,7 +1141,7 @@ impl Conversation {
         let old = touched.into_iter().take_while(|index| *index < shown)
             .map(|first| RowsChanged { first, count: 1, patch: Patch::Update(self.rows[first].clone()) });
         let new = self.rows.iter().enumerate().skip(shown)
-            .map(|(first, row)| RowsChanged { first, count: 1, patch: Patch::Insert(row.clone()) });
+            .map(|(first, row)| RowsChanged { first, count: 1, patch: if move_ended == Some(first) { Patch::MoveEnded(row.clone()) } else { Patch::Insert(row.clone()) } });
         let sides = sides.into_iter().map(|patch| RowsChanged { first: 0, count: 0, patch });
         let changes = old.chain(new).chain(sides).collect();
         result.map(|()| changes)
@@ -1989,6 +1992,9 @@ mod tests {
             assert_eq!(transcript.len(), 1);
             assert_eq!(transcript[0].title, title);
             assert_eq!(transcript, conversation.rows());
+            let mut paged = Vec::new();
+            for change in Conversation::default().ingest_page(&[moving, settled]).unwrap() { change.apply(&mut paged); }
+            assert_eq!(paged, transcript);
         }
     }
 
