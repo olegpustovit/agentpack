@@ -139,8 +139,7 @@ fn launch_plan(input: &[ApBuf]) -> Option<ApBuf> {
         .then_some(b"--force".as_slice());
     let before_trust = || force.into_iter().chain(with_workspace());
     let mut list = before_trust().peekable();
-    // A chat has no terminal to ask in; the person chose the folder.
-    let mut allows_trust = acp.is_some();
+    let mut allows_trust = false;
     while let Some(arg) = list.next() {
         if matches!(arg, b"-p" | b"--print")
             || arg.starts_with(b"--output-format=")
@@ -415,14 +414,6 @@ fn warm_calls_do_not_allocate() {
     };
     assert_eq!(status, ERR_OK);
     assert_eq!(unsafe { input_bytes(&out) }, expected);
-    unsafe { libap_harness_cursor_free(out) };
-    let mut out = input(b"");
-    let args = [b"acp".as_slice(), b"/workspace", b"false"].map(input);
-    let status = unsafe {
-        libap_harness_cursor_call(handle, OP_LAUNCH, args.as_ptr(), args.len(), &mut out, 1)
-    };
-    assert_eq!(status, ERR_OK);
-    assert_eq!(unsafe { input_bytes(&out) }, b"plan\0--trust\0--workspace\0/workspace\0acp");
     unsafe { libap_harness_cursor_free(out) };
     libap_harness_cursor_close(handle);
 }

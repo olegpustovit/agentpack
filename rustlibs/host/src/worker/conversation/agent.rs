@@ -300,7 +300,12 @@ impl Agent {
                         if code {
                             extra.insert("AGENTPACK_CODE_MODE".into(), "1".into());
                         }
-                        (recipe(&mut harness, 6, &["acp", workspace, "false"])?, 1)
+                        let mut plan = recipe(&mut harness, 6, &["acp", workspace, "false"])?;
+                        // A chat has no terminal to ask in; the person chose the folder.
+                        if !plan.is_empty() {
+                            plan.insert(1, "--trust".into());
+                        }
+                        (plan, 1)
                     }
                     "grok" => {
                         let grok = env
