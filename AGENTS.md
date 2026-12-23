@@ -18,7 +18,7 @@ A state migration or a wire-format change can break mesh compatibility. Publish 
 
 1. **App on the Macs, 1–2 minutes:** focused tests, then `scripts/with-apple.sh make app-hotfix` on the Mac mini. `make app-hotfix` does the same on Linux.
 2. **Gateways:** `make hotfix-rollout` in the background. It gates, tags, pushes and swaps every machine.
-3. **Release:** `scripts/with-apple.sh make publish-release` on the Mac mini, once the tag is pushed. It builds all targets on our own machines, signs, notarizes, checks and uploads them through the GitHub API, updates the Homebrew cask, then cancels the workflow the tag started. `scripts/publish-release.sh --rehearse` runs the same steps unsigned and publishes nothing; run it after changing a release script.
+3. **Release:** `scripts/with-apple.sh make publish-release` on the Mac mini, once the tag is pushed. It builds all targets on our own machines, signs, notarizes, checks and uploads them through the GitHub API, updates the Homebrew cask, then cancels the workflow the tag started. `scripts/publish-release.sh --rehearse` runs the same steps unsigned and publishes nothing; run it only after changing a release script (3 min 37 s on 2026-12-23, against 22–30 minutes on GitHub, whose Mac runners are often not available; signing and notarization come on top).
 
 The tag's workflow in `.github/workflows/release.yml` is the fallback for when the Mac mini cannot build or the chat lacks the Apple secret. Never start work that waits for it otherwise.
 
