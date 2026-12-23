@@ -6,7 +6,7 @@ use super::{
 };
 use crate::client::{Client, Error, ErrorKind, Options, Timeout};
 use crate::intents::{id_hex, new_id};
-use crate::conversation::{Attachment, Kind, Row};
+use crate::conversation::{Attachment, Command, Kind, Row};
 use crate::store::{ConfigSetting, LaunchStep, SessionRow};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -163,12 +163,21 @@ impl Start {
 
 impl Client {
     /// What the agent last offered in this folder.
-    pub fn start_options(&mut self, owner: &str, target: &StartOptions) -> Result<Vec<ConfigSetting>, Error> {
+    pub fn start_options(&mut self, owner: &str, target: &StartOptions) -> Result<(Vec<ConfigSetting>, Vec<Command>), Error> {
         use super::query_value;
         let path = format!("/api/agent-snapshot?owner={}&definition_root={}&harness={}&mode={}&model_fallback=1",
             query_value(owner), query_value(&target.directory), query_value(&target.harness), query_value(&target.mode));
         let snapshot: Value = decode(self.read(&path, None, Timeout::Default)?)?;
-        Ok(crate::chat_config::resolve_config_options(&snapshot["config"], &Value::Null, None))
+        let commands = snapshot["commands"]["availableCommands"].as_array().map(|rows| crate::conversation::offered_commands(rows)).unwrap_or_default();
+        Ok((crate::chat_config::resolve_config_options(&snapshot["config"], &Value::Null, None), commands))
+    }
+
+    /// The files Git tracks in a folder.
+    pub fn project_files(&mut self, node: &str, directory: &str) -> Result<Vec<Box<str>>, Error> {
+        #[derive(Deserialize)]
+        struct Page { files: Option<Vec<Box<str>>> }
+        let page: Page = decode(self.read(&format!("/api/projects/files?directory={}", super::query_value(directory)), Some(node), Timeout::Default)?)?;
+        Ok(page.files.unwrap_or_default())
     }
 
     /// The agent's earlier conversations in this folder, newest first.

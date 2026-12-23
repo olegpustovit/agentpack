@@ -4,6 +4,7 @@ pub mod packages;
 use app_core::text::Text;
 use smallvec::SmallVec;
 use app_core::client::{Error, ErrorKind};
+use app_core::conversation::Command;
 use app_core::readers::{
     agents::AgentAccount,
     launch::{FirstImage, FolderPage, PastChat, Start, StartOptions},
@@ -17,7 +18,7 @@ use pxui::{
 };
 
 use crate::chat::{ChatConfig, ConfigAction, ConfigView};
-use crate::crew::field::{area, Area};
+use crate::crew::field::{tagged_area, Area, Tag};
 use crate::crew::pick::{picker_foot, Choice, Open};
 use crate::kit::{self, BODY, META, S};
 use crate::route::Route;
@@ -41,6 +42,8 @@ pub enum Read {
     Options(StartOptions),
     /// The conversations the agent can continue in this folder.
     Past(StartOptions),
+    /// The files a message can name.
+    Files(Box<str>),
 }
 
 pub enum Data {
@@ -51,8 +54,9 @@ pub enum Data {
     Found(Vec<Project>),
     Github(github::Data),
     Packages(packages::Data),
-    /// What the agent offers in this folder, and who commits there.
-    Options(Vec<ConfigSetting>, Option<CommitsAs>),
+    /// What the agent offers in this folder, its commands, and who commits there.
+    Options(Vec<ConfigSetting>, Vec<Command>, Option<CommitsAs>),
+    Files(Vec<Box<str>>),
     Past(Vec<PastChat>),
 }
 
@@ -123,6 +127,11 @@ pub struct NewSheet {
     option_target: Option<StartOptions>,
     options: Vec<ConfigSetting>,
     options_need_update: bool,
+    commands: Vec<Command>,
+    files: Vec<Box<str>>,
+    /// The folder "files" is of.
+    files_of: Box<str>,
+    tag: Tag,
     option_picks: Vec<(usize, usize)>,
     github: github::Picker,
     packages: packages::Packages,
@@ -359,6 +368,7 @@ impl NewSheet {
         {
             let target = StartOptions { directory: self.directory().into(), harness: self.harness.clone(), mode: self.mode.clone() };
             self.options.clear();
+            self.commands.clear();
             self.options_need_update = false;
             self.option_picks.clear();
             self.option_target = Some(target.clone());
@@ -368,6 +378,14 @@ impl NewSheet {
             self.past_target = self.option_target.clone();
             self.forget_past();
             if let Some(target) = self.past_target.clone() { self.queue(Read::Past(target)); }
+        }
+        if self.read.is_none() && !self.reading && !self.terminal && self.source != Source::Github && self.prompt.contains('@') {
+            let folder = self.resumed().map_or(self.directory(), |past| &*past.cwd);
+            if !folder.is_empty() && *folder != *self.files_of {
+                self.files_of = folder.into();
+                self.files.clear();
+                self.queue(Read::Files(self.files_of.clone()));
+            }
         }
         self.read
             .take()
@@ -422,12 +440,14 @@ impl NewSheet {
                 }
             }
             Ok(Data::Packages(data)) => self.packages.apply(data),
-            Ok(Data::Options(options, git)) => {
-                self.git = git;
+            Ok(Data::Options(options, commands, git)) => {
+                (self.git, self.commands) = (git, commands);
                 self.options = options;
                 self.options_need_update = false;
             }
             Ok(Data::Past(rows)) => self.past = rows,
+            Ok(Data::Files(files)) => self.files = files,
+            Err(_) if matches!(read, Read::Files(_)) => {}
             Err(error) if matches!(read, Read::Past(_)) => self.past_failed = Some(error),
             Err(_) if searching => {}
             Err(error) if matches!(read, Read::Options(_)) && error.kind == ErrorKind::NeedsUpdate => {
@@ -892,7 +912,8 @@ impl NewSheet {
         let command = if ui.platform() == pxui::Platform::Apple { pxui::Mods::META } else { pxui::Mods::CTRL };
         let mut enter = ui.key_pressed(pxui::KeyCode::Enter, command);
         ui.column(Node::column().w(Size::Grow).padding(Edges::ZERO.t(S[5])), |ui| {
-            enter |= area(ui, "first-message", &mut self.prompt, &Area { name: "First message", placeholder: if self.resuming { "Message (optional)" } else { "Message" }, body: *kit::CHAT, line: 21.75, min: 120.0, max: 360.0, pad: S[3], enter: !kit::phone(), ..Area::DEFAULT });
+            let names: Vec<_> = if self.prompt.contains('@') { self.files.iter().map(|file| &**file).collect() } else { Vec::new() };
+            enter |= tagged_area(ui, "first-message", &mut self.prompt, &Area { names: &names, title: "Project files", commands: &self.commands, name: "First message", placeholder: if self.resuming { "Message (optional)" } else { "Message" }, body: *kit::CHAT, line: 21.75, min: 120.0, max: 360.0, pad: S[3], enter: !kit::phone(), ..Area::DEFAULT }, &mut self.tag);
         });
         let mut dirty = before != self.prompt.len();
         // A phone keyboard's Return stays a new line.
@@ -1270,6 +1291,29 @@ fn new_session_sheet_submits_the_selected_chat_and_keeps_progress_on_failure() {
         sheet.draw_progress(ui, &route);
     });
     assert!(testing::find(&ui, Role::Button, "Retry").is_some());
+}
+
+#[test]
+fn the_first_message_offers_the_agents_commands_and_the_projects_files() {
+    use pxui::{testing, ui::Role};
+    let mut sheet = fixture();
+    sheet.commands = vec![Command { name: "/review".into(), argument: "".into(), text: "Review a change".into() }];
+    sheet.prompt = "/re".into();
+    let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
+    ui.set_a11y(true);
+    for _ in 0..3 { ui.frame(&pxui::FrameIn::new(1200.0, 800.0), &mut |ui| { sheet.draw(ui, &Store::default(), &Crew::default()); }).unwrap(); }
+    let field = testing::find(&ui, Role::TextArea, "First message").unwrap();
+    testing::click(&mut ui, (field.x + field.w - 20.0) as f64, (field.y + 20.0) as f64, &mut |ui| { sheet.draw(ui, &Store::default(), &Crew::default()); });
+    testing::key(&mut ui, pxui::KeyCode::Enter, &mut |ui| { sheet.draw(ui, &Store::default(), &Crew::default()); });
+    assert_eq!((&*sheet.prompt, sheet.start), ("/review ", false));
+
+    sheet.prompt = "@".into();
+    sheet.read = None;
+    (sheet.reading, sheet.past_target) = (false, sheet.option_target.clone());
+    let (generation, _, read) = sheet.next_read(&Store::default()).unwrap();
+    assert!(matches!(&read, Read::Files(folder) if **folder == *sheet.directory));
+    sheet.finish_read(generation, read, Ok(Data::Files(vec!["src/main.rs".into()])));
+    assert_eq!(sheet.files, ["src/main.rs".into()]);
 }
 
 #[test]

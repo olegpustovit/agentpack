@@ -725,7 +725,7 @@ impl Network {
             }),
             // Only a stand-in for what the chat's own agent reports, so a failure shows nothing.
             Command::ChatOptions(generation, node, target) => self.beside(publish, move |client, publish| {
-                publish(Message::ChatOptions(generation, client.start_options(&node, &target).unwrap_or_default()));
+                publish(Message::ChatOptions(generation, client.start_options(&node, &target).unwrap_or_default().0));
                 None
             }),
             Command::ChatAgents(generation, node) => self.beside(publish, move |client, publish| {

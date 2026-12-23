@@ -580,7 +580,7 @@ impl Crew {
             ui.column(Node::column().w(Size::Grow), |ui| {
                 let max = ui.content_rect().h * 0.4;
                 let names: SmallVec<[_; 16]> = members.iter().map(|id| self.name(id)).collect();
-                submit |= tagged_area(ui, "first-message", text, &Area { names: &names, name: "First message", placeholder: "Message", body: *kit::CHAT, line: 21.75, min: 120.0, max, pad: S[3], grab: fresh, enter: true }, &mut tag);
+                submit |= tagged_area(ui, "first-message", text, &Area { names: &names, name: "First message", placeholder: "Message", body: *kit::CHAT, line: 21.75, min: 120.0, max, pad: S[3], grab: fresh, enter: true, ..Area::DEFAULT }, &mut tag);
                 ui.row(Node::row().w(Size::Grow).justify(Justify::SpaceBetween).align(Align::Center).gap(S[5]).padding(Edges::ZERO.t(S[2])), |ui| {
                     ui.row(kit::FIT.gap(S[1]).align(Align::Center), |ui| {
                         if members.is_empty() { return; }

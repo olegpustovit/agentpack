@@ -645,6 +645,9 @@ pub(crate) fn small_button<K: Into<pxui::Key>>(ui: &mut Ui, key: K, text: &str, 
     })
 }
 
+/// The gateway runs these itself, in a chat it already has.
+pub(crate) fn gateway_command(name: &str) -> bool { GATEWAY.iter().any(|(value, ..)| *value == name) }
+
 pub(crate) fn fragment(before: &str, marker: char) -> Option<(usize, &str)> {
     let at = before.rfind(marker)?;
     let tail = &before[at + marker.len_utf8()..];

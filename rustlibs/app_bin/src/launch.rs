@@ -30,12 +30,13 @@ pub(super) fn read(client: &mut Client, node: &str, request: &Read) -> Result<Da
         Read::Browse(path) => client.browse_folders(node, path).map(Data::Browse),
         Read::CreateFolder { parent, name } => client.create_start_folder(node, parent, name).map(Data::CreatedFolder),
         Read::Found => client.found_folders(node).map(Data::Found),
-        Read::Options(target) => client.start_options(node, target).map(|mut options| {
+        Read::Options(target) => client.start_options(node, target).map(|(mut options, commands)| {
             options.retain(|option| matches!(option.role, app_core::store::ConfigRole::Model | app_core::store::ConfigRole::Effort));
             let place = app_core::readers::project::Target { machine: node.into(), directory: target.directory.clone() };
-            Data::Options(options, client.project_git(&place).ok().flatten())
+            Data::Options(options, commands, client.project_git(&place).ok().flatten())
         }),
         Read::Past(target) => client.past_chats(node, target).map(Data::Past),
+        Read::Files(folder) => client.project_files(node, folder).map(Data::Files),
         Read::Packages(request) => {
             use app_core::readers::system_panes::McpLoginState;
             use app_ui::shell::new_session::packages::{Data as PackageData, Read};

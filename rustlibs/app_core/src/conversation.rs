@@ -629,15 +629,7 @@ impl Conversation {
         }
         if kind == "available_commands_update" && payload["_subagent"].is_null() {
             if let Some(commands) = payload["availableCommands"].as_array() {
-                let commands = commands.iter().filter_map(|command| {
-                    let name = command["name"].as_str()?.trim_start_matches('/');
-                    (!name.is_empty() && !name.chars().any(char::is_whitespace)).then(|| Command {
-                        name: format!("/{name}").into(),
-                        argument: command["input"]["hint"].as_str().unwrap_or_default().into(),
-                        text: command["description"].as_str().unwrap_or_default().into(),
-                    })
-                }).collect::<Vec<_>>();
-                return Ok(Some(RowsChanged { first: self.rows.len(), count: 0, patch: Patch::Commands(commands) }));
+                return Ok(Some(RowsChanged { first: self.rows.len(), count: 0, patch: Patch::Commands(offered_commands(commands)) }));
             }
         }
         if kind == "usage_update" && payload["_subagent"].is_null() {
@@ -1375,6 +1367,18 @@ impl<T> Drop for ConversationWorker<T> {
         let _ = self.stop.try_send(());
         self.agent.clone().shutdown();
     }
+}
+
+/// The commands an agent offers, each with its slash.
+pub(crate) fn offered_commands(commands: &[Value]) -> Vec<Command> {
+    commands.iter().filter_map(|command| {
+        let name = command["name"].as_str()?.trim_start_matches('/');
+        (!name.is_empty() && !name.chars().any(char::is_whitespace)).then(|| Command {
+            name: format!("/{name}").into(),
+            argument: command["input"]["hint"].as_str().unwrap_or_default().into(),
+            text: command["description"].as_str().unwrap_or_default().into(),
+        })
+    }).collect()
 }
 
 pub fn valid_id(id: &str) -> bool {

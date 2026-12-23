@@ -1,7 +1,10 @@
 //! Crew's text fields (web crew/builder.tsx): surface fill over a 2 px ink rule.
+use crate::chat::composer::{fragment, gateway_command};
+use app_core::conversation::Command;
+use std::borrow::Cow;
 use crate::kit::{self, CTL, S, TEXT};
 use pxui::theme::{Look, Shadow, States};
-use pxui::ui::{Align, Edges, Node, Size};
+use pxui::ui::{Align, Edges, Flags, Node, Size};
 use pxui::{Fill, Handle, KeyCode, Label, Mods, Overlay, Point, Pressable, ProseArea, Rect, Ui};
 
 fn rule(ui: &mut Ui, node: &Handle, focused: bool) {
@@ -34,13 +37,16 @@ pub(crate) struct Area<'a> {
     pub grab: bool,
     /// Leaves Enter to the caller; Shift+Enter still breaks the line.
     pub enter: bool,
-    /// The names offered after an @.
+    /// The names offered after an @, under this title.
     pub names: &'a [&'a str],
+    pub title: &'a str,
+    /// The commands offered after a slash.
+    pub commands: &'a [Command],
 }
 
-/// The @ word at the caret of an `Area` with names.
+/// The @ or / word at the caret of an `Area` with names or commands.
 #[derive(Default)]
-pub(super) struct Tag {
+pub(crate) struct Tag {
     caret: usize,
     at: usize,
     closed: bool,
@@ -50,23 +56,34 @@ pub(super) struct Tag {
     shown: bool,
 }
 
-/// The names that finish the @ word before `caret`, and where it starts. A finished name offers nothing, so Enter sends.
-fn offered<'a>(text: &str, caret: usize, names: &[&'a str]) -> Option<(usize, Vec<&'a str>)> {
-    let (start, query) = crate::chat::composer::fragment(&text[..text.floor_char_boundary(caret.min(text.len()))], '@')?;
-    let query = query.to_lowercase();
-    let found: Vec<_> = names.iter().copied().filter(|name| { let name = name.to_lowercase(); name.contains(&query) && name != query }).take(8).collect();
+/// One row of the list: the word, its marker included, then a command's argument and description.
+type Offer<'a> = (Cow<'a, str>, &'a str, &'a str);
+
+/// What finishes the / or @ word before `caret`, and where it starts. A finished name offers nothing, so Enter sends.
+fn offered<'a>(text: &str, caret: usize, options: &Area<'a>) -> Option<(usize, Vec<Offer<'a>>)> {
+    let before = &text[..text.floor_char_boundary(caret.min(text.len()))];
+    let (start, found): (_, Vec<_>) = if let Some((start, query)) = fragment(before, '/') {
+        let query = query.to_lowercase();
+        (start, options.commands.iter().filter(|command| !gateway_command(&command.name) && command.name[1..].to_lowercase().contains(&query))
+            .take(50).map(|command| (Cow::Borrowed(&*command.name), &*command.argument, &*command.text)).collect())
+    } else {
+        let (start, query) = fragment(before, '@')?;
+        let query = query.to_lowercase();
+        (start, options.names.iter().filter(|name| { let name = name.to_lowercase(); name.contains(&query) && name != query })
+            .take(8).map(|name| (Cow::Owned(format!("@{name}")), "", "")).collect())
+    };
     (!found.is_empty()).then_some((start, found))
 }
 
 impl Area<'_> {
-    pub const DEFAULT: Self = Self { name: "", placeholder: "", body: Label::BODY, line: 20.3, min: 0.0, max: f32::MAX, pad: S[1], grab: false, enter: false, names: &[] };
+    pub const DEFAULT: Self = Self { name: "", placeholder: "", body: Label::BODY, line: 20.3, min: 0.0, max: f32::MAX, pad: S[1], grab: false, enter: false, names: &[], title: "Agents", commands: &[] };
 }
 
 /// Draws an `Area`. Returns whether Enter was pressed in it, when it leaves Enter to the caller.
 pub(crate) fn area(ui: &mut Ui, key: &'static str, value: &mut String, options: &Area<'_>) -> bool { tagged_area(ui, key, value, options, &mut Tag::default()) }
 
 /// `area` that offers `options.names` after an @.
-pub(super) fn tagged_area(ui: &mut Ui, key: &'static str, value: &mut String, options: &Area<'_>, tag: &mut Tag) -> bool {
+pub(crate) fn tagged_area(ui: &mut Ui, key: &'static str, value: &mut String, options: &Area<'_>, tag: &mut Tag) -> bool {
     let mut enter = false;
     let field = ui.node(key, Node::column().w(Size::Grow));
     let w = ui.rect(&field).w;
@@ -78,7 +95,7 @@ pub(super) fn tagged_area(ui: &mut Ui, key: &'static str, value: &mut String, op
     // The keyboard comes a frame after the field is laid out; it is asked for a few frames, then left to the person.
     let tries = if options.grab { 4 } else { ui.state(&field, 0) };
     ui.within(&field, &mut |ui| {
-        let hints = if tag.closed { None } else { offered(value, tag.caret, options.names) };
+        let hints = if tag.closed { None } else { offered(value, tag.caret, options) };
         let count = hints.as_ref().map_or(0, |(_, names)| names.len());
         let pressed = |code| ui.key_pressed(code, Mods::NONE);
         let sends = options.enter && pressed(KeyCode::Enter);
@@ -111,11 +128,11 @@ pub(super) fn tagged_area(ui: &mut Ui, key: &'static str, value: &mut String, op
         tag.at = (tag.at + step) % count;
         tag.closed = closes;
         tag.shown = !closes;
-        picked = draw_names(ui, &handle, &names, tag.at).or(picked);
-        if let Some(name) = picked.and_then(|at| names.get(at)) {
+        picked = draw_names(ui, &handle, options.title, &names, tag.at).or(picked);
+        if let Some((name, ..)) = picked.and_then(|at| names.get(at)) {
             let end = tag.caret + usize::from(value[tag.caret..].starts_with(' '));
-            value.replace_range(start..end, &format!("@{name} "));
-            (tag.caret, tag.at, tag.place) = (start + name.len() + 2, 0, true);
+            value.replace_range(start..end, &format!("{name} "));
+            (tag.caret, tag.at, tag.place) = (start + name.len() + 1, 0, true);
             ui.set_state(&field, 4);
         }
         if takes || picked.is_some() { ui.request_frame(); }
@@ -129,17 +146,25 @@ pub(super) fn tagged_area(ui: &mut Ui, key: &'static str, value: &mut String, op
 const RING: Look = Look::NONE.fill(kit::ink(kit::BG)).shadow(Shadow { color: kit::ink(TEXT), spread: 2.0, ..Shadow::NONE });
 
 // The names under the field; the one a key would take is filled.
-fn draw_names(ui: &mut Ui, field: &Handle, names: &[&str], at: usize) -> Option<usize> {
+fn draw_names(ui: &mut Ui, field: &Handle, title: &str, names: &[Offer<'_>], at: usize) -> Option<usize> {
     const HERE: States = States::of(Look::NONE.fill(kit::ink(kit::PRESS)));
     let mut picked = None;
     let rect = ui.rect(field);
-    let overlay = Overlay::DEFAULT.name("Agents").w_px(rect.w.min(448.0)).padding(0.0).at(Point::new(rect.x, rect.y + rect.h + S[1]));
+    let title = if names[0].0.starts_with('/') { "Commands" } else { title };
+    let overlay = Overlay::DEFAULT.name(title).w_px(rect.w.min(448.0)).max_h_px(320.0).padding(0.0).at(Point::new(rect.x, rect.y + rect.h + S[1]));
     ui.anchored("names", rect, &overlay, |ui| {
-        ui.column(Node::column().w(Size::Grow).pad(S[0]).look(RING), |ui| {
-            ui.row(kit::FIT.pad_x(S[2]).pad_y(S[0]), |ui| { ui.label("Agents", *kit::META); });
-            for (index, name) in names.iter().enumerate() {
+        ui.column(Node::column().w(Size::Grow).max_h(320.0).pad(S[0]).look(RING).flags(Flags::SCROLL.or(Flags::CLIP).or(Flags::OVER_THUMB)), |ui| {
+            ui.row(kit::FIT.pad_x(S[2]).pad_y(S[0]), |ui| { ui.label(title, *kit::META); });
+            for (index, (name, argument, text)) in names.iter().enumerate() {
                 let looks = if index == at { &HERE } else { &kit::WASH };
-                let row = kit::press(ui, index as u64, name, Node::row().w(Size::Grow).pad_x(S[2]).pad_y(S[1]), &Pressable::DEFAULT.look(looks).selected(index == at).focus_on_click(false), |ui, _| { ui.label(&format!("@{name}"), kit::META.font(kit::MONO).color(TEXT)); });
+                let row = kit::press(ui, index as u64, name.trim_start_matches('@'), Node::column().w(Size::Grow).pad_x(S[2]).pad_y(S[1]).gap(S[0]), &Pressable::DEFAULT.look(looks).selected(index == at).focus_on_click(false), |ui, _| {
+                    let mono = kit::META.font(kit::MONO).color(TEXT);
+                    ui.row(Node::row().w(Size::Grow).gap(S[2]), |ui| {
+                        ui.label(name, if argument.is_empty() { mono.wrap().grow() } else { mono });
+                        if !argument.is_empty() { ui.label_fmt(format_args!("<{argument}>"), mono.color(kit::TEXT2).grow().ellipsis()); }
+                    });
+                    if !text.is_empty() { ui.label(text, kit::META.wrap().grow()); }
+                });
                 if row.clicked { picked = Some(index); }
             }
         });
@@ -155,11 +180,14 @@ pub(super) fn error(ui: &mut Ui, text: &str) {
 #[cfg(test)]
 #[test]
 fn crew_names_finish_the_at_word_before_the_caret() {
-    let names = ["Pip", "Honey"];
-    assert_eq!(offered("ask @ho about it", 7, &names), Some((4, vec!["Honey"])));
-    assert_eq!(offered("ask @", 5, &names), Some((4, vec!["Pip", "Honey"])));
-    assert_eq!(offered("ask @honey", 10, &names), None);
-    assert_eq!(offered("ask@ho", 6, &names), None);
+    let command = |name: &str| Command { name: name.into(), argument: "".into(), text: "".into() };
+    let options = Area { names: &["Pip", "Honey"], commands: &[command("/review"), command("/goal")], ..Area::DEFAULT };
+    let words = |text: &str, caret| offered(text, caret, &options).map(|(start, found)| (start, found.into_iter().map(|(word, ..)| word.into_owned()).collect::<Vec<_>>()));
+    assert_eq!(words("ask @ho about it", 7), Some((4, vec!["@Honey".into()])));
+    assert_eq!(words("ask @", 5), Some((4, vec!["@Pip".into(), "@Honey".into()])));
+    assert_eq!(words("ask @honey", 10), None);
+    assert_eq!(words("ask@ho", 6), None);
+    assert_eq!(words("then /", 6), Some((5, vec!["/review".into()])));
 }
 
 #[cfg(test)]
