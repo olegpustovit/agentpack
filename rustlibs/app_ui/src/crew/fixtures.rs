@@ -353,6 +353,23 @@ fn a_receipt_shows_what_the_turn_was_given_and_changes_the_live_fact() {
 }
 
 #[test]
+fn a_finished_threads_news_stands_where_its_line_stood() {
+    let (store, mut crew) = (Store::default(), crew_fixture());
+    let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
+    ui.set_a11y(true);
+    crew.threads[0].last_message = "All green".into();
+    let mut line = |working: bool, now: f64| {
+        (crew.threads[0].needs_you, crew.threads[0].working) = (false, working);
+        ui.frame(&FrameIn::new(300.0, 400.0).time(now), &mut |ui| { crew.draw_threads(ui, &store, &Route::Agents); }).unwrap();
+        ui.a11y_nodes().iter().find(|node| ui.a11y_name_of(node).starts_with("Dana ·")).map(|node| (node.rect.x, node.rect.y, node.rect.h, ui.a11y_name_of(node).contains("working")))
+    };
+    line(true, 1.0);
+    let (x, y, h, _) = line(true, 1.1).filter(|line| line.3).expect("the working line");
+    line(false, 1.2);
+    assert_eq!(line(false, 1.3), Some((x, y, h, false)));
+}
+
+#[test]
 fn an_agent_can_be_kept_off_this_machine_and_a_project_without_chats() {
     let mut stage = Stage::new("/agents/crew/fixture-agent?edit=1");
     stage.store.status = Some(app_core::readers::status::Status { node_name: Some("Own desk".into()), ..Default::default() });

@@ -95,7 +95,7 @@ impl Crew {
             ui.view_of("words", &shows, |ui| {
                 ui.column(Node::column().w(Size::Grow).h_px(h).justify(Justify::Center), |ui| {
                     ui.label(thread.title(), BODY.weight(weight).line_height(20.0).grow().ellipsis());
-                    ui.row(Node::row().w(Size::Grow).gap(S[1]), |ui| {
+                    let words = |ui: &mut Ui| { ui.row(Node::row().w(Size::Grow).gap(S[1]), |ui| {
                         let meta = META.line_height(17.0);
                         let age = utc_time_ms(&thread.updated_at).map(|at| format!("· {}", short_age(at, now)));
                         let age_w = age.as_ref().map_or(0.0, |age| ui.text_service().width(age, meta, None).unwrap_or(0.0) + S[1]);
@@ -112,7 +112,9 @@ impl Crew {
                         let label = clipped(ui, &text, style, width - age_w);
                         if failed { let _ = ui.text_line_box(&label, &text, style, &[pxui::TextSpan::new((text.len() - "failed".len()) as u32, text.len() as u32).color(kit::ink(kit::DANGER))]); }
                         if let Some(age) = &age { ui.label(age, meta); }
-                    });
+                    }); };
+                    // A finished thread casts its news in along the line.
+                    ui.row(Node::row().w(Size::Grow), |ui| if landed { crate::motion::arrive(ui, "landed", crate::motion::Move::Fill, 0.0, words); } else { words(ui) });
                 });
             });
         });
