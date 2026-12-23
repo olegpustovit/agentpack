@@ -1158,8 +1158,8 @@ impl NewSheet {
                     let index = options.iter().position(|option| option.id == setting.id)?;
                     picks.iter().find(|(row, _)| *row == index).map(|(_, pick)| *pick)
                 };
-                let action = self.config.draw(ui, &ConfigView { harness: &self.harness, options, pending: &pending, context: None, switch: false, missing: &[] });
-                if let Some(ConfigAction::Choose(index, pick)) = action {
+                let action = self.config.draw(ui, &ConfigView { harness: &self.harness, options, pending: &pending, context: None, switch: false, missing: &[], omp_roles: None });
+                if let Some(ConfigAction::Choose(index, pick) | ConfigAction::Toggle(index, pick)) = action {
                     if let Some((_, value)) = self.option_picks.iter_mut().find(|(row, _)| *row == index) { *value = pick; } else { self.option_picks.push((index, pick)); }
                     dirty = true;
                 }
@@ -1355,7 +1355,7 @@ pub fn fixture() -> NewSheet {
         use app_core::store::ConfigChoice;
         sheet.options.push(ConfigSetting { name: name.into(), id: id.into(), role, kind: ConfigKind::Choice {
             selected: 0,
-            choices: choices.into_iter().map(|name| ConfigChoice { id: name.into(), name: name.into(), group: "".into(), unavailable: false, dangerous: false }).collect(),
+            choices: choices.into_iter().map(|name| ConfigChoice { id: name.into(), name: name.into(), group: "".into(), unavailable: false, disabled_reason: None, dangerous: false }).collect(),
         } });
     }
     sheet

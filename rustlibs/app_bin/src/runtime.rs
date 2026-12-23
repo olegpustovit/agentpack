@@ -488,6 +488,8 @@ pub(super) struct ChatReads {
     options_asked: bool,
     agents_asked: bool,
     pub missing_agents: Vec<Box<str>>,
+    omp_roles_asked: bool,
+    pub omp_roles: Vec<(&'static str, Box<str>)>,
     pub details_failed: bool,
     pub details_unavailable: Option<&'static str>,
     pub earlier: Vec<Row>,
@@ -1919,6 +1921,11 @@ impl Runtime {
         self.chat_reads.agents_asked = self.net.command(Command::ChatAgents(self.chat_read_generation, row.node_id.clone()));
     }
 
+    pub fn load_chat_roles(&mut self, row: &app_core::store::SessionRow) {
+        if self.chat_reads.omp_roles_asked { return; }
+        self.chat_reads.omp_roles_asked = self.net.command(Command::ChatOmpRoles(self.chat_read_generation, row.node_id.clone()));
+    }
+
     pub fn load_chat_file(&mut self, path: Box<str>) {
         let Some(key) = self.selected.clone() else { return };
         let queued = self.net.command(Command::ChatFile(self.chat_read_generation, key, path.clone()));
@@ -2366,7 +2373,8 @@ impl Runtime {
                     if let Some(chat) = self.chat.as_mut().filter(|chat| chat.configuration.is_empty()) { chat.configuration = options; }
                 }
                 Message::ChatAgents(generation, missing) if generation == self.chat_read_generation => self.chat_reads.missing_agents = missing,
-                Message::ChatOptions(..) | Message::ChatAgents(..) => {}
+                Message::ChatOmpRoles(generation, roles) if generation == self.chat_read_generation => self.chat_reads.omp_roles = roles,
+                Message::ChatOptions(..) | Message::ChatAgents(..) | Message::ChatOmpRoles(..) => {}
                 Message::ChatFile(generation, path, result) if generation == self.chat_read_generation => {
                     if let Some((_, file)) = self.chat_reads.file.as_mut().filter(|(opened, _)| *opened == path) {
                         *file = Some(result);

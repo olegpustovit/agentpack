@@ -1588,23 +1588,26 @@ mod tests {
 
     #[test]
     fn parent_configuration_patches_carry_the_current_values_and_block_unavailable_choices() {
-        use crate::chat_config::Selection;
+        use crate::{chat_config::Selection, store::ConfigKind};
         let mut conversation = Conversation::default();
         let payload = br#"{"seq":1,"kind":"agent_configuration","payload":{"configOptions":[{"id":"model","name":"Model","type":"select","category":"model","currentValue":"small","options":[{"value":"small","name":"Small"},{"value":"large","name":"Large"},{"value":"missing","name":"Needs sign-in","disabledReason":"No sign-in"}]}]}}"#;
         let patch = conversation.ingest(payload).unwrap().unwrap().patch;
         let Patch::Configuration(mut options) = patch else { panic!("expected chat configuration"); };
         let [model] = options.as_mut_slice() else { panic!("expected one model setting"); };
-        assert!(Selection::from_option(model, 0).is_none());
-        assert!(Selection::from_option(model, 2).is_none());
-        let selected = Selection::from_option(model, 1).unwrap();
+        assert!(Selection::from_option(model, 0, None).is_none());
+        assert!(Selection::from_option(model, 2, None).is_none());
+        let ConfigKind::Choice { choices, .. } = &model.kind else { panic!("expected model options") };
+        assert_eq!(choices[2].disabled_reason.as_deref(), Some("No sign-in"));
+        let selected = Selection::from_option(model, 1, None).unwrap();
         assert_eq!(serde_json::to_value(&selected).unwrap(), "large");
         selected.apply(model);
-        assert!(Selection::from_option(model, 1).is_none());
+        assert!(Selection::from_option(model, 1, None).is_none());
         assert!(conversation.ingest(br#"{"seq":2,"kind":"config_option_update","payload":{"_subagent":"helper","configOptions":[]}}"#).unwrap().is_none());
         let patch = conversation.ingest(br#"{"seq":3,"kind":"config_option_update","payload":{"configOptions":[{"type":"boolean","id":"verbose","currentValue":false}]}}"#).unwrap().unwrap().patch;
         let Patch::Configuration(options) = patch else { panic!("expected replacement options"); };
         let [toggle] = options.as_slice() else { panic!("expected one toggle"); };
-        assert_eq!(serde_json::to_value(Selection::from_option(toggle, 1).unwrap()).unwrap(), true);
+        assert_eq!(serde_json::to_value(Selection::from_option(toggle, 1, None).unwrap()).unwrap(), true);
+        assert!(matches!(Selection::from_option(toggle, 0, Some(1)), Some(Selection::Toggle(false))));
     }
 
     #[test]

@@ -5,7 +5,7 @@ use app_core::readers::session_git::{web_url, AppLink, GitAction, GitResult, Git
 use app_core::store::SessionRow;
 use crate::kit::{self, Level, BODY, META, S, TEXT2};
 use crate::chat::popover::{menu, Picked, Row};
-use pxui::ui::{Edges, Justify, MenuItem, Node, Size};
+use pxui::ui::{Edges, Justify, Node, Size};
 use pxui::{Rect, Ui};
 
 const MACHINE: &str = "Machine's git settings";
@@ -50,7 +50,8 @@ pub struct SessionTools {
     review: Option<(Box<str>, Box<str>)>,
     place_line: Box<str>,
     merge_line: Box<str>,
-    menu: Option<Rect>,
+    menu: Option<(Rect, Option<usize>)>,
+    copied_until: f64,
     /// The identity menu's anchor and its lit row.
     identity: Option<(Rect, Option<usize>)>,
     inspected: bool,
@@ -112,7 +113,7 @@ impl SessionTools {
         if unchanged {
             self.load |= self.read_only && !read_only;
             if read_only {
-                self.action = None;
+                if !matches!(self.action, Some(Action::Open(_) | Action::Load(..))) { self.action = None; }
                 self.dialog = None;
                 self.previous = None;
                 self.rechecking = false;
@@ -134,7 +135,7 @@ impl SessionTools {
             } else {
                 row.name.clone()
             };
-            self.load = !read_only;
+            self.load = row.reachable;
         }
     }
 
@@ -143,10 +144,7 @@ impl SessionTools {
     }
 
     pub fn take_action(&mut self) -> Option<Action> {
-        if self.read_only {
-            return None;
-        }
-        self.action.take().or_else(|| {
+        self.action.take().filter(|action| !self.read_only || matches!(action, Action::Open(_) | Action::Load(..))).or_else(|| {
             std::mem::take(&mut self.load).then(|| {
                 Action::Load(
                     self.target.clone().expect("selected checkout"),
@@ -298,14 +296,16 @@ impl SessionTools {
     /// The worktree's rows of the chat's More menu: what each does, its text and whether it can be pressed.
     pub(super) fn menu(&self) -> impl Iterator<Item = (GitItem, &str, bool)> {
         let busy = self.pending || self.rechecking;
-        self.worktree().into_iter().flat_map(move |git| {
+        let existing = self.review.as_ref().map(|(label, _)| (GitItem::PullRequest, label.as_ref(), true));
+        let worktree = self.worktree();
+        worktree.into_iter().flat_map(move |git| {
             let changed = git.dirty + git.untracked != 0;
             let review = match &self.review {
                 Some((label, _)) => (GitItem::PullRequest, label.as_ref(), true),
                 None => (GitItem::PullRequest, "Create pull request…", !busy && git.ahead > 0 && !git.branch.is_empty()),
             };
             [(GitItem::Commit, if changed { "Commit…" } else { "Nothing to commit" }, changed && !busy), review]
-        })
+        }).chain(existing.filter(|_| worktree.is_none() && self.git.as_ref().is_some_and(|git| git.available && git.worktree)))
     }
 
     pub(super) fn choose(&mut self, item: GitItem) {
@@ -339,9 +339,9 @@ impl SessionTools {
             return dirty;
         };
         let live = git.writable_worktree() && !git.path.is_empty();
-        let mut menu = None;
+        let mut branch_menu = None;
         section(ui, "Branch", |ui| {
-            if live { menu = more_button(ui, "branch-actions", "Branch actions"); }
+            if live { branch_menu = more_button(ui, "branch-actions", "Branch actions"); }
         }, |ui| {
             if git.removed {
                 ui.label("Worktree removed. The chat stays readable.", META.wrap().grow());
@@ -352,10 +352,13 @@ impl SessionTools {
             if git.parked {
                 ui.label("Restored when you send.", *META);
             } else if !git.branch.is_empty() {
-                let url = self.review.as_ref().map(|(_, url)| url).or(git.pr.as_ref().map(|pr| &pr.url).filter(|url| web_url(url)));
-                match url {
-                    Some(url) => {
-                        if fact_link(ui, self.review.as_ref().map_or("Open pull request", |(label, _)| label), "Review", &self.review_status).clicked {
+                let review = match &git.pr {
+                    Some(pr) => web_url(&pr.url).then_some(("Open pull request", &pr.url)),
+                    None => self.review.as_ref().map(|(label, url)| (label.as_ref(), url)),
+                };
+                match review {
+                    Some((label, url)) => {
+                        if fact_link(ui, label, "Review", &self.review_status).clicked {
                             self.action = Some(Action::Open(url.clone()));
                             dirty = true;
                         }
@@ -364,17 +367,26 @@ impl SessionTools {
                 }
             }
         });
-        if let Some(anchor) = menu { self.menu = if self.menu.is_some() { None } else { Some(anchor) }; dirty = true; }
-        if let Some(anchor) = self.menu.filter(|_| live) {
-            let busy = self.pending || self.rechecking;
-            let items = [MenuItem::new("Copy path"), MenuItem::new(&self.merge_line).disabled(self.read_only || busy || git.ahead == 0)];
-            let menu = kit::menu_under(ui, "branch-menu", anchor, true, "Branch actions", &items);
-            match menu.chosen {
-                Some(0) => { let _ = ui.request_clipboard_write(&git.path); }
-                Some(1) => choose = Some(GitItem::Merge),
-                _ => {}
+        if let Some(anchor) = branch_menu { self.menu = if self.menu.is_some() { None } else { Some((anchor, None)) }; dirty = true; }
+        if let Some((anchor, lit)) = self.menu.as_mut().filter(|_| live) {
+            let left = self.copied_until - ui.now();
+            if left > 0.0 { ui.repaint_after(left); }
+            let items = [
+                Row::Item { text: if left > 0.0 { "Copied" } else { "Copy path" }, note: "", checked: None, keys: "", danger: false, off: false, action: false },
+                Row::Item { text: &self.merge_line, note: "", checked: None, keys: "", danger: false, off: self.read_only || self.pending || self.rechecking || git.ahead == 0, action: true },
+            ];
+            let height = crate::chat::popover::menu_height(&items);
+            let below = anchor.y + anchor.h + 4.0 + height;
+            let y = if below <= ui.content_rect().h - 5.0 { below } else { anchor.y - 4.0 };
+            match menu(ui, "branch-menu", "Branch actions", pxui::Point::new(anchor.x + anchor.w, y), 1.0, 150.0, false, &items, lit) {
+                Picked::Row(false) => {
+                    if ui.request_clipboard_write(&git.path).is_ok() { self.copied_until = ui.now() + 1.5; }
+                    dirty = true;
+                }
+                Picked::Row(true) => { self.menu = None; choose = Some(GitItem::Merge); dirty = true; }
+                Picked::Closed => { self.menu = None; dirty = true; }
+                Picked::Nothing => {}
             }
-            if menu.dismissed || menu.chosen.is_some() { self.menu = None; dirty = true; }
         }
         if let Some(item) = choose { self.choose(item); }
         dirty | self.draw_error(ui)
@@ -412,7 +424,7 @@ impl SessionTools {
         let own = commits.identities.iter().position(|row| row.id == commits.identity).unwrap_or(commits.identities.len());
         let name = |at: usize, label: &str| if at == own { label.to_owned() } else { format!("Restart with {label}") };
         let names: Vec<_> = commits.identities.iter().map(|row| &*row.label).chain([MACHINE]).enumerate().map(|(at, label)| name(at, label)).collect();
-        let mut rows: Vec<_> = names.iter().enumerate().map(|(at, text)| Row::Item { text, note: commits.identities.get(at).map_or("", |row| &row.email), keys: "", danger: false, off: false, action: at }).collect();
+        let mut rows: Vec<_> = names.iter().enumerate().map(|(at, text)| Row::Item { text, note: commits.identities.get(at).map_or("", |row| &row.email), checked: None, keys: "", danger: false, off: false, action: at }).collect();
         rows.insert(names.len() - 1, Row::head("No identity"));
         let picked = menu(ui, "identity-menu", "Change identity", pxui::Point::new(anchor.x, anchor.y - S[1]), 0.0, anchor.w, false, &rows, lit);
         if matches!(picked, Picked::Nothing) { return false; }
@@ -721,4 +733,54 @@ fn chat_git_conflict_renders_the_rebase_action_and_saved_review() {
         matches!(tools.take_action(), Some(Action::AskRebase(target, prompt))
         if target.session.as_ref() == "chat" && prompt.contains("feature/native") && prompt.contains("onto main"))
     );
+}
+
+#[test]
+fn branch_review_opens_the_displayed_pull_request() {
+    use app_core::readers::session_git::PullRequest;
+    use pxui::{testing, Role};
+
+    let session = SessionRow { id: "chat".into(), node_id: "peer".into(), directory: "/work/fixture".into(), transport: "acp".into(), ..SessionRow::default() };
+    let mut tools = conflict_fixture(&session);
+    let target = tools.target.clone().unwrap();
+    let git = tools.git.take().unwrap();
+    let url = "https://github.com/fixture/project/pull/42";
+    tools.loaded(&target, Ok(GitStatus {
+        pr: Some(PullRequest { number: 42, state: "MERGED".into(), url: url.into(), ..Default::default() }),
+        ..git
+    }), Vec::new());
+    let mut draw = |ui: &mut Ui| { tools.draw_branch(ui); };
+    let mut ui = crate::doc::frames(3, &mut draw);
+    let row = testing::find(&ui, Role::Button, "Open pull request").unwrap();
+    testing::click(&mut ui, f64::from(row.x + row.w / 2.0), f64::from(row.y + row.h / 2.0), &mut draw);
+    assert!(matches!(tools.take_action(), Some(Action::Open(opened)) if opened.as_ref() == url));
+}
+
+#[test]
+fn read_only_chat_can_open_its_existing_review() {
+    let session = SessionRow { id: "chat".into(), node_id: "peer".into(), directory: "/work/fixture".into(), transport: "acp".into(), ..SessionRow::default() };
+    let mut tools = conflict_fixture(&session);
+    let session = SessionRow { closed_at: Some("fixture".into()), ..session };
+    tools.select(Some(&session));
+    let (item, _, enabled) = tools.menu().next().unwrap();
+    assert!(enabled);
+    tools.choose(item);
+    tools.select(Some(&session));
+    assert!(matches!(tools.take_action(), Some(Action::Open(url)) if url.as_ref() == "https://github.com/fixture/project/compare/native"));
+}
+
+#[test]
+fn branch_copy_path_keeps_the_menu_open() {
+    use pxui::{testing, Role};
+
+    let session = SessionRow { id: "chat".into(), node_id: "peer".into(), directory: "/work/fixture".into(), transport: "acp".into(), ..SessionRow::default() };
+    let mut tools = fixture(&session);
+    let mut draw = |ui: &mut Ui| { tools.draw_branch(ui); };
+    let mut ui = crate::doc::frames(3, &mut draw);
+    for (role, label) in [(Role::Button, "Branch actions"), (Role::MenuItem, "Copy path")] {
+        let row = testing::find(&ui, role, label).unwrap();
+        testing::click(&mut ui, f64::from(row.x + row.w / 2.0), f64::from(row.y + row.h / 2.0), &mut draw);
+        testing::frame(&mut ui, &[], &mut draw);
+    }
+    assert!(testing::find(&ui, Role::MenuItem, "Copied").is_some());
 }

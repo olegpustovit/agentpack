@@ -150,6 +150,14 @@ const ROLES: [(&str, &str, &str); 16] = [
     ("modelRoles.image", "Image generation", "Model kinds"), ("modelRoles.web", "Web search", "Model kinds"), ("modelRoles.speech", "Speech", "Model kinds"),
     ("modelRoles.dictation", "Dictation", "Model kinds"), ("modelRoles.judge", "Judge", "Model kinds"),
 ];
+pub(crate) fn chat_roles(data: &system_panes::OmpSettings) -> Vec<(&'static str, Box<str>)> {
+    ROLES.iter().take_while(|(_, _, group)| *group == "Chat roles").filter_map(|(key, name, _)| {
+        let value = data.overridden(key).filter(|value| !value.is_null()).or_else(|| data.inherited(key))?.as_str()?;
+        system_panes::omp_role_model(value)?;
+        Some((*name, value.into()))
+    }).collect()
+}
+
 // Rows Oh My Pi's own tabs leave out.
 const SWITCHING: [(&str, &str, &str, &str); 5] = [
     ("cycleOrder", "array", "Cycle order", "Roles that Ctrl+P and the chat's model menu step through."),
@@ -224,4 +232,16 @@ pub(super) fn login(target: settings::AgentTarget, step: system_actions::LoginSt
         },
         expires: step.expires_at.as_deref().and_then(utc_time_ms).and_then(|at| clock((at / 1000) as i64)).map(Into::into),
     }
+}
+
+#[test]
+fn chat_roles_use_the_effective_machine_settings() {
+    let data = system_panes::OmpSettings {
+        values: Some([("modelRoles.default", "p/default:medium"), ("modelRoles.smol", "p/fast"), ("modelRoles.slow", "automatic"), ("modelRoles.image", "p/image")].into_iter().collect()),
+        network: Some([("modelRoles.default", "p/model:variant:high")].into_iter().collect()),
+        ..Default::default()
+    };
+    let roles = chat_roles(&data);
+    assert_eq!(roles, [("Default", "p/model:variant:high".into()), ("Fast", "p/fast".into())]);
+    assert_eq!(system_panes::omp_role_model(&roles[0].1), Some(("p/model:variant", "high")));
 }

@@ -472,6 +472,10 @@ impl LiveView {
         if let Some(row) = row.filter(|_| store.auth == Auth::SignedIn && !live.loading_chat()) {
             live.load_chat_options(row);
             if self.configuration.shows_agents() { live.load_missing_agents(row); }
+            if row.harness.as_ref() == "omp" && self.configuration.shows_models()
+                && live.configuration().iter().any(|option| option.role == app_core::store::ConfigRole::Model) {
+                live.load_chat_roles(row);
+            }
         }
         let earlier_cursor = live.chat_earlier_cursor();
         let (revision, commands) = live.commands();
@@ -746,6 +750,7 @@ impl LiveView {
                     parts: parts.filter(|_| !report), report, compact: can_compact(store, live),
                 }),
                 switch: true, missing: &live.chat_reads.missing_agents,
+                omp_roles: (harness == "omp").then_some(live.chat_reads.omp_roles.as_slice()),
             };
             configured = configuration.draw(ui, &view).map(Action::Configure);
         });
@@ -874,11 +879,21 @@ impl LiveView {
             Action::Configure(edit) if writable(store, runtime) => {
                 let options = runtime.configuration();
                 let operation = match edit {
-                    ConfigAction::Choose(index, value) => options.get(index).and_then(|option| {
-                        app_core::chat_config::Selection::from_option(option, value).map(|value| Operation::Configure {
-                            key: option.id.clone(), value,
-                        })
-                    }),
+                    ConfigAction::Role { model, effort } => {
+                        let operations = [Some(model), effort].map(|pick| pick.and_then(|(index, value)| {
+                            let option = options.get(index)?;
+                            config_operation(option, value, runtime.pending_configuration(option))
+                        }));
+                        for operation in operations.into_iter().flatten() {
+                            if !runtime.send(operation) { break; }
+                        }
+                        None
+                    }
+                    ConfigAction::OmpSettings => {
+                        shell.navigate(Route::System { query: Default::default(), anchor: Some(app_ui::settings::Pane::Omp.anchor().into()) });
+                        None
+                    }
+                    ConfigAction::Choose(index, value) | ConfigAction::Toggle(index, value) => options.get(index).and_then(|option| config_operation(option, value, runtime.pending_configuration(option))),
                     ConfigAction::ContinueWith(harness) => Some(Operation::ContinueWith(harness.into())),
                     ConfigAction::Compact | ConfigAction::Report => Some(Operation::Prompt {
                         text: if matches!(edit, ConfigAction::Compact) { "/compact" } else { "/context" }.into(),
@@ -1484,4 +1499,9 @@ fn crew_ask_click(asks: &[crew::Ask], button: &str) -> (u64, Box<str>) {
     }
     let Some(Action::CrewAnswer(seq, answer)) = action else { panic!("expected an answer to the request") };
     (seq, answer)
+}
+
+fn config_operation(option: &app_core::store::ConfigSetting, index: usize, pending: Option<usize>) -> Option<Operation> {
+    let value = app_core::chat_config::Selection::from_option(option, index, pending)?;
+    Some(Operation::Configure { key: option.id.clone(), value })
 }

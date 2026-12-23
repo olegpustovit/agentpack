@@ -374,6 +374,14 @@ fn omp_value(kind: &str, input: &str) -> Result<Value, ErrorKind> {
     matches_kind.then_some(value).ok_or(ErrorKind::InvalidResponse)
 }
 
+pub const OMP_LEVELS: [&str; 8] = ["off", "minimal", "low", "medium", "high", "xhigh", "max", "auto"];
+
+/// Only a known thinking level is a suffix. A model ID can contain a colon.
+pub fn omp_role_model(value: &str) -> Option<(&str, &str)> {
+    let slash = value.find('/')?;
+    Some(value.rsplit_once(':').filter(|(selector, level)| selector.len() > slash && OMP_LEVELS.contains(level)).unwrap_or((value, "")))
+}
+
 impl OmpSettings {
     pub fn inherited(&self, key: &str) -> Option<&Value> {
         lookup(self.values.as_ref()?, key)
@@ -867,7 +875,11 @@ impl Client {
     }
 
     pub fn omp_settings(&mut self) -> Result<OmpSettings, Error> {
-        decode(self.read("/api/omp/settings", None, Timeout::Default)?)
+        self.omp_settings_on(None)
+    }
+
+    pub fn omp_settings_on(&mut self, node: Option<&str>) -> Result<OmpSettings, Error> {
+        decode(self.read("/api/omp/settings", node, Timeout::Default)?)
     }
 
     pub fn omp_models(&mut self) -> Result<OmpCatalog, Error> {

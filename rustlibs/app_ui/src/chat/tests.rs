@@ -1,5 +1,5 @@
 use super::*;
-use crate::chat::{requests::Asker, Answer};
+use crate::chat::{requests::Asker, Answer, ChatConfig};
 use app_core::store::ChatItem;
 use pxui::{testing, FrameIn, Role};
 
@@ -177,6 +177,7 @@ fn composer_names_the_permission_mode() {
                 name: "Full access".into(),
                 group: "".into(),
                 unavailable: false,
+                disabled_reason: None,
                 dangerous: true,
             }],
         },
@@ -409,4 +410,84 @@ fn helper_card_prefers_its_harness_and_omits_separate_chat_tool_count() {
     });
     assert!(testing::find(&ui, Role::Label, "Codex · done · 1 tool").is_some());
     assert!(testing::find(&ui, Role::Label, "OpenCode · done").is_some());
+}
+
+fn config_frame(ui: &mut Ui, events: &[pxui::Event], draw: &mut dyn FnMut(&mut Ui)) {
+    ui.frame(&FrameIn::new(640.0, 600.0).events(events), draw).unwrap();
+}
+
+fn click_config(ui: &mut Ui, role: Role, name: &str, draw: &mut dyn FnMut(&mut Ui)) {
+    let row = testing::find(ui, role, name).unwrap();
+    let (x, y) = (f64::from(row.x + row.w / 2.0), f64::from(row.y + row.h / 2.0));
+    for kind in [pxui::Event::POINTER_PRESSED, pxui::Event::POINTER_RELEASED] {
+        config_frame(ui, &[pxui::Event::pointer(kind, 0, x, y)], draw);
+    }
+    config_frame(ui, &[], draw);
+}
+
+#[test]
+fn model_menu_explains_disabled_models_and_keeps_toggles_open() {
+    use app_core::store::{ConfigChoice, ConfigKind, ConfigRole, ConfigSetting};
+    use pxui::ui::Node;
+
+    let choice = |name: &str, reason: Option<&str>| ConfigChoice {
+        id: name.into(), name: name.into(), group: "".into(), unavailable: reason.is_some(), disabled_reason: reason.map(Box::from), dangerous: false,
+    };
+    let options = vec![
+        ConfigSetting { id: "model".into(), name: "Model".into(), role: ConfigRole::Model, kind: ConfigKind::Choice { selected: 0, choices: vec![choice("Small", None), choice("Large", Some("Needs sign-in"))] } },
+        ConfigSetting { id: "fast".into(), name: "Fast mode".into(), role: ConfigRole::Other, kind: ConfigKind::Toggle(false) },
+        ConfigSetting { id: "verbosity".into(), name: "Verbosity".into(), role: ConfigRole::Other, kind: ConfigKind::Choice { selected: 0, choices: vec![choice("Brief", None)] } },
+    ];
+    let mut store = app_core::fixtures::store();
+    store.chats[0].config = options;
+    let options = &store.chats[0].config;
+    let mut config = ChatConfig::new(&store.chats[0]);
+    let mut draw = |ui: &mut Ui| {
+        ui.node("space", Node::DEFAULT.h_px(500.0));
+        if let Some(action) = config.draw(ui, &ConfigView { harness: "codex", options, pending: &|_| None, context: None, switch: false, missing: &[], omp_roles: None }) { config.apply(action); }
+    };
+    let mut ui = crate::doc::frames(0, &mut draw);
+    for _ in 0..3 { config_frame(&mut ui, &[], &mut draw); }
+    click_config(&mut ui, Role::Button, "Small", &mut draw);
+    click_config(&mut ui, Role::Button, "Choose a model", &mut draw);
+    assert!(testing::find(&ui, Role::MenuItem, "Large · Needs sign-in").is_some());
+    let checked = |ui: &Ui, name| ui.a11y_nodes().iter().any(|node| node.is_role(Role::MenuItem) && ui.a11y_name_of(node) == name && node.states & pxui::A11yStates::CHECKED.bits() != 0);
+    assert!(checked(&ui, "Small") && checked(&ui, "Brief") && !checked(&ui, "Fast mode"));
+    click_config(&mut ui, Role::MenuItem, "Fast mode", &mut draw);
+    assert!(checked(&ui, "Fast mode"));
+}
+
+#[test]
+fn omp_model_menu_picks_roles_and_opens_settings() {
+    use app_core::store::{ConfigChoice, ConfigKind, ConfigRole, ConfigSetting};
+    use pxui::ui::Node;
+
+    let select = |name: &str, role, ids: &[&str]| ConfigSetting {
+        id: name.into(), name: name.into(), role,
+        kind: ConfigKind::Choice { selected: 0, choices: ids.iter().map(|&id| ConfigChoice {
+            id: id.into(), name: id.into(), group: "".into(), unavailable: false, disabled_reason: None, dangerous: false,
+        }).collect() },
+    };
+    let options = [select("model", ConfigRole::Model, &["p/small", "p/large"]), select("effort", ConfigRole::Effort, &["low", "high"])];
+    let roles = [("Thinking", "p/large:high".into()), ("Fast", "p/small:medium".into()), ("Missing", "p/missing:high".into())];
+    for (name, expected) in [("Thinking · p/large", (1, Some((1, 1)))), ("Fast · p/small", (0, None)), ("Oh My Pi settings…", (2, None))] {
+        let mut config = ChatConfig::default();
+        let mut picked = None;
+        let mut draw = |ui: &mut Ui| {
+            ui.node("space", Node::DEFAULT.h_px(500.0));
+            match config.draw(ui, &ConfigView { harness: "omp", options: &options, pending: &|_| None, context: None, switch: false, missing: &[], omp_roles: Some(&roles) }) {
+                Some(ConfigAction::Role { model: (0, model), effort }) => picked = Some((model, effort)),
+                Some(ConfigAction::OmpSettings) => picked = Some((2, None)),
+                _ => {}
+            }
+        };
+        let mut ui = crate::doc::frames(0, &mut draw);
+        for _ in 0..3 { config_frame(&mut ui, &[], &mut draw); }
+        click_config(&mut ui, Role::Button, "p/small, low effort", &mut draw);
+        click_config(&mut ui, Role::Button, "Choose a model", &mut draw);
+        assert!(testing::find(&ui, Role::Label, "Roles").is_some());
+        assert!(testing::find(&ui, Role::MenuItem, "Missing · p/missing").is_none());
+        click_config(&mut ui, Role::MenuItem, name, &mut draw);
+        assert_eq!(picked, Some(expected));
+    }
 }

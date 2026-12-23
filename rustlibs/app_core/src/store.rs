@@ -384,6 +384,7 @@ pub struct ConfigChoice {
     pub name: Box<str>,
     pub group: Box<str>,
     pub unavailable: bool,
+    pub disabled_reason: Option<Box<str>>,
     pub dangerous: bool,
 }
 

@@ -4,10 +4,11 @@ use pxui::theme::ColorToken;
 use pxui::ui::{Edges, Justify, Look, Node, Overlay, Size, States};
 use pxui::{KeyCode, Mods, Point, Pressable, Response, Role, Stroke, Ui};
 
+#[derive(Clone, Copy)]
 pub(crate) enum Row<'a, A> {
     Head { text: &'a str, pad: Edges, weight: u16 },
     Gap(f32),
-    Item { text: &'a str, note: &'a str, keys: &'a str, danger: bool, off: bool, action: A },
+    Item { text: &'a str, note: &'a str, keys: &'a str, checked: Option<bool>, danger: bool, off: bool, action: A },
     More { text: &'a str, open: bool, action: A },
 }
 
@@ -32,14 +33,24 @@ impl<'a, A: Copy> Row<'a, A> {
     }
 }
 
-pub(crate) fn menu_width<A>(ui: &mut Ui, rows: &[Row<'_, A>], min_w: f32) -> f32 {
+fn menu_metrics<'a, A: Copy + 'a>(ui: &mut Ui, rows: &impl Fn(&mut dyn FnMut(Row<'a, A>)), min_w: f32) -> (f32, f32, usize) {
     let mut text = ui.text_service();
-    rows.iter().fold(min_w, |w, row| w.max(match row {
-        Row::Item { text: label, .. } => text.width(label, *BODY, None).unwrap_or(0.0) + 28.0,
-        Row::More { text: label, .. } => text.width(label, *BODY, None).unwrap_or(0.0) + 52.0,
-        Row::Head { text: label, weight, .. } => text.width(label, META.weight(*weight), None).unwrap_or(0.0) + 26.0,
-        Row::Gap(_) => 0.0,
-    }).ceil()).min(512.0)
+    let (mut width, mut height, mut count) = (min_w, 4.0, 0);
+    rows(&mut |row| {
+        height += row.height();
+        count += 1;
+        let row_width = match row {
+            Row::Item { text: label, note, checked, keys, .. } => text.width(label, *BODY, None).unwrap_or(0.0) + 28.0
+                + if note.is_empty() { 0.0 } else { text.width(note, *BODY, None).unwrap_or(0.0) + 3.0 }
+                + if checked.is_some() { 18.0 } else { 0.0 }
+                + if keys.is_empty() { 0.0 } else { text.width(keys, *META, None).unwrap_or(0.0) + S[1] },
+            Row::More { text: label, .. } => text.width(label, *BODY, None).unwrap_or(0.0) + 52.0,
+            Row::Head { text: label, weight, .. } => text.width(label, META.weight(weight), None).unwrap_or(0.0) + 26.0,
+            Row::Gap(_) => 0.0,
+        };
+        width = width.max(row_width.ceil());
+    });
+    (width.min(512.0), height.min(448.0), count)
 }
 
 /// A ringed sheet, "pad" inside. The stroke only picks the theme's popup look over its panel look.
@@ -59,40 +70,67 @@ pub(crate) fn menu_height<A: Copy>(rows: &[Row<'_, A>]) -> f32 { (rows.iter().ma
 /// A menu with headings that ends at "at.y"; "along" of its width lies left of "at.x". An attached menu belongs to the popover under it.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn menu<A: Copy>(ui: &mut Ui, key: &'static str, name: &str, at: Point, along: f32, min_w: f32, attached: bool, rows: &[Row<'_, A>], lit: &mut Option<usize>) -> Picked<A> {
-    let w = menu_width(ui, rows, min_w);
-    let h = menu_height(rows).min(at.y - S[3]);
+    menu_rows(ui, key, name, at, along, min_w, attached, &|emit| rows.iter().copied().for_each(emit), lit).0
+}
+
+/// The same menu for rows generated on demand, such as a model catalog.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn menu_rows<'a, A: Copy + 'a>(ui: &mut Ui, key: &'static str, name: &str, at: Point, along: f32, min_w: f32, attached: bool, rows: &impl Fn(&mut dyn FnMut(Row<'a, A>)), lit: &mut Option<usize>) -> (Picked<A>, f32) {
+    let (w, height, count) = menu_metrics(ui, rows, min_w);
+    let h = height.min(at.y - S[3]);
     let mut picked = Picked::Nothing;
-    let step = if ui.key_pressed(KeyCode::ArrowDown, Mods::NONE) { 1 } else if ui.key_pressed(KeyCode::ArrowUp, Mods::NONE) { rows.len() - 1 } else { 0 };
-    if step != 0 && rows.iter().any(|row| row.action().is_some()) {
-        let mut next = lit.map_or(if step == 1 { 0 } else { rows.len() - 1 }, |lit| (lit + step) % rows.len());
-        while rows[next].action().is_none() { next = (next + step) % rows.len(); }
-        *lit = Some(next);
+    let down = ui.key_pressed(KeyCode::ArrowDown, Mods::NONE);
+    if count > 0 && (down || ui.key_pressed(KeyCode::ArrowUp, Mods::NONE)) {
+        let start = if down { lit.map_or(0, |i| i + 1) } else { lit.unwrap_or(0) + count - 1 } % count;
+        let mut i = 0;
+        let mut nearest = count;
+        let mut next = None;
+        rows(&mut |row| {
+            if row.action().is_some() {
+                let distance = if down { (i + count - start) % count } else { (start + count - i) % count };
+                if distance < nearest { (nearest, next) = (distance, Some(i)); }
+            }
+            i += 1;
+        });
+        if next.is_some() { *lit = next; }
     }
-    if ui.key_pressed(KeyCode::Enter, Mods::NONE) {
-        if let Some(action) = lit.and_then(|lit| rows.get(lit)).and_then(Row::action) { picked = Picked::Row(action); }
-    }
+    let activate = lit.filter(|_| ui.key_pressed(KeyCode::Enter, Mods::NONE));
     let at = Point::new((at.x - w * along).min(ui.content_rect().w - w - S[3]).max(S[3]), at.y - h);
     let overlay = Overlay::DEFAULT.name(name).at(at).w_px(w).h_px(h).max_h_px(h);
     let overlay = if attached { overlay.attached() } else { overlay };
     let popup = popover(ui, key, &overlay, true, S[0], |ui| {
-        for (i, row) in rows.iter().enumerate() {
-            match row {
+        let mut index = 0;
+        rows(&mut |row| {
+            let i = index;
+            index += 1;
+            if activate == Some(i) {
+                if let Some(action) = row.action() { picked = Picked::Row(action); }
+            }
+            match &row {
                 Row::Head { text, pad, weight } => { ui.id(i as u64, |ui| { ui.row(kit::FIT.h_px(row.height()).padding(*pad), |ui| { ui.label(text, META.weight(*weight)); }); }); }
                 Row::Gap(h) => { ui.id(i as u64, |ui| { ui.node("gap", Node::DEFAULT.h_px(*h)); }); }
-                Row::Item { text, note, keys, danger, off, action } => {
+                Row::Item { text, note, keys, checked, danger, off, action } => {
                     let press = menu_row(ui, i, *lit == Some(i), *danger, *off, |ui, color| {
                         let quiet = if color == TEXT { TEXT2 } else { color };
+                        if let Some(checked) = checked {
+                            ui.row(kit::FIT.w_px(15.0), |ui| { if *checked { ui.label("✓", BODY.color(color)); } });
+                        }
                         ui.row(kit::FIT.gap(3.0), |ui| {
                             let text = ui.label(text, BODY.color(color).ellipsis());
                             if *off { super::fade(ui, &text, color, 0.4); }
-                            if !note.is_empty() { ui.label(note, BODY.color(quiet)); }
+                            if !note.is_empty() { ui.label(note, BODY.color(quiet).ellipsis()); }
                         });
                         if !keys.is_empty() {
                             ui.row(Node::row().w(Size::Grow).justify(Justify::End), |ui| { ui.label(keys, META.color(quiet)); });
                         }
                     });
-                    ui.a11y_name(&press.handle, text);
-                    ui.set_role(&press.handle, Role::MenuItem, if *off { pxui::A11yStates::NONE } else { pxui::A11yStates::ENABLED });
+                    ui.a11y_name(&press.handle, &app_core::text::Text::joined(" · ", [*text, *note]));
+                    let mut states = if *off { pxui::A11yStates::NONE } else { pxui::A11yStates::ENABLED };
+                    if let Some(checked) = checked {
+                        states = states.with(pxui::A11yStates::CHECKABLE);
+                        if *checked { states = states.with(pxui::A11yStates::CHECKED); }
+                    }
+                    ui.set_role(&press.handle, Role::MenuItem, states);
                     if ui.signal(&press.handle).hovered { *lit = Some(i); }
                     if press.clicked && !off { picked = Picked::Row(*action); }
                 }
@@ -107,9 +145,9 @@ pub(crate) fn menu<A: Copy>(ui: &mut Ui, key: &'static str, name: &str, at: Poin
                     if press.clicked || (!open && ui.signal(&press.handle).hovered) { picked = Picked::Row(*action); }
                 }
             }
-        }
+        });
     });
-    if popup.open { picked } else { Picked::Closed }
+    (if popup.open { picked } else { Picked::Closed }, w)
 }
 
 fn menu_row(ui: &mut Ui, key: usize, lit: bool, danger: bool, off: bool, mut f: impl FnMut(&mut Ui, ColorToken)) -> Response {

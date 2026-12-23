@@ -61,6 +61,7 @@ pub(super) enum Command {
     ChatFile(u64, ChatKey, Box<str>),
     ChatOptions(u64, ChatKey, app_core::readers::launch::StartOptions),
     ChatAgents(u64, Box<str>),
+    ChatOmpRoles(u64, Box<str>),
     ChatEarlier(u64, ChatKey, u64),
     LaunchRead(u64, Box<str>, app_ui::shell::new_session::Read),
     StartSession(Box<str>, app_core::readers::launch::Start, bool),
@@ -128,6 +129,7 @@ pub(super) enum Message {
     ChatFile(u64, Box<str>, Result<TextFile, Error>),
     ChatOptions(u64, Vec<app_core::store::ConfigSetting>),
     ChatAgents(u64, Vec<Box<str>>),
+    ChatOmpRoles(u64, Vec<(&'static str, Box<str>)>),
     ChatEarlier(u64, Result<app_core::conversation::Earlier, Error>),
     LaunchRead(u64, app_ui::shell::new_session::Read, Result<app_ui::shell::new_session::Data, Error>),
     StartRecorded(Box<str>),
@@ -731,6 +733,11 @@ impl Network {
             Command::ChatAgents(generation, node) => self.beside(publish, move |client, publish| {
                 let agents = client.agents(Some(&node), false).unwrap_or_default();
                 publish(Message::ChatAgents(generation, agents.into_iter().filter(|agent| !agent.installed).map(|agent| agent.harness).collect()));
+                None
+            }),
+            Command::ChatOmpRoles(generation, node) => self.beside(publish, move |client, publish| {
+                let roles = client.omp_settings_on(Some(&node)).map(|data| crate::system_data::chat_roles(&data)).unwrap_or_default();
+                publish(Message::ChatOmpRoles(generation, roles));
                 None
             }),
             Command::ChatEarlier(generation, key, before) => self.beside(publish, move |client, publish| {
