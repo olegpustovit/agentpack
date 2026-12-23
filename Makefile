@@ -46,7 +46,7 @@ ifeq ($(OS),Windows_NT)
 EXE := .exe
 endif
 
-.PHONY: help all build release install uninstall check-clean fmt fmt-check lint test ci ci-full ci-full-run gate hotfix app-hotfix hotfix-rollout check-release-targets hooks release-check artifact dev-deploy local-release public-smoke host-smoke rust-release ship-minor ship-patch ship-dev
+.PHONY: help all build release install uninstall check-clean fmt fmt-check lint test ci ci-full ci-full-run gate hotfix app-hotfix hotfix-rollout check-release-targets hooks release-check artifact dev-deploy local-release publish-release public-smoke host-smoke rust-release ship-minor ship-patch ship-dev
 .PHONY: app-lib app-build app-run app-test app-perf app-perf-idle check-app-counting app-bundle app-install dmg apns-key
 .DEFAULT_GOAL := help
 
@@ -57,6 +57,7 @@ help:
 	@echo "install          install the native archive in AGENTPACK_INSTALL_DIR"
 	@echo "release-check    verify the native archive, installers, WAL and gateway startup"
 	@echo "local-release    build archives and install on HOSTS"
+	@echo "publish-release  build, sign, notarize and publish the tagged HEAD from this Mac"
 	@echo "dev-deploy       install a qualified archive set using RUST_RELEASE_OUTPUT"
 	@echo "ci               run the Rust host and release checks"
 	@echo "ci-full          also run the host and native app suites and pxui gate"
@@ -298,6 +299,9 @@ local-release:
 	RUST_RELEASE_LIBRARIES="$(RUST_RELEASE_LIBRARIES)" \
 	    RUST_RELEASE_OUTPUT="$(RUST_RELEASE_OUTPUT)" ./scripts/local-release.sh $(HOSTS)
 	$(MAKE) public-smoke
+
+publish-release:
+	bash scripts/publish-release.sh
 
 dev-deploy:
 	./scripts/local-release.sh --check-cutover-only oracle-vm $(HOSTS)

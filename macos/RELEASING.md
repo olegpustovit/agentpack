@@ -52,7 +52,8 @@ For a local signed build, keep every Apple credential in one Agentpack Vault sec
 Send "use Apple for release" as its own message in the release chat, then:
 
 ```sh
-scripts/with-apple.sh make dmg VERSION="$version"
+scripts/with-apple.sh make publish-release   # the whole release: every platform, the disk image, the appcast and the cask
+scripts/with-apple.sh make dmg VERSION="$version"   # only the disk image
 scripts/with-apple.sh make testflight VERSION="$version" BUILD=N
 make apns-key   # on the Main gateway's machine
 ```

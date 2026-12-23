@@ -5,7 +5,7 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 PLATFORM=${AP_LINUX_PLATFORM:-}
 SUFFIX=${PLATFORM:+-${PLATFORM#linux/}}
 TARGET="$ROOT/rustlibs/target-linux$SUFFIX"
-NAME=ap-native-agentpack$SUFFIX
+NAME=${AP_LINUX_NAME:-ap-native-agentpack}$SUFFIX
 IMAGE=ubuntu:24.04
 if ! command -v docker >/dev/null; then echo docker missing >&2; exit 1; fi
 ensure() {

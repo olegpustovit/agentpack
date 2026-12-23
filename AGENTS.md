@@ -14,6 +14,14 @@ All downloaded trees, the metadata index, and your **`local/`** mirror live unde
 
 A state migration or a wire-format change can break mesh compatibility. Publish it as a stable release or a development release with `make ship-dev` before deploying it to another machine. The pre-push hook warns about migrations pushed without a new product tag. A change to `ap-host` only goes through the hotfix lane below.
 
+**Never wait for GitHub to build (owner requirement).** GitHub only hosts release files. The fastest route to people comes first:
+
+1. **App on the Macs, 1–2 minutes:** focused tests, then `scripts/with-apple.sh make app-hotfix` on the Mac mini. `make app-hotfix` does the same on Linux.
+2. **Gateways:** `make hotfix-rollout` in the background. It gates, tags, pushes and swaps every machine.
+3. **Release:** `scripts/with-apple.sh make publish-release` on the Mac mini, once the tag is pushed. It builds all targets on our own machines, signs, notarizes, checks and uploads them through the GitHub API, updates the Homebrew cask, then cancels the workflow the tag started. `scripts/publish-release.sh --rehearse` runs the same steps unsigned and publishes nothing; run it after changing a release script.
+
+The tag's workflow in `.github/workflows/release.yml` is the fallback for when the Mac mini cannot build or the chat lacks the Apple secret. Never start work that waits for it otherwise.
+
 **Ship to machines locally, not through GitHub.** Updating the owner's machines never waits for GitHub Actions or a published release:
 
 1. Commit, then `make ship-patch` (or `ship-dev`) for the version tag; a GitHub release is optional and never blocks the rollout.
@@ -38,13 +46,13 @@ Each step prints one timed line. A gate or rollout can outlast an agent shell's 
 
 Product GitHub releases (tags `v*`), when published, must begin with copyable, version-pinned install commands for every supported operating-system family: the shell installer for macOS/Linux and the PowerShell installer for Windows. Generate these commands in `scripts/rust-release.py` from the product tag so each release installs its own archives. Both installer scripts and `checksums.txt` must be attached to the same release, and release validation must fail if any command or asset declaration is removed.
 
-The pinned DB library bundles SQLite. The Rust host and native libraries build with Cargo. Linux release builds use the glibc 2.17 target through cargo-zigbuild. The release workflow checks WAL and a real state exchange on each target before publishing.
+The pinned DB library bundles SQLite. The Rust host and native libraries build with Cargo. Linux release builds use the glibc 2.17 target through cargo-zigbuild. Publishing checks WAL and a real state exchange on macOS and both Linux targets first; Windows runs only in the release workflow, because no Windows machine is left in the mesh.
 
 Before a Rust host release, run `python3 -u scripts/soak-rust-host.py --binary /path/to/candidate/ap --go-binary /path/to/go-0.14.37/ap` on the Mac mini. Use a candidate extracted with its published library pins. The script runs fresh and live-Go-worker gateways for 15 minutes each in separate loopback-only homes and checks the first HTTPS requests against a fixture CA. The hosted release runs the short TLS gate against the packaged macOS ARM64 host.
 
 Installer scripts must default to the user-owned `$HOME/.local/bin` directory on every platform. They may create that directory and replace the `agentpack` executable inside it, but must never edit shell startup files, change the current process environment, or persistently modify the user's `PATH`. `AGENTPACK_INSTALL_DIR` is the only supported destination override.
 
-Headless model prompts and exact-response launch checks are optional local checks; account quotas or expired credentials must not block a release. The release workflow is the required validation for the package, installers, snapshot configuration and published assets. Everything else runs locally through `make ci` and the Git hooks. Docs are not auto-published.
+Headless model prompts and exact-response launch checks are optional local checks; account quotas or expired credentials must not block a release. `make publish-release` is the required validation for the package, installers and published assets; the release workflow repeats it as the fallback. Everything else runs locally through `make ci` and the Git hooks. Docs are not auto-published.
 
 The Agentpack app is the interactive client for the gateway. Modes are edited with `ap mode list|show|create|delete|enable|disable|base`.
 
