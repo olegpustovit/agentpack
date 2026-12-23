@@ -285,16 +285,11 @@ impl Crew {
         let live = store.sessions.iter().find(|row| row.id.as_ref() == id);
         let label = live.map(build_list::session_label);
         let title = label.as_ref().map_or(if title.is_empty() { "Build" } else { title }, |label| label);
-        let state = match live.map(|row| build_list::glyph(store, row, now_ms())) {
-            Some(Glyph::NeedsYou) => "needs you",
-            Some(Glyph::Running) => "working",
-            Some(_) => "done",
-            None => state,
-        };
+        let state = build_state(live.map(|row| build_list::glyph(store, row, now_ms())), state);
         let bold = !matches!(state, "done" | "completed");
         let chats = live.map_or(0, |row| started(store, &row.id));
         let chats = match chats { 0 => Text::default(), 1 => "1 chat".into(), _ => text!("{chats} chats") };
-        let place = live.map_or([result, "", ""], |row| [chats.as_str(), build_list::project_label(row), build_list::machine_name(store, row)]);
+        let place = live.map_or([result, "", ""], |row| [if state == "failed" { result } else { chats.as_str() }, build_list::project_label(row), build_list::machine_name(store, row)]);
         let node = live.map_or(node, |row| &row.node_id);
         let card = ui.pressable("build-card", Node::column().w(Size::Grow).padding(Edges::new(2.0 + S[4], S[0], 0.0, S[0])).role(Role::Link), &Pressable::DEFAULT.look(&kit::WASH), |ui, _| {
             let style = SMALL.weight(650).line_height(20.0);
@@ -626,6 +621,25 @@ impl Crew {
 pub(super) enum HeadMenu { Harness, More }
 
 /// Opens the latest reply's context, or closes it.
+/// What a build's card says: a chat at work first, then how the build ended.
+fn build_state(live: Option<Glyph>, state: &str) -> &str {
+    match live {
+        Some(Glyph::NeedsYou) => "needs you",
+        Some(Glyph::Running) => "working",
+        Some(_) if state != "failed" => "done",
+        _ => state,
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_build_that_failed_never_says_done() {
+    assert_eq!(build_state(Some(Glyph::Idle), "failed"), "failed");
+    assert_eq!(build_state(Some(Glyph::Idle), "finished"), "done");
+    assert_eq!(build_state(Some(Glyph::Running), "failed"), "working");
+    assert_eq!(build_state(None, "completed"), "completed");
+}
+
 fn context_route(thread: &Thread, context: Option<&str>) -> Route {
     Route::Thread { id: thread.id.clone(), context: if context.is_some() { None } else { thread.context.as_ref().map(|row| Box::from(row.key.split('@').next().unwrap_or_default())).or_else(|| thread.replied.last().cloned()) } }
 }

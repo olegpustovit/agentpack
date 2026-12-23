@@ -611,6 +611,7 @@ impl Launcher {
             let start = sessions::start::CrewBuildStart {
                 id: &build.session_id,
                 project: &project,
+                title: &build.title,
                 prompt: &prompt,
             };
             let (_, launch) = sessions::start::crew_chat(
@@ -721,6 +722,9 @@ fn reconcile_one(
     let publish = matches!(status, "needs_you" | "finished" | "failed");
     if publish {
         build.result = summary(db, &session, cursor)?;
+        if status == "failed" && build.result.is_empty() {
+            build.result = failure_reason(db, &session)?;
+        }
     }
     let result = build.summary(false);
     if let Some(old) = old {
@@ -755,6 +759,13 @@ fn reconcile_one(
         }
     }
     update(db, account, id, &item, &build)
+}
+
+/// The last error the chat showed, such as why its agent did not start.
+fn failure_reason(db: &mut Handle, session: &[u8]) -> Result<String, Failure> {
+    Ok(rows(db, "SELECT substr(trim(coalesce(json_extract(body,'$.payload.title'),'')||': '||coalesce(json_extract(body,'$.payload.description'),''),': '),1,1024)
+        FROM conversation_events WHERE session_id=? AND kind='notice' AND json_extract(body,'$.payload.severity')='error' ORDER BY seq DESC LIMIT 1",
+        &[session], 1, db_string)?.pop().unwrap_or_default())
 }
 
 fn summary(db: &mut Handle, session: &[u8], after: i64) -> Result<String, Failure> {

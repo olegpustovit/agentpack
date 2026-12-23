@@ -831,6 +831,7 @@ const INSERT_CHAT: &[u8] = b"INSERT INTO sessions (id,last_used,folder_id,name,d
 pub(in crate::gateway) struct CrewBuildStart<'a> {
     pub id: &'a str,
     pub project: &'a str,
+    pub title: &'a str,
     pub prompt: &'a str,
 }
 
@@ -922,8 +923,9 @@ pub(in crate::gateway) fn crew_chat(
             exec(
                 db,
                 &[
-                    b"UPDATE sessions SET project_key=? WHERE id=?",
+                    b"UPDATE sessions SET project_key=?,title=? WHERE id=?",
                     &text_param(build.project),
+                    &text_param(build.title),
                     &text_param(&id),
                 ],
             )?;
