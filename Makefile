@@ -16,7 +16,7 @@ APP_BIN_FEATURES = $(strip $(if $(filter 1,$(COUNTING)),counting) $(if $(filter 
 APP_BIN_FEATURES_FLAG = $(if $(APP_BIN_FEATURES),--features "$(APP_BIN_FEATURES)")
 APP_BUILD_CMD = build
 # The shipped app names its sources without the folders of the machine that built it.
-APP_PATHS_ENV = $(if $(filter app,$(APP_PROFILE)),RUSTFLAGS="$$RUSTFLAGS --remap-path-prefix=$${CARGO_HOME:-$$HOME/.cargo}/registry/src/index.crates.io-1949cf8c6b5b557f/= --remap-path-prefix=$(CURDIR)/=")
+APP_PATHS_ENV = $(if $(filter app,$(APP_PROFILE)),RUSTFLAGS="$$RUSTFLAGS --remap-path-prefix=$${CARGO_HOME:-$$HOME/.cargo}/registry/src/index.crates.io-1949cf8c6b5b557f/= --remap-path-prefix=$(CURDIR)/= $(APP_CODEGEN)")
 APP_BUNDLE_DIR = $(abspath $(CARGO_TARGET_DIR))/bundle
 MACOS_APP_INSTALL_DIR ?= /Applications
 MACOS_ARCHIVES ?= dist
@@ -35,7 +35,9 @@ APP_PXUI_ABI = libpxui.so.2
 ifeq ($(shell uname -s),Linux)
 # The Ubuntu 24.04 release loader supports RELR. Use rustc's bundled lld on both architectures.
 APP_BUILD_CMD = $(if $(filter app,$(APP_PROFILE)),rustc,build)
-APP_RELR_FLAGS = -- -C "link-arg=-B$$("$${RUSTC:-rustc}" --print target-libdir)/../bin/gcc-ld" -C link-arg=-fuse-ld=lld -C link-arg=-Wl,-z,pack-relative-relocs,--icf=all -C link-arg=-Wl,--no-eh-frame-hdr,-T,$(CURDIR)/linux/no-unwind.ld
+# Repeated code becomes shared functions, as on arm64 by default; on x86-64 that needs code without a red zone.
+APP_CODEGEN = $(if $(filter x86_64,$(shell uname -m)),-C no-redzone=yes)
+APP_RELR_FLAGS = -- $(if $(APP_CODEGEN),-C llvm-args=-enable-machine-outliner=always) -C "link-arg=-B$$("$${RUSTC:-rustc}" --print target-libdir)/../bin/gcc-ld" -C link-arg=-fuse-ld=lld -C link-arg=-Wl,-z,pack-relative-relocs,--icf=all -C link-arg=-Wl,--no-eh-frame-hdr,-T,$(CURDIR)/linux/no-unwind.ld
 APP_LINK_FLAGS = $(if $(filter app,$(APP_PROFILE)),$(APP_RELR_FLAGS))
 APP_STRIP = $(if $(filter app,$(APP_PROFILE)),strip --remove-section=.comment "$(APP_PRODUCTS)/agentpack-app")
 endif
