@@ -61,6 +61,7 @@ pub struct Queued<'a> {
     pub images: usize,
     pub steering: bool,
     pub editable: bool,
+    pub send_description: &'static str,
 }
 
 pub enum QueueEdit {
@@ -411,6 +412,10 @@ impl Composer {
         (1..value.len()).find(|&at| value.as_bytes()[at..].get(..query.len()).is_some_and(|part| part.eq_ignore_ascii_case(query.as_bytes())))
     }
 
+    pub fn restore_queue_editor(&mut self, id: Box<str>, text: String) {
+        if self.editing.is_none() { self.editing = Some((id, text)); }
+    }
+
     /// A message waiting for the turn, with what can still be done to it.
     pub fn queue_row(&mut self, ui: &mut Ui, row: &Queued<'_>) -> Option<QueueEdit> {
         let mut out = None;
@@ -423,7 +428,8 @@ impl Composer {
                     let save = field.focused && ui.key_pressed(KeyCode::Enter, Mods::NONE);
                     if let Some(next) = field.changed { *text = next; }
                     if small_edge(ui, "save", "Save").clicked || save {
-                        if !text.trim().is_empty() { out = Some(QueueEdit::Save(text.trim().to_owned())); }
+                        if text.trim().is_empty() { return; }
+                        out = Some(QueueEdit::Save(text.trim().to_owned()));
                     } else if !(field.focused && ui.key_pressed(KeyCode::Escape, Mods::NONE)) {
                         return;
                     }
@@ -447,7 +453,12 @@ impl Composer {
                     }
                 });
                 if !row.editable { return; }
-                if !row.steering && small(ui, "send-now", "Send now").clicked { out = Some(QueueEdit::SendNow); }
+                if !row.steering {
+                    let send = small(ui, "send-now", "Send now");
+                    ui.tooltip(&send.handle, row.send_description);
+                    ui.a11y_name(&send.handle, row.send_description);
+                    if send.clicked { out = Some(QueueEdit::SendNow); }
+                }
                 let edit = small(ui, "edit", "Edit");
                 ui.a11y_name(&edit.handle, "Edit queued message");
                 if edit.clicked { self.editing = Some((row.key.into(), row.text.into())); }

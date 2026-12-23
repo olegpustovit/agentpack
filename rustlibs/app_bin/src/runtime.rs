@@ -522,6 +522,7 @@ pub(super) struct Runtime {
     focused: bool,
     notices: Notices,
     pub sends: Vec<Sending>,
+    pub failed_queue_edits: Vec<(ChatKey, Box<str>, Box<str>)>,
     pub draft_receipts: Vec<u64>,
     next_send: u64,
     failure: Option<(Error, &'static str, Option<FailureRetry>)>,
@@ -610,6 +611,7 @@ impl Runtime {
             focused: false,
             notices: Notices::default(),
             sends: Vec::new(),
+            failed_queue_edits: Vec::new(),
             draft_receipts: Vec::new(),
             next_send: 0,
             failure: None,
@@ -2042,6 +2044,9 @@ impl Runtime {
             operation: operation.clone(),
         }) {
             self.show_error(ErrorKind::Unreachable.into(), failure_text(&operation));
+            if let Operation::EditQueue { id, text } = operation {
+                self.failed_queue_edits.push((key, id, text));
+            }
             return false;
         }
         self.next_send = tag;
@@ -2491,6 +2496,9 @@ impl Runtime {
                                 .operation()
                                 .map_or("Couldn't send a Crew message", failure_text);
                             send.error = Some(error.clone());
+                            if let Some(Operation::EditQueue { id, text }) = send.operation() {
+                                self.failed_queue_edits.push((send.key.clone(), id.clone(), text.clone()));
+                            }
                             if self.selected.as_ref() != Some(&send.key) || !self.visible {
                                 self.show_send_error(error, text, tag);
                             }
@@ -2751,6 +2759,7 @@ impl Runtime {
         shell.new_sheet.reset();
         shell.session_tools.select(None);
         self.sends.clear();
+        self.failed_queue_edits.clear();
         self.draft_receipts.clear();
         shell.sessions_changed();
         shell.build.clear_history();

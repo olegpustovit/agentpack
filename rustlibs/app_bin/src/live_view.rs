@@ -477,7 +477,15 @@ impl LiveView {
                 self.drafts[i].composer.refresh_hints(commands, live.file_hints());
             }
         }
-        let redraw = self.earlier_cursor != earlier_cursor || commands_changed;
+        let mut redraw = self.earlier_cursor != earlier_cursor || commands_changed;
+        if let Some((key, slot)) = live.selected.as_ref().zip(self.draft.map(|i| &mut self.drafts[i])) {
+            live.failed_queue_edits.retain_mut(|(target, id, text)| {
+                if target != key { return true; }
+                slot.composer.restore_queue_editor(std::mem::take(id), std::mem::take(text).into());
+                redraw = true;
+                false
+            });
+        }
         self.earlier_cursor = earlier_cursor;
         let rows = selected_rows(store, live);
         let earlier = earlier_rows(live, rows);
@@ -679,12 +687,24 @@ impl LiveView {
         let composer = &mut self.drafts[self.draft?].composer;
         let requests = live.controls().map_or(0, |controls| controls.requests.len());
         let request = active_request(live).filter(|_| editable);
+        let state = session.map_or("", |row| row.conversation_state.as_ref());
+        let held = state == "needs_you" || request.is_some();
+        let steering = session.and_then(|row| row.agent_capabilities.as_ref()).is_some_and(|caps| caps.steering);
+        let send_description = if held { "Send now dismisses the question and sends." }
+            else if steering { "Send now adds the queued message to the current turn." }
+            else { "Send now interrupts the current turn and sends the queued message." };
         let mut next = false;
         if let Some(controls) = live.controls() {
             app_ui::chat::column(ui, pxui::ui::Edges::ZERO, |ui| { ui.column(pxui::ui::Node::column().w(pxui::Size::Grow).gap(4.0), |ui| {
                 for queued in controls.queue.iter().filter(|row| !row.from_agent && !queue_changing(live, row)) {
                     next |= !queued.steering;
-                    let row = Queued { key: &queued.id, text: &queued.text, images: queued.files.len(), steering: queued.steering, editable };
+                    let text = live.sends.iter().rev().filter(|send| {
+                        Some(&send.key) == live.selected.as_ref() && send.state == SendState::Pending
+                    }).find_map(|send| match send.operation() {
+                        Some(Operation::EditQueue { id, text }) if *id == queued.id => Some(text.as_ref()),
+                        _ => None,
+                    }).unwrap_or(&queued.text);
+                    let row = Queued { key: &queued.id, text, images: queued.files.len(), steering: queued.steering, editable, send_description };
                     if let Some(edit) = composer.queue_row(ui, &row) { action = Some(Action::Queue(queued.id.clone(), edit)); }
                 }
                 // Replies of helpers reach the agent by themselves: how many are waiting is all there is to know.
@@ -712,9 +732,6 @@ impl LiveView {
             let asker = Asker { agent, scope: &scope, count: requests };
             if let Some(answer) = self.dock.draw(ui, std::slice::from_ref(request), &asker) { action = Some(Action::Answer(answer)); }
         }
-        let state = session.map_or("", |row| row.conversation_state.as_ref());
-        let held = state == "needs_you" || request.is_some();
-        let steering = session.and_then(|row| row.agent_capabilities.as_ref()).is_some_and(|caps| caps.steering);
         let placeholder = if held || next || (state == "working" && !steering) { "Message · sends after this turn" } else { "Message" };
         let ask = Ask { placeholder, agent, attachments: true, queued: next && !held && session.is_some_and(|row| row.reachable), images: Some(images) };
         let configuration = &mut self.configuration;
