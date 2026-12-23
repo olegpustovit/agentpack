@@ -469,6 +469,7 @@ impl Shell {
             }
             self.new_sheet.sync(&self.route);
         }
+        kit::leaving_menu(ui);
         dirty
     }
 

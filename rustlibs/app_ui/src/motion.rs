@@ -117,6 +117,9 @@ pub fn next<K: Into<Key>>(ui: &mut Ui, key: K, f: impl FnMut(&mut Ui)) -> Handle
     part(ui, key, place, Move::Feed, f)
 }
 
+#[cfg(test)]
+pub(crate) fn test_on(on: bool) { ON.set(on); }
+
 fn still(ui: &Ui) -> bool { !ON.get() || ui.tokens().reduced_motion }
 
 /// Whether the page has been there long enough that what appears now is news.
