@@ -1389,7 +1389,8 @@ impl Runtime {
                 let request = SystemRequest::Project(target, Action::Artifact(ArtifactAction::List));
                 self.show_system_error(error, "Saved. Couldn't refresh local items", Some(Box::new(request)));
             }
-            SystemData::Project(target, Ok(reply @ app_ui::shell::project::Reply::Chats(_)), _) => {
+            SystemData::Project(target, Ok(reply @ (app_ui::shell::project::Reply::Chats(_)
+                | app_ui::shell::project::Reply::CheckoutsRemoved(_))), _) => {
                 shell.project.replace(&target, reply);
             }
             SystemData::Project(target, result, failure) if matches!(&shell.route, Route::Project { machine, folder, .. } if target.matches(machine, folder)) => {

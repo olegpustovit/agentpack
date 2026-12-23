@@ -467,8 +467,8 @@ impl Request {
                     let git = client.bind_project_git(&target, binding.as_ref()).and_then(|()| client.project_git(&target)).map(ProjectReply::Git);
                     vec![Data::Project(target, git, "Couldn’t change who commits in this project")]
                 }
-                ProjectAction::RemoveCheckout(directory, force) => {
-                    let outcome = client.remove_checkout(&target.machine, &directory, force).map(|outcome| ProjectReply::CheckoutRemoved(directory, outcome));
+                ProjectAction::RemoveCheckouts(directories, force) => {
+                    let outcome = client.remove_checkouts(&target.machine, directories, force).map(ProjectReply::CheckoutsRemoved);
                     vec![Data::Project(target, outcome, "Couldn't remove the checkout")]
                 }
                 ProjectAction::Package(action) => {

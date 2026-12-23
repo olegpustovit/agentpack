@@ -1,6 +1,6 @@
 //! Who agents commit as in a project's folder, and the checkouts a machine keeps of it.
 use super::{Target, encode};
-use crate::client::{Client, Error, ErrorKind, Options, Timeout};
+use crate::client::{Client, Error, Options, Timeout};
 use crate::readers::{decode, session_git::CommitsAs};
 use serde::Deserialize;
 use serde_json::json;
@@ -18,8 +18,8 @@ pub struct Binding {
 }
 
 /// What the machine did with a checkout it was asked to remove.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Removed { Gone, Dirty, OpenChat }
+#[derive(Debug, PartialEq, Eq)]
+pub enum Removed { Gone, Dirty, OpenChat, Failed(Box<str>) }
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
@@ -49,15 +49,19 @@ impl Client {
         self.project_write(target, method, "/api/git-identity-bindings", body)
     }
 
-    pub fn remove_checkout(&mut self, machine: &str, directory: &str, force: bool) -> Result<Removed, Error> {
-        let body = json!({"directories": [directory], "force": force}).to_string();
-        let outcomes: Outcomes = decode(self.request(Method::DELETE, "/api/projects/checkouts", Some(body.as_bytes()), Options { node: Some(machine), timeout: Some(Timeout::Minute.duration()), ..Options::default() })?)?;
-        let outcome = outcomes.results.into_iter().find(|row| &*row.directory == directory).ok_or(ErrorKind::InvalidResponse)?;
-        match &*outcome.error {
-            _ if outcome.removed || outcome.forgotten => Ok(Removed::Gone),
-            "dirty" if !force => Ok(Removed::Dirty),
-            "open_chat" if !force => Ok(Removed::OpenChat),
-            _ => Err(ErrorKind::InvalidResponse.into()),
-        }
+    pub fn remove_checkouts(&mut self, machine: &str, directories: Vec<Box<str>>, force: bool) -> Result<Vec<(Box<str>, Removed)>, Error> {
+        let body = json!({"directories": directories, "force": force}).to_string();
+        let mut outcomes: Outcomes = decode(self.request(Method::DELETE, "/api/projects/checkouts", Some(body.as_bytes()), Options { node: Some(machine), timeout: Some(Timeout::Minute.duration()), ..Options::default() })?)?;
+        Ok(directories.into_iter().map(|directory| {
+            let outcome = outcomes.results.iter().position(|row| row.directory == directory).map(|at| outcomes.results.swap_remove(at));
+            let removed = match outcome {
+                Some(row) if row.removed || row.forgotten => Removed::Gone,
+                Some(row) if !force && row.error.as_ref() == "dirty" => Removed::Dirty,
+                Some(row) if !force && row.error.as_ref() == "open_chat" => Removed::OpenChat,
+                Some(row) if !row.error.is_empty() => Removed::Failed(row.error),
+                _ => Removed::Failed("The machine did not remove this checkout.".into()),
+            };
+            (directory, removed)
+        }).collect())
     }
 }

@@ -94,7 +94,7 @@ pub enum Action {
     OpenApp(Box<str>),
     Git(Option<Binding>),
     /// Removes a checkout; true takes its uncommitted changes and open chats along.
-    RemoveCheckout(Box<str>, bool),
+    RemoveCheckouts(Vec<Box<str>>, bool),
     /// Reads the page again.
     Reload,
     ReadChats,
@@ -108,7 +108,7 @@ pub enum Reply {
     Package(PackageReply),
     App(AppReply),
     Git(Option<CommitsAs>),
-    CheckoutRemoved(Box<str>, Removed),
+    CheckoutsRemoved(Vec<(Box<str>, Removed)>),
 }
 
 pub struct Details {
@@ -328,7 +328,7 @@ impl ProjectPage {
                     }
                 }
                 Reply::Git(git) => if let Some(details) = &mut self.details { details.git = Ok(git); },
-                Reply::CheckoutRemoved(directory, outcome) => self.places.removed(directory, outcome),
+                Reply::CheckoutsRemoved(outcomes) => self.places.removed(outcomes),
                 Reply::App(reply) => {
                     if let Some(apps) = self.apps.reply(reply) {
                         if let Some(details) = &mut self.details {
@@ -344,6 +344,7 @@ impl ProjectPage {
     pub fn failed(&mut self, target: &Target, kind: ErrorKind) {
         if self.target.as_ref() == Some(target) {
             if self.details.is_none() { self.read_failure = Some(kind.clone()); }
+            self.places.removal_failed();
             self.artifacts.fail();
             self.busy = false;
             self.apps.failed(kind);
@@ -367,7 +368,7 @@ impl ProjectPage {
                 apps::AppCommand::Open(url) => Action::OpenApp(url),
             }))
             .or_else(|| self.places.binding.take().map(Action::Git))
-            .or_else(|| self.places.remove.take().map(|(directory, force)| Action::RemoveCheckout(directory, force)))
+            .or_else(|| self.places.take_removal().map(|(directories, force)| Action::RemoveCheckouts(directories, force)))
             .or_else(|| self.artifacts.take().map(Action::Artifact))
             .or_else(|| self.snapshots.take().map(Action::Snapshot))?;
         self.busy = true;
@@ -559,9 +560,12 @@ impl ProjectPage {
                     dirty |= self.artifacts.draw(ui, true, self.busy);
                 }
             }
-            let folders = self.places.folders(row);
-            if folders.len() > 1 {
-                ledger::group(ui, "Folders", Line::Plain, |ui| open = self.places.draw_folders(ui, &folders, target, !self.busy).or(open.take()));
+            let folders = row.checkouts.as_deref().unwrap_or_default();
+            if self.places.show_folders(folders) {
+                let enabled = !self.busy && peer.is_none_or(|peer| peer.online);
+                ledger::group(ui, "Folders", Line::Plain, |ui| {
+                    open = self.places.draw_folders(ui, folders, target, enabled, &mut dirty).or(open.take());
+                });
             }
             if ready {
                 match &details.git {
