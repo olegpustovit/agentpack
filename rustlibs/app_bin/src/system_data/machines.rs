@@ -146,6 +146,14 @@ fn optional_quietly<T>(result: Result<T, Error>) -> Result<Option<T>, Error> {
     }
 }
 
+// A second unavailable endpoint must not hide the machine-info error.
+fn detail_optional<T>(result: Result<T, Error>, needs_update: &mut bool, tolerate: bool) -> Result<Option<T>, Error> {
+    match optional(result, needs_update) {
+        Err(error) if tolerate && error.kind != ErrorKind::SignedOut => Ok(None),
+        result => result,
+    }
+}
+
 fn read_detail(client: &mut Client, row: &mut system::Machine) -> Result<(), Error> {
     let now = now();
     let peer = if row.local { None } else {
@@ -155,7 +163,13 @@ fn read_detail(client: &mut Client, row: &mut system::Machine) -> Result<(), Err
     let mut version = row.gateway.version.clone();
     if row.gateway.online && row.member {
         let node = (!row.local).then_some(row.gateway.id.as_ref());
-        if let Some(info) = optional(client.machine_info(node, false), &mut row.needs_update)? {
+        let info = match client.machine_info(node, false) {
+            Ok(info) => Some(info),
+            Err(error) if error.kind == ErrorKind::SignedOut => return Err(error),
+            Err(error) if error.kind == ErrorKind::NeedsUpdate => { row.needs_update = true; None }
+            Err(error) => { detail.failure = Some(error); None }
+        };
+        if let Some(info) = info {
             let accounts = optional_quietly(client.agents(node, false))?.unwrap_or_default();
             let mut facts = vec![format!("{} {}", info.os, info.arch), plural(u64::from(info.cores), "core")];
             facts.extend(info.memory.filter(|memory| *memory > 0).map(bytes));
@@ -174,10 +188,11 @@ fn read_detail(client: &mut Client, row: &mut system::Machine) -> Result<(), Err
             version = Some(info.version);
         }
         let key = row.gateway.id.as_ref();
+        let tolerate = detail.failure.is_some();
         row.maintenance = system::Maintenance {
-            update: optional(client.machine_update(key), &mut row.needs_update)?,
-            worktrees: optional(client.machine_worktrees(key), &mut row.needs_update)?.map(|rows| worktrees(rows.worktrees, now)),
-            settings: optional(client.machine_worktree_settings(key), &mut row.needs_update)?,
+            update: detail_optional(client.machine_update(key), &mut row.needs_update, tolerate)?,
+            worktrees: detail_optional(client.machine_worktrees(key), &mut row.needs_update, tolerate)?.map(|rows| worktrees(rows.worktrees, now)),
+            settings: detail_optional(client.machine_worktree_settings(key), &mut row.needs_update, tolerate)?,
         };
     }
     let state = if row.gateway.online {

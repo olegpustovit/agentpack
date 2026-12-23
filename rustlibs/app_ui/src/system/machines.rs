@@ -48,6 +48,7 @@ pub struct Machine {
 
 #[derive(Default)]
 pub struct MachineDetail {
+    pub failure: Option<app_core::client::Error>,
     pub state: Box<str>,
     pub system: Option<Box<str>>,
     pub disk: Option<Box<str>>,
@@ -207,6 +208,11 @@ impl Machines {
             let detail = row.detail.as_ref();
             if self.maintenance.draw_update(ui, row) {
                 next = Some(Route::System { query: SystemQuery::default(), anchor: Some("problems".into()) });
+            }
+            if let Some(error) = detail.and_then(|detail| detail.failure.as_ref()).filter(|_| self.maintenance.job(id).is_none()) {
+                if kit::read_failure(ui, "retry-machine-detail", "Couldn't read details", error) {
+                    self.maintenance.queue(MachineAction::ReadDetails(id.into()));
+                }
             }
             if let Some(low) = detail.and_then(|detail| detail.low_disk.as_ref()) {
                 ui.label(low, BODY.weight(600).grow().wrap());

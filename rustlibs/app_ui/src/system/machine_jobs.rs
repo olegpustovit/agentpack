@@ -10,6 +10,7 @@ use super::Machine;
 use crate::kit::{self, Level, Tone, BODY, CTL, S};
 
 pub enum MachineAction {
+    ReadDetails(Box<str>),
     Update(Box<str>),
     Worktrees(Box<str>, WorktreeAction),
     /// Ask a mesh machine to sync now.

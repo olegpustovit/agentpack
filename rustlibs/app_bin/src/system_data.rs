@@ -200,6 +200,7 @@ impl Request {
             Self::Settings(_) => "Couldn't update settings",
             Self::ChangePeer(_, true) => "Couldn't add the machine",
             Self::ChangePeer(_, false) => "Couldn't remove the machine",
+            Self::Machine(system::MachineAction::ReadDetails(_)) => "Couldn't read details",
             Self::Machine(system::MachineAction::Update(_)) | Self::MachinePoll(_) => "Couldn't update Agentpack",
             Self::Machine(system::MachineAction::Worktrees(..)) => "Couldn't update the worktrees",
             Self::Machine(system::MachineAction::Sync(_)) => "Couldn't sync the machine",
@@ -499,6 +500,7 @@ impl Request {
                 if add { client.add_removed_peer(&id)?; } else { client.remove_peer(&id)?; }
                 collect(client, &Page::Machine(id))?
             }
+            Self::Machine(system::MachineAction::ReadDetails(id)) => collect(client, &Page::Machine(id))?,
             Self::Machine(system::MachineAction::Update(id)) => {
                 let result = client.start_machine_update(&id);
                 vec![Data::MachineUpdate(id, result)]

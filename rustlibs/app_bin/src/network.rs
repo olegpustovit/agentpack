@@ -752,6 +752,9 @@ impl Network {
                 self.system_page.clone_from(&page);
                 if let Some(page) = page { self.read_page(page, None, publish); }
             }
+            Command::System(SystemRequest::Machine(app_ui::system::MachineAction::ReadDetails(id))) => {
+                self.read_page(SystemPage::Machine(id), None, publish);
+            }
             Command::System(mut request) => {
                 let failure = request.failure();
                 if let Some((node, change)) = request.replayable() {

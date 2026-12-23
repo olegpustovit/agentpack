@@ -266,3 +266,26 @@ fn settings_links_reveal_the_heading_after_late_sections_arrive() {
         visible(&ui, title);
     }
 }
+
+#[test]
+fn machine_detail_failure_shows_cause_and_trace_and_retries() {
+    use super::{MachineAction, Store, System};
+    use app_core::client::{Error, ErrorKind};
+    use pxui::{testing, FrameIn, Role, Ui};
+
+    let mut rows = machines_fixture();
+    let machine = rows.iter_mut().find(|row| row.gateway.id.as_ref() == "fixture-build").unwrap();
+    machine.detail.as_mut().unwrap().failure = Some(Error { kind: ErrorKind::Status(503), trace: Some("fixture-machine-trace".into()) });
+    let mut system = System::default();
+    system.machines.replace(rows);
+    let store = Store::default();
+    let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
+    ui.set_a11y(true);
+    let mut build = |ui: &mut Ui| { system.draw_machine(ui, &store, "fixture-build"); };
+    ui.frame(&FrameIn::new(1200.0, 800.0), &mut build).unwrap();
+    assert!(testing::find(&ui, Role::Label, "Couldn't read details: HTTP 503").is_some());
+    assert!(testing::find(&ui, Role::Label, "Trace fixture-machine-trace").is_some());
+    let retry = testing::find(&ui, Role::Button, "Retry").unwrap();
+    press(&mut ui, retry, &mut build);
+    assert!(matches!(system.machines.take_action(), Some(MachineAction::ReadDetails(node)) if &*node == "fixture-build"));
+}

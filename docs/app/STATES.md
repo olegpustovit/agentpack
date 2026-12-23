@@ -24,3 +24,5 @@ A queued message shows edited text while Save is pending. A rejected Save reopen
 The message composer's context menu offers Attach files and Paste.
 
 A failed memory read says “Couldn't load memory” with its cause, request trace when available, and Retry.
+
+A failed machine details read says “Couldn't read details” with its cause, request trace when available, and Retry.
