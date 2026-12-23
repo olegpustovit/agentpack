@@ -538,7 +538,8 @@ impl Request {
                 let result = client.set_crew_thread_harness(&thread, rev, harness);
                 vec![Data::CrewHarness(thread, harness, result)]
             }
-            Self::SaveAgent(draft) => {
+            Self::SaveAgent(mut draft) => {
+                if let Some(own) = draft.exclude_machines.iter_mut().find(|id| &***id == "local") { *own = client.identity()?.node.id; }
                 let row = client.save_crew_agent(&system_panes::AgentDraft {
                     id: draft.id.as_deref(),
                     rev: draft.rev,

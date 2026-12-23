@@ -353,6 +353,21 @@ fn a_receipt_shows_what_the_turn_was_given_and_changes_the_live_fact() {
 }
 
 #[test]
+fn an_agent_can_be_kept_off_this_machine_and_a_project_without_chats() {
+    let mut stage = Stage::new("/agents/crew/fixture-agent?edit=1");
+    stage.store.status = Some(app_core::readers::status::Status { node_name: Some("Own desk".into()), ..Default::default() });
+    stage.store.projects = vec![app_core::readers::sessions::Project { key: Some("github.com/fixture/quiet".into()), ..Default::default() }];
+    stage.click(Role::Button, "More");
+    stage.click(Role::Button, "Exclude a machine: Exclude a machine");
+    stage.click(Role::ListItem, "Own desk");
+    stage.click(Role::Button, "Exclude a project: Exclude a project");
+    stage.click(Role::ListItem, "quiet");
+    assert!(stage.shows("Remove exclusion Own desk") && stage.shows("Remove exclusion quiet"));
+    stage.click(Role::Button, "Save");
+    assert!(matches!(stage.crew.take_action(), Some(Action::SaveAgent(draft)) if *draft.exclude_machines == ["local".into()] && *draft.exclude_projects == ["github.com/fixture/quiet".into()]));
+}
+
+#[test]
 fn a_right_click_on_a_thread_leads_to_its_agents_settings() {
     let mut stage = Stage::new("/agents");
     let draw = |stage: &mut Stage, events: &[Event]| {

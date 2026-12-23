@@ -66,7 +66,7 @@ enum Source {
 }
 
 /// This gateway's own machine.
-const LOCAL: &str = "local";
+pub(crate) const LOCAL: &str = "local";
 
 struct OwnAgent {
     id: Box<str>,
