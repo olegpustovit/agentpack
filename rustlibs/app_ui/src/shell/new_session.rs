@@ -733,7 +733,7 @@ impl NewSheet {
         ui.row(Node::row().w(Size::Grow).wrap().gap(4.0).padding(Edges::ZERO.t(17.0)), |ui| dirty |= self.draw_sentence(ui, store, crew, &mut picking));
         dirty |= self.draw_source(ui, picking.anchor());
         dirty |= self.draw_failed_read(ui);
-        if !self.terminal { dirty |= self.draw_message(ui); }
+        if !self.terminal { dirty |= self.draw_message(ui, store); }
         let packages = self.show_packages(store);
         ui.row(Node::row().w(Size::Grow).gap(S[4]).align(Align::Start).padding(Edges::ZERO.t(S[3])), |ui| {
             ui.row(Node::row().w(Size::Grow).gap(S[4]).wrap().align(Align::Center), |ui| {
@@ -887,13 +887,16 @@ impl NewSheet {
     }
 
     /// The first message and its files.
-    fn draw_message(&mut self, ui: &mut Ui) -> bool {
+    fn draw_message(&mut self, ui: &mut Ui, store: &Store) -> bool {
         let before = self.prompt.len();
+        let command = if ui.platform() == pxui::Platform::Apple { pxui::Mods::META } else { pxui::Mods::CTRL };
+        let mut enter = ui.key_pressed(pxui::KeyCode::Enter, command);
         ui.column(Node::column().w(Size::Grow).padding(Edges::ZERO.t(S[5])), |ui| {
-            area(ui, "first-message", &mut self.prompt, &Area { name: "First message", placeholder: if self.resuming { "Message (optional)" } else { "Message" }, body: *kit::CHAT, line: 21.75, min: 120.0, max: 360.0, pad: S[3], ..Area::DEFAULT });
+            enter |= area(ui, "first-message", &mut self.prompt, &Area { name: "First message", placeholder: if self.resuming { "Message (optional)" } else { "Message" }, body: *kit::CHAT, line: 21.75, min: 120.0, max: 360.0, pad: S[3], enter: !kit::phone(), ..Area::DEFAULT });
         });
         let mut dirty = before != self.prompt.len();
-        let command = if ui.platform() == pxui::Platform::Apple { pxui::Mods::META } else { pxui::Mods::CTRL };
+        // A phone keyboard's Return stays a new line.
+        if enter && self.start_enabled(store) { (self.start, self.include_packages, dirty) = (true, self.show_packages(store), true); }
         if ui.key_pressed(pxui::KeyCode::Char('v'), command) { let _ = ui.request_media_paste(); }
         let mut remove = None;
         for (i, file) in self.images.iter().enumerate() {
@@ -1267,6 +1270,18 @@ fn new_session_sheet_submits_the_selected_chat_and_keeps_progress_on_failure() {
         sheet.draw_progress(ui, &route);
     });
     assert!(testing::find(&ui, Role::Button, "Retry").is_some());
+}
+
+#[test]
+fn enter_in_the_first_message_starts_the_chat() {
+    use pxui::{doc, testing, ui::Role};
+    let mut sheet = fixture();
+    let mut build = |ui: &mut Ui| { sheet.draw(ui, &Store::default(), &Crew::default()); };
+    let mut ui = doc::frames(3, &mut build);
+    let field = testing::find(&ui, Role::TextArea, "First message").unwrap();
+    testing::click(&mut ui, (field.x + 20.0) as f64, (field.y + 20.0) as f64, &mut build);
+    testing::key(&mut ui, pxui::KeyCode::Enter, &mut build);
+    assert_eq!(&*sheet.take_start().expect("Enter starts").1.first_message, "Check the fixture");
 }
 
 #[test]

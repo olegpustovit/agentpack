@@ -315,7 +315,7 @@ impl Settings {
     }
 
     fn draw_browser(&mut self, ui: &mut Ui, ledger: Ledger) {
-        ledger.group(ui, "This browser", First::Word, |_| {}, |ui| {
+        ledger.group(ui, "This device", First::Word, |_| {}, |ui| {
             let current = THEMES.iter().find(|(theme, _)| *theme == self.theme).map_or("", |(_, name)| name);
             let unknown = self.theme == ThemePreference::System && ui.system_appearance() == pxui::Appearance::Unknown;
             ledger.lead(ui, "Theme", unknown.then_some(&"The system doesn't say. Using Light." as &dyn fmt::Display), false, First::Word, |ui| {
