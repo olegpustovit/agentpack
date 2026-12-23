@@ -654,7 +654,7 @@ impl LiveView {
                     action = Some(Action::Navigate(next));
                 }
                 action = load.or(sent).or(way.map(Action::SignIn)).or(action.take());
-                if action.is_none() && !reads.earlier_pending && !reads.earlier_failed && self.rows.near_top(ui) {
+                if action.is_none() && !reads.earlier_pending && !reads.earlier_failed && reads.earlier_unavailable.is_none() && self.rows.near_top(ui) {
                     action = before.map(Action::Earlier);
                 }
                 if let Some(message) = self.rows.take_message_action() {
