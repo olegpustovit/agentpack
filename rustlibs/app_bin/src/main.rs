@@ -183,6 +183,10 @@ fn run() -> Result<(), String> {
 }
 
 fn main() -> std::process::ExitCode {
+    // SDL otherwise locks an iPhone window to the orientation of its opening size, which is landscape.
+    // First statement of main: no thread reads the environment yet.
+    #[cfg(target_os = "ios")]
+    std::env::set_var("SDL_ORIENTATIONS", "Portrait LandscapeLeft LandscapeRight");
     #[cfg(any(target_os = "macos", target_os = "ios", target_os = "linux"))]
     let result = run();
     #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))]
