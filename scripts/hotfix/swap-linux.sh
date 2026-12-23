@@ -3,8 +3,16 @@
 set -eu
 version=$1
 unit=agentpack-gateway
-release=$(readlink -f "$HOME/.local/lib/agentpack/current")
-status=${AGENTPACK_STATUS_URL:-http://127.0.0.1:7420/api/status}
+release=$HOME/.local/lib/agentpack/current
+address=127.0.0.1:7420
+if [ -e "$release" ]; then
+    release=$(readlink -f "$release")
+else
+    # An installed command serves its own gateway on the address it recorded.
+    release=$HOME/.local/bin
+    address=$(sed -n 's/.*"address" *: *"\([^"]*\)".*/\1/p' "$HOME/.local/share/agentpack/network/node.json")
+fi
+status=${AGENTPACK_STATUS_URL:-http://$address/api/status}
 healthy() { curl -fsS --max-time 3 "$status" 2>/dev/null | grep -q '"claimed":true'; }
 gateway() { systemctl --user show -p MainPID --value "$unit"; }
 chmod +x /tmp/ap-new

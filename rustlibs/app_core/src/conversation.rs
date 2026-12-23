@@ -1738,7 +1738,7 @@ mod tests {
         assert_eq!(removed.requests.len(), 1);
         let resolved = controls(br#"{"seq":6,"kind":"permission_result","payload":{"requestId":"req","optionId":"allow"}}"#);
         assert!(resolved.requests.is_empty() && !resolved.unsaved);
-        assert!(controls(br#"{"seq":5,"kind":"persistence","payload":{"failing":true}}"#).unsaved);
+        assert!(controls(br#"{"seq":7,"kind":"persistence","payload":{"failing":true}}"#).unsaved);
         assert_eq!(settled, ["Allowed: notes.md"], "an answered request leaves one line");
     }
 

@@ -5,8 +5,8 @@
 #                                       hotfix profile, swap ~/.local/bin/ap and restart the gateway
 #   scripts/hotfix.sh prime             build every target once, so later hotfixes rebuild incrementally
 #   scripts/hotfix.sh rollout [HOST:TARGET...]
-#                                       on a clean HEAD: ci-full and one build per target in parallel,
-#                                       then tag and push, then swap each machine as its build lands
+#                                       on a clean HEAD: run the TEST="..." names, swap each machine as
+#                                       its build lands, and tag and push once ci-full passes behind it
 # Every swap keeps the previous binary (ap.prev) and rolls back unless the gateway is healthy
 # within 90 s. Run it in the foreground: it waits for its own jobs and prints one line per step.
 set -eu
@@ -17,7 +17,7 @@ die() {
     log "FAILED: $*"
     exit 1
 }
-hosts=${HOTFIX_HOSTS:-olegs-macbook-air:aarch64-apple-darwin oracle-vm:aarch64-unknown-linux-gnu.2.17}
+hosts=${HOTFIX_HOSTS:-olegs-macbook-air:aarch64-apple-darwin oracle-vm:aarch64-unknown-linux-gnu.2.17 cube-fedora:x86_64-unknown-linux-gnu.2.17}
 targets=${HOTFIX_TARGET_ROOT:-$HOME/.cache/agentpack/hotfix-target}
 run=$(mktemp -d "${TMPDIR:-/tmp}/ap-hotfix.XXXXXX")
 ssh_options="-o BatchMode=yes -o ConnectTimeout=8 -o ServerAliveInterval=15 -o ServerAliveCountMax=4"
@@ -91,13 +91,17 @@ swap_when_built() {
     fi
 }
 
+# The ap-host tests a fix touches, before any machine gets it.
+run_tests() {
+    [ $# -gt 0 ] || return 0
+    log "testing $*"
+    (cd rustlibs && cargo t -p ap-host "$@") >"$run/test.log" 2>&1 || die "tests failed: $run/test.log"
+    log "tests passed"
+}
+
 local_lane() {
     version=$(sh scripts/build-version.sh)
-    if [ $# -gt 0 ]; then
-        log "testing $*"
-        (cd rustlibs && cargo t -p ap-host "$@") >"$run/test.log" 2>&1 || die "tests failed: $run/test.log"
-        log "tests passed"
-    fi
+    run_tests "$@"
     log "building $native $version"
     build "$native" "$version" || die "build failed: $run/build-$native.log"
     log "built in $(cat "$run/built-$native")s"
@@ -114,26 +118,24 @@ rollout_lane() {
     for entry in $hosts; do
         case " $wanted " in *" ${entry#*:} "*) ;; *) wanted="$wanted ${entry#*:}" ;; esac
     done
-    log "rolling out $tag ($(git rev-parse --short HEAD)); building $wanted alongside ci-full"
+    log "rolling out $tag ($(git rev-parse --short HEAD)); building $wanted"
+    # shellcheck disable=SC2086 # TEST is a list of names
+    run_tests ${TEST:-}
     for target in $wanted; do
         (build "$target" "$version" && log "built ${target%.2.17} in $(cat "$run/built-${target%.2.17}")s" ||
             log "build ${target%.2.17} failed: $run/build-${target%.2.17}.log") &
     done
-    if ! make gate >"$run/gate.log" 2>&1; then
-        wait
-        die "ci-full failed: $run/gate.log"
-    fi
-    log "ci-full passed ($(grep -E '^gate:|host cargo t:' "$run/gate.log" | tr '\n' ' '))"
-    sh scripts/ship.sh push "$tag" >"$run/ship.log" 2>&1 || {
-        wait
-        die "push failed: $run/ship.log"
-    }
-    log "pushed $tag"
     swap_when_built local "$native" "$version" &
     for entry in $hosts; do
         swap_when_built "${entry%%:*}" "${entry#*:}" "$version" &
     done
     wait
+    log "every reachable machine is updated; ci-full decides the tag"
+    make gate >"$run/gate.log" 2>&1 ||
+        die "ci-full failed, so $tag is not tagged or pushed: fix it and roll out again ($run/gate.log)"
+    log "ci-full passed ($(grep -E '^gate:|host cargo t:' "$run/gate.log" | tr '\n' ' '))"
+    sh scripts/ship.sh push "$tag" >"$run/ship.log" 2>&1 || die "push failed: $run/ship.log"
+    log "pushed $tag"
     failed=
     for result in "$run"/result-*; do
         [ "$(cat "$result")" = ok ] || failed="$failed ${result##*/result-}"

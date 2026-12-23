@@ -64,7 +64,7 @@ help:
 	@echo "gate             ci-full, skipped when this clean tree already passed it"
 	@echo "hotfix           TEST=\"name ...\": test, build and swap this machine's ap"
 	@echo "app-hotfix       build the desktop app and swap it in here and on APP_HOTFIX_HOSTS"
-	@echo "hotfix-rollout   gate, tag, push and swap every machine (HOTFIX_HOSTS)"
+	@echo "hotfix-rollout   swap every machine (HOTFIX_HOSTS), then gate, tag and push; TEST=\"NAME...\" runs first"
 
 	@echo "app-bundle       assemble the local macOS app with a qualified host archive"
 	@echo "app-install      install the local macOS app (FORCE=1 to replace it)"
@@ -288,7 +288,7 @@ app-hotfix:
 	bash scripts/app-hotfix.sh $(if $(filter Darwin,$(shell uname -s)),$(APP_HOTFIX_HOSTS))
 
 hotfix-rollout:
-	$(SLOT) sh scripts/hotfix.sh rollout
+	$(SLOT) env TEST="$(TEST)" sh scripts/hotfix.sh rollout
 
 hooks:
 	git config core.hooksPath .githooks
