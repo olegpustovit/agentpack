@@ -97,7 +97,6 @@ impl App {
     pub(super) fn open(window: &mut Window, store: Store, theme_config: Option<std::path::PathBuf>) -> Result<Self, String> {
         let theme_preference = theme_config.as_deref().map_or_else(ThemePreference::default, ThemePreference::load);
         let platform = Platform::new(window);
-        crate::system_data::set_local_time();
         let theme = Theme::open(dark_theme(theme_preference, platform.appearance()))?;
         Theme::read_fonts(|path| std::fs::read(path).ok());
         let mut ui = Ui::new(&Theme::ui_desc()).map_err(|error| error.to_string())?;

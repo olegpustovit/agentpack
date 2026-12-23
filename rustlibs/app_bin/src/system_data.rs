@@ -2,7 +2,7 @@ mod machines;
 mod settings;
 pub(crate) use settings::chat_roles;
 mod usage;
-pub(crate) use usage::{set_local_time, time_of_day};
+pub(crate) use usage::time_of_day;
 use machines::machines;
 use usage::{now, usage};
 use app_core::client::{Client, Error, ErrorKind};

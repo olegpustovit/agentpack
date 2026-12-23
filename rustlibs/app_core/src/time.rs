@@ -72,17 +72,31 @@ pub fn clock(ms: u64) -> Text {
     }
 }
 
-static LOCAL_MIDNIGHT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// The host names one local midnight, in milliseconds; until then local times are UTC.
-pub fn set_local_midnight(ms: u64) { LOCAL_MIDNIGHT.store(ms, std::sync::atomic::Ordering::Relaxed); }
-
-/// "17:59" on this machine's clock.
-// shortcut: one offset for every day, an hour off across a clock change; ask the host per time when that matters.
+/// "17:59" on this machine's clock, by the offset its zone had at that moment.
 pub fn local_clock(ms: u64) -> Text {
-    const DAY: i64 = 86_400_000;
-    let minutes = (ms as i64 - LOCAL_MIDNIGHT.load(std::sync::atomic::Ordering::Relaxed) as i64).rem_euclid(DAY) / 60_000;
-    crate::text!("{:02}:{:02}", minutes / 60, minutes % 60)
+    // The C `tm`: seconds, minutes and hours lead its 56 bytes on every 64-bit system the app runs on.
+    #[repr(C, align(8))]
+    struct Tm { sec: i32, min: i32, hour: i32, rest: [i32; 13] }
+    unsafe extern "C" { fn localtime_r(at: *const i64, out: *mut Tm) -> *mut Tm; }
+    let mut tm = Tm { sec: 0, min: 0, hour: 0, rest: [0; 13] };
+    // SAFETY: both pointers are to live locals, and `Tm` is at least as large and aligned as the C type.
+    unsafe { localtime_r(&((ms / 1000) as i64), &mut tm) };
+    crate::text!("{:02}:{:02}", tm.hour, tm.min)
+}
+
+#[cfg(test)]
+#[test]
+fn local_time_follows_the_zone_across_a_clock_change() {
+    const ZONE: &str = "CET-1CEST,M3.5.0,M10.5.0/3";
+    if std::env::var("TZ").as_deref() != Ok(ZONE) {
+        // The zone belongs to the process, so another one reads it.
+        let name = "time::local_time_follows_the_zone_across_a_clock_change";
+        let run = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", name]).env("TZ", ZONE).output().unwrap();
+        assert!(run.status.success() && String::from_utf8_lossy(&run.stdout).contains("1 passed"), "{}", String::from_utf8_lossy(&run.stdout));
+        return;
+    }
+    let at = |time| local_clock(utc_time_ms(time).unwrap());
+    assert_eq!([at("2026-07-01T12:00:00Z"), at("2026-12-01T12:00:00Z")], ["14:00", "13:00"]);
 }
 
 #[cfg(test)]
