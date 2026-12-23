@@ -464,14 +464,6 @@ impl Shell {
                 dirty = true;
             }
         }
-        if ui.key_pressed(KeyCode::F2, Mods::NONE) {
-            if let Route::Session { machine, id, .. } = &self.route {
-                if let Some(row) = store.session(machine, id) {
-                    self.build.begin_rename(row);
-                    dirty = true;
-                }
-            }
-        }
         self.system.machines.schedule(ui);
         self.system.settings.collect_pane_action();
         if self.new_sheet.take_dismissed() {

@@ -247,7 +247,7 @@ enum RowAction {
     /// Shift with a click or an arrow: picks the rows from the last one chosen to this list row.
     Pick(usize),
     Unpick,
-    Rename(usize),
+    Rename(usize, bool),
     ShowAll,
     RenameText(String),
     RenameEnd { save: bool },
@@ -273,6 +273,7 @@ struct Rename {
     id: Box<str>,
     text: String,
     grab: bool,
+    waiting: bool,
 }
 
 pub struct BuildList {
@@ -436,7 +437,7 @@ impl BuildList {
     pub(super) fn begin_rename(&mut self, row: &SessionRow) {
         if row.archived_at.is_some() || row.conversation_state.as_ref() == "starting" { return; }
         let text = if row.name.is_empty() { &row.title } else { &row.name };
-        self.rename = Some(Rename { node: row.node_id.clone(), id: row.id.clone(), text: text.to_string(), grab: true });
+        self.rename = Some(Rename { node: row.node_id.clone(), id: row.id.clone(), text: text.to_string(), grab: true, waiting: false });
         self.dirty = true;
     }
 
@@ -619,7 +620,10 @@ impl BuildList {
                 self.picks.clear();
                 self.step = next;
             }
-            RowAction::Rename(index) => self.begin_rename(&store.sessions[index]),
+            RowAction::Rename(index, waiting) => {
+                self.begin_rename(&store.sessions[index]);
+                if let Some(rename) = &mut self.rename { rename.waiting = waiting; }
+            }
             RowAction::RenameText(text) => if let Some(rename) = &mut self.rename { rename.text = text; },
             RowAction::RenameEnd { save } => if let Some(rename) = self.rename.take().filter(|_| save) {
                 let name = rename.text.trim();
@@ -686,7 +690,7 @@ impl BuildList {
                     let selected = self.selected.as_ref().is_some_and(|(node, id)| *node == store.sessions[row.index].node_id && *id == store.sessions[row.index].id);
                     let session = &store.sessions[row.index];
                     match &self.rename {
-                        Some(rename) if !row.waiting && rename.node == session.node_id && rename.id == session.id => draw_rename(ui, rename, row.child.is_some(), act),
+                        Some(rename) if rename.waiting == row.waiting && rename.node == session.node_id && rename.id == session.id => draw_rename(ui, rename, row.child.is_some(), act),
                         _ => {
                             let opened = self.menu.as_ref().is_some_and(|(node, id)| *node == session.node_id && *id == session.id);
                             let picked = self.picks.len() > 1 && self.picks.iter().any(|(node, id)| *node == session.node_id && *id == session.id);
@@ -697,6 +701,7 @@ impl BuildList {
                             }));
                             if self.step == Some(at) { ui.focus_box(&link.handle); }
                             if !link.focused { return; }
+                            if ui.key_pressed(KeyCode::F2, Mods::NONE) { act(RowAction::Rename(row.index, row.waiting)); }
                             if !self.picks.is_empty() && ui.key_pressed(KeyCode::Escape, Mods::NONE) { act(RowAction::Unpick); }
                             let chat = |at: &usize| matches!(self.rows[*at], Listed::Chat(_));
                             if ui.key_pressed(KeyCode::ArrowDown, Mods::SHIFT) { if let Some(next) = (at + 1..self.rows.len()).find(chat) { act(RowAction::Pick(next)); } }
@@ -950,7 +955,7 @@ fn draw_chat(ui: &mut Ui, store: &Store, crew: &Crew, row: &Row, selected: bool,
             if context(ui, &link) {
                 act(RowAction::Menu(row.index, MenuAt::Point(press_point(ui, &link.handle))));
             } else if ui.signal(&link.handle).double_clicked {
-                act(RowAction::Rename(row.index));
+                act(RowAction::Rename(row.index, row.waiting));
             } else if link.clicked {
                 ui.focus_box(&link.handle);
                 act(RowAction::Open(row.index));
@@ -1169,6 +1174,28 @@ mod tests {
         assert_eq!(list.rows.iter().filter(|row| matches!(row, Listed::Older(_))).count(), 1);
     }
 
+    #[test]
+    fn build_f2_renames_the_focused_row() {
+        use pxui::testing;
+        let mut store = Store::default();
+        for (id, name) in [("open", "Open chat"), ("focused", "Focused chat")] {
+            store.sessions.push(SessionRow { id: id.into(), name: name.into(), node_id: "local".into(), reachable: true, transport: "acp".into(), ..Default::default() });
+        }
+        for selected in [None, Some(("local".into(), "open".into()))] {
+            let mut list = BuildList::new(SessionQuery::default());
+            list.selected = selected;
+            list.rebuild(&store, now_ms());
+            list.step = list.rows.iter().position(|row| matches!(row, Listed::Chat(row) if row.index == 1));
+            let mut ui = Ui::new(&pxui::UiDesc::DEFAULT).unwrap();
+            let mut draw = |ui: &mut Ui| { list.draw(ui, &store, &Crew::default()); };
+            testing::frame(&mut ui, &[], &mut draw);
+            testing::key(&mut ui, KeyCode::F2, &mut draw);
+            assert_eq!(list.rename.as_ref().map(|rename| &*rename.id), Some("focused"));
+            assert_eq!(list.pending_open, None);
+        }
+    }
+
+    #[test]
     #[test]
     fn build_family_discloses_active_helpers_before_finished_nested_chats() {
         use pxui::{FrameIn, testing};
