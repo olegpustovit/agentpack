@@ -741,6 +741,27 @@ pub fn banner<K: Into<Key>>(ui: &mut Ui, key: K, tone: Tone, text: &str, action:
     pressed
 }
 
+/// A failed read and its retry, with the gateway's trace when available.
+pub(crate) fn read_failure(ui: &mut Ui, key: &'static str, title: &str, error: &app_core::client::Error) -> bool {
+    use app_core::client::ErrorKind;
+    let cause = match error.kind {
+        ErrorKind::Status(status) => text!("HTTP {status}"),
+        ErrorKind::InvalidResponse => "Invalid response from the gateway".into(),
+        ErrorKind::Unreachable => "Couldn't reach the gateway".into(),
+        ErrorKind::SignedOut => "Signed out".into(),
+        ErrorKind::NeedsUpdate => "Needs update".into(),
+        _ => "Request failed".into(),
+    };
+    let message = text!("{title}: {cause}");
+    let mut retry = false;
+    ui.id(key, |ui| {
+        retry = banner(ui, "failure", Tone::Danger, &message, "Retry");
+        if let Some(trace) = error.trace.as_deref() { ui.label_fmt(format_args!("Trace {trace}"), META.grow().wrap()); }
+        crate::shell::copy_trace(ui, error.trace.as_deref());
+    });
+    retry
+}
+
 #[cfg(test)]
 #[test]
 fn a_word_washes_under_the_pointer_and_work_shows_its_line() {

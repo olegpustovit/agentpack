@@ -22,3 +22,5 @@ In iOS Settings, the explanation above “Push notifications” tells people tha
 A queued message shows edited text while Save is pending. A rejected Save reopens the editor with the attempted text. Send now describes whether it dismisses a question, joins the current turn, or interrupts the turn.
 
 The message composer's context menu offers Attach files and Paste.
+
+A failed memory read says “Couldn't load memory” with its cause, request trace when available, and Retry.
