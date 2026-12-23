@@ -239,6 +239,7 @@ enum RowAction {
     Menu(usize, MenuAt),
     Family(usize),
     FamilyMore(usize),
+    FamilyKey(usize, bool),
     Fold(Rc<str>),
     /// A project heading's menu: the list row and the pointer.
     Project(usize, Point),
@@ -311,6 +312,7 @@ pub struct BuildList {
     pub(super) place: Option<Place>,
     /// The row that takes the focus when next drawn, after an arrow key.
     step: Option<usize>,
+    focus_root: Option<usize>,
     loading: crate::LoadingRows,
     rename: Option<Rename>,
     /// A finished edit: the chat and its new name.
@@ -346,6 +348,7 @@ impl BuildList {
             project_menu: None,
             place: None,
             step: None,
+            focus_root: None,
             loading: Default::default(),
             rename: None,
             renamed: None,
@@ -571,6 +574,9 @@ impl BuildList {
             }).min()
         };
         if let Some(next) = next { ui.repaint_after((shown + next - now) as f64 / 1000.0); }
+        if let Some(root) = self.focus_root.take() {
+            self.step = self.rows.iter().position(|row| matches!(row, Listed::Chat(row) if row.index == root && !row.waiting));
+        }
         let mut history = std::mem::take(&mut self.history);
         let mut action = None;
         let mut asked = false;
@@ -601,6 +607,12 @@ impl BuildList {
                 let same = self.family.as_ref().is_some_and(|(node, id)| *node == row.node_id && *id == row.id);
                 self.family = (!same || more).then(|| (row.node_id.clone(), row.id.clone()));
                 self.show_all = more && !(same && self.show_all);
+            }
+            RowAction::FamilyKey(root, open) => {
+                let row = &store.sessions[root];
+                self.family = open.then(|| (row.node_id.clone(), row.id.clone()));
+                self.show_all = false;
+                if !open { self.focus_root = Some(root); }
             }
             RowAction::Fold(key) => match self.folded.iter().position(|folded| *folded == key) {
                 Some(at) => { self.folded.swap_remove(at); }
@@ -708,8 +720,11 @@ impl BuildList {
                             if ui.key_pressed(KeyCode::ArrowUp, Mods::SHIFT) { if let Some(next) = (0..at).rev().find(chat) { act(RowAction::Pick(next)); } }
                             if ui.key_pressed(KeyCode::ArrowDown, Mods::NONE) { act(RowAction::Step(at, true)); }
                             if ui.key_pressed(KeyCode::ArrowUp, Mods::NONE) { act(RowAction::Step(at, false)); }
-                            let fold = row.family.is_some_and(|(_, open)| ui.key_pressed(if open { KeyCode::ArrowLeft } else { KeyCode::ArrowRight }, Mods::NONE));
-                            if fold { act(RowAction::Family(row.index)); }
+                            let family = row.family.map(|_| row.index).or_else(|| self.roots.get(&row.index).copied());
+                            if let Some(root) = family {
+                                if ui.key_pressed(KeyCode::ArrowLeft, Mods::NONE) { act(RowAction::FamilyKey(root, false)); }
+                                if ui.key_pressed(KeyCode::ArrowRight, Mods::NONE) { act(RowAction::FamilyKey(root, true)); }
+                            }
                         }
                     }
                 }
@@ -1196,6 +1211,40 @@ mod tests {
     }
 
     #[test]
+    fn build_family_arrows_work_from_a_member_and_focus_the_root() {
+        use pxui::testing;
+        let mut store = Store::default();
+        for (id, name, parent, origin, working) in [
+            ("root", "Root chat", "", "", false),
+            ("child", "Active child", "", "root", true),
+            ("helper", "Helper chat", "child", "", true),
+        ] {
+            store.sessions.push(SessionRow {
+                id: id.into(), name: name.into(), parent_id: parent.into(), origin_id: origin.into(), node_id: "local".into(),
+                project_key: "project".into(), conversation_state: if working { "working" } else { "idle" }.into(),
+                running: working, reachable: true, transport: "acp".into(), ..Default::default()
+            });
+        }
+        let mut list = BuildList::new(SessionQuery::default());
+        list.rebuild(&store, now_ms());
+        list.step = list.rows.iter().position(|row| matches!(row, Listed::Chat(row) if row.index == 1));
+        assert!(list.step.is_some());
+        let mut ui = Ui::new(&pxui::UiDesc::DEFAULT).unwrap();
+        let frame = |ui: &mut Ui, list: &mut BuildList| testing::frame(ui, &[], &mut |ui| { list.draw(ui, &store, &Crew::default()); });
+        let key = |ui: &mut Ui, list: &mut BuildList, key| testing::key(ui, key, &mut |ui| { list.draw(ui, &store, &Crew::default()); });
+        frame(&mut ui, &mut list);
+        key(&mut ui, &mut list, KeyCode::ArrowRight);
+        assert_eq!(list.family.as_ref().map(|(_, id)| &**id), Some("root"));
+        frame(&mut ui, &mut list);
+        assert!(list.rows.iter().any(|row| matches!(row, Listed::Chat(row) if row.index == 2)));
+        key(&mut ui, &mut list, KeyCode::ArrowLeft);
+        assert!(list.family.is_none());
+        frame(&mut ui, &mut list);
+        assert!(!list.rows.iter().any(|row| matches!(row, Listed::Chat(row) if row.index == 2)));
+        key(&mut ui, &mut list, KeyCode::F2);
+        assert_eq!(list.rename.as_ref().map(|rename| &*rename.id), Some("root"));
+    }
+
     #[test]
     fn build_family_discloses_active_helpers_before_finished_nested_chats() {
         use pxui::{FrameIn, testing};
