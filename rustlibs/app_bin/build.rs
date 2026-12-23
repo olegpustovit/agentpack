@@ -73,9 +73,11 @@ fn compile_macos_shims(products: &std::path::Path) {
     if let Some(archive) = env::var_os("AGENTPACK_SDL_ARCHIVE") {
         println!("cargo:rerun-if-changed={}", PathBuf::from(archive).display());
     }
+    println!("cargo:rerun-if-changed=src/apple/application.m");
     println!("cargo:rerun-if-changed=src/apple/service.m");
     println!("cargo:rerun-if-changed=src/apple/usage_calendar.m");
     cc::Build::new()
+        .file("src/apple/application.m")
         .file("src/apple/service.m")
         .file("src/apple/usage_calendar.m")
         .flag("-fobjc-arc")

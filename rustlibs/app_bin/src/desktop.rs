@@ -913,6 +913,11 @@ impl App {
                 menu.set_busy(false);
             }
             MenuAction::OpenLoginItems => service::open_login_items(),
+            MenuAction::Standard(command) => {
+                unsafe extern "C" { fn ap_standard_command(command: i64); }
+                // SAFETY: menu actions run on the main thread.
+                unsafe { ap_standard_command(command); }
+            }
         }
     }
 
@@ -1586,6 +1591,9 @@ fn thread_cpu_time_ns() -> Result<u64, String> {
 
 #[cfg(target_os = "macos")]
 pub(super) fn open_startup_window() -> Result<Window, String> {
+    unsafe extern "C" { fn ap_launch_without_menu(); }
+    // SAFETY: called on the main thread before SDL makes the application.
+    unsafe { ap_launch_without_menu(); }
     let mut window = Window::open_with("Agentpack", 1200, 800, true, true, true)?;
     // Without it macOS greys out the full-screen button.
     window.set_resizable(true)?;

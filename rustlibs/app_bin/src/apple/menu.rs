@@ -11,6 +11,13 @@ pub(crate) const MENU_RECONNECT: i64 = 10;
 pub(crate) const MENU_START_GATEWAY: i64 = 11;
 pub(crate) const MENU_REMOVE_SERVICE: i64 = 12;
 pub(crate) const MENU_OPEN_LOGIN_ITEMS: i64 = 13;
+// `ap_standard_command` in application.m runs these.
+const MENU_HIDE: i64 = 20;
+const MENU_HIDE_OTHERS: i64 = 21;
+const MENU_SHOW_ALL: i64 = 22;
+const MENU_MINIMIZE: i64 = 23;
+const MENU_ZOOM: i64 = 24;
+const MENU_FULL_SCREEN: i64 = 25;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct MenuState {
@@ -29,6 +36,7 @@ pub(crate) enum MenuAction {
     StartGateway,
     RemoveService,
     OpenLoginItems,
+    Standard(i64),
 }
 
 impl MenuAction {
@@ -42,12 +50,20 @@ impl MenuAction {
             MENU_START_GATEWAY => Some(Self::StartGateway),
             MENU_REMOVE_SERVICE => Some(Self::RemoveService),
             MENU_OPEN_LOGIN_ITEMS => Some(Self::OpenLoginItems),
+            MENU_HIDE..=MENU_FULL_SCREEN => Some(Self::Standard(id)),
             _ => None,
         }
     }
 }
 
-pub(crate) fn build_app_items(state: MenuState) -> [MenuItem<'static>; 6] {
+const WINDOW_ITEMS: [MenuItem<'static>; 4] = [
+    MenuItem::new("Minimize").shortcut("Cmd+M").id(MENU_MINIMIZE),
+    MenuItem::new("Zoom").id(MENU_ZOOM),
+    MenuItem::new(""),
+    MenuItem::new("Toggle Full Screen").shortcut("Ctrl+Cmd+F").id(MENU_FULL_SCREEN),
+];
+
+pub(crate) fn build_app_items(state: MenuState) -> [MenuItem<'static>; 10] {
     let updates_label = if state.sparkle_available {
         "Check for Updates…"
     } else {
@@ -58,6 +74,10 @@ pub(crate) fn build_app_items(state: MenuState) -> [MenuItem<'static>; 6] {
         MenuItem::new(""),
         MenuItem::new(updates_label).id(MENU_UPDATES),
         MenuItem::new("Settings…").shortcut("Cmd+,").id(MENU_SETTINGS),
+        MenuItem::new(""),
+        MenuItem::new("Hide Agentpack").shortcut("Cmd+H").id(MENU_HIDE),
+        MenuItem::new("Hide Others").shortcut("Alt+Cmd+H").id(MENU_HIDE_OTHERS),
+        MenuItem::new("Show All").id(MENU_SHOW_ALL),
         MenuItem::new(""),
         MenuItem::new("Quit Agentpack")
             .shortcut("Cmd+Q")
@@ -127,6 +147,7 @@ impl MenuBar {
         let menus = [
             MenuBarMenu::new("Agentpack", &app_items),
             MenuBarMenu::new("Gateway", &gateway_items),
+            MenuBarMenu::new("Window", &WINDOW_ITEMS),
         ];
         platform
             .set_menu_bar(&menus)
@@ -199,6 +220,9 @@ mod tests {
         assert_eq!(MenuAction::from_id(MENU_START_GATEWAY), Some(MenuAction::StartGateway));
         assert_eq!(MenuAction::from_id(MENU_REMOVE_SERVICE), Some(MenuAction::RemoveService));
         assert_eq!(MenuAction::from_id(MENU_OPEN_LOGIN_ITEMS), Some(MenuAction::OpenLoginItems));
+        for item in build_app_items(MenuState { sparkle_available: true, service_status: ServiceStatus::Enabled, operation_busy: false }).iter().chain(&WINDOW_ITEMS) {
+            assert_eq!(item.text.is_empty(), item.id.and_then(MenuAction::from_id).is_none(), "{}", item.text);
+        }
         assert_eq!(MenuAction::from_id(999), None);
     }
 }
