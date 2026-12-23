@@ -85,6 +85,10 @@ pub(in crate::gateway) fn route(
         }
     }
     let Some(node) = target else { return Ok(None) };
+    // A gateway is never its own peer: a client naming it by ID means this gateway.
+    if call.peer.is_none() && node == node_id(g.db)? {
+        return Ok(None);
+    }
     if matches!(
         path,
         "/api/sessions" | "/api/recent" | "/api/limits" | "/api/agent-sessions"

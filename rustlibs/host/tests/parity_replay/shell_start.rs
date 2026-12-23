@@ -82,6 +82,8 @@ fn replay_shell(index: Option<usize>) {
     };
     if let Some(index) = index {
         let run = &mut test.runs[index];
+        // The app names every machine by ID, the gateway it is connected to included.
+        run.start.path += &format!("?node={}", test.node);
         let response: Value = serde_json::from_slice(&call(&run.start)).unwrap();
         let id = response["id"].as_str().unwrap();
         assert!(
