@@ -467,9 +467,9 @@ impl BuildList {
         let sessions = &store.sessions;
         let state = |index: usize| glyph(store, &sessions[index], now);
         let same = |address: &Option<(Box<str>, Box<str>)>, index: usize| address.as_ref().is_some_and(|(node, id)| *node == sessions[index].node_id && *id == sessions[index].id);
-        let listed = |row: &SessionRow| self.query.on.as_deref().is_none_or(|node| *node == *row.node_id)
-            && self.query.by.as_deref().is_none_or(|agent| *agent == *row.harness)
+        let matches_filters = |row: &SessionRow| self.query.by.as_deref().is_none_or(|agent| *agent == *row.harness)
             && self.query.project.as_deref().is_none_or(|project| *project == *row.project_key || project == project_label(row));
+        let listed = |row: &SessionRow| self.query.on.as_deref().is_none_or(|node| *node == *row.node_id) && matches_filters(row);
 
         let mut families = std::mem::take(&mut self.families);
         if std::mem::take(&mut self.stale) {
@@ -533,8 +533,9 @@ impl BuildList {
             rows[at] = Listed::Heading { text: label.clone(), fold: Some(Fold { key: key.clone(), root, open, count: (strays || !open).then_some(count) }) };
         }
         if !any { rows.push(Listed::Empty); }
-        if !find.is_empty() {
-            rows.extend(store.history.iter().enumerate().filter(|(_, row)| listed(row) && matches_find(store, row, None, find, now))
+        if !find.is_empty() && !store.history.is_empty() {
+            let live: HashSet<_> = sessions.iter().map(|row| row.id.as_ref()).collect();
+            rows.extend(store.history.iter().enumerate().filter(|(_, row)| !live.contains(row.id.as_ref()) && matches_filters(row) && matches_find(store, row, None, find, now))
                 .map(|(at, _)| Listed::Older(sessions.len() + at)));
         }
         rows.truncate(MAX_VISIBLE);
@@ -1156,6 +1157,22 @@ mod tests {
         store.gateways.push(app_core::store::Gateway { id: "peer".into(), name: "mac-mini".into(), online: true, ..Default::default() });
         list.rebuild(&store, 0);
         assert_eq!(waiting(&list), [1, 0]);
+    }
+
+    #[test]
+    fn build_history_search_ignores_machine_and_excludes_live_ids() {
+        let row = |id: &str, machine: &str| SessionRow {
+            id: id.into(), name: "Planning".into(), node_id: machine.into(), reachable: true, transport: "acp".into(), ..Default::default()
+        };
+        let mut store = Store { sessions: vec![row("live", "local")], ..Default::default() };
+        store.append_history(vec![row("live", "peer"), row("older", "peer")]);
+        let mut list = BuildList::new(SessionQuery { on: Some("local".into()), find: Some("Planning".into()), ..Default::default() });
+        list.rebuild(&store, now_ms());
+        let older: Vec<_> = list.rows.iter().filter_map(|row| match row {
+            Listed::Older(index) => store.session_at(*index).map(|row| row.id.as_ref()),
+            _ => None,
+        }).collect();
+        assert_eq!(older, ["older"]);
     }
 
     #[test]
