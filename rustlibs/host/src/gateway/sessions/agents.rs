@@ -310,6 +310,16 @@ pub(in crate::gateway) fn snapshot(
             )
             .map_err(|_| UNAVAILABLE)?;
         }
+        // An open chat shows the settings it runs with, not those of the folder's last chat.
+        let session = arg("session");
+        if !session.is_empty() {
+            let viewer = account(db, call).map_err(|_| UNAVAILABLE)?;
+            conversation::readable_session(db, &viewer, &session).map_err(|_| UNAVAILABLE)?;
+            let base = found.as_ref().map_or("{}", |(body, _)| body).to_owned();
+            if let Some(own) = chat_config(db, &session, &base).map_err(|_| UNAVAILABLE)? {
+                found = Some((own, true));
+            }
+        }
         Ok(found.map(|(body, _)| body))
     });
     match result {
@@ -322,6 +332,51 @@ pub(in crate::gateway) fn snapshot(
             Err((500, "replicated state unavailable"))
         }
     }
+}
+
+// `base` with the settings the chat last reported, or nothing when it has reported none.
+fn chat_config(db: &mut Handle, session: &str, base: &str) -> Result<Option<String>, String> {
+    let mut found = None;
+    bound_rows(
+        db,
+        DB_PREPARE,
+        b"SELECT json_set(?,'$.config',json_extract(body,'$.payload')) FROM conversation_events
+        WHERE session_id=? AND kind IN ('agent_configuration','config_option_update')
+        AND json_type(body,'$.payload.configOptions')='array'
+        AND json_type(body,'$.payload._subagent') IS NULL ORDER BY seq DESC LIMIT 1",
+        &[&text_param(base), &text_param(session)],
+        1,
+        |row| {
+            found = Some(db_string(row)?);
+            Ok(())
+        },
+    )?;
+    Ok(found)
+}
+
+#[cfg(test)]
+#[test]
+fn an_open_chat_reads_its_own_settings() {
+    let Some(db) = std::env::var_os("AGENTPACK_RUST_DB") else {
+        return;
+    };
+    let fixture = tempfile::tempdir().unwrap();
+    let lib = libraries::open_test_lib(std::path::Path::new(&db), "libap_db").unwrap();
+    let mut db = crate::state::bootstrap::open(fixture.path(), &lib).unwrap();
+    let own = r#"{"seq":1,"kind":"agent_configuration","payload":{"configOptions":[{"id":"model","currentValue":"opus"}]}}"#;
+    let helper = r#"{"seq":2,"kind":"config_option_update","payload":{"_subagent":"h","configOptions":[{"id":"model","currentValue":"sonnet"}]}}"#;
+    execute(&mut db, DB_EXEC, &[
+        b"INSERT INTO conversation_events(session_id,seq,body) VALUES ('main',1,?),('main',2,?)",
+        &text_param(own),
+        &text_param(helper),
+    ])
+    .unwrap();
+    let base = r#"{"commands":["a"],"config":{"configOptions":[{"id":"model","currentValue":"sonnet"}]}}"#;
+    assert_eq!(
+        chat_config(&mut db, "main", base).unwrap().unwrap(),
+        r#"{"commands":["a"],"config":{"configOptions":[{"id":"model","currentValue":"opus"}]}}"#
+    );
+    assert_eq!(chat_config(&mut db, "new", base).unwrap(), None);
 }
 
 // What encoding/json writes for a json.RawMessage: compact, with HTML-sensitive characters escaped.

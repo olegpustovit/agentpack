@@ -636,7 +636,7 @@ impl Agent {
                 config[k] = v.take();
             }
         }
-        agent.restore_config(log, &mut config, info)?;
+        agent.restore_config(log, &mut config, info, load.is_empty())?;
         agent.config = config;
         agent.snapshot(log)?;
         agent.startup_cancel = None;
@@ -649,8 +649,9 @@ impl Agent {
         if !self.commands.is_null() {
             snapshot["commands"] = self.commands.clone();
         }
+        // What the next chat in the folder starts from: a helper's model is not the person's choice.
         if execute(log.db,DB_EXEC,&[b"INSERT INTO agent_snapshots(node_id,harness,definition_root,mode,agent_version,snapshot,updated_at)
-            SELECT node_id,harness,coalesce(nullif(definition_root,''),directory),coalesce(nullif(mode,''),'default'),?,?,? FROM sessions WHERE id=?
+            SELECT node_id,harness,coalesce(nullif(definition_root,''),directory),coalesce(nullif(mode,''),'default'),?,?,? FROM sessions WHERE id=? AND parent_id=''
             ON CONFLICT DO UPDATE SET snapshot=excluded.snapshot,updated_at=excluded.updated_at WHERE snapshot<>excluded.snapshot",
             &text_param(&self.version),&text_param(&snapshot.to_string()),&integer(now()/1_000_000),&text_param(&log.id)]).is_err(){failure("worker.save_agent_snapshot",500,"");}
         log.append("agent_configuration", config)
@@ -715,7 +716,13 @@ impl Agent {
         }
         Ok(())
     }
-    fn restore_config(&mut self, log: &mut Log, config: &mut Value, info: &Value) -> Result<()> {
+    fn restore_config(
+        &mut self,
+        log: &mut Log,
+        config: &mut Value,
+        info: &Value,
+        fresh: bool,
+    ) -> Result<()> {
         self.permission = options::Permissions::from_config(
             config,
             matches!(field(info, "harness"), "cursor" | "agy"),
@@ -723,7 +730,7 @@ impl Agent {
         let (mode, exclude) = self.permission.defaults(log.db, info, config)?;
         let key = self.permission.key.clone();
         let mut wanted =
-            options::restore_choices(log.db, &log.id, if exclude { &key } else { "" })?;
+            options::restore_choices(log.db, &log.id, if exclude { &key } else { "" }, fresh)?;
         if !mode.is_empty()
             && !wanted.contains_key(&key)
             && self.apply_config(log, config, &key, &json!(mode)).is_err()

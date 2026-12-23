@@ -410,12 +410,21 @@ fn live_configuration_frame_shows_gateway_options_and_the_pending_choice() {
     }];
     let mut config = Config::default();
     let view = |pending| ConfigView { harness: "claude", options: &options, pending, context: None, switch: false, missing: &[] };
-    let mut ui = crate::doc::frames(2, &mut |ui| { config.draw(ui, &view(&|_| None)); });
+    // The composer is at the bottom of the window: its menus open upwards.
+    let low = |ui: &mut Ui| { ui.node("space", Node::DEFAULT.h_px(200.0)); };
+    let mut ui = crate::doc::frames(2, &mut |ui| { low(ui); config.draw(ui, &view(&|_| None)); });
     let word = testing::find(&ui, Role::Button, "Fast").unwrap();
-    let mut draw = |ui: &mut Ui| { config.draw(ui, &view(&|_| Some(1))); };
+    let mut draw = |ui: &mut Ui| { low(ui); config.draw(ui, &view(&|_| Some(1))); };
     testing::frame(&mut ui, &[], &mut draw);
     assert!(testing::find(&ui, Role::Button, "Thorough").is_some());
     testing::click(&mut ui, f64::from(word.x + 4.0), f64::from(word.y + word.h / 2.0), &mut draw);
     testing::frame(&mut ui, &[], &mut draw);
-    assert!(testing::find(&ui, Role::Button, "Choose a model").is_some());
+    let word = testing::find(&ui, Role::Button, "Choose a model").unwrap();
+    let mut picked = None;
+    let mut draw = |ui: &mut Ui| { low(ui); if let Some(ConfigAction::Choose(option, choice)) = config.draw(ui, &view(&|_| None)) { picked = Some((option, choice)); } };
+    testing::click(&mut ui, f64::from(word.x + word.w / 2.0), f64::from(word.y + word.h / 2.0), &mut draw);
+    testing::frame(&mut ui, &[], &mut draw);
+    let row = testing::find(&ui, Role::MenuItem, "Thorough").unwrap();
+    testing::click(&mut ui, f64::from(row.x + 20.0), f64::from(row.y + row.h / 2.0), &mut draw);
+    assert_eq!(picked, Some((0, 1)));
 }

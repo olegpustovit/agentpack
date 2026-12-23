@@ -35,7 +35,7 @@ pub(super) fn read(client: &mut Client, node: &str, request: &Read) -> Result<Da
             rows.extend(client.found_folders(node).unwrap_or_default());
             Ok(Data::Elsewhere(rows))
         }
-        Read::Options(target) => client.start_options(node, target).map(|(mut options, commands)| {
+        Read::Options(target) => client.start_options(node, target, "").map(|(mut options, commands)| {
             options.retain(|option| matches!(option.role, app_core::store::ConfigRole::Model | app_core::store::ConfigRole::Effort));
             let place = app_core::readers::project::Target { machine: node.into(), directory: target.directory.clone() };
             Data::Options(options, commands, client.project_git(&place).ok().flatten())

@@ -177,11 +177,11 @@ fn a_saved_agent_snapshot_lists_its_commands_in_either_shape() {
 }
 
 impl Client {
-    /// What the agent last offered in this folder.
-    pub fn start_options(&mut self, owner: &str, target: &StartOptions) -> Result<(Vec<ConfigSetting>, Vec<Command>), Error> {
+    /// What the agent runs with in the chat `session`, or without one what it last offered in this folder.
+    pub fn start_options(&mut self, owner: &str, target: &StartOptions, session: &str) -> Result<(Vec<ConfigSetting>, Vec<Command>), Error> {
         use super::query_value;
-        let path = format!("/api/agent-snapshot?owner={}&definition_root={}&harness={}&mode={}&model_fallback=1",
-            query_value(owner), query_value(&target.directory), query_value(&target.harness), query_value(&target.mode));
+        let path = format!("/api/agent-snapshot?owner={}&definition_root={}&harness={}&mode={}&model_fallback=1&session={}",
+            query_value(owner), query_value(&target.directory), query_value(&target.harness), query_value(&target.mode), query_value(session));
         let snapshot: Value = decode(self.read(&path, None, Timeout::Default)?)?;
         Ok((crate::chat_config::resolve_config_options(&snapshot["config"], &Value::Null, None), snapshot_commands(&snapshot["commands"])))
     }

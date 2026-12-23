@@ -411,10 +411,13 @@ pub(super) fn has_choice(list: &Value, v: &Value) -> bool {
     })
 }
 
+/// The chat's own saved choices. A `fresh` chat without any takes those of the last chat a person had with this agent in the
+/// folder; a resumed one keeps what it ran with.
 pub(super) fn restore_choices(
     db: &mut Handle,
     id: &str,
     exclude: &str,
+    fresh: bool,
 ) -> Result<BTreeMap<String, Value>> {
     let mut wanted = BTreeMap::new();
     let patch = if exclude.is_empty() {
@@ -422,14 +425,16 @@ pub(super) fn restore_choices(
     } else {
         json!({(exclude):null})
     };
-    bound_rows(db,DB_PREPARE,br#"UPDATE sessions AS s SET wanted_config=coalesce((
+    if fresh {
+        bound_rows(db,DB_PREPARE,br#"UPDATE sessions AS s SET wanted_config=coalesce((
         SELECT json_patch(json_patch(p.wanted_config,?1),s.wanted_config) FROM sessions AS p
-        WHERE p.id<>s.id AND p.harness=s.harness AND p.node_id=s.node_id AND p.owner_email=s.owner_email
+        WHERE p.id<>s.id AND p.parent_id='' AND p.harness=s.harness AND p.node_id=s.node_id AND p.owner_email=s.owner_email
         AND coalesce(nullif(p.definition_root,''),p.directory)=coalesce(nullif(s.definition_root,''),s.directory)
         AND p.wanted_config<>'{}' AND json_type(p.wanted_config,'$."$start"') IS NULL
         ORDER BY p.last_used DESC LIMIT 1),'{}')
         WHERE s.id=?2 AND s.node_id=(SELECT node_id FROM local_node WHERE id=1) AND s.archived_at=0 AND s.wanted_config='{}'
         RETURNING wanted_config"#,&[&text_param(&patch.to_string()),&text_param(id)],1,|r|{wanted=serde_json::from_str(&state::db_string(r)?).map_err(|_|"invalid saved config")?;Ok(())})?;
+    }
     if wanted.is_empty() {
         bound_rows(
             db,
@@ -445,6 +450,27 @@ pub(super) fn restore_choices(
         )?;
     }
     Ok(wanted)
+}
+
+#[test]
+fn a_helpers_model_reaches_no_other_chat() {
+    let Some(db) = std::env::var_os("AGENTPACK_RUST_DB") else {
+        return;
+    };
+    let fixture = tempfile::tempdir().unwrap();
+    let lib =
+        crate::libraries::open_test_lib(std::path::Path::new(&db), "libap_db").unwrap();
+    let mut db = state::bootstrap::open(fixture.path(), &lib).unwrap();
+    execute(&mut db, DB_EXEC, &[br#"INSERT INTO sessions(id,node_id,directory,harness,parent_id,last_used,wanted_config)
+        SELECT column1,node_id,'/p','claude',column2,column3,column4 FROM local_node,(VALUES
+        ('main','',1,'{}'),('helper','main',9,'{"model":"sonnet"}'),('new','',10,'{}'),
+        ('picked','',5,'{"model":"opus"}'),('resumed','',11,'{}'))"#])
+    .unwrap();
+    let mut wanted = |id: &str, fresh| restore_choices(&mut db, id, "", fresh).unwrap();
+    assert!(wanted("main", false).is_empty(), "a resumed chat keeps its model");
+    assert!(wanted("resumed", false).is_empty());
+    assert_eq!(wanted("helper", true)["model"], "sonnet");
+    assert_eq!(wanted("new", true)["model"], "opus", "a new chat follows the person's last choice");
 }
 
 #[test]

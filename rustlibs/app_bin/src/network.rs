@@ -59,7 +59,7 @@ pub(super) enum Command {
     History(Option<Box<str>>),
     ChatDetails(u64, ChatKey, Box<str>, bool),
     ChatFile(u64, ChatKey, Box<str>),
-    ChatOptions(u64, Box<str>, app_core::readers::launch::StartOptions),
+    ChatOptions(u64, ChatKey, app_core::readers::launch::StartOptions),
     ChatAgents(u64, Box<str>),
     ChatEarlier(u64, ChatKey, u64),
     LaunchRead(u64, Box<str>, app_ui::shell::new_session::Read),
@@ -724,8 +724,8 @@ impl Network {
                 None
             }),
             // Only a stand-in for what the chat's own agent reports, so a failure shows nothing.
-            Command::ChatOptions(generation, node, target) => self.beside(publish, move |client, publish| {
-                publish(Message::ChatOptions(generation, client.start_options(&node, &target).unwrap_or_default().0));
+            Command::ChatOptions(generation, key, target) => self.beside(publish, move |client, publish| {
+                publish(Message::ChatOptions(generation, client.start_options(&key.node, &target, &key.session).unwrap_or_default().0));
                 None
             }),
             Command::ChatAgents(generation, node) => self.beside(publish, move |client, publish| {

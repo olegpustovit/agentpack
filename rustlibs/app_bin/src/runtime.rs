@@ -1891,13 +1891,14 @@ impl Runtime {
         }
     }
 
-    /// Until the chat's agent reports its settings, those it last offered in the folder stand in.
+    /// The loaded end of a long chat may not hold its settings, so they are read on their own; a chat without any shows those the
+    /// agent last offered in the folder.
     pub fn load_chat_options(&mut self, row: &app_core::store::SessionRow) {
         if self.chat_reads.options_asked || row.harness.is_empty() || !self.configuration().is_empty() { return; }
         let target = app_core::readers::launch::StartOptions {
             directory: row.worktree_of.as_ref().unwrap_or(&row.directory).clone(), harness: row.harness.clone(), mode: if row.mode.is_empty() { "default".into() } else { row.mode.clone() },
         };
-        self.chat_reads.options_asked = self.net.command(Command::ChatOptions(self.chat_read_generation, row.node_id.clone(), target));
+        self.chat_reads.options_asked = self.net.command(Command::ChatOptions(self.chat_read_generation, ChatKey { node: row.node_id.clone(), session: row.id.clone() }, target));
     }
 
     /// Which agents the chat's machine does not have, read when they are first listed.
