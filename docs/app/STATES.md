@@ -30,3 +30,5 @@ A failed machine details read says “Couldn't read details” with its cause, r
 Usage and Limits each keep their own read result. A failed read says “Couldn't load usage” or “Couldn't load limits” with its own Retry and request trace when available. An older gateway can say “This gateway needs an update to show usage.”
 
 In Browse folders, Up and Down highlight a choice, Tab enters the highlighted child, Enter activates the highlighted choice, and Backspace at the end of a directory path goes up.
+
+Browse folders offers “Show hidden folders” when there are hidden entries, “on NAME” to browse another online machine, and Git branch or project hints beside folder names.

@@ -147,6 +147,8 @@ pub struct NewSheet {
     listed: bool,
     folder_fresh: bool,
     folder_choice: usize,
+    show_hidden: bool,
+    browse_node: Option<Box<str>>,
     folder_field: Option<pxui::Handle>,
     agents: Vec<AgentAccount>,
     identities: Vec<GitIdentity>,
@@ -430,9 +432,10 @@ impl NewSheet {
                 (self.read, self.searching) = (Some(Read::Elsewhere(node.into())), true);
             }
         }
-        self.read
-            .take()
-            .map(|read| (self.generation, self.node.clone(), read))
+        self.read.take().map(|read| {
+            let node = if matches!(read, Read::Browse(_) | Read::CreateFolder { .. }) { self.browse_node.as_ref().unwrap_or(&self.node) } else { &self.node };
+            (self.generation, node.clone(), read)
+        })
     }
 
     fn forget_past(&mut self) {
@@ -487,7 +490,7 @@ impl NewSheet {
                 self.asked = self.path.as_str().into();
                 self.browsed(page);
                 self.new_folder = None;
-                self.pick_project(directory);
+                self.pick_browsed_folder(directory);
             }
             Ok(Data::Found(rows)) => {
                 self.found = rows;
@@ -612,7 +615,7 @@ impl NewSheet {
         self.failed_read = None;
         self.agents.clear();
         self.identities.clear();
-        self.folder = None;
+        if self.browse_node.take().is_none_or(|browse_node| &*browse_node != node) { self.folder = None; }
         (self.asked, self.listed) = ("".into(), false);
         self.new_folder = None;
         self.directory = "".into();
@@ -634,6 +637,10 @@ impl NewSheet {
             self.read = Some(Read::Agents);
             self.show_recent(known.unwrap_or_default());
         }
+    }
+
+    fn pick_browsed_folder(&mut self, directory: Box<str>) {
+        if let Some(node) = self.browse_node.clone() { self.place(&node, directory); } else { self.pick_project(directory); }
     }
 
     fn pick_project(&mut self, directory: Box<str>) {
@@ -874,7 +881,7 @@ impl NewSheet {
             if !kit::phone() { ui.row(kit::FIT.padding(Edges::ZERO.t(4.0)), |ui| if kit::quiet(ui, "cancel-start", "Close").clicked { self.dismissed = true; dirty = true; }); }
         });
         ui.row(Node::row().w(Size::Grow).wrap().gap(4.0).padding(Edges::ZERO.t(17.0)), |ui| dirty |= self.draw_sentence(ui, store, crew, &mut picking));
-        dirty |= self.draw_source(ui, picking.anchor());
+        dirty |= self.draw_source(ui, store, picking.anchor());
         dirty |= self.draw_failed_read(ui);
         if !self.terminal { dirty |= self.draw_message(ui, store, crew); }
         let packages = self.show_packages(store);
@@ -1063,7 +1070,7 @@ impl NewSheet {
     }
 
     /// The other ways to a folder, in a list's place under the project's word.
-    fn draw_source(&mut self, ui: &mut Ui, anchor: Rect) -> bool {
+    fn draw_source(&mut self, ui: &mut Ui, store: &Store, anchor: Rect) -> bool {
         if !self.panel { return false; }
         let mut dirty = false;
         let window = ui.content_rect();
@@ -1085,7 +1092,7 @@ impl NewSheet {
                     }
                     _ => {
                         if let Some(wanted) = &self.wanted { ui.label_fmt(format_args!("{} isn't on this machine. Choose a folder.", wanted.name), *META); }
-                        dirty |= self.draw_folder(ui, &mut reveal);
+                        dirty |= self.draw_folder(ui, store, &mut reveal);
                     }
                 }
             });
@@ -1096,8 +1103,25 @@ impl NewSheet {
     }
 
     /// The folder browser: a path whose last part filters, what to do with that folder, then the folders in it.
-    fn draw_folder(&mut self, ui: &mut Ui, reveal: &mut Option<pxui::Handle>) -> bool {
+    fn draw_folder(&mut self, ui: &mut Ui, store: &Store, reveal: &mut Option<pxui::Handle>) -> bool {
         use pxui::{Key, KeyCode, Mods};
+        let local = store.status.as_ref().and_then(|status| status.node_name.as_deref()).unwrap_or("this machine");
+        let node = self.browse_node.as_deref().unwrap_or(&self.node);
+        let mut switch = None;
+        ui.row(Node::row().wrap().gap(S[3]), |ui| {
+            for (id, name) in std::iter::once((LOCAL, local)).chain(store.gateways.iter().filter(|row| row.online).map(|row| (&*row.id, &*row.name))) {
+                if id != node && kit::quiet(ui, pxui::ui::key_of(0, id), &text!("on {name}")).clicked { switch = Some(id); }
+            }
+        });
+        if let Some(id) = switch {
+            self.browse_node = (id != &*self.node).then(|| id.into());
+            self.folder = None;
+            (self.asked, self.listed) = ("".into(), false);
+            self.new_folder = None;
+            self.folder_fresh = true;
+            self.enter("~");
+            return true;
+        }
         let parent = self.path.strip_suffix(['/', '\\']).and_then(|path| {
             let (parent, _) = split_path(path);
             (!parent.is_empty() && path != "~").then_some(parent)
@@ -1109,7 +1133,7 @@ impl NewSheet {
         let (_, typed) = split_path(&self.path);
         let keep_tab = self.listed && self.folder.as_ref().is_some_and(|page| {
             let current = usize::from(typed.is_empty());
-            self.folder_choice.checked_sub(current).is_some_and(|choice| folder_entries(page, typed).nth(choice).is_some())
+            self.folder_choice.checked_sub(current).is_some_and(|choice| folder_entries(page, typed, self.show_hidden).nth(choice).is_some())
         });
         let field = kit::field(ui, "folder-path", &self.path, &kit::Field { name: "Folder path", placeholder: "Type a name or path", underlined: true, keep_tab, literal: true, grab: std::mem::take(&mut self.folder_fresh), ..Default::default() });
         self.folder_field = Some(field.handle);
@@ -1133,7 +1157,8 @@ impl NewSheet {
         }
         let Some(page) = self.folder.as_ref().filter(|_| self.listed) else { return dirty; };
         let (_, typed) = split_path(&self.path);
-        let shown = || folder_entries(page, typed);
+        let recent = self.browse_node.as_ref().map_or(self.recent.as_slice(), |node| self.others.iter().find(|(known, _)| known == node).map_or(&[], |(_, rows)| rows.as_slice()));
+        let shown = || folder_entries(page, typed, self.show_hidden);
         let current = usize::from(typed.is_empty());
         let count = current + shown().count();
         let (mut next, mut picked) = (None, None);
@@ -1146,17 +1171,33 @@ impl NewSheet {
         if current == 1 {
             let name = page.path.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().filter(|name| !name.is_empty()).unwrap_or(&page.path);
             let on = field.focused && self.folder_choice == 0;
-            let row = folder_row(ui, -2, "Use this folder", name, on);
+            let branch = page.row.as_ref().and_then(|project| project.checkouts.as_deref()?.iter().find(|checkout| checkout.directory == page.path)?.branch.as_deref()).unwrap_or("");
+            let is_recent = recent.iter().any(|project| project.directory == page.path);
+            let hint = folder_hint(branch, is_recent);
+            let row = folder_row(ui, -2, "Use this folder", name, &hint, on);
             if moved && on { *reveal = Some(row.handle); }
             if row.clicked || on && enter { picked = Some(page.path.clone()); }
         }
         for (i, entry) in shown().enumerate() {
             let on = field.focused && self.folder_choice == current + i;
-            let row = folder_row(ui, i as i64, &entry.name, "", on);
+            let base = page.path.trim_end_matches(['/', '\\']);
+            let is_recent = recent.iter().any(|project| project.directory.strip_prefix(base).and_then(|tail| tail.strip_prefix(['/', '\\'])) == Some(&*entry.name));
+            let hint = folder_hint(&entry.git, is_recent);
+            let row = folder_row(ui, i as i64, &entry.name, "", &hint, on);
             if moved && on { *reveal = Some(row.handle); }
             if row.clicked || on && (enter || tab) { next = Some(join_folder(&page.path, &entry.name)); }
         }
         if count == current { if current == 1 { ui.label("No folders here.", *META); } else { ui.label_fmt(format_args!("No folder starting with “{typed}”."), *META); } }
+        if page.entries.iter().any(|entry| entry.hidden) {
+            ui.row(kit::FIT.gap(S[2]).align(pxui::ui::Align::Center), |ui| {
+                ui.label("Show hidden folders", *META);
+                if kit::switch(ui, "hidden-folders", "Show hidden folders", self.show_hidden).clicked {
+                    self.show_hidden = !self.show_hidden;
+                    self.folder_choice = 0;
+                    dirty = true;
+                }
+            });
+        }
         if page.truncated { ui.label("More folders are available by path", *META); }
         let mut create = None;
         if let Some(name) = &mut self.new_folder {
@@ -1175,7 +1216,7 @@ impl NewSheet {
             self.new_folder = Some(String::new());
             dirty = true;
         }
-        if let Some(path) = picked { self.panel = false; self.pick_project(path); return true; }
+        if let Some(path) = picked { self.panel = false; self.pick_browsed_folder(path); return true; }
         if let Some(path) = next { self.folder_fresh = true; self.enter(&path); return true; }
         if let Some(read) = create { self.queue(read); return true; }
         dirty
@@ -1291,19 +1332,28 @@ impl NewSheet {
     }
 }
 
-fn folder_entries<'a>(page: &'a FolderPage, typed: &'a str) -> impl Iterator<Item = &'a app_core::readers::launch::FolderEntry> + 'a {
+fn folder_entries<'a>(page: &'a FolderPage, typed: &'a str, show_hidden: bool) -> impl Iterator<Item = &'a app_core::readers::launch::FolderEntry> + 'a {
     page.entries.iter().filter(move |row| {
-        if row.hidden && !typed.starts_with('.') { return false; }
+        if row.hidden && !show_hidden && !typed.starts_with('.') { return false; }
         let mut name = row.name.chars().flat_map(char::to_lowercase);
         typed.chars().flat_map(char::to_lowercase).all(|ch| name.next() == Some(ch))
     })
 }
 
-/// A folder of the list: its name, and its path or nothing.
-fn folder_row(ui: &mut Ui, key: i64, name: &str, path: &str, on: bool) -> pxui::Response {
+fn folder_hint(branch: &str, recent: bool) -> Text {
+    match (branch, recent) {
+        (branch, false) => branch.into(),
+        ("", true) => "project".into(),
+        (branch, true) => text!("{branch} · project"),
+    }
+}
+
+/// A folder of the list: its name, path and project hints.
+fn folder_row(ui: &mut Ui, key: i64, name: &str, path: &str, hint: &str, on: bool) -> pxui::Response {
     kit::press(ui, key, name, Node::row().w(Size::Grow).min_h(*kit::CTL).gap(S[2]).align(Align::Center), &pxui::Pressable::DEFAULT.look(&kit::WASH).selected(on), |ui, _| {
         ui.label(name, BODY.weight(if on { 650 } else { 400 }).grow().ellipsis());
-        if !path.is_empty() { ui.column(Node::column().w(Size::Fit).max_w(200.0), |ui| { ui.label(path, META.ellipsis()); }); }
+        if !path.is_empty() { ui.column(Node::column().w(Size::Fit).max_w(160.0), |ui| { ui.label(path, META.ellipsis()); }); }
+        if !hint.is_empty() { ui.column(Node::column().w(Size::Fit).max_w(140.0), |ui| { ui.label(hint, META.ellipsis()); }); }
     })
 }
 
@@ -1775,7 +1825,7 @@ fn browsing_opens_under_the_project_and_typing_finds_folders() {
     assert!(matches!(sheet.read.take(), Some(Read::Browse(path)) if &*path == "~/"));
     let page = |path: &str, names: &[&str]| Ok(Data::Browse(FolderPage {
         path: path.into(), parent: "/".into(),
-        entries: names.iter().map(|name| FolderEntry { name: (*name).into(), hidden: name.starts_with('.') }).collect(),
+        entries: names.iter().map(|name| FolderEntry { name: (*name).into(), hidden: name.starts_with('.'), ..Default::default() }).collect(),
         ..FolderPage::default()
     }));
     sheet.finish_read(sheet.generation, Read::Browse("~/".into()), page("/me", &[".cache", "Movies", "projects"]));
@@ -1923,4 +1973,38 @@ fn folder_browser_keys_move_enter_commit_and_go_up() {
     key(&mut sheet, input::Key::Enter);
     assert_eq!(sheet.directory(), "/work/agentpack");
     assert!(!sheet.panel);
+}
+
+#[test]
+fn folder_browser_shows_hidden_git_and_recent_hints_and_switches_machines() {
+    use app_core::{readers::launch::FolderEntry, store::Gateway};
+    use pxui::{doc, testing, Role};
+
+    let store = Store { gateways: vec![Gateway { id: "peer".into(), name: "Peer".into(), online: true, ..Default::default() }], ..Default::default() };
+    let mut sheet = browse_fixture();
+    sheet.recent.push(Project { directory: "/work/agentpack/docs".into(), available: true, ..Default::default() });
+    sheet.folder.as_mut().unwrap().entries = vec![
+        FolderEntry { name: "docs".into(), git: "main".into(), ..Default::default() },
+        FolderEntry { name: ".cache".into(), hidden: true, ..Default::default() },
+    ];
+    let mut ui = doc::frames(3, &mut |ui| { sheet.draw(ui, &store, &Crew::default()); });
+    assert!(testing::find(&ui, Role::Label, "main · project").is_some());
+    assert!(testing::find(&ui, Role::Button, ".cache").is_none());
+    let hidden = testing::find(&ui, Role::Toggle, "Show hidden folders").unwrap();
+    testing::click(&mut ui, (hidden.x + hidden.w / 2.0).into(), (hidden.y + hidden.h / 2.0).into(), &mut |ui| { sheet.draw(ui, &store, &Crew::default()); });
+    testing::frame(&mut ui, &[], &mut |ui| { sheet.draw(ui, &store, &Crew::default()); });
+    assert!(testing::find(&ui, Role::Button, ".cache").is_some());
+    let peer = testing::find(&ui, Role::Button, "on Peer").unwrap();
+    testing::click(&mut ui, (peer.x + peer.w / 2.0).into(), (peer.y + peer.h / 2.0).into(), &mut |ui| { sheet.draw(ui, &store, &Crew::default()); });
+    let (generation, node, read) = sheet.next_read(&store).unwrap();
+    assert_eq!(&*node, "peer");
+    assert!(matches!(&read, Read::Browse(path) if &**path == "~/"));
+    assert_eq!(&*sheet.node, LOCAL);
+    assert!(sheet.panel);
+    sheet.finish_read(generation, read, Ok(Data::Browse(FolderPage { path: "/peer/project".into(), ..Default::default() })));
+    testing::frame(&mut ui, &[], &mut |ui| { sheet.draw(ui, &store, &Crew::default()); });
+    let use_folder = testing::find(&ui, Role::Button, "Use this folder").unwrap();
+    testing::click(&mut ui, (use_folder.x + use_folder.w / 2.0).into(), (use_folder.y + use_folder.h / 2.0).into(), &mut |ui| { sheet.draw(ui, &store, &Crew::default()); });
+    assert_eq!(&*sheet.node, "peer");
+    assert_eq!(sheet.placed.as_deref(), Some("/peer/project"));
 }

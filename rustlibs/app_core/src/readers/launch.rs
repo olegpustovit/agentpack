@@ -27,6 +27,7 @@ pub struct FolderPage {
 pub struct FolderEntry {
     pub name: Box<str>,
     pub hidden: bool,
+    pub git: Box<str>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
