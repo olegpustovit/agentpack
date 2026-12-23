@@ -118,11 +118,11 @@ start macos macos_image
 finish
 python3 scripts/rust-release.py build --target linux/amd64 --target linux/arm64 --target windows/amd64 --hosts "$work/hosts" \
     --version "$version" --libraries "$libraries" --output "$dist"
+python3 scripts/rust-release.py assemble --version "$version" --repository "$repository" "$dist"
 start qualify-macos qualify_macos
 start qualify-arm64 qualify_linux local
 start qualify-amd64 qualify_linux "$amd64_host"
 finish
-python3 scripts/rust-release.py assemble --version "$version" --repository "$repository" "$dist"
 (cd "$dist" && shasum -a 256 -c checksums.txt >/dev/null)
 rm -rf "$work"
 if $rehearse; then log "rehearsed: $dist"; exit; fi
