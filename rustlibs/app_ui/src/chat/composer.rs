@@ -295,7 +295,8 @@ impl Composer {
             }
             // On a phone one line and its rule are lower than a control.
             let mut input = None;
-            let around = ui.column(Node::column().w(Size::Grow).min_h(*CTL).flags(pxui::ui::Flags::CLICKABLE), |ui| {
+            let around = ui.node("line", Node::column().w(Size::Grow).min_h(*CTL).flags(pxui::ui::Flags::CLICKABLE));
+            ui.within(&around, &mut |ui| {
             let line = ui.row(Node::row().w(Size::Grow).align(Align::End).gap(S[3]).padding(Edges::ZERO.t(S[0]).b(S[0] + 2.0)), |ui| {
                 let body = CHAT.line_height(24.0);
                 let lines = if self.draft.is_empty() || self.width <= 0.0 { 24.0 } else {
@@ -771,7 +772,8 @@ mod tests {
         let mut build = |ui: &mut Ui| action = composer.draw(ui, &Ask::default(), &mut |_| {}).or(action.take());
         let mut ui = crate::doc::frames(2, &mut build);
         let area = pxui::testing::find(&ui, pxui::Role::TextArea, "Message").unwrap();
-        pxui::testing::click(&mut ui, f64::from(area.x + 3.0), f64::from(area.y + 3.0), &mut build);
+        // Just under the text: a finger rarely lands on one line.
+        pxui::testing::click(&mut ui, f64::from(area.x + 3.0), f64::from(area.y + area.h + 3.0), &mut build);
         pxui::testing::frame(&mut ui, &[pxui::Event::key(pxui::Event::KEY_PRESSED, input::Key::ArrowUp.code())], &mut build);
         assert!(matches!(action, Some(Edit::Recall(-1))));
     }
