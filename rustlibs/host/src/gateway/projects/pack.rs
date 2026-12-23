@@ -419,12 +419,16 @@ pub(crate) fn discover_folded(
     Ok(Some(root))
 }
 
-pub(crate) fn path_base<'a>(home: &Path, definition: &'a Path, workspace: &'a Path) -> &'a Path {
-    if definition.parent() == Some(home.join("environments").as_path())
+/// A project pack kept outside its checkout.
+pub(crate) fn is_folded(home: &Path, definition: &Path) -> bool {
+    definition.parent() == Some(home.join("environments").as_path())
         && definition
             .file_name()
             .is_some_and(|name| name.to_string_lossy().starts_with("pack-"))
-    {
+}
+
+pub(crate) fn path_base<'a>(home: &Path, definition: &'a Path, workspace: &'a Path) -> &'a Path {
+    if is_folded(home, definition) {
         return checkout::definition(workspace).0.unwrap_or(workspace);
     }
     definition

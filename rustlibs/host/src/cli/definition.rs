@@ -381,23 +381,7 @@ impl Roots {
             let (checkout, found) = checkout(&workspace);
             let project = inv.global("project-root");
             let home = home()?;
-            let mut bound = None;
-            if checkout.is_none() || found.is_none() {
-                for location in std::iter::once(workspace.as_path())
-                    .chain(checkout.filter(|path| *path != workspace))
-                {
-                    bound = environment::bound(&home, location)?;
-                    if bound.is_some() {
-                        break;
-                    }
-                }
-            }
-            if bound.is_none() {
-                if let Some(checkout) = checkout.filter(|_| found.is_none()) {
-                    bound = crate::gateway::projects::pack::discover_folded(&home, checkout)?;
-                }
-            }
-            if let Some(bound) = bound {
+            if let Some(bound) = bound_definition(&home, &workspace, checkout, found.is_some())? {
                 require_definition = true;
                 canonical(&bound)?
             } else if checkout.is_some() && found.is_some() {
@@ -425,6 +409,35 @@ impl Roots {
             workspace,
         })
     }
+}
+
+/// The definition bound to a folder or its checkout, or the project pack kept outside the checkout.
+fn bound_definition(
+    home: &Path,
+    workspace: &Path,
+    checkout: Option<&Path>,
+    found: bool,
+) -> Result<Option<PathBuf>, String> {
+    if checkout.is_some() && found {
+        return Ok(None);
+    }
+    for location in std::iter::once(workspace).chain(checkout.filter(|path| *path != workspace)) {
+        if let Some(bound) = environment::bound(home, location)? {
+            return Ok(Some(bound));
+        }
+    }
+    match checkout {
+        Some(checkout) => crate::gateway::projects::pack::discover_folded(home, checkout),
+        None => Ok(None),
+    }
+}
+
+/// The definition a chat started in a folder uses: the one the commands above resolve there.
+pub(crate) fn launch_definition(home: &Path, folder: &Path) -> Result<PathBuf, String> {
+    let folder = canonical(folder)?;
+    let (checkout, found) = checkout(&folder);
+    let bound = bound_definition(home, &folder, checkout, found.is_some())?;
+    Ok(bound.or(found).unwrap_or(folder))
 }
 
 fn selected_workspace(inv: &Invocation) -> Result<PathBuf, Failure> {
@@ -668,4 +681,33 @@ fn hex(bytes: &[u8]) -> String {
         write!(&mut out, "{byte:02x}").unwrap();
     }
     out
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn a_chat_uses_the_project_pack_kept_outside_its_checkout() {
+    use std::os::unix::fs::MetadataExt;
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let (home, checkout) = (root.join("home"), root.join("checkout"));
+    let nested = checkout.join("nested");
+    let pack = home.join("environments/pack-fixture");
+    for path in [&checkout.join(".git"), &nested, &pack] {
+        fs::create_dir_all(path).unwrap();
+    }
+    assert_eq!(launch_definition(&home, &checkout).unwrap(), checkout);
+    fs::write(pack.join(MANIFEST), "").unwrap();
+    let state = state_dir(&home, &checkout);
+    fs::create_dir_all(&state).unwrap();
+    let id = fs::metadata(&checkout).unwrap().ino();
+    fs::write(
+        state.join("environment.toml"),
+        format!("definition_root = '{}'\nfolder_id = '{id:x}'\n", pack.display()),
+    )
+    .unwrap();
+    assert_eq!(launch_definition(&home, &checkout).unwrap(), pack);
+    assert_eq!(launch_definition(&home, &nested).unwrap(), pack);
+    // A definition inside the checkout still wins.
+    fs::write(checkout.join(MANIFEST), "").unwrap();
+    assert_eq!(launch_definition(&home, &nested).unwrap(), checkout);
 }

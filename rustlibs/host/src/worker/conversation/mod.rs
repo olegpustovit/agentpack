@@ -376,8 +376,8 @@ pub(in crate::gateway) fn list_native_sessions(
         directory: directory.into(),
         ..Launch::default()
     };
-    let (definition, workspace, mode, target) = launch_inputs(&launch);
-    let prepared = crate::launch::prepare_for_worker(definition, workspace, mode, target)?;
+    let (definition, workspace, mode, target) = launch_inputs(&launch)?;
+    let prepared = crate::launch::prepare_for_worker(&definition, workspace, mode, target)?;
     let mut env: BTreeMap<_, _> = std::env::vars_os()
         .filter_map(|(key, value)| Some((key.into_string().ok()?, value.into_string().ok()?)))
         .collect();
@@ -396,25 +396,24 @@ pub(in crate::gateway) fn list_native_sessions(
     Ok(serde_json::from_value(result["sessions"].take())?)
 }
 
-fn launch_inputs(launch: &Launch) -> (&Path, &Path, &str, &str) {
+fn launch_inputs(launch: &Launch) -> Result<(PathBuf, &Path, &str, &str)> {
     let workspace = launch.directory.as_path();
-    let definition = match field(&launch.session, "definition_root") {
-        "" => workspace
-            .ancestors()
-            .find(|dir| dir.join("agentpack.toml").is_file() || dir.join("pack.lock").is_file())
-            .unwrap_or(workspace),
+    let folder = match field(&launch.session, "definition_root") {
+        "" => workspace,
         path => Path::new(path),
     };
+    let home = libraries::agentpack_home().ok_or("missing home")?;
+    let definition = crate::cli::definition::launch_definition(&home, folder)?;
     let mode = match field(&launch.session, "mode") {
         "" => "default",
         value => value,
     };
-    (
+    Ok((
         definition,
         workspace,
         mode,
         field(&launch.session, "harness"),
-    )
+    ))
 }
 
 fn prepare_agent(
@@ -426,11 +425,11 @@ fn prepare_agent(
     if matches!(fixture, "1" | "2") {
         return Ok(None);
     }
-    let (definition, workspace, mode, target) = launch_inputs(launch);
+    let (definition, workspace, mode, target) = launch_inputs(launch)?;
     if launch.stage_in_worker && target != "claude" {
         return Err("ACP adapter requires staging before startup".into());
     }
-    let prepared = crate::launch::prepare_for_worker(definition, workspace, mode, target)?;
+    let prepared = crate::launch::prepare_for_worker(&definition, workspace, mode, target)?;
     let owner = super::terminal::Worker::new(launch, endpoint, home)?;
     let (mut env, projected) = owner.env()?;
     if !prepared.environment.is_empty() {
@@ -581,12 +580,12 @@ impl Chat<'_> {
         let Some(plan) = self.agent.as_mut().map(|a| &mut a.prepared) else {
             return Ok(false);
         };
-        let (definition, workspace, mode, target) = launch_inputs(self.launch);
-        let stamp = crate::launch::current_launch_stamp(definition, workspace, mode, target)?;
+        let (definition, workspace, mode, target) = launch_inputs(self.launch)?;
+        let stamp = crate::launch::current_launch_stamp(&definition, workspace, mode, target)?;
         if plan.stamp == stamp {
             return Ok(false);
         }
-        let selected = crate::launch::selected_environment(definition, workspace, mode, target)?;
+        let selected = crate::launch::selected_environment(&definition, workspace, mode, target)?;
         if selected.digest != plan.selected.digest {
             return Ok(true);
         }
