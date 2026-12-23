@@ -110,8 +110,6 @@ pub(super) enum Message {
     Push(app_core::intents::Kind, Box<str>, Result<(), Error>),
     Refresh(Update),
     EventState(StreamState),
-    Chat(u64, ConversationWorker<Option<Layout>>),
-    ChatFailed(u64, Error),
     Notice(ChatKey, Kind),
     IntentRecorded(u64, Id),
     RecoveredPrompt(app_core::intents::PendingPrompt),
@@ -150,14 +148,24 @@ pub(super) struct NetWorker {
     pub messages: mpsc::Receiver<Message>,
     worker: Thread,
     activity: Arc<Activity>,
+    chat_worker: Thread,
     stop: Arc<AtomicBool>,
 }
 
 struct Activity {
     revision: AtomicU64,
     events: Mutex<Option<EventStop>>,
-    chat: Mutex<Option<(u64, ChatKey, Option<ChatText>)>>,
+    chat: Mutex<ChatSelection>,
     signed_out: AtomicBool,
+}
+
+type OpenedChat = Result<ConversationWorker<Option<Layout>>, Error>;
+
+#[derive(Default)]
+struct ChatSelection {
+    generation: u64,
+    pending: Option<(ChatKey, Option<ChatText>)>,
+    opened: Option<OpenedChat>,
 }
 
 impl Activity {
@@ -181,12 +189,15 @@ impl NetWorker {
         let activity = Arc::new(Activity {
             revision: AtomicU64::new(1),
             events: Mutex::new(None),
-            chat: Mutex::new(None),
+            chat: Mutex::default(),
             signed_out: AtomicBool::new(false),
         });
         let stop = Arc::new(AtomicBool::new(false));
         let window = activity.clone();
         let stopping = stop.clone();
+        let chat_client = client.for_worker();
+        let chat_wake = wake.clone();
+        let checkpoints = commands.clone();
         let worker = thread::Builder::new()
             .name("gateway-net".into())
             .spawn(move || {
@@ -235,13 +246,6 @@ impl NetWorker {
                     if window.signed_out.load(Ordering::Acquire) || stopping.load(Ordering::Acquire) {
                         continue;
                     }
-                    // A foreground request can arrive while a background command is in flight.
-                    if network.visible {
-                        let selected = window.chat.lock().unwrap().take();
-                        if let Some((generation, key, text)) = selected {
-                            network.open_chat(generation, key, &publish, &callbacks, &wake, text);
-                        }
-                    }
                     network.process(&publish);
                     network.client.close_idle_connections();
                     if window.revision.load(Ordering::Acquire) != revision {
@@ -260,11 +264,61 @@ impl NetWorker {
             })?
             .thread()
             .clone();
+// Keep chat selection independent of bootstrap, refetches and command replay.
+        let chat_window = activity.clone();
+        let chat_stop = stop.clone();
+        let pump = worker.clone();
+        let chat_worker = thread::Builder::new().name("gateway-chat".into()).spawn(move || {
+            while !chat_stop.load(Ordering::Acquire) && !chat_window.signed_out.load(Ordering::Acquire) {
+                let (generation, request) = {
+                    let mut selection = chat_window.chat.lock().unwrap();
+                    (selection.generation, selection.pending.take())
+                };
+                if let Some((key, text)) = request {
+                    let tx = checkpoints.clone();
+                    let pump = pump.clone();
+                    let save = key.clone();
+                    let opened = if chat_client.auth() == Auth::SignedIn {
+                        ConversationWorker::start(
+                            &chat_client,
+                            &key.node,
+                            &key.session,
+                            chat_wake.clone(),
+                            move |conversation| {
+                                let chat = CachedChat { node: save.node.clone(), session: save.session.clone(), rows: conversation.rows().to_vec() };
+                                if tx.try_send(Command::Checkpoint(chat)).is_ok() { pump.unpark(); }
+                            },
+                            move |request| text.as_ref()?.prepare_request(request),
+                        ).map_err(|_| ErrorKind::Unreachable.into())
+                    } else {
+                        Err(ErrorKind::SignedOut.into())
+                    };
+                    let mut selection = chat_window.chat.lock().unwrap();
+                    if selection.generation == generation && chat_window.revision.load(Ordering::Acquire) & 1 != 0 {
+                        selection.opened = Some(opened);
+                        drop(selection);
+                        chat_wake();
+                    }
+                } else {
+                    thread::park();
+                }
+            }
+        });
+        let chat_worker = match chat_worker {
+            Ok(chat_worker) => chat_worker.thread().clone(),
+            Err(error) => {
+                stop.store(true, Ordering::Release);
+                activity.close_events();
+                worker.unpark();
+                return Err(error);
+            }
+        };
         Ok(Self {
             commands,
             messages,
             worker,
             activity,
+            chat_worker,
             stop,
         })
     }
@@ -279,8 +333,18 @@ impl NetWorker {
     }
 
     pub fn open_chat(&self, generation: u64, key: Option<&ChatKey>, text: Option<&ChatText>) {
-        *self.activity.chat.lock().unwrap() = key.cloned().map(|key| (generation, key, text.cloned()));
-        self.worker.unpark();
+        let old = std::mem::replace(&mut *self.activity.chat.lock().unwrap(), ChatSelection {
+            generation,
+            pending: key.cloned().map(|key| (key, text.cloned())),
+            opened: None,
+        });
+        self.chat_worker.unpark();
+        drop(old);
+    }
+
+    pub fn take_chat(&self) -> Option<(u64, OpenedChat)> {
+        let mut selection = self.activity.chat.lock().unwrap();
+        Some((selection.generation, selection.opened.take()?))
     }
 
     pub fn foreground(&self, active: bool) {
@@ -297,6 +361,7 @@ impl NetWorker {
 
     pub fn invalidate(&self) {
         self.activity.signed_out.store(true, Ordering::Release);
+        self.chat_worker.unpark();
         self.activity.close_events();
         self.worker.unpark();
     }
@@ -305,6 +370,7 @@ impl NetWorker {
 impl Drop for NetWorker {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
+        self.chat_worker.unpark();
         self.activity.close_events();
         self.worker.unpark();
     }
@@ -577,43 +643,6 @@ impl Network {
                 Ok(events) => self.events = Some(events),
                 Err(_) => publish(Message::Error(ErrorKind::Unreachable.into())),
             }
-        }
-    }
-
-    fn open_chat(
-        &self,
-        generation: u64,
-        key: ChatKey,
-        publish: &dyn Fn(Message),
-        callbacks: &mpsc::SyncSender<Command>,
-        wake: &Wake,
-        text: Option<ChatText>,
-    ) {
-        if self.client.auth() != Auth::SignedIn {
-            return;
-        }
-        let tx = callbacks.clone();
-        let pump = thread::current();
-        let save = key.clone();
-        match ConversationWorker::start(
-            &self.client,
-            &key.node,
-            &key.session,
-            wake.clone(),
-            move |conversation| {
-                let chat = CachedChat {
-                    node: save.node.clone(),
-                    session: save.session.clone(),
-                    rows: conversation.rows().to_vec(),
-                };
-                if tx.try_send(Command::Checkpoint(chat)).is_ok() {
-                    pump.unpark();
-                }
-            },
-            move |request| text.as_ref()?.prepare_request(request),
-        ) {
-            Ok(worker) => publish(Message::Chat(generation, worker)),
-            Err(_) => publish(Message::ChatFailed(generation, ErrorKind::Unreachable.into())),
         }
     }
 
@@ -1125,10 +1154,11 @@ mod tests {
             commands,
             messages: mpsc::channel().1,
             worker: thread::current(),
+            chat_worker: thread::current(),
             activity: Arc::new(Activity {
                 revision: AtomicU64::new(1),
                 events: Mutex::new(None),
-                chat: Mutex::new(None),
+                chat: Mutex::default(),
                 signed_out: AtomicBool::new(false),
             }),
             stop: Arc::new(AtomicBool::new(false)),
@@ -2048,38 +2078,84 @@ mod tests {
     }
 
     #[test]
-    fn foreground_reopens_chat_when_a_background_request_is_in_flight() {
+    fn chat_opens_while_the_gateway_reader_is_stalled() {
+        use pxui::{FrameIn, Node, Ui, UiDesc, ui::Size};
+
         let server = TcpListener::bind("127.0.0.1:0").unwrap();
         let gateway = Gateway::new(&format!("http://{}", server.local_addr().unwrap()), "", "test").unwrap();
         let client = Client::new(gateway, TokenStorage {
             save: |_, _| Ok(()), load: |_| Ok(Some(format!("app-{}", "a".repeat(64)))),
         }).unwrap();
         let data = PathBuf::from(std::env::var_os("AGENTPACK_TEST_HOME").expect("run with cargo t")).join("foreground-chat");
-        let (wires, requests) = mpsc::sync_channel(0);
+        let mut page = String::new();
+        for turn in 0..72 {
+            use std::fmt::Write as _;
+            let seq = 4 * turn + 1;
+            writeln!(page, r#"{{"seq":{seq},"kind":"prompt","payload":{{"text":"Inspect build {turn}"}}}}"#).unwrap();
+            writeln!(page, r#"{{"seq":{},"kind":"tool_call","payload":{{"toolCallId":"tool-{turn}","title":"Run build","status":"completed","rawOutput":"{}"}}}}"#,
+                seq + 1, "synthetic build output ".repeat(145)).unwrap();
+            writeln!(page, r###"{{"seq":{},"kind":"agent_message_chunk","payload":{{"text":"## Build {turn}\n- **Passed** [details](/tmp/build.txt)\n\nKeep the output for review."}}}}"###, seq + 2).unwrap();
+            writeln!(page, r#"{{"seq":{},"kind":"turn_end","payload":{{}}}}"#, seq + 3).unwrap();
+        }
+        assert!((250_000..270_000).contains(&page.len()), "fixture size {}", page.len());
+        let (wires, requests) = mpsc::sync_channel(1);
         let server = thread::spawn(move || {
             wires.send(incoming(&server, "/api/status").0).unwrap();
-            wires.send(incoming(&server, "/api/sessions?history=1").0).unwrap();
-        });
-        let worker = NetWorker::start(client, data, Arc::new(|| {}), None).unwrap();
-        let status = requests.recv_timeout(Duration::from_secs(2)).unwrap();
-        worker.foreground(false);
-        assert!(worker.command(Command::History(None)));
-        answer(status, "200 OK", r#"{"authenticated":true,"email":"native-fixture@example.com"}"#);
-
-        let history = requests.recv_timeout(Duration::from_secs(2)).unwrap();
-        worker.foreground(true);
-        worker.open_chat(7, Some(&ChatKey { node: "desk".into(), session: "chat".into() }), None);
-        answer(history, "200 OK", r#"{"sessions":[]}"#);
-        server.join().unwrap();
-
-        let deadline = Instant::now() + Duration::from_secs(1);
-        loop {
-            match worker.messages.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-                Ok(Message::Chat(7, _)) => break,
-                Ok(_) => continue,
-                Err(error) => panic!("the network worker discarded the foreground chat: {error}"),
+            answer(incoming(&server, "/api/sessions/old/conversation?node=desk").0, "200 OK", "");
+            let (mut old, _, _) = incoming(&server, "/api/events?session=old&owner=desk&since=0");
+            old.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n: ready\n\n").unwrap();
+            wires.send(old).unwrap();
+            let mut superseded = Vec::new();
+            loop {
+                let (wire, request, _, _) = read_incoming(&server);
+                if request.is_empty() { continue; }
+                assert!(request.contains("/conversation?node=desk"), "unexpected request {request}");
+                if request.contains("/chat-9/conversation?node=desk") {
+                    answer(wire, "200 OK", &page);
+                    break;
+                }
+                superseded.push(wire);
             }
+        });
+        let (wake, wakes) = mpsc::channel();
+        let worker = NetWorker::start(client, data, Arc::new(move || { let _ = wake.send(()); }), None).unwrap();
+        let stalled = requests.recv_timeout(Duration::from_secs(1)).unwrap();
+        let mut ui = Ui::new(&UiDesc::DEFAULT).unwrap();
+        let text = ChatText::new(&mut ui).unwrap();
+        text.set_width(600.0);
+        // A saved token can open a restored chat before status verifies the account.
+        let old_key = ChatKey { node: "desk".into(), session: "old".into() };
+        worker.open_chat(10, Some(&old_key), Some(&text));
+        let old_stream = requests.recv_timeout(Duration::from_secs(1)).unwrap();
+        let old_chat = worker.take_chat().and_then(|(_, opened)| opened.ok());
+        let started = Instant::now();
+        for generation in 0..10 {
+            let key = ChatKey { node: "desk".into(), session: format!("chat-{generation}").into() };
+            worker.open_chat(generation, Some(&key), Some(&text));
         }
+        let deadline = started + Duration::from_secs(1);
+        let mut chat = loop {
+            if let Some((9, opened)) = worker.take_chat() { break crate::runtime::ChatInbox::live(opened.unwrap()); }
+            wakes.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .expect("selected chat waited for unrelated status");
+        };
+        let mut rows = Vec::new();
+        while rows.is_empty() {
+            chat.drain(&mut ui, &mut rows, |_| {}).unwrap();
+            if rows.is_empty() { wakes.recv_timeout(deadline.saturating_duration_since(Instant::now())).unwrap(); }
+        }
+        let ready = started.elapsed();
+        assert!(rows.iter().any(|row| row.text.contains("Build 71")));
+        let mut view = app_ui::chat::LiveRows::default();
+        let images = pxui::images::Images::default();
+        let store = app_core::store::Store::default();
+        view.prepare(&[], &rows, "");
+        ui.frame(&FrameIn::new(900.0, 600.0), &mut |ui| {
+            ui.column(Node::column().h(Size::Grow), |ui| { view.draw(ui, &[], &rows, &images, &store, None); });
+        }).unwrap();
+        eprintln!("chat rows ready {ready:?}, first frame {:?}", started.elapsed());
+        drop((stalled, old_stream, old_chat));
+        server.join().unwrap();
     }
 
     #[test]
