@@ -49,7 +49,11 @@ fn write_marker(directory: &Path, owner: u32, marker: &[u8]) -> Result<(), Strin
 }
 
 pub(super) fn sweep(home: &Path, owner: u32, launch: bool) -> Result<(), ()> {
-    let stage = sweep_parent(&crate::libraries::staging_parent(), "agentpack-", None, owner, launch);
+    let (temp, staging) = (std::env::temp_dir(), crate::libraries::staging_parent());
+    let mut stage = sweep_parent(&temp, "agentpack-", None, owner, launch);
+    if staging != temp {
+        stage = stage.and(sweep_parent(&staging, "agentpack-", None, owner, launch));
+    }
     let codex = codex::homes_base()
         .map_err(|_| ())
         .and_then(|base| sweep_parent(&base, "", Some(home), owner, launch));
