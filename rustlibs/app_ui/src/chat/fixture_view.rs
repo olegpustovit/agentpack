@@ -173,7 +173,7 @@ impl ChatView {
                 let composer = &mut self.composers[self.chat];
                 for i in 0..composer.queue.len() {
                     let (key, text, images) = (composer.queue[i].id, composer.queue[i].text.clone(), composer.queue[i].files.len());
-                    if let Some(QueueEdit::Remove) = composer.queue_row(ui, &Queued { key, text: &text, images, steering: false, editable: true }) {
+                    if let Some(QueueEdit::Remove) = composer.queue_row(ui, &Queued { key: &text!("{key}"), text: &text, images, steering: false, editable: true, send_description: "Send now interrupts the current turn and sends the queued message." }) {
                         action = Some(Action::Compose(ComposerAction::RemoveMessage(key)));
                     }
                 }

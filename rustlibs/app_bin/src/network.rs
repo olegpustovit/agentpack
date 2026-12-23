@@ -2146,10 +2146,10 @@ mod tests {
         thread::spawn(move || {
             let mut held = Vec::new();
             loop {
-                let (wire, request, _, _) = read_incoming(&server);
+                let (wire, request, _, body) = read_incoming(&server);
                 if request.starts_with("POST ") {
                     answer(wire, "200 OK", "{}");
-                    let _ = stopped.send(request);
+                    let _ = stopped.send((request, body));
                     break;
                 } else if request.contains("/conversation") || request.contains("/api/usage") {
                     held.push(wire);
@@ -2165,9 +2165,11 @@ mod tests {
         assert!(net.command(Command::ChatDetails(1, key.clone(), "/work".into(), false)));
         assert!(net.command(Command::System(SystemRequest::Read(Some(SystemPage::Usage)))));
         for _ in 0..2 { hangs.recv_timeout(Duration::from_secs(1)).expect("both reads are under way"); }
-        assert!(net.command(Command::Send { tag: 1, key, operation: Operation::Stop }));
-        let request = stops.recv_timeout(Duration::from_millis(500)).expect("Stop waited for a read");
-        assert!(request.contains("/api/sessions/chat/"), "{request}");
+        let turn = "a".repeat(32);
+        assert!(net.command(Command::Send { tag: 1, key, operation: Operation::Stop(Some(turn.clone().into())) }));
+        let (request, body) = stops.recv_timeout(Duration::from_millis(500)).expect("Stop waited for a read");
+        assert_eq!(request.trim_end(), format!("POST /api/sessions/chat/conversation/cancel?prepared_turn={turn}&node=desk HTTP/1.1"));
+        assert!(body.is_empty());
     }
 
     #[test]

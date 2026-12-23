@@ -418,7 +418,7 @@ pub(super) enum SendState {
 }
 
 enum PendingSend {
-    Chat(Operation),
+    Chat(Operation, Option<Box<Operation>>),
     Restored { text: Box<str>, files: Vec<Box<str>> },
     Crew {
         text: Box<str>,
@@ -447,7 +447,7 @@ pub(super) struct Sending {
 impl Sending {
     pub fn operation(&self) -> Option<&Operation> {
         match &self.operation {
-            PendingSend::Chat(operation) => Some(operation),
+            PendingSend::Chat(operation, _) => Some(operation),
             _ => None,
         }
     }
@@ -467,16 +467,21 @@ impl Sending {
     pub fn restored_prompt(&self) -> Option<(&str, &[Box<str>])> {
         match &self.operation {
             PendingSend::Restored { text, files } => Some((text, files)),
-            PendingSend::Chat(Operation::RepeatPrompt { text, files }) => Some((text, &files.names)),
+            PendingSend::Chat(Operation::RepeatPrompt { text, files }, _) => Some((text, &files.names)),
             _ => None,
         }
     }
 
-    fn finish(&mut self, id: Option<Id>, result: Result<(), Error>) -> Option<Error> {
+    fn finish(&mut self, id: Option<Id>, result: Result<(), Error>) -> Result<Option<Box<Operation>>, Error> {
         self.id = id;
-        let error = result.err()?;
-        self.state = SendState::Retry;
-        Some(error)
+        if let Err(error) = result {
+            self.state = SendState::Retry;
+            return Err(error);
+        }
+        Ok(match &mut self.operation {
+            PendingSend::Chat(_, after_stop) => after_stop.take(),
+            _ => None,
+        })
     }
 }
 
@@ -519,6 +524,7 @@ pub(super) struct Runtime {
     focused: bool,
     notices: Notices,
     pub sends: Vec<Sending>,
+    pub failed_queue_edits: Vec<(ChatKey, Box<str>, Box<str>)>,
     pub draft_receipts: Vec<u64>,
     next_send: u64,
     failure: Option<(Error, &'static str, Option<FailureRetry>)>,
@@ -607,6 +613,7 @@ impl Runtime {
             focused: false,
             notices: Notices::default(),
             sends: Vec::new(),
+            failed_queue_edits: Vec::new(),
             draft_receipts: Vec::new(),
             next_send: 0,
             failure: None,
@@ -2027,6 +2034,16 @@ impl Runtime {
         let Some(key) = self.selected.clone() else {
             return false;
         };
+        self.send_to(key, operation, None)
+    }
+
+    pub fn retry_after_stop(&mut self, stop: Operation, prompt: Operation) {
+        if let Some(key) = self.selected.clone() {
+            self.send_to(key, stop, Some(Box::new(prompt)));
+        }
+    }
+
+    fn send_to(&mut self, key: ChatKey, operation: Operation, after_stop: Option<Box<Operation>>) -> bool {
         let tag = self.next_send.wrapping_add(1);
         if !self.net.command(Command::Send {
             tag,
@@ -2034,13 +2051,16 @@ impl Runtime {
             operation: operation.clone(),
         }) {
             self.show_error(ErrorKind::Unreachable.into(), failure_text(&operation));
+            if let Operation::EditQueue { id, text } = operation {
+                self.failed_queue_edits.push((key, id, text));
+            }
             return false;
         }
         self.next_send = tag;
         self.sends.push(Sending {
             tag,
             key,
-            operation: PendingSend::Chat(operation),
+            operation: PendingSend::Chat(operation, after_stop),
             id: None,
             source: None,
             state: SendState::Pending,
@@ -2146,10 +2166,10 @@ impl Runtime {
                 text: text.clone(),
                 files: files.clone(),
             },
-            (PendingSend::Chat(_), Some(id)) => Command::Retry { tag, id },
+            (PendingSend::Chat(..), Some(id)) => Command::Retry { tag, id },
             (PendingSend::Restored { .. }, Some(id)) => Command::Retry { tag, id },
             (PendingSend::Restored { .. }, None) => return,
-            (PendingSend::Chat(operation), None) => Command::Send {
+            (PendingSend::Chat(operation, _), None) => Command::Send {
                 tag,
                 key: send.key.clone(),
                 operation: operation.clone(),
@@ -2468,7 +2488,7 @@ impl Runtime {
                 }
                 Message::RecoveredResult(id, result) => {
                     if let Some(send) = self.sends.iter_mut().find(|send| send.id == Some(id)) {
-                        send.error = send.finish(Some(id), result);
+                        send.error = send.finish(Some(id), result).err();
                         if let Some(error) = send.error.clone().filter(|_| self.selected.as_ref() != Some(&send.key) || !self.visible) {
                             let tag = send.tag;
                             self.show_send_error(error, "Couldn't send a message", tag);
@@ -2478,11 +2498,15 @@ impl Runtime {
                 Message::Intent { tag, id, result } => {
                     if let Some(i) = self.sends.iter().position(|send| send.tag == tag) {
                         let send = &mut self.sends[i];
-                        if let Some(error) = send.finish(id, result) {
+                        let follow_up = send.finish(id, result);
+                        if let Err(error) = follow_up {
                             let text = send
                                 .operation()
                                 .map_or("Couldn't send a Crew message", failure_text);
                             send.error = Some(error.clone());
+                            if let Some(Operation::EditQueue { id, text }) = send.operation() {
+                                self.failed_queue_edits.push((send.key.clone(), id.clone(), text.clone()));
+                            }
                             if self.selected.as_ref() != Some(&send.key) || !self.visible {
                                 self.show_send_error(error, text, tag);
                             }
@@ -2504,6 +2528,9 @@ impl Runtime {
                                         chat.controls.requests.retain(|request| &*request.id != id);
                                     }
                                 }
+                            }
+                            if let Ok(Some(prompt)) = follow_up {
+                                self.send_to(send.key, *prompt, None);
                             }
                         }
                     }
@@ -2603,7 +2630,7 @@ impl Runtime {
                     if id.is_some() {
                         self.draft_receipts.push(tag);
                     }
-                    if let Some(error) = self.sends[index].finish(id, result) {
+                    if let Err(error) = self.sends[index].finish(id, result) {
                         self.sends[index].error = Some(error.clone());
                         let key = &self.sends[index].key;
                         if !key.session.is_empty() && matches!(error.kind, ErrorKind::Unreachable | ErrorKind::Status(503)) {
@@ -2740,6 +2767,7 @@ impl Runtime {
         shell.new_sheet.reset();
         shell.session_tools.select(None);
         self.sends.clear();
+        self.failed_queue_edits.clear();
         self.draft_receipts.clear();
         shell.sessions_changed();
         shell.build.clear_history();
@@ -2904,7 +2932,7 @@ pub(super) fn failure_text(operation: &Operation) -> &'static str {
             send_now: false, ..
         } => "Couldn't remove the queued message",
         Operation::EditQueue { .. } => "Couldn't edit the queued message",
-        Operation::Stop => "Couldn't stop the agent",
+        Operation::Stop(_) => "Couldn't stop the agent",
         Operation::StopHelper(_) => "Couldn't stop the subagent",
         Operation::ContinueWith(_) => "Couldn't switch the agent",
         _ => "Couldn't send the answer",
@@ -3044,7 +3072,7 @@ fn runtime_real_failure_rolls_pending_send_back_to_retry() {
             files: vec!["report.pdf".into()],
             steer: false,
             image_supported: None,
-        }),
+        }, None),
         source: None,
         id: None,
         state: SendState::Pending,
@@ -3054,7 +3082,7 @@ fn runtime_real_failure_rolls_pending_send_back_to_retry() {
         kind: ErrorKind::Status(500),
         trace: Some("fixture-trace".into()),
     };
-    let received = send.finish(Some(id), Err(error)).unwrap();
+    let received = send.finish(Some(id), Err(error)).err().unwrap();
     assert_eq!(received.trace.as_deref(), Some("fixture-trace"));
     assert!(send.state == SendState::Retry);
     assert_eq!(send.id, Some(id));
@@ -3077,4 +3105,22 @@ fn the_next_launch_knows_the_last_chat() {
     keep_last_chat(&mut saved, &mut next, || path.clone());
     assert_eq!(next.last_chat, opened);
     assert!(!path.exists(), "an unchanged chat is not written again");
+}
+
+#[test]
+fn retry_prompt_waits_for_a_successful_stop() {
+    let mut send = Sending {
+        tag: 1,
+        key: ChatKey { node: "desk".into(), session: "chat".into() },
+        operation: PendingSend::Chat(Operation::Stop(None), Some(Box::new(Operation::Prompt {
+            text: "try again".into(), files: Vec::new(), steer: false, image_supported: None,
+        }))),
+        id: None,
+        source: None,
+        state: SendState::Pending,
+        error: None,
+    };
+    assert!(send.finish(None, Err(ErrorKind::Status(409).into())).is_err());
+    assert!(matches!(send.finish(None, Ok(())).ok().flatten().as_deref(), Some(Operation::Prompt { text, .. }) if text.as_ref() == "try again"));
+    assert!(matches!(send.finish(None, Ok(())), Ok(None)));
 }

@@ -491,3 +491,65 @@ fn omp_model_menu_picks_roles_and_opens_settings() {
         assert_eq!(picked, Some(expected));
     }
 }
+
+#[test]
+fn queue_editor_follows_the_message_after_an_earlier_delivery() {
+    let mut composer = Composer::default();
+    let delivered = std::cell::Cell::new(false);
+    let mut saved = None;
+    let mut build = |ui: &mut Ui| {
+        ui.column(pxui::ui::Node::column(), |ui| {
+            for &id in if delivered.get() { &["second"][..] } else { &["first", "second"][..] } {
+                let row = Queued { key: id, text: id, images: 0, steering: false, editable: true, send_description: "Send queued message" };
+                if let Some(QueueEdit::Save(text)) = composer.queue_row(ui, &row) { saved = Some((id, text)); }
+            }
+        });
+    };
+    let mut ui = crate::doc::frames(2, &mut build);
+    let second = ui.a11y_nodes().iter().filter(|node| ui.a11y_name_of(node) == "Edit queued message").nth(1).unwrap().rect;
+    testing::click(&mut ui, (second.x + second.w / 2.0).into(), (second.y + second.h / 2.0).into(), &mut build);
+    delivered.set(true);
+    testing::frame(&mut ui, &[], &mut build);
+    let save = testing::find(&ui, Role::Button, "Save").unwrap();
+    testing::click(&mut ui, (save.x + save.w / 2.0).into(), (save.y + save.h / 2.0).into(), &mut build);
+    assert_eq!(saved, Some(("second", "second".into())));
+}
+
+#[test]
+fn a_refused_queue_edit_reopens_with_the_attempted_text() {
+    let mut composer = Composer::default();
+    let description = "Send now adds the queued message to the current turn.";
+    let row = Queued { key: "queue-1", text: "server prompt", images: 0, steering: false, editable: true, send_description: description };
+    let ui = crate::doc::frames(2, &mut |ui| { composer.queue_row(ui, &row); });
+    assert!(testing::find(&ui, Role::Button, description).is_some());
+    composer.restore_queue_editor("queue-1".into(), "edited prompt".into());
+    let ui = crate::doc::frames(2, &mut |ui| { composer.queue_row(ui, &row); });
+    let field = ui.a11y_nodes().iter().find(|node| ui.a11y_name_of(node) == "Edit queued message").unwrap();
+    assert_eq!(ui.a11y_value_of(field), Some("edited prompt"));
+}
+
+#[test]
+fn recall_can_resume_at_the_same_step_after_older_prompts_arrive() {
+    let mut composer = Composer::default();
+    assert!(composer.recall(-1, ["recent"].into_iter()));
+    assert!(!composer.recall(-1, ["recent", "recent"].into_iter()));
+    assert_eq!(composer.input().0, "recent");
+    assert!(composer.recall(-1, ["recent", "recent", "older"].into_iter()));
+    assert_eq!(composer.input().0, "older");
+}
+
+#[test]
+fn composer_context_offers_attach_and_pastes_into_the_message() {
+    let mut composer = Composer::default();
+    let mut build = |ui: &mut Ui| {
+        let ask = Ask { attachments: true, ..Ask::default() };
+        if let Some(edit) = composer.draw(ui, &ask, &mut |_| {}) { composer.edit(edit, &[], &[]); }
+    };
+    let mut ui = crate::doc::frames(2, &mut build);
+    let field = testing::find(&ui, Role::TextArea, "Message").unwrap();
+    super::super::context_click(&mut ui, field, &mut build);
+    assert!(testing::find(&ui, Role::MenuItem, "Attach files").is_some());
+    let paste = testing::find(&ui, Role::MenuItem, "Paste").unwrap();
+    testing::click(&mut ui, (paste.x + paste.w / 2.0).into(), (paste.y + paste.h / 2.0).into(), &mut build);
+    assert!(ui.paste_requested());
+}

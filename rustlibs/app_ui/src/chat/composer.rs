@@ -2,9 +2,10 @@
 use crate::kit::{self, ink, BODY, CHAT, CTL, META, PRESS, S, TEXT, TEXT2};
 use app_core::conversation::Command;
 use app_core::images::Attachment;
-use pxui::ui::{Align, Edges, Look, Node, Overlay, Size};
+use pxui::ui::{Align, Edges, Look, Menu, MenuContext, MenuItem, Node, Overlay, Size};
 use pxui::{KeyCode, Mods, ProseArea, ProseMark, TextSpan, Ui};
 use std::collections::VecDeque;
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 // The gateway runs these itself, at the start of a line only: name, argument, what it does.
 const GATEWAY: &[(&str, &str, &str)] = &[
@@ -55,11 +56,12 @@ pub struct Reference {
 
 /// One waiting message over the field.
 pub struct Queued<'a> {
-    pub key: u64,
+    pub key: &'a str,
     pub text: &'a str,
     pub images: usize,
     pub steering: bool,
     pub editable: bool,
+    pub send_description: &'static str,
 }
 
 pub enum QueueEdit {
@@ -108,7 +110,8 @@ pub struct Composer {
     width: f32,
     asked: bool,
     marks: Vec<ProseMark>,
-    editing: Option<(u64, String)>,
+    editing: Option<(Box<str>, String)>,
+    context: Option<pxui::Point>,
     files: Vec<Attachment>,
     pub(super) queue: VecDeque<Prompt>,
     pub(super) sent: Vec<Prompt>,
@@ -135,6 +138,7 @@ impl Default for Composer {
             asked: false,
             marks: Vec::new(),
             editing: None,
+            context: None,
             files: Vec::new(),
             queue: VecDeque::new(),
             sent: Vec::new(),
@@ -197,16 +201,17 @@ impl Composer {
     }
 
     /// Steps through `prompts`, newest first; past the newest the field is empty again.
-    pub fn recall<'a>(&mut self, step: isize, prompts: impl Iterator<Item = &'a str>) {
+    pub fn recall<'a>(&mut self, step: isize, prompts: impl Iterator<Item = &'a str>) -> bool {
         let next = self.recalled.as_ref().filter(|(_, text)| *text == self.draft).map_or(-1, |(at, _)| *at as isize) - step;
         let mut seen = Vec::new();
         let text = usize::try_from(next).ok().map(|at| {
             prompts.filter(|text| !text.trim().is_empty() && !seen.contains(text) && { seen.push(*text); true }).nth(at).map(|text| (at, text.to_owned()))
         });
-        self.recalled = match text { Some(None) => return, Some(found) => found, None => None };
+        self.recalled = match text { Some(None) => return false, Some(found) => found, None => None };
         self.draft = self.recalled.as_ref().map_or_else(String::new, |(_, text)| text.clone());
         self.hints.clear();
         self.caret_to(self.draft.len());
+        true
     }
 
     pub fn sent_live(&mut self) {
@@ -276,9 +281,11 @@ impl Composer {
         let mut send = None;
         let mut field = None;
         let command = if ui.platform() == pxui::Platform::Apple { Mods::META } else { Mods::CTRL };
-        let enter = ui.key_pressed(KeyCode::Enter, Mods::NONE);
-        let interrupt = ui.key_pressed(KeyCode::Enter, command);
-        let hint_key = if self.hints.is_empty() {
+        let enter = self.context.is_none() && ui.key_pressed(KeyCode::Enter, Mods::NONE);
+        let interrupt = self.context.is_none() && ui.key_pressed(KeyCode::Enter, command);
+        let hint_key = if self.context.is_some() {
+            None
+        } else if self.hints.is_empty() {
             let recalled = self.recalled.as_ref().is_some_and(|(_, text)| *text == self.draft);
             [(KeyCode::ArrowUp, recalled || self.draft.is_empty(), -1), (KeyCode::ArrowDown, recalled, 1)]
                 .into_iter().find(|(key, on, _)| *on && ui.key_pressed(*key, Mods::NONE)).map(|(.., step)| Edit::Recall(step))
@@ -305,7 +312,7 @@ impl Composer {
                 let options = ProseArea {
                     body, name: "Message", placeholder: ask.placeholder, placeholder_ink: ink(TEXT2),
                     selection: std::mem::take(&mut self.place).then_some([self.caret; 2]),
-                    menu_input: enter || interrupt || hint_key.is_some(),
+                    menu_input: self.context.is_some() || enter || interrupt || hint_key.is_some(),
                     marks: &self.marks, caret_ink: ink(TEXT),
                     selection_inks: [ink(kit::SIGNAL), ink(kit::SIGNAL), ink(kit::ON_SIGNAL)],
                     ..ProseArea::DEFAULT
@@ -344,6 +351,24 @@ impl Composer {
             field = Some(line);
             if self.asked && !ready { ui.row(kit::FIT.padding(Edges::ZERO.t(S[1])), |ui| { ui.label("Write a message first.", *META); }); }
             });
+            if ask.attachments {
+                if let Some(point) = ui.context_at(&around) { self.context = Some(point); }
+                if let Some(point) = self.context {
+                    let items = [MenuItem::new("Attach files"), MenuItem::new("Paste")];
+                    let menu = ui.menu("composer-context", point, &items, &Menu::DEFAULT.context(MenuContext::DEFAULT).name("Message actions"));
+                    match menu.chosen {
+                        Some(0) => action = Some(Edit::Attach),
+                        Some(1) => if let Some(input) = input {
+                            ui.focus_box(&input);
+                            let _ = ui.request_paste();
+                        },
+                        _ => {}
+                    }
+                    if menu.dismissed || menu.chosen.is_some() { self.context = None; }
+                }
+            } else {
+                self.context = None;
+            }
             // One line of text is lower than a finger: a tap just beside it writes too.
             if let Some(input) = input.filter(|_| ui.signal(&around).clicked) {
                 ui.focus_box(&input);
@@ -410,17 +435,24 @@ impl Composer {
         (1..value.len()).find(|&at| value.as_bytes()[at..].get(..query.len()).is_some_and(|part| part.eq_ignore_ascii_case(query.as_bytes())))
     }
 
+    pub fn restore_queue_editor(&mut self, id: Box<str>, text: String) {
+        if self.editing.is_none() { self.editing = Some((id, text)); }
+    }
+
     /// A message waiting for the turn, with what can still be done to it.
     pub fn queue_row(&mut self, ui: &mut Ui, row: &Queued<'_>) -> Option<QueueEdit> {
         let mut out = None;
-        ui.id(row.key, |ui| {
+        let mut key = DefaultHasher::new();
+        row.key.hash(&mut key);
+        ui.id(key.finish(), |ui| {
             ui.row(Node::row().w(Size::Grow).min_h(*CTL).align(Align::Center).gap(S[4]), |ui| {
-                if let Some((_, text)) = self.editing.as_mut().filter(|(key, _)| *key == row.key) {
+                if let Some((_, text)) = self.editing.as_mut().filter(|(key, _)| key.as_ref() == row.key) {
                     let field = kit::field(ui, "edit", text, &kit::Field { name: "Edit queued message", ..Default::default() });
                     let save = field.focused && ui.key_pressed(KeyCode::Enter, Mods::NONE);
                     if let Some(next) = field.changed { *text = next; }
                     if small_edge(ui, "save", "Save").clicked || save {
-                        if !text.trim().is_empty() { out = Some(QueueEdit::Save(text.trim().to_owned())); }
+                        if text.trim().is_empty() { return; }
+                        out = Some(QueueEdit::Save(text.trim().to_owned()));
                     } else if !(field.focused && ui.key_pressed(KeyCode::Escape, Mods::NONE)) {
                         return;
                     }
@@ -444,10 +476,15 @@ impl Composer {
                     }
                 });
                 if !row.editable { return; }
-                if !row.steering && small(ui, "send-now", "Send now").clicked { out = Some(QueueEdit::SendNow); }
+                if !row.steering {
+                    let send = small(ui, "send-now", "Send now");
+                    ui.tooltip(&send.handle, row.send_description);
+                    ui.a11y_name(&send.handle, row.send_description);
+                    if send.clicked { out = Some(QueueEdit::SendNow); }
+                }
                 let edit = small(ui, "edit", "Edit");
                 ui.a11y_name(&edit.handle, "Edit queued message");
-                if edit.clicked { self.editing = Some((row.key, row.text.into())); }
+                if edit.clicked { self.editing = Some((row.key.into(), row.text.into())); }
                 let remove = small(ui, "remove", "Remove");
                 ui.a11y_name(&remove.handle, "Remove queued message");
                 if remove.clicked { out = Some(QueueEdit::Remove); }

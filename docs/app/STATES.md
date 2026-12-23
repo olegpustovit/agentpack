@@ -18,3 +18,7 @@ The native chat terminal uses “Terminal”, “New”, “Hide” and “Open 
 First-run gateway setup uses “Connect to a gateway”, “Gateway address”, “Connect” and “Use local gateway”. “Other gateway” shows the address controls once a gateway answers. Account access uses “Claim your gateway”, “Claim gateway”, “Sign in to Agentpack”, “Sign in”, “Email”, “Email for the owner account”, “Password”, “Current gateway password” and “Confirm password”. “Account recovery” shows the recovery commands. A local owner can also run ap gateway claim EMAIL. “Go to Sessions” opens cached history after a connection fails.
 
 In iOS Settings, the explanation above “Push notifications” tells people that chats can notify them while the app is closed. “Notification permission is required” appears before a request, “Waiting for notification permission” while it is pending, and “Allow notifications in iOS Settings” after denial.
+
+A queued message shows edited text while Save is pending. A rejected Save reopens the editor with the attempted text. Send now describes whether it dismisses a question, joins the current turn, or interrupts the turn.
+
+The message composer's context menu offers Attach files and Paste.

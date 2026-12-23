@@ -48,6 +48,7 @@ pub(super) struct LiveView {
     review: Review,
     review_open: bool,
     earlier_cursor: Option<u64>,
+    recall_pending: bool,
     details_seq: Option<u64>,
     details_include_history: bool,
     working_since: Option<f64>,
@@ -84,7 +85,7 @@ impl DraftSlot {
 pub(super) enum Action {
     Compose(ComposerAction),
     Configure(ConfigAction),
-    Queue(usize, QueueEdit),
+    Queue(Box<str>, QueueEdit),
     Answer(RequestAction),
     /// Signs the open chat's agent in this way.
     SignIn(Box<str>),
@@ -205,6 +206,7 @@ impl LiveView {
         self.review = Review::default();
         self.review_open = false;
         self.earlier_cursor = None;
+        self.recall_pending = false;
         self.details_seq = None;
         self.details_include_history = false;
         self.working_since = None;
@@ -477,6 +479,13 @@ impl LiveView {
                 live.load_chat_roles(row);
             }
         }
+        if filters.sub.is_some() || filters.review || live.chat_reads.earlier_failed || !composable(store, live) {
+            self.recall_pending = false;
+        }
+        if self.recall_pending && !live.chat_reads.earlier_pending {
+            self.recall_pending = false;
+            self.recall_prompt(store, live, -1);
+        }
         let earlier_cursor = live.chat_earlier_cursor();
         let (revision, commands) = live.commands();
         let commands_changed = self.commands_revision != Some(revision);
@@ -486,7 +495,15 @@ impl LiveView {
                 self.drafts[i].composer.refresh_hints(commands, live.file_hints());
             }
         }
-        let redraw = self.earlier_cursor != earlier_cursor || commands_changed;
+        let mut redraw = self.earlier_cursor != earlier_cursor || commands_changed;
+        if let Some((key, slot)) = live.selected.as_ref().zip(self.draft.map(|i| &mut self.drafts[i])) {
+            live.failed_queue_edits.retain_mut(|(target, id, text)| {
+                if target != key { return true; }
+                slot.composer.restore_queue_editor(std::mem::take(id), std::mem::take(text).into());
+                redraw = true;
+                false
+            });
+        }
         self.earlier_cursor = earlier_cursor;
         let rows = selected_rows(store, live);
         let earlier = earlier_rows(live, rows);
@@ -542,10 +559,8 @@ impl LiveView {
         let seen = session(store, live).filter(|row| !row.reachable).and_then(|row| row.last_sync.as_deref().or(row.last_used.as_deref())).and_then(app_core::time::utc_time_ms);
         let seen: Box<str> = seen.map_or_else(Box::default, |at| crate::system_data::relative_time((at / 1000) as i64, (app_core::time::now_ms() / 1000) as i64).into());
         let moved = std::mem::replace(&mut head.last_seen, seen) != head.last_seen;
-        if std::mem::take(&mut head.stop) && writable(store, live) { live.send(Operation::Stop); }
-        let stopping = live.sends.iter().any(|send| Some(&send.key) == live.selected.as_ref()
-            && send.state == SendState::Pending && matches!(send.operation(), Some(Operation::Stop)));
-        head.working = !stopping && writable(store, live) && session(store, live).is_some_and(|row| &*row.conversation_state == "working");
+        if std::mem::take(&mut head.stop) && writable(store, live) { live.send(stop_operation(selected_rows(store, live))); }
+        head.working = can_stop(store, live);
         let rows = selected_rows(store, live);
         let mut paths: Vec<&str> = earlier_rows(live, rows).iter().chain(rows).filter(|row| row.subagent.is_empty())
             .flat_map(|row| &row.diffs).map(Box::as_ref).collect();
@@ -684,7 +699,10 @@ impl LiveView {
                 action = Some(Action::Goal(change));
             }
         }
-        action
+        action.or_else(|| {
+            if reads.file.is_some() || self.goal_open { return None; }
+            chat_shortcut(ui, machine, id, filters, can_stop(store, live))
+        })
     }
 
     // Everything under the transcript: waiting messages, the goal, requests, the message field.
@@ -697,13 +715,25 @@ impl LiveView {
         let composer = &mut self.drafts[self.draft?].composer;
         let requests = live.controls().map_or(0, |controls| controls.requests.iter().filter(|request| !helper_permission(request)).count());
         let request = active_request(live).filter(|_| editable);
+        let state = session.map_or("", |row| row.conversation_state.as_ref());
+        let held = state == "needs_you" || request.is_some();
+        let steering = session.and_then(|row| row.agent_capabilities.as_ref()).is_some_and(|caps| caps.steering);
+        let send_description = if held { "Send now dismisses the question and sends." }
+            else if steering { "Send now adds the queued message to the current turn." }
+            else { "Send now interrupts the current turn and sends the queued message." };
         let mut next = false;
         if let Some(controls) = live.controls() {
             app_ui::chat::column(ui, pxui::ui::Edges::ZERO, |ui| { ui.column(pxui::ui::Node::column().w(pxui::Size::Grow).gap(4.0), |ui| {
-                for (i, queued) in controls.queue.iter().enumerate().filter(|(_, row)| !row.from_agent && !queue_changing(live, row)) {
+                for queued in controls.queue.iter().filter(|row| !row.from_agent && !queue_changing(live, row)) {
                     next |= !queued.steering;
-                    let row = Queued { key: i as u64, text: &queued.text, images: queued.files.len(), steering: queued.steering, editable };
-                    if let Some(edit) = composer.queue_row(ui, &row) { action = Some(Action::Queue(i, edit)); }
+                    let text = live.sends.iter().rev().filter(|send| {
+                        Some(&send.key) == live.selected.as_ref() && send.state == SendState::Pending
+                    }).find_map(|send| match send.operation() {
+                        Some(Operation::EditQueue { id, text }) if *id == queued.id => Some(text.as_ref()),
+                        _ => None,
+                    }).unwrap_or(&queued.text);
+                    let row = Queued { key: &queued.id, text, images: queued.files.len(), steering: queued.steering, editable, send_description };
+                    if let Some(edit) = composer.queue_row(ui, &row) { action = Some(Action::Queue(queued.id.clone(), edit)); }
                 }
                 // Replies of helpers reach the agent by themselves: how many are waiting is all there is to know.
                 let waiting = controls.queue.iter().filter(|row| row.from_agent).count();
@@ -730,9 +760,6 @@ impl LiveView {
             let asker = Asker { agent, scope: &scope, count: requests };
             if let Some(answer) = self.dock.draw(ui, std::slice::from_ref(request), &asker) { action = Some(Action::Answer(answer)); }
         }
-        let state = session.map_or("", |row| row.conversation_state.as_ref());
-        let held = state == "needs_you" || request.is_some();
-        let steering = session.and_then(|row| row.agent_capabilities.as_ref()).is_some_and(|caps| caps.steering);
         let placeholder = if held || next || (state == "working" && !steering) { "Message · sends after this turn" } else { "Message" };
         let ask = Ask { placeholder, agent, attachments: true, queued: next && !held && session.is_some_and(|row| row.reachable), images: Some(images) };
         let configuration = &mut self.configuration;
@@ -792,6 +819,26 @@ impl LiveView {
         })
     }
 
+    fn recall_prompt(&mut self, store: &Store, runtime: &mut Runtime, step: isize) {
+        let Some(slot) = self.draft.map(|i| &mut self.drafts[i]) else { return };
+        let rows = selected_rows(store, runtime);
+        let earlier = earlier_rows(runtime, rows);
+        let kept = sent_in(store, runtime).map(|project| app_core::recall::sent(&runtime.sent_file(), &project)).unwrap_or_default();
+        // A message on its way has no time yet: it is the newest.
+        let mut sent: Vec<_> = earlier.iter().chain(rows).rev().filter(|row| row.kind == Kind::User && !matches!(row.extra.as_deref(), Some(Extra::Sender(_))))
+            .map(|row| (if row.ts > 0 { row.ts } else { i64::MAX }, &*row.text))
+            .chain(kept.iter().map(|(at, text)| (*at, &**text))).collect();
+        sent.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+        if slot.composer.recall(step, sent.into_iter().map(|(_, text)| text)) {
+            if !slot.save(store, runtime) { runtime.draft_failed(); }
+        } else if step < 0 {
+            if let Some(before) = runtime.chat_earlier_cursor() {
+                runtime.load_chat_earlier(before);
+                self.recall_pending = runtime.chat_reads.earlier_pending;
+            }
+        }
+    }
+
     pub fn apply(
         &mut self,
         action: Action,
@@ -805,6 +852,11 @@ impl LiveView {
         if matches!(&action, Action::Queue(..)
             | Action::Answer(_) | Action::Retry(_) | Action::Review(_)) && !writable(store, runtime)
         {
+            return;
+        }
+        if !matches!(&action, Action::Compose(ComposerAction::Recall(-1))) {
+            self.recall_pending = false;
+        } else if self.recall_pending {
             return;
         }
         match action {
@@ -821,7 +873,7 @@ impl LiveView {
             Action::Message(MessageAction::Fork) if writable(store, runtime) => {
                 if let Some(row) = session(store, runtime) { shell.fork_session(row); }
             }
-            Action::Message(MessageAction::Stop) if writable(store, runtime) => { runtime.send(Operation::Stop); }
+            Action::Message(MessageAction::Stop) if writable(store, runtime) => { runtime.send(stop_operation(selected_rows(store, runtime))); }
             Action::Message(MessageAction::StopHelper(id)) if writable(store, runtime) => { runtime.send(Operation::StopHelper(id)); }
             Action::Message(MessageAction::HelperPermission { request_id, option_id }) if writable(store, runtime) => {
                 let available = runtime.controls().is_some_and(|controls| controls.requests.iter().any(|request| {
@@ -834,12 +886,12 @@ impl LiveView {
             Action::Message(MessageAction::NewChat) => if let Some(row) = session(store, runtime) { shell.new_chat_like(row); },
             Action::Message(MessageAction::ChangeModel) => self.configuration.show_model(),
             Action::Message(MessageAction::Retry { text, files, stop }) if writable(store, runtime) && can_retry_message(runtime) => {
-                if stop { runtime.send(Operation::Stop); }
                 let operation = match files {
                     Some(files) => Operation::RepeatPrompt { text, files },
                     None => Operation::Prompt { text, files: Vec::new(), steer: false, image_supported: None },
                 };
-                runtime.send(operation);
+                if stop { runtime.retry_after_stop(stop_operation(selected_rows(store, runtime)), operation); }
+                else { runtime.send(operation); }
             }
             Action::Message(_) => {}
             Action::ReloadDetails => runtime.load_chat_details(
@@ -995,19 +1047,7 @@ impl LiveView {
                     self.rows.jump_to_latest();
                 }
             }
-            Action::Compose(ComposerAction::Recall(step)) => {
-                let Some(slot) = self.draft.map(|i| &mut self.drafts[i]) else { return };
-                let rows = selected_rows(store, runtime);
-                let earlier = earlier_rows(runtime, rows);
-                let kept = sent_in(store, runtime).map(|project| app_core::recall::sent(&runtime.sent_file(), &project)).unwrap_or_default();
-                // A message on its way has no time yet: it is the newest.
-                let mut sent: Vec<_> = earlier.iter().chain(rows).rev().filter(|row| row.kind == Kind::User && !matches!(row.extra.as_deref(), Some(Extra::Sender(_))))
-                    .map(|row| (if row.ts > 0 { row.ts } else { i64::MAX }, &*row.text))
-                    .chain(kept.iter().map(|(at, text)| (*at, &**text))).collect();
-                sent.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
-                slot.composer.recall(step, sent.into_iter().map(|(_, text)| text));
-                if !slot.save(store, runtime) { runtime.draft_failed(); }
-            }
+            Action::Compose(ComposerAction::Recall(step)) => self.recall_prompt(store, runtime, step),
             Action::Compose(edit) => {
                 if let Some(i) = self.draft {
                     let slot = &mut self.drafts[i];
@@ -1026,8 +1066,8 @@ impl LiveView {
                     }
                 }
             }
-            Action::Queue(index, edit) => {
-                if let Some(id) = runtime.controls().and_then(|controls| controls.queue.get(index)).map(|row| row.id.clone()) {
+            Action::Queue(id, edit) => {
+                if writable(store, runtime) {
                     runtime.send(match edit {
                         QueueEdit::Save(text) => Operation::EditQueue { id, text: text.into() },
                         edit => Operation::Queue { id, send_now: matches!(edit, QueueEdit::SendNow) },
@@ -1155,6 +1195,34 @@ fn terminal_switch(row: &SessionRow) -> Option<(Box<str>, app_core::readers::lau
         directory: row.directory.clone(), harness: row.harness.clone(), mode: row.mode.clone(),
         transport: "terminal".into(), agent_session_id: row.agent_session_id.clone(), ..Default::default()
     }))
+}
+
+fn chat_shortcut(ui: &Ui, machine: &str, id: &str, filters: &SessionQuery, can_stop: bool) -> Option<Action> {
+    use pxui::{KeyCode, Mods};
+    if can_stop && !ui.key_down(KeyCode::Alt) && !ui.key_down(KeyCode::Shift)
+        && [Mods::META, Mods::CTRL].into_iter().any(|mods| ui.key_pressed(KeyCode::Char('.'), mods))
+    {
+        return Some(Action::Message(MessageAction::Stop));
+    }
+    if filters.sub.is_some() && !ui.text_input_focused() && ui.key_pressed(KeyCode::Escape, Mods::NONE) {
+        return Some(Action::Navigate(Route::Session {
+            machine: machine.into(), id: id.into(), filters: SessionQuery { sub: None, ..filters.clone() },
+        }));
+    }
+    None
+}
+
+fn can_stop(store: &Store, live: &Runtime) -> bool {
+    writable(store, live)
+        && session(store, live).is_some_and(|row| &*row.conversation_state == "working")
+        && !live.sends.iter().any(|send| Some(&send.key) == live.selected.as_ref()
+            && send.state == SendState::Pending && matches!(send.operation(), Some(Operation::Stop(_))))
+}
+
+fn stop_operation(rows: &[Row]) -> Operation {
+    Operation::Stop(rows.iter().rev().find(|row| {
+        row.kind == Kind::User && row.subagent.is_empty() && !row.steered
+    }).and_then(|row| row.prepared_turn.clone()))
 }
 
 fn helper_permission(request: &Request) -> bool {
@@ -1504,4 +1572,36 @@ fn crew_ask_click(asks: &[crew::Ask], button: &str) -> (u64, Box<str>) {
 fn config_operation(option: &app_core::store::ConfigSetting, index: usize, pending: Option<usize>) -> Option<Operation> {
     let value = app_core::chat_config::Selection::from_option(option, index, pending)?;
     Some(Operation::Configure { key: option.id.clone(), value })
+}
+
+#[test]
+fn chat_shortcuts_leave_helpers_and_stop_only_live_turns() {
+    use input::{Event, Key};
+    use pxui::{KeyCode, testing};
+    let filters = SessionQuery { sub: Some("helper".into()), ..Default::default() };
+    let mut ui = pxui::doc::frames(1, &mut |_| {});
+    testing::key(&mut ui, KeyCode::Escape, &mut |ui| {
+        assert!(matches!(chat_shortcut(ui, "desk", "chat", &filters, true), Some(Action::Navigate(Route::Session { filters: SessionQuery { sub: None, .. }, .. }))));
+    });
+    let mut events = pxui_host::Events::default();
+    for modifier in [Key::Ctrl, Key::Meta] {
+        testing::frame(&mut ui, events.encode(&[Event::KeyPressed(modifier), Event::KeyPressed(Key::KeyChar('.'))]), &mut |ui| {
+            assert!(matches!(chat_shortcut(ui, "desk", "chat", &filters, true), Some(Action::Message(MessageAction::Stop))));
+            assert!(chat_shortcut(ui, "desk", "chat", &filters, false).is_none());
+        });
+        testing::frame(&mut ui, events.encode(&[Event::KeyReleased(modifier), Event::KeyReleased(Key::KeyChar('.'))]), &mut |_| {});
+    }
+}
+
+#[test]
+fn stop_uses_the_prepared_turn_even_after_steering_or_helper_prompts() {
+    let prepared = "a".repeat(32);
+    let rows = [
+        Row { kind: Kind::User, prepared_turn: Some(prepared.clone().into()), ..Default::default() },
+        Row { kind: Kind::User, steered: true, ..Default::default() },
+        Row { kind: Kind::User, subagent: "helper".into(), ..Default::default() },
+        Row { kind: Kind::User, ..Default::default() },
+    ];
+    assert!(matches!(stop_operation(&rows[..3]), Operation::Stop(Some(id)) if id.as_ref() == prepared));
+    assert!(matches!(stop_operation(&rows), Operation::Stop(None)));
 }

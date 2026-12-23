@@ -248,7 +248,7 @@ pub enum Operation {
     },
     EditQueue { id: Box<str>, text: Box<str> },
     /// Ends the running turn.
-    Stop,
+    Stop(Option<Box<str>>),
     /// Ends one subagent.
     StopHelper(Box<str>),
     /// Restores the files a turn changed.
@@ -368,8 +368,8 @@ impl Operation {
                 json!({}),
             ),
             Self::EditQueue { id, text } => (Kind::QueueEdit { session, queue: id.clone() }, json!({"text": text})),
-            Self::Stop => (Kind::Stop { session }, json!({})),
-            Self::StopHelper(id) => (Kind::Stop { session }, json!({"subagent": id})),
+            Self::Stop(prepared_turn) => (Kind::Stop { session, prepared_turn: prepared_turn.clone() }, json!({})),
+            Self::StopHelper(id) => (Kind::Stop { session, prepared_turn: None }, json!({"subagent": id})),
             Self::Revert(turn) => (Kind::Revert { session }, json!({"turn": turn})),
             Self::ContinueWith(harness) => (Kind::Harness { session }, json!({"harness": harness})),
             Self::Permission {
