@@ -223,11 +223,26 @@ def find_build(platform, version, number):
     return next((build for build, marketing in builds(app_id(), platform, number) if marketing == version), None)
 
 
+def upload_state(platform, version, number):
+    """What Apple says of an upload that is not a build yet. A refused upload never becomes one, so it ends the wait."""
+    uploads = call("GET", f"apps/{app_id()}/buildUploads", query={
+        "filter[cfBundleShortVersionString]": version, "filter[cfBundleVersion]": number, "filter[platform]": platform})["data"]
+    if not uploads:
+        return ", no upload listed"
+    state = max(uploads, key=lambda upload: upload["attributes"].get("uploadedDate") or "")["attributes"].get("state") or {}
+    problems = "; ".join(f"{p.get('code', '')} {p.get('description', '')}".strip() for p in state.get("errors") or [])
+    if state.get("state") == "FAILED":
+        sys.exit(f"Apple refused the upload: {problems or 'no reason given'}")
+    return f", upload {state.get('state')} {problems}".rstrip()
+
+
 def wait(platform, version, number):
     deadline = time.time() + 3600
     while time.time() < deadline:
         build = find_build(platform, version, number)
         state = build["attributes"]["processingState"] if build else "NOT_FOUND"
+        if not build:
+            state += upload_state(platform, version, number)
         print(f"{platform} {version} ({number}): {state}", flush=True)
         if state == "VALID":
             return
