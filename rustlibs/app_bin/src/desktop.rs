@@ -106,6 +106,8 @@ impl App {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         let accessibility = Accessibility::open(window).map_err(|error| error.to_string())?;
         graphics.set_image_byte_limit(24 * 1024 * 1024).map_err(|error| error.to_string())?;
+        // Before the first picture: a change of limits drops every loaded one.
+        graphics.configure_images(window.scale() as f32, pxui::images::MAX_SIDE).map_err(|error| error.to_string())?;
         let route = Route::Sessions { filters: Default::default() };
         let mut app = AppUi::new(route);
         let terminal_sizes = theme_config.as_deref().map(app_core::preferences::load_terminal_sizes).unwrap_or_default();
