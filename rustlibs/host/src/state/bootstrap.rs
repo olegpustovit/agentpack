@@ -96,17 +96,30 @@ pub(crate) fn open(home: &Path, library: &VerifiedLibrary) -> Result<Handle, Str
         }
     }
     let mut wal = false;
-    super::statement_rows(
-        &mut db,
-        super::DB_PREPARE,
-        b"PRAGMA journal_mode=WAL",
-        1,
-        |row| {
-            wal = super::take_cell::<3>(row, 3)? == *b"wal";
-            Ok(())
-        },
-    )
-    .map_err(|error| format!("enable WAL on {}: {error}", path.display()))?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        let changed = super::statement_rows(
+            &mut db,
+            super::DB_PREPARE,
+            b"PRAGMA journal_mode=WAL",
+            1,
+            |row| {
+                wal = super::take_cell::<3>(row, 3)? == *b"wal";
+                Ok(())
+            },
+        );
+        match changed {
+            Ok(()) => break,
+            // SQLite skips the busy timeout when two connections change a new file's journal at once.
+            Err(error)
+                if error.to_string().contains("database is locked")
+                    && std::time::Instant::now() < deadline =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            Err(error) => return Err(format!("enable WAL on {}: {error}", path.display())),
+        }
+    }
     if !wal {
         return Err(format!("SQLite did not enable WAL on {}", path.display()));
     }
