@@ -96,6 +96,8 @@ pub struct Retry {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Helper {
     pub title: Box<str>,
+    #[serde(default, skip_serializing_if = "str::is_empty")]
+    pub harness: Box<str>,
     pub idle: bool,
     pub stop: Box<str>,
     pub cancellable: bool,
@@ -498,6 +500,7 @@ impl Conversation {
                     changed.push(at);
                     let Some(Extra::Helper(helper)) = self.rows[at].extra.as_deref_mut() else { return changed };
                     if let Some(title) = payload["title"].as_str() { helper.title = title.into(); }
+                    if let Some(harness) = payload["harness"].as_str() { helper.harness = harness.into(); }
                     if payload.get("capabilities").is_some() { helper.cancellable = !payload["capabilities"]["cancel"].is_null(); }
                     if payload.get("state").is_some() {
                         helper.idle = payload["state"]["state"] == "idle";

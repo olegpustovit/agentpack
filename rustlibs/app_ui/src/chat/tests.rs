@@ -381,3 +381,32 @@ fn helper_approval_is_available_on_the_card_and_in_its_transcript() {
             if &*request_id == "approval" && &*option_id == expected));
     }
 }
+
+#[test]
+fn helper_card_prefers_its_harness_and_omits_separate_chat_tool_count() {
+    use crate::chat::LiveRows;
+    use app_core::conversation::{Extra, Helper, Kind, Row};
+    use app_core::store::{SessionRow, Store};
+    let rows = [
+        ("tool:call", "codex"),
+        ("helper:child", ""),
+    ].into_iter().enumerate().map(|(i, (target, harness))| Row {
+        id: i as u64 + 1, kind: Kind::Subagent, target: target.into(),
+        extra: Some(Box::new(Extra::Helper(Helper { harness: harness.into(), idle: true, tools: 1, ..Default::default() }))),
+        ..Default::default()
+    }).collect::<Vec<_>>();
+    let mut store = Store::default();
+    store.sessions = vec![
+        SessionRow { node_id: "node".into(), id: "parent".into(), harness: "claude".into(), ..Default::default() },
+        SessionRow { node_id: "node".into(), id: "child".into(), parent_id: "parent".into(), harness: "opencode".into(), ..Default::default() },
+    ];
+    let filters = crate::SessionQuery::default();
+    let images = pxui::images::Images::default();
+    let mut view = LiveRows::default();
+    view.prepare(&[], &rows, "");
+    let ui = crate::doc::frames(3, &mut |ui| {
+        view.draw(ui, &[], &rows, &images, &store, Some(("node", "parent", &filters)));
+    });
+    assert!(testing::find(&ui, Role::Label, "Codex · done · 1 tool").is_some());
+    assert!(testing::find(&ui, Role::Label, "OpenCode · done").is_some());
+}

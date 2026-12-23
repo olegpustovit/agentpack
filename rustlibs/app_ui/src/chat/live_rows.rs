@@ -819,7 +819,14 @@ impl LiveRows {
         let mut route = None;
         let none = Helper::default();
         let helper = helper(row).unwrap_or(&none);
-        let harness = source.sub.and_then(|(node, id, _)| source.store.session(node, id)).map_or("", |chat| crate::shell::build_list::harness_name(&chat.harness));
+        let separate_id = row.target.strip_prefix("helper:");
+        let parent = source.sub.and_then(|(node, id, _)| source.store.session(node, id));
+        let separate = source.sub.and_then(|(node, id, _)| {
+            source.store.session(node, separate_id.unwrap_or(&row.target)).filter(|chat| &*chat.parent_id == id)
+        });
+        let harness = [&*helper.harness, separate.map_or("", |chat| &chat.harness), parent.map_or("", |chat| &chat.harness)]
+            .into_iter().find(|harness| !harness.is_empty()).unwrap_or_default();
+        let harness = crate::shell::build_list::harness_name(harness);
         let title = helper_title(row);
         let state = if helper.needs_you { "needs you" } else if helper.stop.as_ref() == "error" { "failed" } else if helper.stop.as_ref() == "cancelled" { "stopped" } else { "done" };
         let card = ui.row(Node::row().w(Size::Grow).min_h(*ROW_LIST).gap(12.0).align(Align::Center).padding(Edges::ZERO.l(14.0)), |ui| {
@@ -834,14 +841,16 @@ impl LiveRows {
                         elapsed(ui, helper.started);
                     });
                 } else {
-                    let ran = if helper.started > 0 && helper.end > 0 { format!(" · {}", app_core::time::clock((helper.end - helper.started).max(0) as u64)) } else { String::new() };
-                    let tokens = if helper.tokens > 0 { format!(" · {} tokens", app_core::conversation::tools::compact(helper.tokens)) } else { String::new() };
-                    ui.label_fmt(format_args!("{}{}{state}{ran} · {} tool{}{tokens}", name[0], name[1], helper.tools, if helper.tools == 1 { "" } else { "s" }), markdown::meta().grow().ellipsis());
+                    let ran = (helper.started > 0 && helper.end > 0).then(|| app_core::time::clock((helper.end - helper.started).max(0) as u64));
+                    let tools = (separate_id.is_none() && separate.is_none()).then(|| app_core::text!("{} tool{}", helper.tools, if helper.tools == 1 { "" } else { "s" }));
+                    let tokens = (helper.tokens > 0).then(|| app_core::text!("{} tokens", app_core::conversation::tools::compact(helper.tokens)));
+                    let stats = app_core::text::Text::joined(" · ", [Some(harness), Some(state), ran.as_deref().map(String::as_str), tools.as_deref().map(String::as_str), tokens.as_deref().map(String::as_str)].into_iter().flatten());
+                    ui.label(&stats, markdown::meta().grow().ellipsis());
                 }
             });
             if let Some((machine, id, filters)) = source.sub.filter(|_| !row.target.is_empty()) {
                 let open = word(ui, "open", "Open");
-                ui.a11y_name(&open.handle, &format!("Open {title}"));
+                ui.a11y_name(&open.handle, &app_core::text!("Open {title}"));
                 if open.clicked {
                     route = Some(Route::Session {
                         machine: machine.into(),
@@ -852,7 +861,7 @@ impl LiveRows {
             }
             if self.quote && !helper.idle && helper.cancellable && !row.target.starts_with("tool:") {
                 let stop = kit::quiet(ui, "stop", "Stop");
-                ui.a11y_name(&stop.handle, &format!("Stop {title}"));
+                ui.a11y_name(&stop.handle, &app_core::text!("Stop {title}"));
                 if stop.clicked { self.action = Some(MessageAction::StopHelper(row.target.as_str().into())); }
             }
         });
