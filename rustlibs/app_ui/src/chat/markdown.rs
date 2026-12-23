@@ -82,8 +82,8 @@ pub(super) struct Links {
     pub files: bool,
     pub copy: Option<CopyMenu>,
     pub row_selection: bool,
-    /// Its text cannot be selected: it sits in something that is pressed.
-    pub plain: bool,
+    /// Its text was clicked, not dragged over: selectable text keeps the click from what it sits in.
+    pub clicked: bool,
     /// Where this text starts in its row's copied text.
     pub offset: usize,
 }
@@ -477,7 +477,9 @@ fn inline(ui: &mut Ui, view: View<'_>, spans: &[Span], style: Label, links: &mut
     ui.stack(Node::stack().w(Size::Grow), |ui| {
         let mut styles = [TextSpan::new(0, 0); SPANS];
         let Some((value, count)) = styled_text(view.text, spans, &mut styles) else { return };
-        let label = if links.plain { styled(ui, value, style, &styles[..count]) } else { spanned(ui, value, style, &styles[..count], links.row_selection.then_some(links.offset + first), &mut links.copy) };
+        let label = spanned(ui, value, style, &styles[..count], links.row_selection.then_some(links.offset + first), &mut links.copy);
+        let signal = ui.signal(&label);
+        links.clicked |= signal.clicked && signal.press_point == signal.release_point;
         for (i, span) in spans.iter().enumerate() {
             let open = match &span.link {
                 Some(Link::Session { node, id }) => view.store.session(node, id).is_some(),
@@ -498,9 +500,7 @@ fn inline(ui: &mut Ui, view: View<'_>, spans: &[Span], style: Label, links: &mut
 fn link(ui: &mut Ui, caption: &str, target: Option<&Link>, line: Rect, first: bool, links: &mut Links) {
     let node = Node::stack().at(line.x, line.y).w_px(line.w).h_px(line.h);
     let press = ui.pressable("link", node, &Pressable::DEFAULT.look(&States::of(Look::NONE)).tab_stop(first), |ui, state| {
-        if state.hovered || state.focused {
-            ui.node("line", Node::DEFAULT.at(0.0, (line.h * 0.8).round()).w_px(line.w).h_px(1.0).look(Look::NONE.fill(ink(TEXT))));
-        }
+        ui.node("line", Node::DEFAULT.at(0.0, (line.h * 0.8).round()).w_px(line.w).h_px(1.0).look(Look::NONE.fill(ink(if state.hovered || state.focused { TEXT } else { TEXT2 }))));
     });
     if first {
         ui.set_role(&press.handle, Role::Link, pxui::A11yStates::default());

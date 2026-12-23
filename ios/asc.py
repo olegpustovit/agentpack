@@ -7,6 +7,7 @@ Signs the ES256 token with openssl, so it needs no third-party modules. Never pr
   asc.py versions                       latest App Store versions and TestFlight builds per platform
   asc.py certificates                   list signing certificates (type, name, expiry)
   asc.py create-certificate TYPE        DISTRIBUTION or MAC_INSTALLER_DISTRIBUTION: CSR from a new login-keychain key
+  asc.py preflight                      everything a TestFlight release needs on Apple's side, before anything is built
   asc.py enable-push                    enable push notifications for the Agentpack bundle ID
   asc.py mac-profile                    create and download a MAC_APP_STORE profile for the bundle ID
   asc.py wait PLATFORM BUILD            wait until the build has processed (IOS or MAC_OS)
@@ -64,13 +65,26 @@ def call(method, path, body=None, query=None):
     url = API + path + ("?" + urllib.parse.urlencode(query) if query else "")
     request = urllib.request.Request(url, method=method, data=json.dumps(body).encode() if body else None,
                                      headers={"Authorization": f"Bearer {token()}", "Content-Type": "application/json"})
-    try:
-        with urllib.request.urlopen(request, timeout=60) as response:
-            text = response.read()
-            return json.loads(text) if text else {}
-    except urllib.error.HTTPError as error:
-        detail = json.loads(error.read() or b"{}").get("errors", [{}])[0]
-        sys.exit(f"{method} {path}: HTTP {error.code} {detail.get('title', '')}: {detail.get('detail', '')}")
+    # A read is asked again while Apple is unreachable or busy: one bad answer must not lose an hour of processing.
+    waits = [5, 15, 45, 120] if method == "GET" else []
+    while True:
+        try:
+            with urllib.request.urlopen(request, timeout=60) as response:
+                text = response.read()
+                return json.loads(text) if text else {}
+        except urllib.error.HTTPError as error:
+            if waits and (error.code == 429 or error.code >= 500):
+                time.sleep(waits.pop(0))
+                continue
+            try:
+                detail = json.loads(error.read())["errors"][0]
+            except (ValueError, KeyError, IndexError, TypeError):
+                detail = {}
+            sys.exit(f"{method} {path}: HTTP {error.code} {detail.get('title', '')}: {detail.get('detail', '')}")
+        except OSError as error:
+            if not waits:
+                sys.exit(f"{method} {path}: {error}")
+            time.sleep(waits.pop(0))
 
 
 def app_id():
@@ -95,7 +109,7 @@ def enable_push():
         sys.exit(f"Expected one bundle ID record for {BUNDLE_ID}")
     bundle = matches[0]
     capability = "PUSH_NOTIFICATIONS"
-    capabilities = call("GET", f"bundleIds/{bundle}/bundleIdCapabilities", query={"limit": "200"})["data"]
+    capabilities = call("GET", f"bundleIds/{bundle}/bundleIdCapabilities")["data"]
     if not any(record["attributes"]["capabilityType"] == capability for record in capabilities):
         call("POST", "bundleIdCapabilities", body={"data": {
             "type": "bundleIdCapabilities",
@@ -103,6 +117,38 @@ def enable_push():
             "relationships": {"bundleId": {"data": {"type": "bundleIds", "id": bundle}}},
         }})
     print(f"Push notifications enabled for {BUNDLE_ID}")
+
+
+def internal_groups():
+    """The groups of our own testers; the first release makes one that gets every build."""
+    app = app_id()
+    groups = [g for g in call("GET", "betaGroups", query={"filter[app]": app})["data"] if g["attributes"]["isInternalGroup"]]
+    if not groups:
+        groups = [call("POST", "betaGroups", {"data": {
+            "type": "betaGroups", "attributes": {"name": "Internal", "isInternalGroup": True, "hasAccessToAllBuilds": True},
+            "relationships": {"app": {"data": {"type": "apps", "id": app}}}}})["data"]]
+        print("Made the internal group Internal")
+        try:
+            add_account_holder(groups[0]["id"])
+        except SystemExit as error:
+            print(f"Add its testers in App Store Connect, TestFlight ({error})")
+    return groups
+
+
+def add_account_holder(group):
+    """The person whose account this is tests first. Never prints who they are."""
+    for user in call("GET", "users", query={"filter[roles]": "ACCOUNT_HOLDER"})["data"]:
+        person = user["attributes"]
+        call("POST", "betaTesters", {"data": {
+            "type": "betaTesters", "attributes": {"email": person["username"], "firstName": person["firstName"], "lastName": person["lastName"]},
+            "relationships": {"betaGroups": {"data": [{"type": "betaGroups", "id": group}]}}}})
+        print("Added the account holder as its tester")
+
+
+def preflight():
+    enable_push()
+    internal_groups()
+    print("App Store Connect is ready for a TestFlight build")
 
 
 def builds(app, platform, version=None):
@@ -198,9 +244,7 @@ def testflight(platform, number, notes_file):
     state = build["attributes"]["processingState"]
     if state != "VALID":
         sys.exit(f"Build is {state}; assignment requires VALID")
-    groups = [g for g in call("GET", "betaGroups", query={"filter[app]": app_id()})["data"] if g["attributes"]["isInternalGroup"]]
-    if not groups:
-        sys.exit("No internal beta group found")
+    groups = internal_groups()
     notes = Path(notes_file).read_text().strip()
     existing = call("GET", f"builds/{build['id']}/betaBuildLocalizations")["data"]
     english = [item for item in existing if item["attributes"]["locale"].startswith("en")]
@@ -211,6 +255,9 @@ def testflight(platform, number, notes_file):
         call("POST", "betaBuildLocalizations", {"data": {"type": "betaBuildLocalizations", "attributes": {"locale": "en-US", "whatsNew": notes},
                                                          "relationships": {"build": {"data": {"type": "builds", "id": build["id"]}}}}})
     for group in groups:
+        if group["attributes"].get("hasAccessToAllBuilds"):
+            print(f"internal group {group['attributes']['name']} gets {platform} ({number}) by itself")
+            continue
         call("POST", f"betaGroups/{group['id']}/relationships/builds", {"data": [{"type": "builds", "id": build["id"]}]})
         print(f"added {platform} ({number}) to internal group {group['attributes']['name']}")
 
@@ -227,7 +274,7 @@ def self_test():
 def main():
     args = sys.argv[1:]
     commands = {"versions": versions, "certificates": certificates, "create-certificate": create_certificate,
-                "enable-push": enable_push, "mac-profile": mac_profile, "wait": wait, "testflight": testflight, "--self-test": self_test}
+                "preflight": preflight, "enable-push": enable_push, "mac-profile": mac_profile, "wait": wait, "testflight": testflight, "--self-test": self_test}
     if not args or args[0] not in commands:
         sys.exit(__doc__)
     commands[args[0]](*args[1:])

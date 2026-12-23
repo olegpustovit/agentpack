@@ -195,7 +195,8 @@ impl View {
     fn texts<'a>(&'a self, lines: bool, visit: &mut dyn FnMut(&'a str)) {
         let part = |output: &'a Output| shown(output, lines).0;
         match &self.body {
-            Body::Closed | Body::Thought { .. } => {}
+            Body::Closed => {}
+            Body::Thought { text, .. } => visit(&text.text),
             Body::Script { source, results } => source.iter().chain(results).for_each(|output| visit(part(output))),
             Body::Terminal { command, output } => command.iter().chain([output]).for_each(|output| visit(part(output))),
             Body::Diffs(diffs) => diffs.iter().flat_map(|diff| &diff.lines).for_each(|line| visit(&line.text)),
@@ -328,24 +329,25 @@ impl Folds {
         // Its nested calls look for their own views meanwhile.
         self.views[i].stamp = u64::MAX;
         view.offset = Some(offset.get());
-        ui.id(row.id, |ui| if let Body::Thought { text, folds } = &view.body { self.thought(ui, scope, row, view.open, text, *folds, links) } else { self.tool(ui, scope, row, &view, offset, links) });
+        ui.id(row.id, |ui| if let Body::Thought { text, folds } = &view.body { self.thought(ui, scope, row, view.open, text, *folds, offset, links) } else { self.tool(ui, scope, row, &view, offset, links) });
         self.views[i] = view;
     }
 
-    fn thought(&mut self, ui: &mut Ui, scope: &Scope<'_>, row: &Row, open: bool, text: &Markdown, folds: bool, links: &mut Links) {
+    fn thought(&mut self, ui: &mut Ui, scope: &Scope<'_>, row: &Row, open: bool, text: &Markdown, folds: bool, offset: &Cell<usize>, links: &mut Links) {
         let key = (row.id, Part::Step);
         let node = Node::column().w(Size::Grow).pad_y(2.0);
         let node = if self.held(key) { node.look(super::HELD) } else { node };
-        let mut inner = Links { files: scope.files, plain: true, ..Links::default() };
+        let offset = offset.replace(offset.get() + text.text.len() + 1);
+        let mut inner = Links { files: scope.files, row_selection: true, offset, ..Links::default() };
         let handle = if folds {
             let press = kit::press(ui, "thought", "Thought", node, &Pressable::DEFAULT, |ui, _| {
                 if open { markdown::draw(ui, text, scope.store, "Session", TEXT2, &mut inner); } else { markdown::clamped(ui, text, scope.store, TEXT2, &mut inner); }
             });
             expandable(ui, &press.handle, open);
-            if press.clicked && inner.untouched() { self.turn(key); }
+            if (press.clicked || inner.clicked) && inner.untouched() { self.turn(key); }
             press.handle
         } else {
-            ui.column(node.flags(super::CONTEXT_HIT), |ui| { ui.label(&text.text, META.line_height(if phone() { 19.25 } else { 16.5 }).wrap().grow()); })
+            ui.column(node.flags(super::CONTEXT_HIT), |ui| { markdown::selectable_label(ui, &text.text, META.line_height(if phone() { 19.25 } else { 16.5 }).wrap().grow(), Some(offset), &mut inner.copy); })
         };
         if let Some(at) = super::context_point(ui, &handle) { self.menu = Some(FoldMenu { at, key, open, folds, line: row.text.as_str().into() }); }
         links.take(inner);

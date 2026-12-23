@@ -30,6 +30,8 @@ pub(super) struct Picker {
     repos: Vec<RepoRow>,
     next: Option<Box<str>>,
     target: Option<Repository>,
+    /// Owner and name of a repository to clone once the accounts are known.
+    clone: Option<(Box<str>, Box<str>)>,
     branches: Vec<Box<str>>,
     reveal_branches: bool,
     checkout: Option<Checkout>,
@@ -63,6 +65,25 @@ impl Picker {
         self.repos.iter().enumerate().filter(move |(_, row)| !known(&row.label)).take(most).map(|(i, row)| (i, &*row.name, &*row.detail))
     }
 
+    /// Chooses this repository, on its default branch.
+    pub fn clone_of(&mut self, owner: &str, name: &str) -> Request {
+        self.clone = Some((owner.into(), name.into()));
+        self.asked = true;
+        self.cloned().unwrap_or(Request::Accounts)
+    }
+
+    fn cloned(&mut self) -> Option<Request> {
+        // The account the repository is under, else the first.
+        let (owner, _) = self.clone.as_ref()?;
+        let account = self.accounts.iter().find(|account| account.login.eq_ignore_ascii_case(owner)).or(self.accounts.first())?.id.clone();
+        let (owner, name) = self.clone.take()?;
+        Some(self.aim(Repository { account, owner, name, branch: "".into() }))
+    }
+
+    pub(super) fn chosen(&self) -> Option<super::Ident> {
+        self.target.as_ref().map(|repo| super::Ident { name: repo.name.clone(), origin: Some(format!("github.com/{}/{}", repo.owner, repo.name).into()) })
+    }
+
     pub fn choose(&mut self, index: usize) -> Option<Request> {
         let (row, account) = (self.repos.get(index)?, self.accounts.get(self.account)?);
         let repo = Repository {
@@ -71,11 +92,15 @@ impl Picker {
             name: row.name.clone(),
             branch: row.default_branch.clone(),
         };
+        Some(self.aim(repo))
+    }
+
+    fn aim(&mut self, repo: Repository) -> Request {
         self.target = Some(repo.clone());
         self.branches.clear();
         self.checkout = None;
         self.reveal_branches = false;
-        Some(Request::Checkout(repo))
+        Request::Checkout(repo)
     }
 
     pub fn take_changed(&mut self) -> bool {
@@ -88,7 +113,7 @@ impl Picker {
                 self.accounts = accounts;
                 self.loaded = true;
                 self.account = 0;
-                return self.search(false);
+                return self.cloned().or_else(|| self.search(false));
             }
             Data::Repositories(page, append) => {
                 if !append {

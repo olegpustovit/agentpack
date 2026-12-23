@@ -359,7 +359,14 @@ pub(in crate::gateway) fn found(g: &mut Gateway, request: Request, call: &Call) 
                     rows.clone()
                 }
                 _ => {
-                    let discovered = discover(&user, home);
+                    let mut discovered = discover(&user, home);
+                    // The project list leaves out plain folders, used ones too.
+                    for used in recent_launches(db, &node, None)? {
+                        let path = used.directory();
+                        if projects::checkout::definition(path) == (None, None) && !discovered.iter().any(|known| known.directory() == path) {
+                            discovered.push(projects::rows::Recent::plain(path.to_owned(), used.folder_id().to_owned()));
+                        }
+                    }
                     let rows = projects::rows::rows_for(
                         db,
                         home,
@@ -379,8 +386,8 @@ pub(in crate::gateway) fn found(g: &mut Gateway, request: Request, call: &Call) 
             let used_dirs: BTreeSet<_> = recent.iter().map(|folder| folder.directory()).collect();
             let used_keys = projects::rows::recent_project_keys(&recent, &node);
             let taken = |row: &Value| {
-                used_dirs.contains(Path::new(row["directory"].as_str().unwrap_or_default()))
-                    || used_keys.contains(row["key"].as_str().unwrap_or_default())
+                row["key"] != "" && (used_dirs.contains(Path::new(row["directory"].as_str().unwrap_or_default()))
+                    || used_keys.contains(row["key"].as_str().unwrap_or_default()))
             };
             let mut rows: Vec<Value> = rows.into_iter().filter(|row| !taken(row)).collect();
             rows.sort_by(|a, b| {
@@ -587,7 +594,7 @@ fn discover(user: &Path, home: &Path) -> Vec<projects::rows::Recent> {
                     && !found[from..].iter().any(|known| known.directory().starts_with(&path))
                 {
                     if let Ok(id) = presence::folder_id(&path) {
-                        found.push(projects::rows::Recent::folder(path, id));
+                        found.push(projects::rows::Recent::plain(path, id));
                     }
                 }
             }

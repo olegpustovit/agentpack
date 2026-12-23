@@ -2857,7 +2857,7 @@ fn undecodable_preview_keeps_the_attachment_filename_and_byte_count() {
         load: |_| Ok(Some(format!("app-{}", "a".repeat(64)))), save: |_, _| Ok(()),
     }).unwrap();
     let sha = "e".repeat(64);
-    let preview = ImageWorker::default().preview(&mut client, "desk", "chat", &sha, (&sha, 0), 126).unwrap();
+    let preview = ImageWorker::default().preview(&mut client, "desk", "chat", &sha, (&sha, 0), [126; 2]).unwrap();
     let Preview::File(file) = preview else { panic!("invalid image produced pixels") };
     let mut row = Row { attachments: vec![Attachment {
         sha: sha.into(), name: "broken.jpg".into(), size: None, file: true,

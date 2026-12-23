@@ -310,14 +310,44 @@ class PushCapabilityTests(unittest.TestCase):
                     with self.assertRaisesRegex(SystemExit, state):
                         asc.main()
 
-    def test_testflight_rejects_unprocessed_builds_and_missing_internal_groups(self):
-        for state in ("PROCESSING", "FAILED", "INVALID", "VALID"):
+    def test_testflight_rejects_unprocessed_builds(self):
+        for state in ("PROCESSING", "FAILED", "INVALID"):
             build = {"id": "build", "attributes": {"processingState": state}}
-            external_group = {"attributes": {"isInternalGroup": False}}
-            with self.subTest(state=state), patch.object(asc, "find_build", return_value=(build, "1.2.3")), patch.object(asc, "app_id", return_value="app"), patch.object(asc.Path, "read_text", return_value="Notes"), patch.object(asc, "call", side_effect=lambda method, path, *args, **kwargs: {"data": [external_group] if path == "betaGroups" else []}) as call:
-                with self.assertRaisesRegex(SystemExit, state if state != "VALID" else "internal beta group"):
+            with self.subTest(state=state), patch.object(asc, "find_build", return_value=(build, "1.2.3")), patch.object(asc, "call") as call:
+                with self.assertRaisesRegex(SystemExit, state):
                     asc.testflight("IOS", "7", "notes.txt")
-                self.assertEqual(call.call_args_list, [] if state != "VALID" else [unittest.mock.call("GET", "betaGroups", query={"filter[app]": "app"})])
+                call.assert_not_called()
+
+    def test_testflight_adds_the_build_only_to_internal_groups_that_do_not_take_every_build(self):
+        group = lambda name, internal, every: {"id": name, "attributes": {"name": name, "isInternalGroup": internal, "hasAccessToAllBuilds": every}}
+        groups = [group("outside", False, False), group("every", True, True), group("chosen", True, False)]
+        build = {"id": "build", "attributes": {"processingState": "VALID"}}
+        with contextlib.redirect_stdout(io.StringIO()), patch.object(asc, "find_build", return_value=(build, "1.2.3")), patch.object(asc, "app_id", return_value="app"), patch.object(asc.Path, "read_text", return_value="Notes"), patch.object(asc, "call", side_effect=lambda method, path, *args, **kwargs: {"data": groups if path == "betaGroups" else []}) as call:
+            asc.testflight("IOS", "7", "notes.txt")
+        self.assertEqual([args.args[1] for args in call.call_args_list if "relationships/builds" in args.args[1]], ["betaGroups/chosen/relationships/builds"])
+
+    def test_preflight_makes_the_internal_group_a_release_needs(self):
+        bundle = {"id": "bundle", "attributes": {"identifier": asc.BUNDLE_ID}}
+        replies = {"bundleIds": [bundle], "bundleIds/bundle/bundleIdCapabilities": [{"attributes": {"capabilityType": "PUSH_NOTIFICATIONS"}}], "betaGroups": [], "users": []}
+        with contextlib.redirect_stdout(io.StringIO()), patch.object(asc, "app_id", return_value="app"), patch.object(asc, "call", side_effect=lambda method, path, *args, **kwargs: {"data": {"id": "made", "attributes": {}} if method == "POST" else replies[path]}) as call:
+            asc.preflight()
+        made = [args.args[2]["data"] for args in call.call_args_list if args.args[0] == "POST"]
+        self.assertEqual([(group["type"], group["attributes"]["isInternalGroup"], group["relationships"]["app"]["data"]["id"]) for group in made], [("betaGroups", True, "app")])
+        # Apple refuses a limit on this relationship.
+        self.assertIn(unittest.mock.call("GET", "bundleIds/bundle/bundleIdCapabilities"), call.call_args_list)
+
+    def test_reads_are_repeated_while_apple_is_busy_and_writes_never_are(self):
+        def refused(code, body=b"<html>"):
+            return asc.urllib.error.HTTPError("https://apple.test", code, "", {}, io.BytesIO(body))
+        answer = io.BytesIO(b'{"data": 1}')
+        with patch.object(asc, "token", return_value="t"), patch.object(asc.time, "sleep") as sleep, patch.object(asc.urllib.request, "urlopen", side_effect=[refused(503), asc.urllib.error.URLError("down"), answer]):
+            self.assertEqual(asc.call("GET", "builds"), {"data": 1})
+            self.assertEqual(sleep.call_count, 2)
+        for method, code in (("POST", 503), ("GET", 400)):
+            with self.subTest(method=method), patch.object(asc, "token", return_value="t"), patch.object(asc.time, "sleep") as sleep, patch.object(asc.urllib.request, "urlopen", side_effect=[refused(code)]):
+                with self.assertRaisesRegex(SystemExit, f"HTTP {code}"):
+                    asc.call(method, "builds")
+                sleep.assert_not_called()
 
     def test_enable_push_upserts_the_exact_bundle(self):
         bundle = {"id": "bundle", "attributes": {"identifier": asc.BUNDLE_ID}}

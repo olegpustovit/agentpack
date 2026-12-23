@@ -28,9 +28,16 @@ pub(in crate::gateway) struct Recent {
     project_key: String,
     project_origin: String,
     worktree_of: PathBuf,
+    /// Neither a checkout nor an agentpack project, and listed all the same.
+    #[serde(skip)]
+    plain: bool,
 }
 
 impl Recent {
+    pub(in crate::gateway) fn plain(directory: PathBuf, folder_id: String) -> Self {
+        Self { plain: true, ..Self::folder(directory, folder_id) }
+    }
+
     // A folder with no launch here (a browsed or discovered folder) and its current identity.
     pub(in crate::gateway) fn folder(directory: PathBuf, folder_id: String) -> Self {
         Self {
@@ -342,7 +349,7 @@ pub(in crate::gateway) fn rows_for(
         if !explicit && forgotten.contains(&real) {
             continue;
         }
-        if !explicit && !deferred && (key.is_empty() || !available && !key.starts_with("dir:")) {
+        if !explicit && !deferred && (key.is_empty() && !folder.plain || !available && !key.starts_with("dir:")) {
             continue;
         }
         let group_key = if key.is_empty() {

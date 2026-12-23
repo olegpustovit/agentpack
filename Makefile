@@ -336,6 +336,7 @@ ios-run:
 	IOS_DEVICE=$(if $(IOS_DEVICE),$(IOS_DEVICE),simulator) IOS_SDK= $(PYTHON) ios/ios.py run --profile $(if $(PROFILE),$(PROFILE),$(IOS_PROFILE))
 testflight:
 	@test -n "$(VERSION)" && test -n "$(BUILD)" || (echo "VERSION= and BUILD= required" >&2; exit 1)
+	$(PYTHON) ios/asc.py preflight
 	$(PYTHON) ios/ios.py archive --distribution app-store --marketing-version $(VERSION) --build-number $(BUILD) --upload
 	$(PYTHON) ios/asc.py wait IOS $(BUILD)
 	$(PYTHON) ios/asc.py testflight IOS $(BUILD) ios/WhatToTest.txt

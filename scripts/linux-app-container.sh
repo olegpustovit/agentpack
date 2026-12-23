@@ -16,9 +16,12 @@ ensure() {
   docker exec "$NAME" bash -lc '
     set -euo pipefail
     export DEBIAN_FRONTEND=noninteractive
-    if ! command -v rustc >/dev/null; then
+    # The newest package pxui links: a container made before it gets it now.
+    if ! dpkg -s libfontconfig-dev >/dev/null 2>&1; then
       apt-get update -qq
-      apt-get install -y --no-install-recommends build-essential pkg-config curl ca-certificates git libvulkan-dev mesa-vulkan-drivers vulkan-tools vulkan-validationlayers glslang-tools spirv-tools libwayland-dev wayland-protocols libdbus-1-dev libxkbcommon-dev weston dbus-x11 at-spi2-core
+      apt-get install -y --no-install-recommends build-essential pkg-config curl ca-certificates git libvulkan-dev mesa-vulkan-drivers vulkan-tools vulkan-validationlayers glslang-tools spirv-tools libwayland-dev wayland-protocols libdbus-1-dev libfontconfig-dev libxkbcommon-dev weston dbus-x11 at-spi2-core
+    fi
+    if ! command -v rustc >/dev/null; then
       export RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo PATH=/usr/local/cargo/bin:$PATH
       curl -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none
       rustup toolchain install "1.99.1-$(uname -m)-unknown-linux-gnu" -c rustfmt -c clippy

@@ -40,6 +40,7 @@ fn warm_project_listing_reuses_git_reads() {
         &git,
         r#"#!/bin/sh
 printf '%s\n' "$3" >> "$GIT_READ_LOG"
+[ -e .git ] || exit 128
 case "$3 $4" in
   'rev-parse --path-format=absolute') printf '%s/.git\n' "$PWD" ;;
   'rev-parse --verify') printf 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n' ;;
@@ -58,6 +59,11 @@ esac
         let dir = user.join(format!("projects/repo-{i}"));
         fs::create_dir_all(dir.join(".git")).unwrap();
     }
+    fs::create_dir(user.join("projects/notes")).unwrap();
+    let used = root.join("used");
+    fs::create_dir(&used).unwrap();
+    let used_id = format!("{:x}", fs::metadata(&used).unwrap().ino());
+    sql(&mut db, &format!("INSERT INTO sessions(id,node_id,directory,harness,transport,folder_id) VALUES('session-used','project-node','{}','codex','acp','{used_id}')", used.display()));
     let mut command = replay.command();
     command
         .args(["gateway", "serve", "--listen", "127.0.0.1:0"])
@@ -88,8 +94,9 @@ esac
     assert_eq!(projects.as_array().unwrap().len(), RECENTS);
     assert_eq!(projects[0]["checkouts"][0]["dirty"], 1);
     let found = get("/api/folders/found");
-    assert_eq!(found.as_array().unwrap().len(), 1);
-    assert_eq!(found[0]["name"], format!("repo-{RECENTS}"));
+    // Plain folders too: one among the projects, and one a chat ran in, which the project list leaves out.
+    let names: Vec<_> = found.as_array().unwrap().iter().map(|row| (row["name"].as_str().unwrap(), row["available"].as_bool().unwrap())).collect();
+    assert_eq!(names, [("notes", true), (&*format!("repo-{RECENTS}"), true), ("used", true)]);
     let cold_reads = fs::read(&log).unwrap().len();
     assert_eq!(get("/api/projects"), projects);
     assert_eq!(get("/api/folders/found"), found);

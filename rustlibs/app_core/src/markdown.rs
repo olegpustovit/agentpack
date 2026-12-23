@@ -113,8 +113,9 @@ pub fn tagged(source: &str) -> Option<Markdown> {
         push(&mut text, &mut spans, &before[open + 1..], Some(Link::Session { node: node.into(), id: id.into() }));
         rest = &target[length..];
     }
-    spans.iter().any(|span: &Span| span.link.is_some()).then_some(())?;
     push(&mut text, &mut spans, rest, None);
+    link_addresses(&text, &mut spans);
+    spans.iter().any(|span| span.link.is_some()).then_some(())?;
     Some(Markdown { text, blocks: vec![Block::Paragraph(spans)] })
 }
 
@@ -212,19 +213,24 @@ impl Reader<'_> {
                     if !matches!(blocks.last(), Some(Block::Paragraph(_))) && !matches!(event, Event::End(_)) {
                         self.block_break();
                     }
+                    if let Some(Block::Paragraph(spans)) = blocks.last_mut() {
+                        self.inline(event, 0, None, spans);
+                        continue;
+                    }
                     let mut spans = Vec::new();
                     self.inline(event, 0, None, &mut spans);
-                    if !spans.is_empty() {
-                        if let Some(Block::Paragraph(existing)) = blocks.last_mut() {
-                            existing.extend(spans);
-                        } else {
-                            blocks.push(Block::Paragraph(spans));
-                        }
-                    }
+                    if !spans.is_empty() { blocks.push(Block::Paragraph(spans)); }
                     continue;
                 }
             };
             blocks.push(block);
+        }
+        for block in &mut blocks {
+            match block {
+                Block::Paragraph(spans) | Block::Heading(_, spans) => link_addresses(&self.text, spans),
+                Block::Table(rows) => rows.iter_mut().flatten().for_each(|spans| link_addresses(&self.text, spans)),
+                _ => {}
+            }
         }
         blocks
     }
@@ -315,6 +321,57 @@ impl Reader<'_> {
             });
         }
     }
+}
+
+/// Turns the web addresses written out in `spans` into links.
+fn link_addresses(text: &str, spans: &mut Vec<Span>) {
+    for mut span in std::mem::take(spans) {
+        while span.link.is_none() && span.flags & CODE == 0 {
+            let Some((range, link)) = address(text, span.range.clone()) else { break };
+            if span.range.start < range.start { spans.push(Span { range: span.range.start..range.start, ..span.clone() }); }
+            span.range.start = range.end;
+            spans.push(Span { range, flags: span.flags, link: Some(link) });
+        }
+        if !span.range.is_empty() { spans.push(span); }
+    }
+}
+
+fn address(text: &str, within: Range<usize>) -> Option<(Range<usize>, Link)> {
+    text[within.clone()].match_indices("http").map(|(at, _)| within.start + at).find_map(|start| {
+        if text[..start].ends_with(char::is_alphanumeric) { return None; }
+        let mut url = text[start..within.end].split(|char: char| char.is_whitespace() || "<>\"`".contains(char)).next()?;
+        // The sentence around an address keeps its punctuation, and a bracket the address did not open.
+        loop {
+            let unopened = [('(', ')'), ('[', ']')].iter().any(|&(open, close)| url.ends_with(close) && url.matches(close).count() > url.matches(open).count());
+            let shorter = if unopened { &url[..url.len() - 1] } else { url.trim_end_matches(['.', ',', ';', ':', '!', '?', '\'', '*', '_', '~']) };
+            if shorter.len() == url.len() { break; }
+            url = shorter;
+        }
+        resolve_link(url, false).filter(|link| matches!(link, Link::Web(_))).map(|link| (start..start + url.len(), link))
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn addresses_written_out_are_links_without_the_punctuation_around_them() {
+    let read = |source: &str| {
+        let doc = Markdown::parse(source, false, false);
+        let mut found = Vec::new();
+        fn visit(doc: &Markdown, blocks: &[Block], found: &mut Vec<String>) {
+            for block in blocks {
+                match block {
+                    Block::Paragraph(spans) => found.extend(spans.iter().filter(|span| span.link.is_some()).map(|span| doc.text[span.range.clone()].to_owned())),
+                    Block::List(_, items) => items.iter().for_each(|item| visit(doc, item, found)),
+                    _ => {}
+                }
+            }
+        }
+        visit(&doc, &doc.blocks, &mut found);
+        found
+    };
+    assert_eq!(read("Updated: https://a.test/a/8amz (v16). See (http://b.test/x_(y)_z?q=1&r=2), **https://c.test**."), ["https://a.test/a/8amz", "http://b.test/x_(y)_z?q=1&r=2", "https://c.test"]);
+    assert_eq!(read("- one https://a.test/some_long_name.\n- two"), ["https://a.test/some_long_name"]);
+    assert_eq!(read("[named](https://a.test) `https://b.test` xhttps://c.test https:// httpd"), ["named"]);
 }
 
 fn session_path(path: &str) -> Option<(&str, &str)> {

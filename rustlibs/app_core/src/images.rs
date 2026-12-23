@@ -41,7 +41,7 @@ struct Key {
     node: Box<str>,
     session: Box<str>,
     sha: Box<str>,
-    requested: usize,
+    room: [usize; 2],
 }
 
 impl ImageWorker {
@@ -58,7 +58,7 @@ impl ImageWorker {
         session: &str,
         sha: &str,
         file: (&str, u64),
-        max_side: usize,
+        room: [usize; 2],
     ) -> Result<Preview, Error> {
         if self.token.as_ref() != client.token.as_ref() {
             self.entries.clear();
@@ -71,13 +71,12 @@ impl ImageWorker {
         if !valid_id(session) || !valid_sha(sha) {
             return Err(ErrorKind::InvalidResponse.into());
         }
-        let requested = max_side.min(1024);
         let key = Key {
             gateway: client.gateway.origin().into(),
             node: node.into(),
             session: session.into(),
             sha: sha.into(),
-            requested,
+            room,
         };
         let image = if let Some(index) = self
             .entries
@@ -94,7 +93,7 @@ impl ImageWorker {
             let decoded = client
                 .read(&path, node, Timeout::Long)
                 .map(|response| {
-                    (decode_bounded(response.bytes, requested * requested, requested), response.bytes.len() as u64)
+                    (decode_bounded(response.bytes, CACHE_RGBA / 4, room), response.bytes.len() as u64)
                 });
             client.release_large_response(RESPONSE_SCRATCH);
             let (image, size) = decoded?;
@@ -121,10 +120,10 @@ impl ImageWorker {
 }
 
 pub fn decode(bytes: &[u8], max_pixels: usize) -> Option<Image> {
-    decode_bounded(bytes, max_pixels, usize::MAX)
+    decode_bounded(bytes, max_pixels, [usize::MAX; 2])
 }
 
-fn decode_bounded(bytes: &[u8], max_pixels: usize, max_side: usize) -> Option<Image> {
+fn decode_bounded(bytes: &[u8], max_pixels: usize, room: [usize; 2]) -> Option<Image> {
     let (width, height, samples, channels) = if bytes.starts_with(b"\xff\xd8") {
         let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGBA);
         let mut decoder = JpegDecoder::new_with_options(Cursor::new(bytes), options);
@@ -160,7 +159,8 @@ fn decode_bounded(bytes: &[u8], max_pixels: usize, max_side: usize) -> Option<Im
     }
     let scale = (maximum as f64 / (width * height) as f64)
         .sqrt()
-        .min(max_side as f64 / width.max(height) as f64)
+        .min(room[0] as f64 / width as f64)
+        .min(room[1] as f64 / height as f64)
         .min(1.0);
     let w = ((width as f64 * scale) as usize).max(1).min(maximum);
     let h = ((height as f64 * scale) as usize).max(1).min(maximum / w);
@@ -173,13 +173,15 @@ fn decode_bounded(bytes: &[u8], max_pixels: usize, max_side: usize) -> Option<Im
     }
     let mut rgba = Vec::with_capacity(w * h * 4);
     let stride = channels.samples();
-    // Each pixel is the mean of those it stands for, weighted by alpha: text stays smooth and clear ones lend no colour.
+    // Each pixel is the mean of what it covers, by area and alpha: strokes keep one width and clear pixels lend no colour.
+    let covered = |to: usize, from: usize, size: usize| to * from / size..((to + 1) * from).div_ceil(size);
+    let share = |at: usize, to: usize, from: usize, size: usize| (((at + 1) * size).min((to + 1) * from) - (at * size).max(to * from)) as u64;
     for y in 0..h {
         for x in 0..w {
             let mut sum = [0u64; 4];
-            let mut count = 0;
-            for row in y * height / h..(y + 1) * height / h {
-                for column in x * width / w..(x + 1) * width / w {
+            for row in covered(y, height, h) {
+                let tall = share(row, y, height, h);
+                for column in covered(x, width, w) {
                     let at = (row * width + column) * stride;
                     let [r, g, b, a] = match *samples.get(at..at + stride)? {
                         [gray] => [gray, gray, gray, 255],
@@ -188,14 +190,14 @@ fn decode_bounded(bytes: &[u8], max_pixels: usize, max_side: usize) -> Option<Im
                         [r, g, b, a, ..] => [r, g, b, a],
                         [] => return None,
                     };
-                    for (sum, value) in sum.iter_mut().zip([r, g, b]) { *sum += u64::from(value) * u64::from(a); }
-                    sum[3] += u64::from(a);
-                    count += 1;
+                    let part = tall * share(column, x, width, w) * u64::from(a);
+                    for (sum, value) in sum.iter_mut().zip([r, g, b]) { *sum += u64::from(value) * part; }
+                    sum[3] += part;
                 }
             }
             let alpha = sum[3].max(1);
             rgba.extend(sum[..3].iter().map(|sum| ((sum + alpha / 2) / alpha) as u8));
-            rgba.push((sum[3] / count) as u8);
+            rgba.push((sum[3] / (width * height) as u64) as u8);
         }
     }
     Some(Image {
@@ -280,7 +282,7 @@ impl Attachment {
     /// The file as a small picture, read and decoded here.
     pub fn thumbnail(&self, max_side: usize) -> Option<Image> {
         let side = max_side.min(1024);
-        decode_bounded(&self.read(ATTACHMENT_LIMIT).ok()?, side * side, side)
+        decode_bounded(&self.read(ATTACHMENT_LIMIT).ok()?, side * side, [side; 2])
     }
 
     pub fn resident_bytes(&self) -> u64 {
@@ -434,10 +436,24 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_made_a_little_smaller_keeps_every_stroke_as_heavy() {
+        // Five columns onto three: each output covers 5/3 columns, so a stroke's weight does not depend on where it stands.
+        let ink = |stroke: usize| {
+            let mut bytes = Vec::new();
+            let mut encoder = png::Encoder::new(&mut bytes, 5, 1);
+            encoder.set_color(png::ColorType::Grayscale);
+            encoder.write_header().unwrap().write_image_data(&std::array::from_fn::<u8, 5, _>(|x| if x == stroke { 0 } else { 255 })).unwrap();
+            let image = decode_bounded(&bytes, 100, [3, 100]).unwrap();
+            image.rgba.chunks(4).map(|pixel| 255 - i32::from(pixel[0])).sum::<i32>()
+        };
+        for stroke in 0..5 { assert!((ink(stroke) - 153).abs() <= 1, "{stroke}: {}", ink(stroke)); }
+    }
+
+    #[test]
     fn images_large_jpeg_respects_requested_pixels() {
         let bytes = include_bytes!("../tests/fixtures/4000x3000.jpg");
         assert_eq!(dimensions(bytes, "image/jpeg"), Some((4000, 3000)));
-        let preview = decode_bounded(bytes, 126 * 126, 126).unwrap();
+        let preview = decode_bounded(bytes, 126 * 126, [126; 2]).unwrap();
         assert!(preview.width.max(preview.height) <= 126);
         let mut decoder = JpegDecoder::new(Cursor::new(bytes));
         decoder.decode_headers().unwrap();

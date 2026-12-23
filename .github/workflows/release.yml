@@ -323,7 +323,7 @@ jobs:
           sudo apt-get update -qq
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
             build-essential pkg-config curl ca-certificates git libvulkan-dev mesa-vulkan-drivers \
-            vulkan-tools glslang-tools spirv-tools libwayland-dev wayland-protocols libdbus-1-dev \
+            vulkan-tools glslang-tools spirv-tools libwayland-dev wayland-protocols libdbus-1-dev libfontconfig-dev \
             libxkbcommon-dev weston dbus-x11 at-spi2-core
       - name: Select the pinned Rust toolchain
         working-directory: rustlibs

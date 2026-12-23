@@ -1,6 +1,6 @@
 //! The transcript of a live chat, laid out as the web's thread-view.tsx: messages with room around them, one line per turn's work,
 //! helpers as cards.
-use app_core::conversation::{Attachment, Extra, Helper, Kind, MarkdownBand, PREWARM_ROWS_PER_EDGE, Retry, Row, Sender, Turn};
+use app_core::conversation::{Extra, Helper, Kind, MarkdownBand, PREWARM_ROWS_PER_EDGE, Retry, Row, Sender, Turn};
 use app_core::store::Store;
 use pxui::images::Images;
 use pxui::ui::{Align, Justify, MenuItem, Node, SectionList, SectionPart, Size};
@@ -490,7 +490,7 @@ impl LiveRows {
         self.list = Some(list.handle);
         if let Some((id, index)) = self.preview {
             let file = source.earlier.iter().chain(rows).find(|row| row.id == id).and_then(|row| row.image.iter().chain(&row.attachments).nth(index));
-            let pixels = file.and_then(|file| pixels(images, file, panels::PICTURE));
+            let pixels = file.and_then(|file| pixels(images, &file.sha, &format!("full/{}", file.sha), panels::PICTURE));
             if file.is_none() || panels::quick_look(ui, pixels.as_ref()) { self.preview = None; }
         }
         route
@@ -778,7 +778,7 @@ impl LiveRows {
                         chip(ui, &file.name);
                         return;
                     }
-                    let Some(image) = pixels(source.images, file, panels::PICTURE) else { return };
+                    let Some(image) = pixels(source.images, &file.sha, &file.sha, width) else { return };
                     let (w, h) = (image.width.max(1) as f32, image.height.max(1) as f32);
                     let scale = (width / w).min(320.0 / h).min(1.0);
                     let (w, h) = (w * scale, h * scale);
@@ -1006,9 +1006,9 @@ fn repeatable(prompt: &Row, images: bool) -> bool {
     }
 }
 
-fn pixels(images: &Images, file: &Attachment, width: f32) -> Option<pxui::Image> {
-    let id = u64::from_str_radix(file.sha.get(..16)?, 16).ok()?;
-    images.get((id as usize).max(1), &file.sha, width, None)
+fn pixels(images: &Images, sha: &str, path: &str, width: f32) -> Option<pxui::Image> {
+    let id = u64::from_str_radix(sha.get(..16)?, 16).ok()?;
+    images.get((id as usize).max(1), path, width, None)
 }
 
 /// The rows the transcript shows, by id.
@@ -1343,13 +1343,41 @@ fn transcript_selection_copies_rendered_blocks_and_streamed_rows() {
 }
 
 #[test]
+fn a_thought_is_copied_by_dragging_and_folds_by_a_click() {
+    use crate::doc;
+    use pxui::{Role, testing};
+    let rows = [Row { id: 1, kind: Kind::Thought, text: "You are right about it.\n\nSecond part.\n\nThird part.".into(), ..Default::default() },
+        Row { id: 2, kind: Kind::Thought, text: "Later.".into(), ..Default::default() }];
+    let (mut view, images, store) = (LiveRows::default(), Images::default(), Store::default());
+    let mut build = |ui: &mut Ui| {
+        view.prepare(&[], &rows, "");
+        view.draw(ui, &[], &rows, &images, &store, None);
+    };
+    let mut ui = doc::frames(3, &mut build);
+    let mut press = |ui: &mut Ui, role, name: &str| {
+        let at = testing::find(ui, role, name).unwrap_or_else(|| panic!("no {name}"));
+        testing::click(ui, (at.x + 20.0).into(), (at.y + 8.0).into(), &mut build);
+        for _ in 0..30 { testing::frame(ui, &[], &mut build); }
+    };
+    press(&mut ui, Role::Button, "Later.");
+    assert!(testing::find(&ui, Role::Label, "Third part.").is_none(), "two lines until it is opened");
+    press(&mut ui, Role::Label, "You are right about it.");
+    let start = testing::find(&ui, Role::Label, "You are right about it.").unwrap();
+    let end = testing::find(&ui, Role::Label, "Third part.").expect("a click opens it");
+    super::drag_read_only(&mut ui, start, end, &mut build);
+    assert!(testing::find(&ui, Role::Label, "Third part.").is_some(), "dragging leaves it open");
+    super::copy_read_only(&mut ui, &mut build);
+    assert_eq!(ui.clipboard_request(), Some("You are right about it.\nSecond part.\nThird part."));
+}
+
+#[test]
 fn retry_last_message_uses_the_parent_prompt_and_preserves_attachment_safety() {
     let mut prompt = Row { id: 1, kind: Kind::User, text: "Parent prompt".into(), ..Default::default() };
     let rows = [Row { id: 2, kind: Kind::Agent, text: "Reply".into(), ..Default::default() },
         Row { id: 3, kind: Kind::User, subagent: "helper".into(), text: "Helper prompt".into(), ..Default::default() }];
     assert_eq!(retry_prompt(std::slice::from_ref(&prompt), &rows, &rows[0], true).map(|row| row.text.as_str()), Some("Parent prompt"));
     assert!(retry_prompt(std::slice::from_ref(&prompt), &rows, &rows[1], true).is_none());
-    prompt.image = Some(Attachment { sha: "a".repeat(64).into(), name: "Fixture".into(), size: Some(12), file: false });
+    prompt.image = Some(app_core::conversation::Attachment { sha: "a".repeat(64).into(), name: "Fixture".into(), size: Some(12), file: false });
     assert!(retry_prompt(&[prompt], &rows, &rows[0], true).is_none());
 }
 

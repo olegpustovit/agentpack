@@ -209,7 +209,7 @@ class RustReleaseTest(unittest.TestCase):
     def test_linux_desktop_release_notes_state_the_runtime_floor(self):
         notes = builder['release_notes']('1.2.3', 'example/agentpack')
         self.assertIn('glibc 2.39 or newer', notes)
-        for dependency in ('libvulkan.so.1', 'libwayland-client.so.0', 'libdbus-1.so.3', 'libxkbcommon'):
+        for dependency in ('libvulkan.so.1', 'libwayland-client.so.0', 'libdbus-1.so.3', 'libfontconfig.so.1', 'libxkbcommon'):
             self.assertIn(dependency, notes)
 
     def test_linux_desktop_release_notes_register_a_user_local_handler(self):

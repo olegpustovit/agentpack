@@ -1118,7 +1118,7 @@ impl App {
             return Ok(None);
         }
         // Pictures in a chat are up to a column wide.
-        self.graphics.configure_images(window.scale() as f32, 1024).map_err(|error| error.to_string())?;
+        self.graphics.configure_images(window.scale() as f32, pxui::images::MAX_SIDE).map_err(|error| error.to_string())?;
 
         #[cfg(all(any(target_os = "macos", target_os = "ios", target_os = "linux"), feature = "counting"))]
         let build_started = thread_cpu_time_ns()?;

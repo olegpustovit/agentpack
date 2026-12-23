@@ -115,13 +115,16 @@ impl Images {
                             let path = job.request.path(i);
                             if path.starts_with("draft:") { continue; }
                             let sha = path.rsplit('/').next().unwrap_or(path);
+                            // A picture in a chat is 320 points high at most; one opened from it has the window.
+                            let side = want.max_pixels() as usize;
+                            let height = if path.starts_with("full/") { side } else if cfg!(target_os = "ios") { 960 } else { 640 };
                             match cache.preview(
                                 client,
                                 &chat.node,
                                 &chat.session,
                                 sha,
                                 (path, 0),
-                                want.max_pixels() as usize,
+                                [side, height],
                             ) {
                                 Ok(preview) => images[i] = Some(preview),
                                 Err(problem) => {
