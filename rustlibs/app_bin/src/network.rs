@@ -1778,10 +1778,8 @@ mod tests {
             answer(incoming(&server, "/api/sessions/chat/conversation?since=1&node=desk").0, "200 OK\r\nX-Agentpack-Truncated: true", concat!(
                 r#"{"seq":4,"kind":"prompt","payload":{"text":"Missed prompt"}}"#, "\n"
             ));
-            answer(incoming(&server, "/api/sessions/chat/conversation?before=4&node=desk").0, "200 OK\r\nX-Agentpack-Truncated: true", concat!(
-                r#"{"seq":1,"kind":"prompt","payload":{"text":"Before reconnect"}}"#, "\n",
-                r#"{"seq":2,"kind":"agent_message_chunk","payload":{"text":"Missed"}}"#, "\n",
-                r#"{"seq":3,"kind":"agent_message_chunk","payload":{"text":" text"}}"#, "\n"
+            answer(incoming(&server, history).0, "200 OK\r\nX-Agentpack-Truncated: true", concat!(
+                r#"{"seq":4,"kind":"prompt","payload":{"text":"Missed prompt"}}"#, "\n"
             ));
             let (mut wire, _, _) = incoming(&server, "/api/events?session=chat&owner=desk&since=4");
             wire.write_all(concat!(
@@ -1811,14 +1809,17 @@ mod tests {
             inbox.recv_timeout(Duration::from_secs(2)).unwrap();
             while let Ok(changes) = chat.rows.try_recv() {
                 for change in changes.unwrap().changes.into_iter().flatten() {
+                    if shown.len() == 1 {
+                        assert!(matches!(change.patch, app_core::conversation::Patch::History { before: Some(4), .. }));
+                    }
                     change.apply(&mut rows);
                     shown.push(rows.iter().map(|row| row.text.as_str()).collect::<Vec<_>>().join("|"));
                 }
             }
         }
         assert_eq!(shown, [
-            "Before reconnect", "Before reconnect|Missed text|Missed prompt", "Before reconnect|Missed text|Missed prompt|After",
-            "Before reconnect|Missed text|Missed prompt|After the gap", "Before reconnect|Missed text|Missed prompt|After the gap, live",
+            "Before reconnect", "Missed prompt", "Missed prompt|After",
+            "Missed prompt|After the gap", "Missed prompt|After the gap, live",
         ]);
         drop(chat);
         server.join().unwrap();
@@ -1842,7 +1843,7 @@ mod tests {
         let worker = ConversationWorker::start(&client, "desk", "chat", Arc::new(move || { let _ = wake.send(()); }), |_| {}, |_| ()).unwrap();
         inbox.recv_timeout(Duration::from_secs(2)).unwrap();
         let opened = worker.rows.try_recv().unwrap().unwrap().changes.into_iter().flatten().next().unwrap().patch;
-        assert!(matches!(opened, app_core::conversation::Patch::History(changes) if changes.is_empty()));
+        assert!(matches!(opened, app_core::conversation::Patch::History { changes, before: None } if changes.is_empty()));
         assert!(matches!(worker.rows.try_recv(), Err(mpsc::TryRecvError::Empty)));
         ready.send(()).unwrap();
         server.join().unwrap();

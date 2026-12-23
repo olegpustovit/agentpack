@@ -44,6 +44,7 @@ pub(super) struct ChatInbox {
     source: RowSource,
     row_order_changed: bool,
     history_ready: bool,
+    history_before: Option<Option<u64>>,
     caught_up: bool,
     pub controls: Controls,
     context: Option<app_core::conversation::ContextUse>,
@@ -61,6 +62,7 @@ impl ChatInbox {
             source: RowSource::Live(worker),
             row_order_changed: false,
             history_ready: false,
+            history_before: None,
             caught_up: false,
             controls: Controls::default(),
             context: None,
@@ -79,6 +81,7 @@ impl ChatInbox {
             source: RowSource::Perf(rows),
             row_order_changed: false,
             history_ready: true,
+            history_before: None,
             caught_up: false,
             controls: Controls::default(),
             context: None,
@@ -114,8 +117,18 @@ impl ChatInbox {
             }
             for change in delivery.changes.into_iter().flatten() {
                 let changes = match change.patch {
-                    Patch::History(changes) => {
+                    Patch::History { changes, before } => {
                         rows.clear();
+                        self.controls = Controls::default();
+                        self.context = None;
+                        self.commands.clear();
+                        self.commands_revision = self.commands_revision.wrapping_add(1);
+                        self.file_hints.clear();
+                        self.configuration.clear();
+                        self.sign_in = None;
+                        self.move_step = None;
+                        self.caught_up |= self.history_ready;
+                        self.history_before = Some(before);
                         self.row_order_changed = true;
                         self.history_ready = true;
                         changes
@@ -516,6 +529,7 @@ pub(super) struct Runtime {
     pub selected: Option<ChatKey>,
     pub chat_reads: ChatReads,
     chat_read_generation: u64,
+    earlier_generation: u64,
     generation: u64,
     chat: Option<ChatInbox>,
     chat_unavailable: Option<&'static str>,
@@ -605,6 +619,7 @@ impl Runtime {
             selected: None,
             chat_reads: ChatReads::default(),
             chat_read_generation: 0,
+            earlier_generation: 0,
             generation: 0,
             chat: None,
             chat_unavailable: None,
@@ -1888,6 +1903,7 @@ impl Runtime {
 
     fn reset_chat_reads(&mut self) {
         self.chat_read_generation = self.chat_read_generation.wrapping_add(1);
+        self.earlier_generation = self.earlier_generation.wrapping_add(1);
         self.chat_reads = ChatReads::default();
     }
 
@@ -1940,13 +1956,7 @@ impl Runtime {
     }
 
     pub fn chat_earlier_cursor(&self) -> Option<u64> {
-        self.chat_reads
-            .before
-            .unwrap_or_else(|| match &self.chat.as_ref()?.source {
-                RowSource::Live(worker) => worker.earlier_before(),
-                #[cfg(feature = "counting")]
-                RowSource::Perf(_) => None,
-            })
+        self.chat_reads.before.flatten()
     }
 
     pub fn load_chat_earlier(&mut self, before: u64) {
@@ -1960,7 +1970,7 @@ impl Runtime {
         self.chat_reads.earlier_unavailable = None;
         self.chat_reads.earlier_pending =
             self.net
-                .command(Command::ChatEarlier(self.chat_read_generation, key, before));
+                .command(Command::ChatEarlier(self.earlier_generation, key, before));
         if !self.chat_reads.earlier_pending {
             self.chat_reads.earlier_failed = true;
             self.show_error(
@@ -2366,7 +2376,7 @@ impl Runtime {
                     }
                 }
                 Message::ChatEarlier(generation, outcome)
-                    if generation == self.chat_read_generation =>
+                    if generation == self.earlier_generation =>
                 {
                     self.chat_reads.earlier_pending = false;
                     match outcome {
@@ -2676,6 +2686,14 @@ impl Runtime {
             let sends = &mut self.sends;
             match chat.drain(ui, rows, |id| sends.retain(|send| send.id != Some(id))) {
                 Ok(count) => {
+                    if let Some(before) = chat.history_before.take() {
+                        self.earlier_generation = self.earlier_generation.wrapping_add(1);
+                        self.chat_reads.before = before.map(Some);
+                        self.chat_reads.earlier.clear();
+                        self.chat_reads.earlier_pending = false;
+                        self.chat_reads.earlier_failed = false;
+                        self.chat_reads.earlier_unavailable = None;
+                    }
                     redraw |= count > 0;
                 }
                 Err(error) if error.kind == ErrorKind::SignedOut => {
