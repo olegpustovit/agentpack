@@ -1064,7 +1064,8 @@ impl Agent {
                             sign_in_notice(&log.harness, "Sign in to continue"),
                         )?;
                     }
-                    return Err("ACP handshake refused".into());
+                    let reason: String = error["message"].as_str().unwrap_or("no reason given").chars().take(300).collect();
+                    return Err(format!("ACP handshake refused: {reason}").into());
                 }
                 return Ok(frame["result"].clone());
             }
