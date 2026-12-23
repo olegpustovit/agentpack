@@ -315,11 +315,11 @@ pub fn waits(call: &Row) -> bool {
 }
 
 /// "14.2k", "84k", "912".
-pub fn compact(count: i64) -> String {
+pub fn compact(count: i64) -> crate::text::Text {
     match count {
-        10_000.. => format!("{}k", (count as f64 / 1000.0).round()),
-        1000.. => format!("{:.1}k", count as f64 / 1000.0),
-        _ => count.to_string(),
+        10_000.. => crate::text!("{}k", (count as f64 / 1000.0).round()),
+        1000.. => crate::text!("{:.1}k", count as f64 / 1000.0),
+        _ => crate::text!("{count}"),
     }
 }
 

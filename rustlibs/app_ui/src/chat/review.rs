@@ -30,6 +30,7 @@ pub struct Review {
     pub selected: Option<usize>,
     pub list: Option<Handle>,
     comments: Vec<Comment>,
+    submitted: Option<(u64, Vec<Comment>)>,
     editing: Option<Comment>,
     grab: bool,
     folded: Vec<Box<str>>,
@@ -42,6 +43,7 @@ pub struct Review {
     rows: Rows,
 }
 
+#[derive(Clone, PartialEq, Eq)]
 struct Comment {
     path: Box<str>,
     row: u64,
@@ -119,8 +121,8 @@ impl Review {
                 });
                 if !self.comments.is_empty() {
                     let count = self.comments.len();
-                    let text = format!("Send {count} {} to {}", if count == 1 { "comment" } else { "comments" }, view.agent);
-                    if small_button(ui, "send-comments", &text, kit::Level::Primary, !view.writable).clicked { action = Some(ReviewAction::Send); }
+                    let text = app_core::text!("Send {count} {} to {}", if count == 1 { "comment" } else { "comments" }, view.agent);
+                    if small_button(ui, "send-comments", &text, kit::Level::Primary, !view.writable || self.submitted.is_some()).clicked { action = Some(ReviewAction::Send); }
                 }
                 if kit::word(ui, "done", "Done").clicked { action = Some(ReviewAction::Close); }
             }); });
@@ -337,9 +339,10 @@ impl Review {
         }
     }
 
-    pub fn take_prompt(&mut self) -> String {
+    pub fn prompt(&self) -> String {
+        if self.submitted.is_some() { return String::new(); }
         let mut prompt = String::new();
-        for comment in self.comments.drain(..) {
+        for comment in &self.comments {
             if !prompt.is_empty() { prompt.push('\n'); }
             let _ = write!(prompt, "{}:{}: ", comment.path, comment.number);
             for (index, line) in comment.text.trim().lines().map(str::trim).filter(|line| !line.is_empty()).enumerate() {
@@ -347,8 +350,18 @@ impl Review {
                 prompt.push_str(line);
             }
         }
-        self.editing = None;
         prompt
+    }
+
+    pub fn submitted(&mut self, tag: u64) {
+        self.submitted = Some((tag, self.comments.clone()));
+    }
+
+    pub fn record(&mut self, receipts: &[u64]) -> bool {
+        if !self.submitted.as_ref().is_some_and(|(tag, _)| receipts.contains(tag)) { return false; }
+        let (_, submitted) = self.submitted.take().unwrap();
+        self.comments.retain(|comment| !submitted.contains(comment));
+        true
     }
 }
 
@@ -440,7 +453,13 @@ fn review_line_comments_fill_the_composer_in_order_and_are_hidden_when_read_only
 
     let mut composer = crate::chat::Composer::default();
     composer.restore_draft(app_core::intents::Draft { text: "Existing draft".into(), attachments: Vec::new() });
-    composer.append_review(&review.take_prompt(), &[], &[]);
+    composer.append_review(&review.prompt(), &[], &[]);
     assert_eq!(composer.input().0, "Existing draft\n\ntest.rs:1: Verify this. Use a fixture.\ntest.rs:1: Keep both cases.");
-    assert!(review.take_prompt().is_empty());
+    assert!(!review.prompt().is_empty());
+    review.submitted(7);
+    assert!(!review.record(&[8]));
+    assert_eq!(review.comments.len(), 2);
+    review.comments[1].text.push_str(" Updated.");
+    assert!(review.record(&[7]));
+    assert_eq!(review.prompt(), "test.rs:1: Keep both cases. Updated.");
 }

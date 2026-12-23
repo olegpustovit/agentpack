@@ -306,6 +306,7 @@ pub struct Chat {
 #[derive(Default)]
 pub struct Request {
     pub id: Box<str>,
+    pub subagent: Box<str>,
     /// Takes several of its options.
     pub multiple: bool,
     /// A page to open before answering.

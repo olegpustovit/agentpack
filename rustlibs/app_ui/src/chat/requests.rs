@@ -102,6 +102,21 @@ fn title(request: &Request, agent: &str) -> Text {
     text!("Allow {} to {does}?", if agent.is_empty() { "the agent" } else { agent })
 }
 
+pub(super) fn inline_permission<'a>(ui: &mut Ui, request: &'a Request) -> Option<&'a str> {
+    let mut option_id = None;
+    ui.id(pxui::ui::key_of(0, &request.id), |ui| { ui.column(Node::column().w(Size::Grow).gap(S[2]).pad(S[3]).look(Look::NONE.fill(ink(kit::SURFACE))), |ui| {
+        ui.label(&title(request, ""), BODY.weight(600).wrap());
+        if let Some(detail) = &request.detail { ui.label(detail, META.font(kit::MONO).wrap()); }
+        ui.row(Node::row().w(Size::Grow).gap(S[2]).wrap(), |ui| {
+            for option in &request.options {
+                let level = if option.primary { kit::Level::Primary } else { kit::Level::Edge };
+                if kit::button_small(ui, pxui::ui::key_of(0, &option.id), &option.label, level, false).clicked { option_id = Some(option.id.as_ref()); }
+            }
+        });
+    }); });
+    option_id
+}
+
 impl Dock {
     pub fn reset(&mut self, requests: &[Request]) {
         self.cursor = 0;
