@@ -352,10 +352,13 @@ impl SessionTools {
             if git.parked {
                 ui.label("Restored when you send.", *META);
             } else if !git.branch.is_empty() {
-                let url = self.review.as_ref().map(|(_, url)| url).or(git.pr.as_ref().map(|pr| &pr.url).filter(|url| web_url(url)));
-                match url {
-                    Some(url) => {
-                        if fact_link(ui, self.review.as_ref().map_or("Open pull request", |(label, _)| label), "Review", &self.review_status).clicked {
+                let review = match &git.pr {
+                    Some(pr) => web_url(&pr.url).then_some(("Open pull request", &pr.url)),
+                    None => self.review.as_ref().map(|(label, url)| (label.as_ref(), url)),
+                };
+                match review {
+                    Some((label, url)) => {
+                        if fact_link(ui, label, "Review", &self.review_status).clicked {
                             self.action = Some(Action::Open(url.clone()));
                             dirty = true;
                         }
@@ -721,4 +724,25 @@ fn chat_git_conflict_renders_the_rebase_action_and_saved_review() {
         matches!(tools.take_action(), Some(Action::AskRebase(target, prompt))
         if target.session.as_ref() == "chat" && prompt.contains("feature/native") && prompt.contains("onto main"))
     );
+}
+
+#[test]
+fn branch_review_opens_the_displayed_pull_request() {
+    use app_core::readers::session_git::PullRequest;
+    use pxui::{testing, Role};
+
+    let session = SessionRow { id: "chat".into(), node_id: "peer".into(), directory: "/work/fixture".into(), transport: "acp".into(), ..SessionRow::default() };
+    let mut tools = conflict_fixture(&session);
+    let target = tools.target.clone().unwrap();
+    let git = tools.git.take().unwrap();
+    let url = "https://github.com/fixture/project/pull/42";
+    tools.loaded(&target, Ok(GitStatus {
+        pr: Some(PullRequest { number: 42, state: "MERGED".into(), url: url.into(), ..Default::default() }),
+        ..git
+    }), Vec::new());
+    let mut draw = |ui: &mut Ui| { tools.draw_branch(ui); };
+    let mut ui = crate::doc::frames(3, &mut draw);
+    let row = testing::find(&ui, Role::Button, "Open pull request").unwrap();
+    testing::click(&mut ui, f64::from(row.x + row.w / 2.0), f64::from(row.y + row.h / 2.0), &mut draw);
+    assert!(matches!(tools.take_action(), Some(Action::Open(opened)) if opened.as_ref() == url));
 }
