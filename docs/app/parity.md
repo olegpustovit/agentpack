@@ -126,6 +126,17 @@ The historical web baseline is `523f8887`. Its source paths are retained for com
 | Native suites and pxui ABI gate | Plan S10 and SX | `Makefile`, `rustlibs/tools/t/` | code-complete | `make ci-full` and a fresh `make gate` run `ap_thread`, `app_core`, `app_ui` and `app_bin` under `cargo t`, plus the upstream pxui gate, including ABI freeze and compatibility. Linux needs Vulkan development headers and a Wayland display. |
 | Stripped executable sizes within per-platform budgets | `AGENTS.md`, plan S0.7 | `scripts/app-size-budget.txt`, `scripts/check-app-deps.sh`, `ios/ios.py` | partial | The Linux release and macOS Sparkle DMG check the shipping app executable, excluding shared pxui. Historical macOS arm64, Linux arm64 and Linux amd64 builds have measured within their numeric limits. The iOS device build measured 10,614,176 bytes stripped against 14,980,600 at 0.15.22. |
 
+## Interaction audit, 2026-12-23
+
+A source comparison against `523f8887` found behaviors the rows above had missed. The 15 chat gaps are fixed with one test each: queue edits by message ID, Retry after a failed Stop, Stop by prepared turn, helper approvals on their card, review comments kept until sent, older history on scroll, Up Arrow recall, Escape and ⌘., the composer menu, disabled model reasons, Oh My Pi roles, and the Branch pull request.
+
+Open, 14 gaps in lists and System. A row above that covers one of these is **partial** until it is fixed:
+
+- Project: restart choice and affected chats for pending packages, confirmation before Discard, several checkouts at once, Chats section while loading or failing.
+- Lists: Reconnect on the open terminal, New button menu, F2 on the focused row, Left and Right from a family member, older-chat search across machines.
+- New session: folder keys, hidden folders, machine switch and folder hints.
+- System: Usage and Limits failing independently, machine details errors, the cause of a memory read error.
+
 ## Cutover order
 
 **Owner approval is open.** Before publishing the native cutover, the owner records Mac and iOS acceptance and any explicit CLI-only exceptions here. No such decision has been recorded.
