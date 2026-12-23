@@ -153,7 +153,24 @@ fn scope(db: &mut Handle, account: &[u8], agent: &Agent) -> Result<String, Failu
     if scope.is_empty() {
         return Ok("null".into());
     }
-    json(&scope)
+    let mut names = serde_json::Map::new();
+    for (id, name) in rows(
+        db,
+        "SELECT node_id,name FROM mesh_nodes WHERE name<>'' ORDER BY node_id",
+        &[],
+        2,
+        |row| Ok((db_string(row)?, db_string(row)?)),
+    )? {
+        if scope.iter().any(|p| p.machines.contains(&id.as_str())) {
+            names.insert(id, name.into());
+        }
+    }
+    // The names come first: a long scope is cut at its end.
+    Ok(if names.is_empty() {
+        json(&scope)?
+    } else {
+        format!("machine names {}; {}", json(&names)?, json(&scope)?)
+    })
 }
 
 pub(super) struct Turn<'a> {
@@ -228,7 +245,7 @@ pub(super) fn build(
         When the owner asks which chat or Build is relevant, find it with tools.list_sessions and reply with its reference on a line of its own; the thread shows it as that chat's card.";
     charter += "\n\nFor project development and research, default to one Agentpack coordinator Build per request. \
         Use tools.start_build with the objective, completion criteria, and verification. Choose the project from the owner's request, the thread project, and your Build scope. \
-        Omit machine to use the most recent checkout, or pick one listed for that project in your Build scope. \
+        When the owner names a machine, pass the ID your Build scope gives for that name; omit machine only when they named none, to use the most recent checkout. \
         Honor the owner's explicit instructions within your Build scope. If the project or machine is unclear, ask the owner. \
         Honor the build grant. 'ask' requires approval, 'auto' starts directly, and 'never' prohibits a Build. Do not bypass the grant using another tool. \
         Agentpack passes the owner's follow-ups to your active Build itself and tells you the outcome. For your own changes to an existing Build, use tools.send_message with its session_id and machine (send_now for an urgent change of course). \
