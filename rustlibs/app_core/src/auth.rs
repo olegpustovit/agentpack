@@ -273,7 +273,7 @@ impl Client {
                 Some(body.as_bytes()),
                 auth_options(),
             )
-            .map_err(|error| auth_error(error, false))?;
+            .map_err(|error| auth_error(error, false, "The gateway needs an update."))?;
         let reply: Login = serde_json::from_slice(response.bytes)
             .map_err(|_| "Could not read the gateway sign-in response.")?;
         let token = Token::parse(reply.token)
@@ -314,7 +314,7 @@ impl Client {
             Some(body.as_bytes()),
             auth_options(),
         )
-        .map_err(|error| auth_error(error, current_password.is_some()))?;
+        .map_err(|error| auth_error(error, current_password.is_some(), "Enter a valid email address."))?;
         Ok(())
     }
 
@@ -382,13 +382,15 @@ fn auth_options() -> Options<'static> {
     }
 }
 
-fn auth_error(error: Error, legacy: bool) -> AuthError {
+/// `refused` explains a 400: an older gateway rejects the app's sign-in, a current one a malformed claim email.
+fn auth_error(error: Error, legacy: bool, refused: &'static str) -> AuthError {
     let message = match error.kind {
         ErrorKind::Status(401) if legacy => "invalid current password",
         ErrorKind::Status(401) => "invalid email or password",
         ErrorKind::Status(409) => "gateway already claimed",
         ErrorKind::Status(429) => "Too many sign-in attempts. Try again later.",
-        ErrorKind::NeedsUpdate => "Needs update",
+        ErrorKind::Status(400) => refused,
+        ErrorKind::NeedsUpdate => "The gateway needs an update.",
         _ => "Couldn't reach the gateway. Check the connection and try again.",
     };
     AuthError {
@@ -439,6 +441,31 @@ mod tests {
         let saved = SAVED.lock().unwrap();
         assert_eq!(saved.len(), 1);
         assert_eq!(saved["http://127.0.0.1:2"], token);
+    }
+
+    #[test]
+    fn a_refused_sign_in_is_not_reported_as_unreachable() {
+        use std::io::{Read, Write};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", server.local_addr().unwrap());
+        let serve = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut stream, _) = server.accept().unwrap();
+                let mut request = Vec::new();
+                while !request.ends_with(b"}") {
+                    let mut chunk = [0; 1024];
+                    let read = stream.read(&mut chunk).unwrap();
+                    request.extend_from_slice(&chunk[..read]);
+                }
+                stream.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 16\r\nConnection: close\r\n\r\ninvalid request\n").unwrap();
+            }
+        });
+        let storage = TokenStorage { save: |_, _| Ok(()), load: |_| Ok(None) };
+        let mut client = Client::new(crate::gateway::Gateway::new(&origin, "", "old").unwrap(), storage).unwrap();
+        let password = "synthetic password";
+        assert_eq!(client.sign_in("a@example.com", password).unwrap_err().message, "The gateway needs an update.");
+        assert_eq!(client.claim("a", password, password, None).unwrap_err().message, "Enter a valid email address.");
+        serve.join().unwrap();
     }
 
     #[test]

@@ -348,6 +348,24 @@ fn gateway_account_recovery_shows_both_owner_commands() {
 }
 
 #[test]
+fn enter_in_the_password_signs_in() {
+    use pxui::{testing, Event, FrameIn, Role};
+    let mut form = GatewayForm { status: Some(Status { claimed: true, ..Status::default() }), email: "owner@example.com".into(), password: "fixture-private".into(), ..GatewayForm::default() };
+    let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
+    crate::Theme::open(false).unwrap().apply(&mut ui).unwrap();
+    ui.set_a11y(true);
+    let mut frame = |ui: &mut Ui, events: &[Event]| {
+        let mut action = None;
+        ui.frame(&FrameIn::new(768.0, 600.0).events(events), &mut |ui| action = form.draw(ui, false, None)).unwrap();
+        action
+    };
+    for _ in 0..2 { frame(&mut ui, &[]); }
+    let field = testing::find(&ui, Role::TextField, "Password").unwrap();
+    for kind in [Event::POINTER_PRESSED, Event::POINTER_RELEASED] { frame(&mut ui, &[Event::pointer(kind, 0, f64::from(field.x) + 20.0, f64::from(field.y) + 9.0)]); }
+    assert!(matches!(frame(&mut ui, &[Event::key(Event::KEY_PRESSED, input::Key::Enter.code())]), Some(GatewayAction::Authenticate { .. })));
+}
+
+#[test]
 fn gateway_fields_request_their_native_keyboard_traits() {
     use pxui::{Capitalize, Event, FrameIn, ReturnKey, Role, testing};
 
@@ -365,7 +383,7 @@ fn gateway_fields_request_their_native_keyboard_traits() {
             Event::pointer(kind, 0, (field.x + field.w / 2.0).into(), (field.y + field.h / 2.0).into())
         });
         frame(&mut ui, &mut form, &events);
-        assert_eq!(ui.text_traits().return_key(), ReturnKey::Done, "{name}");
+        assert_eq!(ui.text_traits().return_key(), ReturnKey::Return, "Done would keep Enter from {name}");
         assert_eq!(ui.email_text_input(), name == "Email", "{name}");
         assert_eq!(ui.secure_text_input(), name.ends_with("assword"), "{name}");
         if literal {

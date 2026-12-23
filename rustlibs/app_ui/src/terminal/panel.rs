@@ -612,6 +612,11 @@ fn terminal_panel_resizes_maximizes_and_confirms_a_tab_close() {
     assert!(!panel.maximized());
     press(&mut ui, &mut panel, Role::Button, "Close Project shell terminal");
     assert_eq!(panel.take_intent(), None);
+    // Enter answers with Cancel, never with what the dialog warns about.
+    for kind in [Event::KEY_PRESSED, Event::KEY_RELEASED] { frame(&mut ui, &mut panel, &[Event::key(kind, input::Key::Enter.code())]); }
+    frame(&mut ui, &mut panel, &[]);
+    assert!(panel.closing.is_none() && panel.take_intent().is_none());
+    press(&mut ui, &mut panel, Role::Button, "Close Project shell terminal");
     press(&mut ui, &mut panel, Role::Button, "Close terminal");
     assert_eq!(panel.take_intent(), Some(PanelIntent::CloseChild(0)));
 }

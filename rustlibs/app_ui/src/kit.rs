@@ -6,7 +6,7 @@ use pxui::theme::{ColorToken, Font, Look, State, States};
 use pxui::ui::{Align, Justify, Node, Size};
 use pxui::{
     Capitalize, Chosen, Fill, Flags, Handle, Key, Keyframes, Label, Menu, MenuContext, MenuPlacement, MenuItem, Overlay, OverlayResponse, Part, Point, Presentation,
-    Pressable, Repeat, Response, ReturnKey, SearchField, TextField, Ui,
+    Pressable, Repeat, Response, SearchField, TextField, Ui,
 };
 
 use crate::motion::{self, Move};
@@ -299,7 +299,7 @@ pub fn labelled_field<K: Into<Key>>(ui: &mut Ui, key: K, value: &str, field: &Fi
 pub fn field<K: Into<Key>>(ui: &mut Ui, key: K, value: &str, field: &Field<'_>) -> FieldResponse {
     // The editor only starts text at the left, so a number's starts where it ends at the right: the points go in the variant.
     let lead = field.number.map_or(0, |w| (w - 2.0 * S[4] - 4.0 - ui.text_service().width(value, *BODY, None).unwrap_or(0.0)).max(0.0) as u16);
-    let mut options = TextField::DEFAULT.name(field.name).action(ReturnKey::Done).secure(field.secure).email_keyboard(field.email).variant(if field.underlined { 1 } else if field.near { NEAR } else if field.invalid { 2 } else if field.quiet { QUIET + lead } else { 0 });
+    let mut options = TextField::DEFAULT.name(field.name).secure(field.secure).email_keyboard(field.email).variant(if field.underlined { 1 } else if field.near { NEAR } else if field.invalid { 2 } else if field.quiet { QUIET + lead } else { 0 });
     if field.email || field.literal { options = options.autocorrect(false).capitalization(Capitalize::None); }
     if field.grab { options = options.grab(false); }
     let mut out = None;
@@ -619,7 +619,9 @@ pub fn confirm_with<K: Into<Key>>(ui: &mut Ui, key: K, title: &str, body: &str, 
             ui.label(body, BODY.color(TEXT2).grow().wrap());
             detail(ui);
             ui.row(Node::row().w(Size::Grow).justify(Justify::End).gap(S[4]).padding(Edges::ZERO.t(S[4])), |ui| {
-                if button(ui, "cancel", "Cancel", Level::Edge).clicked { answer = Answer::Cancelled; }
+                let cancel = button(ui, "cancel", "Cancel", Level::Edge);
+                ui.focus_default(&cancel.handle);
+                if cancel.clicked { answer = Answer::Cancelled; }
                 if button(ui, "confirm", action, if danger { Level::Danger } else { Level::Primary }).clicked { answer = Answer::Confirmed; }
             });
         });
