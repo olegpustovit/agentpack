@@ -381,3 +381,13 @@ fn a_refused_queue_edit_reopens_with_the_attempted_text() {
     let field = ui.a11y_nodes().iter().find(|node| ui.a11y_name_of(node) == "Edit queued message").unwrap();
     assert_eq!(ui.a11y_value_of(field), Some("edited prompt"));
 }
+
+#[test]
+fn recall_can_resume_at_the_same_step_after_older_prompts_arrive() {
+    let mut composer = Composer::default();
+    assert!(composer.recall(-1, ["recent"].into_iter()));
+    assert!(!composer.recall(-1, ["recent", "recent"].into_iter()));
+    assert_eq!(composer.input().0, "recent");
+    assert!(composer.recall(-1, ["recent", "recent", "older"].into_iter()));
+    assert_eq!(composer.input().0, "older");
+}

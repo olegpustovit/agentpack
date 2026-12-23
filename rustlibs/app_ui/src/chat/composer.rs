@@ -199,16 +199,17 @@ impl Composer {
     }
 
     /// Steps through `prompts`, newest first; past the newest the field is empty again.
-    pub fn recall<'a>(&mut self, step: isize, prompts: impl Iterator<Item = &'a str>) {
+    pub fn recall<'a>(&mut self, step: isize, prompts: impl Iterator<Item = &'a str>) -> bool {
         let next = self.recalled.as_ref().filter(|(_, text)| *text == self.draft).map_or(-1, |(at, _)| *at as isize) - step;
         let mut seen = Vec::new();
         let text = usize::try_from(next).ok().map(|at| {
             prompts.filter(|text| !text.trim().is_empty() && !seen.contains(text) && { seen.push(*text); true }).nth(at).map(|text| (at, text.to_owned()))
         });
-        self.recalled = match text { Some(None) => return, Some(found) => found, None => None };
+        self.recalled = match text { Some(None) => return false, Some(found) => found, None => None };
         self.draft = self.recalled.as_ref().map_or_else(String::new, |(_, text)| text.clone());
         self.hints.clear();
         self.caret_to(self.draft.len());
+        true
     }
 
     pub fn sent_live(&mut self) {

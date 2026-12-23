@@ -48,6 +48,7 @@ pub(super) struct LiveView {
     review: Review,
     review_open: bool,
     earlier_cursor: Option<u64>,
+    recall_pending: bool,
     details_seq: Option<u64>,
     details_include_history: bool,
     working_since: Option<f64>,
@@ -201,6 +202,7 @@ impl LiveView {
         self.review = Review::default();
         self.review_open = false;
         self.earlier_cursor = None;
+        self.recall_pending = false;
         self.details_seq = None;
         self.details_include_history = false;
         self.working_since = None;
@@ -467,6 +469,13 @@ impl LiveView {
         if let Some(row) = row.filter(|_| store.auth == Auth::SignedIn && !live.loading_chat()) {
             live.load_chat_options(row);
             if self.configuration.shows_agents() { live.load_missing_agents(row); }
+        }
+        if filters.sub.is_some() || filters.review || live.chat_reads.earlier_failed || !composable(store, live) {
+            self.recall_pending = false;
+        }
+        if self.recall_pending && !live.chat_reads.earlier_pending {
+            self.recall_pending = false;
+            self.recall_prompt(store, live, -1);
         }
         let earlier_cursor = live.chat_earlier_cursor();
         let (revision, commands) = live.commands();
@@ -791,6 +800,26 @@ impl LiveView {
         })
     }
 
+    fn recall_prompt(&mut self, store: &Store, runtime: &mut Runtime, step: isize) {
+        let Some(slot) = self.draft.map(|i| &mut self.drafts[i]) else { return };
+        let rows = selected_rows(store, runtime);
+        let earlier = earlier_rows(runtime, rows);
+        let kept = sent_in(store, runtime).map(|project| app_core::recall::sent(&runtime.sent_file(), &project)).unwrap_or_default();
+        // A message on its way has no time yet: it is the newest.
+        let mut sent: Vec<_> = earlier.iter().chain(rows).rev().filter(|row| row.kind == Kind::User && !matches!(row.extra.as_deref(), Some(Extra::Sender(_))))
+            .map(|row| (if row.ts > 0 { row.ts } else { i64::MAX }, &*row.text))
+            .chain(kept.iter().map(|(at, text)| (*at, &**text))).collect();
+        sent.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+        if slot.composer.recall(step, sent.into_iter().map(|(_, text)| text)) {
+            if !slot.save(store, runtime) { runtime.draft_failed(); }
+        } else if step < 0 {
+            if let Some(before) = runtime.chat_earlier_cursor() {
+                runtime.load_chat_earlier(before);
+                self.recall_pending = runtime.chat_reads.earlier_pending;
+            }
+        }
+    }
+
     pub fn apply(
         &mut self,
         action: Action,
@@ -804,6 +833,11 @@ impl LiveView {
         if matches!(&action, Action::Queue(..)
             | Action::Answer(_) | Action::Retry(_) | Action::Review(_)) && !writable(store, runtime)
         {
+            return;
+        }
+        if !matches!(&action, Action::Compose(ComposerAction::Recall(-1))) {
+            self.recall_pending = false;
+        } else if self.recall_pending {
             return;
         }
         match action {
@@ -975,19 +1009,7 @@ impl LiveView {
                     self.rows.jump_to_latest();
                 }
             }
-            Action::Compose(ComposerAction::Recall(step)) => {
-                let Some(slot) = self.draft.map(|i| &mut self.drafts[i]) else { return };
-                let rows = selected_rows(store, runtime);
-                let earlier = earlier_rows(runtime, rows);
-                let kept = sent_in(store, runtime).map(|project| app_core::recall::sent(&runtime.sent_file(), &project)).unwrap_or_default();
-                // A message on its way has no time yet: it is the newest.
-                let mut sent: Vec<_> = earlier.iter().chain(rows).rev().filter(|row| row.kind == Kind::User && !matches!(row.extra.as_deref(), Some(Extra::Sender(_))))
-                    .map(|row| (if row.ts > 0 { row.ts } else { i64::MAX }, &*row.text))
-                    .chain(kept.iter().map(|(at, text)| (*at, &**text))).collect();
-                sent.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
-                slot.composer.recall(step, sent.into_iter().map(|(_, text)| text));
-                if !slot.save(store, runtime) { runtime.draft_failed(); }
-            }
+            Action::Compose(ComposerAction::Recall(step)) => self.recall_prompt(store, runtime, step),
             Action::Compose(edit) => {
                 if let Some(i) = self.draft {
                     let slot = &mut self.drafts[i];
