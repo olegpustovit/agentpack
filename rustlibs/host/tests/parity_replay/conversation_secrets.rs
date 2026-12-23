@@ -72,7 +72,7 @@ fn replay_conversation_secrets(group: &str) {
         serde_json::from_slice(&fs::read(replay.home.join("network/node.json")).unwrap()).unwrap();
     for (index, step) in recorded.http.get_mut(group).unwrap().iter_mut().enumerate() {
         if group == "starting" && index == 3 {
-            sql(&mut db, &format!("INSERT INTO agent_tasks(id,role,from_session,to_session,state,created_at,updated_at) VALUES ('t_wp06helper123456','out','{id}','session-helper','submitted',1,1)"));
+            sql(&mut db, &format!("INSERT INTO agent_tasks(id,role,from_session,to_session,state,created_at,updated_at) VALUES ('t_wp06helper123456','out','{id}','session-helper','submitted',unixepoch()*1000000000,unixepoch()*1000000000)"));
         }
         step.path = step.path.replace("$SESSION", &id);
         for header in step.request.values_mut() {

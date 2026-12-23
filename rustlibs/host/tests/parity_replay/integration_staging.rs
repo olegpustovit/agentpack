@@ -599,6 +599,34 @@ fn selected_environment(target: &str, change_pack: bool) {
         assert!(after["items"].as_array().is_none_or(Vec::is_empty));
         let history = call("GET", "/conversation", "");
         assert!(String::from_utf8_lossy(&history.body).contains(want["notice"].as_str().unwrap()));
+
+        // Files a temp cleaner took come back with the next prompt.
+        let inventories = || {
+            fn find(path: &Path, found: &mut Vec<PathBuf>) {
+                for entry in fs::read_dir(path).into_iter().flatten().flatten() {
+                    if entry.file_type().unwrap().is_dir() {
+                        find(&entry.path(), found);
+                    } else if entry.file_name() == ".staged.json" {
+                        found.push(entry.path());
+                    }
+                }
+            }
+            let mut found = Vec::new();
+            find(&stage, &mut found);
+            found
+        };
+        let deadline = Instant::now() + Duration::from_millis(300);
+        while !String::from_utf8_lossy(&call("GET", "/conversation", "").body).contains("turn_end") {
+            assert!(Instant::now() < deadline, "the first turn never ended");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!inventories().is_empty());
+        for path in inventories() {
+            fs::remove_file(path).unwrap();
+        }
+        let reply = call("POST", "/conversation/prompt", r#"{"text":"after cleanup"}"#);
+        assert_eq!(reply.status, 200, "{}", String::from_utf8_lossy(&reply.body));
+        assert_eq!(inventories().len(), 1);
     }
     assert_eq!(call("POST", "/stop", "").status, 200);
     let deadline = Instant::now() + Duration::from_millis(300);

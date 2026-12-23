@@ -580,6 +580,10 @@ impl Chat<'_> {
         let Some(plan) = self.agent.as_mut().map(|a| &mut a.prepared) else {
             return Ok(false);
         };
+        // The system's temp cleaner deletes staged files under a chat that sits idle for days.
+        if !plan.staged.join(".staged.json").exists() {
+            return Ok(true);
+        }
         let (definition, workspace, mode, target) = launch_inputs(self.launch)?;
         let stamp = crate::launch::current_launch_stamp(&definition, workspace, mode, target)?;
         if plan.stamp == stamp {
