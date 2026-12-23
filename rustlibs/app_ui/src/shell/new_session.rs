@@ -17,7 +17,7 @@ use pxui::{
     Label, Overlay, Picker, Ui,
 };
 
-use crate::chat::{ChatConfig, ConfigAction, ConfigView};
+use crate::chat::{composer::Reference, ChatConfig, ConfigAction, ConfigView};
 use crate::crew::field::{tagged_area, Area, Tag};
 use crate::crew::pick::{picker_foot, Choice, Open};
 use crate::kit::{self, BODY, META, S};
@@ -132,6 +132,7 @@ pub struct NewSheet {
     /// The folder "files" is of.
     files_of: Box<str>,
     tag: Tag,
+    references: Vec<Reference>,
     option_picks: Vec<(usize, usize)>,
     github: github::Picker,
     packages: packages::Packages,
@@ -753,7 +754,7 @@ impl NewSheet {
         ui.row(Node::row().w(Size::Grow).wrap().gap(4.0).padding(Edges::ZERO.t(17.0)), |ui| dirty |= self.draw_sentence(ui, store, crew, &mut picking));
         dirty |= self.draw_source(ui, picking.anchor());
         dirty |= self.draw_failed_read(ui);
-        if !self.terminal { dirty |= self.draw_message(ui, store); }
+        if !self.terminal { dirty |= self.draw_message(ui, store, crew); }
         let packages = self.show_packages(store);
         ui.row(Node::row().w(Size::Grow).gap(S[4]).align(Align::Start).padding(Edges::ZERO.t(S[3])), |ui| {
             ui.row(Node::row().w(Size::Grow).gap(S[4]).wrap().align(Align::Center), |ui| {
@@ -907,13 +908,15 @@ impl NewSheet {
     }
 
     /// The first message and its files.
-    fn draw_message(&mut self, ui: &mut Ui, store: &Store) -> bool {
+    fn draw_message(&mut self, ui: &mut Ui, store: &Store, crew: &Crew) -> bool {
         let before = self.prompt.len();
         let command = if ui.platform() == pxui::Platform::Apple { pxui::Mods::META } else { pxui::Mods::CTRL };
         let mut enter = ui.key_pressed(pxui::KeyCode::Enter, command);
+        let mentions = self.prompt.contains('@');
+        if !mentions { self.references.clear(); } else if self.references.is_empty() { self.references = super::session_head::references(store, crew); }
         ui.column(Node::column().w(Size::Grow).padding(Edges::ZERO.t(S[5])), |ui| {
-            let names: Vec<_> = if self.prompt.contains('@') { self.files.iter().map(|file| &**file).collect() } else { Vec::new() };
-            enter |= tagged_area(ui, "first-message", &mut self.prompt, &Area { names: &names, title: "Project files", commands: &self.commands, name: "First message", placeholder: if self.resuming { "Message (optional)" } else { "Message" }, body: *kit::CHAT, line: 21.75, min: 120.0, max: 360.0, pad: S[3], enter: !kit::phone(), ..Area::DEFAULT }, &mut self.tag);
+            let names: Vec<_> = if mentions { self.files.iter().map(|file| &**file).collect() } else { Vec::new() };
+            enter |= tagged_area(ui, "first-message", &mut self.prompt, &Area { names: &names, title: "Project files", references: &self.references, commands: &self.commands, name: "First message", placeholder: if self.resuming { "Message (optional)" } else { "Message" }, body: *kit::CHAT, line: 21.75, min: 120.0, max: 360.0, pad: S[3], enter: !kit::phone(), ..Area::DEFAULT }, &mut self.tag);
         });
         let mut dirty = before != self.prompt.len();
         // A phone keyboard's Return stays a new line.

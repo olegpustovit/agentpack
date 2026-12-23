@@ -570,25 +570,32 @@ impl Composer {
             }));
         } else if let Some((_, query)) = fragment(before, '@') {
             let query = query.to_lowercase();
-            let (agents, sessions): (Vec<_>, Vec<_>) = self.references.iter().partition(|row| row.detail.is_empty());
-            let hint = |row: &Reference, source| Hint { value: row.value.clone(), label: Some(row.label.clone()), argument: "".into(), text: row.detail.clone(), source };
-            // A finished name offers nothing, so Enter sends.
-            let named = agents.iter().any(|row| row.value[1..].to_lowercase() == query);
-            self.hints.extend(agents.iter().filter(|row| { let name = row.value[1..].to_lowercase(); name.contains(&query) && name != query }).take(8).map(|row| hint(row, Source::Crew)));
-            if !named {
-                let mut ranked: Vec<_> = sessions.iter().filter_map(|row| {
-                    let label = row.label.to_lowercase();
-                    let rank = if label.starts_with(&query) { 0 } else if label.contains(&query) { 1 } else if format!("{} {}", row.detail, row.value).to_lowercase().contains(&query) { 2 } else { return None };
-                    Some((rank, row))
-                }).collect();
-                ranked.sort_by_key(|(rank, _)| *rank);
-                self.hints.extend(ranked.iter().take(8).map(|(_, row)| hint(row, Source::Sessions)));
-            }
+            self.hints.extend(referenced(&self.references, &query).into_iter().map(|row| {
+                Hint { value: row.value.clone(), label: Some(row.label.clone()), argument: "".into(), text: row.detail.clone(), source: if row.detail.is_empty() { Source::Crew } else { Source::Sessions } }
+            }));
             self.hints.extend(paths.iter().filter(|path| path.to_lowercase().contains(&query)).take(8).map(|path| {
                 Hint { value: format!("@{path}").into(), label: None, argument: "".into(), text: path.clone(), source: Source::Files }
             }));
         }
     }
+}
+
+/// Up to 8 agents, then up to 8 sessions, that the lowercase "query" after an @ finds.
+pub(crate) fn referenced<'a>(references: &'a [Reference], query: &str) -> Vec<&'a Reference> {
+    let (agents, sessions): (Vec<_>, Vec<_>) = references.iter().partition(|row| row.detail.is_empty());
+    // A finished name offers nothing, so Enter sends.
+    let named = agents.iter().any(|row| row.value[1..].to_lowercase() == query);
+    let mut found: Vec<_> = agents.into_iter().filter(|row| { let name = row.value[1..].to_lowercase(); name.contains(query) && name != query }).take(8).collect();
+    if !named {
+        let mut ranked: Vec<_> = sessions.into_iter().filter_map(|row| {
+            let label = row.label.to_lowercase();
+            let rank = if label.starts_with(query) { 0 } else if label.contains(query) { 1 } else if format!("{} {}", row.detail, row.value).to_lowercase().contains(query) { 2 } else { return None };
+            Some((rank, row))
+        }).collect();
+        ranked.sort_by_key(|(rank, _)| *rank);
+        found.extend(ranked.into_iter().take(8).map(|(_, row)| row));
+    }
+    found
 }
 
 // The whitespace-separated words of "text" with where each starts.
