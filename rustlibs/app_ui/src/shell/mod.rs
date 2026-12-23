@@ -1,6 +1,7 @@
 mod alerts;
 pub(crate) mod build_list;
 mod history;
+mod new_menu;
 pub mod new_session;
 mod palette;
 pub mod project;
@@ -67,6 +68,7 @@ pub struct Shell {
     chat_action: Option<Action>,
     palette: palette::Palette,
     row_menu: row_menu::RowMenu,
+    new_menu: Option<new_menu::NewMenu>,
     go_at: Option<f64>,
     compact_requested: bool,
     find_grab: bool,
@@ -151,6 +153,7 @@ impl Shell {
             chat_action: None,
             palette: palette::Palette::default(),
             row_menu: row_menu::RowMenu::default(),
+            new_menu: None,
             go_at: None,
             compact_requested: false,
             find_grab: false,
@@ -175,6 +178,7 @@ impl Shell {
 
     pub fn navigate(&mut self, route: Route) {
         self.go_at = None;
+        self.new_menu = None;
         if matches!(route, Route::NewThread { .. }) && self.route != route {
             self.crew.reset_new_thread();
         }
@@ -397,7 +401,7 @@ impl Shell {
                         return;
                     }
                     // System keeps the Agents / Build switch instead of a back word.
-                    Route::System { .. } | Route::Machine { .. } => dirty |= self.column_head(ui, false),
+                    Route::System { .. } | Route::Machine { .. } => dirty |= self.column_head(ui, store, false),
                     // These carry their own way back.
                     Route::Session { .. } | Route::Thread { .. } | Route::CrewAgent { .. } | Route::CrewEdit { .. } | Route::Login { .. } => {}
                     _ => dirty |= self.back_word(ui),
@@ -552,7 +556,7 @@ impl Shell {
     fn list_column(&mut self, ui: &mut Ui, store: &Store) -> bool {
         let agents = self.list == ListSwitch::Agents && self.crew.has_agents();
         let system = matches!(self.route, Route::System { .. } | Route::Machine { .. });
-        let mut dirty = self.alerts.draw_connection(ui) | self.column_head(ui, !system);
+        let mut dirty = self.alerts.draw_connection(ui) | self.column_head(ui, store, !system);
         ui.column(Node::column().w(Size::Grow).h(Size::Grow), |ui| {
             if system {
                 if let Some(route) = self.system.draw_nav(ui, &self.route) {
@@ -588,7 +592,7 @@ impl Shell {
 
     /// The column's first line: Agents and Build, or Build alone without agents, then what the list offers. Neither view is current in
     /// System.
-    fn column_head(&mut self, ui: &mut Ui, list: bool) -> bool {
+    fn column_head(&mut self, ui: &mut Ui, store: &Store, list: bool) -> bool {
         let mut go = None;
         let mut dirty = false;
         let phone = kit::phone();
@@ -608,7 +612,11 @@ impl Shell {
                     }
                 });
                 if !list { return; }
-                if kit::quiet(ui, "new", "New").clicked {
+                let new = kit::quiet(ui, "new", "New");
+                if !agents && build_list::context(ui, &new) {
+                    self.new_menu = Some(new_menu::NewMenu::new(build_list::press_point(ui, &new.handle), store));
+                    dirty = true;
+                } else if new.clicked {
                     go = Some(if agents { Route::NewThread { with: None } } else { Route::Sessions { filters: SessionQuery { new: true, ..self.build.query.clone() } } });
                 }
                 if find.is_none() && kit::quiet(ui, "find", "Find").clicked { next = Some(Some(Box::default())); }
@@ -624,6 +632,14 @@ impl Shell {
             if let Some(text) = field.changed { next = Some(Some(text.into())); }
             if field.focused && ui.key_pressed(KeyCode::Escape, Mods::NONE) || left { next = Some(None); }
         });
+        if let Some(choice) = self.new_menu.as_ref().and_then(|menu| menu.draw(ui)) {
+            let menu = self.new_menu.take().expect("an open menu");
+            if let Some((launch, place)) = choice.and_then(|index| menu.choose(index)) {
+                go = Some(Route::Sessions { filters: SessionQuery { new: true, ..self.build.query.clone() } });
+                self.new_sheet.launch(launch, place);
+            }
+            dirty = true;
+        }
         if let Some(next) = next {
             self.find_grab = next.is_some() && !self.find_focused;
             if agents { self.crew.set_find(next); } else { self.build.set_find(next); }
