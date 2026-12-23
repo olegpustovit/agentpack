@@ -228,6 +228,25 @@ impl Composer {
     /// An @ is in the draft, so its hints need "references".
     pub fn mentions(&self) -> bool { self.draft.contains('@') || self.edited.contains('@') }
 
+    /// The change about to be made is a paste that names a chat by its ID.
+    pub fn pasted_session(&self) -> bool { self.edited.len() > self.draft.len() + 1 && self.edited.contains("session-") }
+
+    /// Turns the ID of each known chat into its tag, as its hint would.
+    pub fn tag_sessions(&mut self) {
+        let part = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-');
+        let mut at = 0;
+        while let Some(start) = self.draft[at..].find("session-").map(|found| at + found) {
+            let end = self.draft[start..].find(|c| !part(c)).map_or(self.draft.len(), |len| start + len);
+            at = end;
+            if self.draft[..start].ends_with(|c| part(c) || matches!(c, '/' | '[')) { continue; }
+            let target = format!("/{})", &self.draft[start..end]);
+            let Some(tag) = self.references.iter().find(|known| known.value.ends_with(&target)) else { continue };
+            self.draft.replace_range(start..end, &tag.value);
+            at = start + tag.value.len();
+            if self.caret >= end { self.caret_to(self.caret + at - end); }
+        }
+    }
+
     pub fn edit(&mut self, edit: Edit, commands: &[Command], paths: &[Box<str>]) {
         debug_assert!(!matches!(
             edit,
@@ -876,4 +895,21 @@ fn quoting_a_message_appends_to_the_existing_draft() {
     composer.restore_draft(app_core::intents::Draft { text: "My draft".into(), attachments: Vec::new() });
     composer.quote("First line\n\nSecond line", &[], &[]);
     assert_eq!(composer.saved_draft().text, "My draft\n\n> First line\n>\n> Second line\n");
+}
+
+#[cfg(test)]
+#[test]
+fn a_pasted_chat_id_becomes_its_tag() {
+    let tag = "[Fix login](/sessions/desk/session-a1)";
+    let mut composer = Composer::default();
+    composer.references = vec![Reference { value: tag.into(), label: "Fix login".into(), detail: "".into() }];
+    composer.edited = "see session-a1, session-b2 and /x/session-a1".into();
+    composer.caret = composer.edited.len();
+    assert!(composer.pasted_session());
+    composer.edit(Edit::Changed, &[], &[]);
+    composer.tag_sessions();
+    assert_eq!(composer.draft, format!("see {tag}, session-b2 and /x/session-a1"));
+    assert_eq!(composer.caret, composer.draft.len());
+    composer.tag_sessions();
+    assert_eq!(composer.draft.matches("](").count(), 1);
 }

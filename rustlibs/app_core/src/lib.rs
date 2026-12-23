@@ -17,6 +17,7 @@ pub mod preferences;
 pub mod prompt;
 pub mod push;
 pub mod readers;
+pub mod recall;
 pub mod review;
 pub mod snapshot;
 pub mod store;

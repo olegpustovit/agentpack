@@ -323,10 +323,12 @@ impl LiveView {
             Action::Compose(edit) => {
                 if let Some(i) = self.draft {
                     let slot = &mut self.drafts[i];
-                    if let (ComposerAction::Changed, Some(crew)) = (&edit, crew.filter(|_| slot.composer.mentions())) {
+                    let pasted = matches!(edit, ComposerAction::Changed) && slot.composer.pasted_session();
+                    if let (ComposerAction::Changed, Some(crew)) = (&edit, crew.filter(|_| pasted || slot.composer.mentions())) {
                         slot.composer.references = app_ui::shell::session_head::references(store, crew);
                     }
                     slot.composer.edit(edit, &[], &[]);
+                    if pasted { slot.composer.tag_sessions(); }
                     if matches!(edit, ComposerAction::Changed | ComposerAction::RemoveFile(_) | ComposerAction::Hint(_))
                         && !slot.save(store, runtime) {
                         runtime.draft_failed();
@@ -938,6 +940,11 @@ impl LiveView {
                         image_supported,
                     })
                 }) {
+                    if let Some(project) = sent_in(store, runtime).filter(|_| !text.is_empty()) {
+                        let (path, text) = (runtime.sent_file(), text.into());
+                        // shortcut: a send is not told that its text could not be kept, ↑ then covers this chat alone
+                        std::thread::spawn(move || app_core::recall::remember(&path, project, app_core::time::now_ms() as i64, text));
+                    }
                     composer.sent_live();
                     self.drafts[i].touched = true;
                     self.drafts[i].clear_after = Some(runtime.submitted_tag());
@@ -948,7 +955,13 @@ impl LiveView {
                 let Some(slot) = self.draft.map(|i| &mut self.drafts[i]) else { return };
                 let rows = selected_rows(store, runtime);
                 let earlier = earlier_rows(runtime, rows);
-                slot.composer.recall(step, earlier.iter().chain(rows).rev().filter(|row| row.kind == Kind::User && !matches!(row.extra.as_deref(), Some(Extra::Sender(_)))).map(|row| &*row.text));
+                let kept = sent_in(store, runtime).map(|project| app_core::recall::sent(&runtime.sent_file(), &project)).unwrap_or_default();
+                // A message on its way has no time yet: it is the newest.
+                let mut sent: Vec<_> = earlier.iter().chain(rows).rev().filter(|row| row.kind == Kind::User && !matches!(row.extra.as_deref(), Some(Extra::Sender(_))))
+                    .map(|row| (if row.ts > 0 { row.ts } else { i64::MAX }, &*row.text))
+                    .chain(kept.iter().map(|(at, text)| (*at, &**text))).collect();
+                sent.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+                slot.composer.recall(step, sent.into_iter().map(|(_, text)| text));
                 if !slot.save(store, runtime) { runtime.draft_failed(); }
             }
             Action::Compose(edit) => {
@@ -1116,6 +1129,11 @@ fn queue_changing(live: &Runtime, row: &QueuedPrompt) -> bool {
             && send.state == SendState::Pending
             && matches!(send.operation(), Some(Operation::Queue { id, .. }) if *id == row.id)
     })
+}
+
+fn sent_in(store: &Store, live: &Runtime) -> Option<app_core::recall::Project> {
+    let row = session(store, live)?;
+    Some(app_core::recall::Project { account: draft_account(store)?.into(), node: row.node_id.clone(), directory: row.directory.clone() })
 }
 
 fn session<'a>(store: &'a Store, live: &Runtime) -> Option<&'a SessionRow> {

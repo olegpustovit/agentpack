@@ -1297,6 +1297,9 @@ impl Runtime {
         crate::live_view::CrewLog { feed, asks, ask_failed, sends: &self.sends, earlier_pending: self.crew_earlier }
     }
 
+    /// Where the messages sent in each project are kept for ↑.
+    pub fn sent_file(&self) -> PathBuf { self.notification_preference.with_file_name("sent-messages.json") }
+
     pub fn load_crew_earlier(&mut self, thread: &str, before: u64) {
         self.crew_earlier |= self.net.command(Command::System(SystemRequest::EarlierThread(thread.into(), before)));
     }

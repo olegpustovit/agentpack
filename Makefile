@@ -33,7 +33,7 @@ APP_PXUI_ABI = libpxui.so.2
 ifeq ($(shell uname -s),Linux)
 # The Ubuntu 24.04 release loader supports RELR. Use rustc's bundled lld on both architectures.
 APP_BUILD_CMD = $(if $(filter app,$(APP_PROFILE)),rustc,build)
-APP_RELR_FLAGS = -- -C "link-arg=-B$$("$${RUSTC:-rustc}" --print target-libdir)/../bin/gcc-ld" -C link-arg=-fuse-ld=lld -C link-arg=-Wl,-z,pack-relative-relocs -C link-arg=-Wl,--no-eh-frame-hdr,-T,$(CURDIR)/linux/no-unwind.ld
+APP_RELR_FLAGS = -- -C "link-arg=-B$$("$${RUSTC:-rustc}" --print target-libdir)/../bin/gcc-ld" -C link-arg=-fuse-ld=lld -C link-arg=-Wl,-z,pack-relative-relocs,--icf=all -C link-arg=-Wl,--no-eh-frame-hdr,-T,$(CURDIR)/linux/no-unwind.ld
 APP_LINK_FLAGS = $(if $(filter app,$(APP_PROFILE)),$(APP_RELR_FLAGS))
 APP_STRIP = $(if $(filter app,$(APP_PROFILE)),strip --remove-section=.comment "$(APP_PRODUCTS)/agentpack-app")
 endif
