@@ -32,6 +32,8 @@ impl Open {
     /// The word the open or last list hangs from.
     pub fn anchor(&self) -> Rect { self.anchor }
 
+    pub fn close(&mut self) { *self = Self { anchor: self.anchor, ..Self::default() }; }
+
     /// What is typed in `key`'s list while it is open.
     pub fn filter<K: Into<Key>>(&self, key: K) -> Option<&str> { (self.key == Some(key.into())).then_some(self.filter.trim()) }
 }
@@ -104,7 +106,7 @@ pub(crate) fn picker_foot<'a, K: Into<Key>>(ui: &mut Ui, key: K, open: &mut Open
         });
     }).open;
     open.fresh = false;
-    if pick.is_some() || !still { *open = Open::default(); }
+    if pick.is_some() || !still { open.close(); }
     pick
 }
 

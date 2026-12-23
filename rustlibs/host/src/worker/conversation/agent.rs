@@ -973,6 +973,7 @@ impl Agent {
             "agent_message_chunk" | "agent_thought_chunk" | "user_message_chunk"
         ) {
             let block = &u["content"];
+            let message = u["messageId"].clone();
             u = match field(block, "type") {
                 "image" => {
                     use base64::{Engine, engine::general_purpose::STANDARD};
@@ -992,6 +993,10 @@ impl Agent {
                 }
                 _ => json!({"text":{"text":field(block,"text")}}),
             };
+            // The log drops it after separating this message from the one before.
+            if message.is_string() {
+                u["messageId"] = message;
+            }
         }
         let child = field(p, "sessionId");
         let meta = &p["update"]["_meta"];

@@ -264,6 +264,8 @@ fn list_folder(
     }
     let mut entries = Vec::new();
     let mut truncated = false;
+    // Branch names are a hint: on a busy machine the folders arrive without them, not too late.
+    let branches = Instant::now() + READ_TIMEOUT / 4;
     for entry in names {
         let child = Path::new(&path).join(entry.file_name());
         let kind = entry
@@ -286,7 +288,7 @@ fn list_folder(
         };
         if !deferred {
             item.pack = marker(&child, "agentpack.toml");
-            if marker(&child, ".git") && worktrees::git::available() {
+            if Instant::now() < branches && marker(&child, ".git") && worktrees::git::available() {
                 item.git =
                     worktrees::git::line(&child, &["symbolic-ref", "--quiet", "--short", "HEAD"])
                         .unwrap_or_default();
@@ -571,7 +573,24 @@ fn discover(user: &Path, home: &Path) -> Vec<projects::rows::Recent> {
             "git",
             "Developer",
         ] {
-            scan(&user.join(root), 3, &workspace, &mut visited, &mut found);
+            let (root, from) = (user.join(root), found.len());
+            scan(&root, 3, &workspace, &mut visited, &mut found);
+            if paths::requires_user_access(&root) || marker(&root, ".git") {
+                continue;
+            }
+            // A plain folder kept among the projects is one too, unless it only holds others.
+            for child in std::fs::read_dir(&root).into_iter().flatten().flatten() {
+                let path = child.path();
+                if child.file_type().is_ok_and(|t| t.is_dir())
+                    && !child.file_name().to_string_lossy().starts_with('.')
+                    && !paths::requires_user_access(&path)
+                    && !found[from..].iter().any(|known| known.directory().starts_with(&path))
+                {
+                    if let Ok(id) = presence::folder_id(&path) {
+                        found.push(projects::rows::Recent::folder(path, id));
+                    }
+                }
+            }
         }
         let go = user.join("go");
         if !paths::requires_user_access(&go)
@@ -583,4 +602,16 @@ fn discover(user: &Path, home: &Path) -> Vec<projects::rows::Recent> {
     }
     scan(user, 3, &workspace, &mut visited, &mut found);
     found
+}
+
+#[test]
+fn a_plain_folder_among_the_projects_is_found_unless_it_only_holds_others() {
+    let user = tempfile::tempdir().unwrap();
+    for path in ["projects/repo/.git", "projects/notes/drafts", "projects/group/inner/.git", "projects/.cache", "other/plain"] {
+        std::fs::create_dir_all(user.path().join(path)).unwrap();
+    }
+    let found = discover(user.path(), &user.path().join("home"));
+    let mut names: Vec<_> = found.iter().map(|row| row.directory().strip_prefix(user.path()).unwrap().to_owned()).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["projects/group/inner", "projects/notes", "projects/repo"].map(PathBuf::from));
 }

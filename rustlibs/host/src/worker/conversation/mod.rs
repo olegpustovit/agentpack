@@ -487,7 +487,7 @@ struct Chat<'a> {
     deferred: Option<String>,
     pause: Option<(u64, Request, Instant)>,
     goal_held: bool,
-    cleared_goal: Option<String>,
+    cleared_goal: Option<Value>,
     goal_used: i64,
     goal_cost: f64,
     sign_in_lost: bool,

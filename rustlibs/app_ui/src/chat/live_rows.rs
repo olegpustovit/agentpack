@@ -860,7 +860,7 @@ impl LiveRows {
             return;
         }
         ui.column(Node::column().w(Size::Grow).gap(2.0).align(Align::Center), |ui| {
-            let line = |ui: &mut Ui, text: &str, style: Label| if !text.is_empty() { ui.label(text, style.wrap()); };
+            let line = |ui: &mut Ui, text: &str, style: Label| if !text.is_empty() { ui.label(text, style.align(pxui::TextAlign::Center).grow().wrap()); };
             line(ui, &row.title, markdown::meta().weight(500));
             line(ui, &row.text, markdown::meta());
             if let Some(trace) = notice.map(|notice| notice.trace.as_ref()).filter(|trace| !trace.is_empty()) {
@@ -1412,4 +1412,20 @@ fn rows_that_are_all_hidden_leave_nothing_to_show() {
     assert!(view.is_empty());
     view.prepare(&[], &[hidden, Row { id: 2, kind: Kind::User, text: "Hello".into(), ..Row::default() }], "");
     assert!(!view.is_empty());
+}
+
+#[test]
+fn a_long_notice_wraps_inside_the_thread() {
+    use pxui::{testing, Role};
+    let text = "A hook blocked the turn from ending 9 consecutive times, overriding and ending turn. ".repeat(6);
+    let mut chat = app_core::conversation::Conversation::default();
+    chat.ingest(format!(r#"{{"seq":1,"kind":"notice","payload":{{"title":"{text}"}}}}"#).as_bytes()).unwrap();
+    let mut view = LiveRows::default();
+    let (images, store) = (Images::default(), Store::default());
+    view.prepare(&[], chat.rows(), "");
+    let ui = crate::doc::frames(3, &mut |ui| {
+        ui.column(Node::column().w_px(400.0), |ui| { view.draw(ui, &[], chat.rows(), &images, &store, None); });
+    });
+    let rect = testing::find(&ui, Role::Label, text.trim()).or_else(|| testing::find(&ui, Role::Label, &text)).unwrap();
+    assert!(rect.w <= 400.0 && rect.h > 40.0, "{rect:?}");
 }

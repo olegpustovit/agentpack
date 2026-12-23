@@ -228,23 +228,31 @@ impl Chat<'_> {
         let send = g["engine"] == "native" && !command.is_empty();
         self.publish_goal(g).map_err(|_| FAILED)?;
         if send {
-            self.goal_command(&command, false).map_err(|_| FAILED)?;
+            self.goal_command(&command).map_err(|_| FAILED)?;
         }
         Ok(())
     }
     fn publish_goal(&mut self, g: Value) -> Result<()> {
         if g != self.log.goal {
             if g["state"] == "cleared" {
-                self.cleared_goal = Some(field(&g, "objective").into());
+                self.cleared_goal = Some(self.log.goal.clone());
             }
             self.log.append("goal_update", g)?;
         }
         Ok(())
     }
-    fn goal_command(&mut self, cmd: &str, steer: bool) -> Result<()> {
+    /// The clear never reached the agent, so it still pursues the goal.
+    pub(super) fn restore_goal(&mut self, removed: &Value) -> Result<()> {
+        let clears = removed["goal"] == true && removed["text"]["text"] == "/goal clear";
+        if let Some(goal) = self.cleared_goal.take_if(|_| clears && self.log.goal.is_null()) {
+            self.log.append("goal_update", goal)?;
+        }
+        Ok(())
+    }
+    // Steered: a native goal keeps its turn from ending, so a queued command could wait forever.
+    fn goal_command(&mut self, cmd: &str) -> Result<()> {
         let mut item = json!({"text":{"text":cmd},"goal":true,"queueId":token()?});
-        if steer
-            && !self.log.fold.state.needs_you
+        if !self.log.fold.state.needs_you
             && self.agent.as_ref().is_some_and(|a| a.steering)
         {
             item["steer"] = json!(true);
@@ -274,7 +282,7 @@ impl Chat<'_> {
             .agent
             .as_ref()
             .is_some_and(|a| a.goals.pause || a.goals.rpc);
-        self.goal_command(if pause { "/goal pause" } else { "/goal clear" }, true)
+        self.goal_command(if pause { "/goal pause" } else { "/goal clear" })
     }
     pub(super) fn person_prompt(&mut self) -> Result<()> {
         if self.log.goal["state"] == "met" {
@@ -319,7 +327,7 @@ impl Chat<'_> {
             && self
                 .cleared_goal
                 .as_ref()
-                .is_some_and(|last| objective.is_empty() || objective.starts_with(last))
+                .is_some_and(|last| objective.starts_with(field(last, "objective")) || objective.is_empty())
         {
             return Ok(());
         }

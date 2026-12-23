@@ -66,6 +66,7 @@ pub(super) struct Log<'a> {
     pub fold: ap_thread::Thread,
     pub queue: VecDeque<Value>,
     pub goal: Value,
+    message: [String; 3],
     stored: Value,
     restored: i64,
     children: Children,
@@ -89,6 +90,7 @@ impl<'a> Log<'a> {
             fold: Default::default(),
             queue: VecDeque::new(),
             goal: Value::Null,
+            message: Default::default(),
             stored: Value::Null,
             restored: 0,
             children: Children::default(),
@@ -176,6 +178,7 @@ impl<'a> Log<'a> {
     }
     pub fn record(&mut self, kind: &str, mut payload: Value, ts: i64) -> Result<()> {
         let seq = self.seq.checked_add(1).ok_or("sequence exhausted")?;
+        separate(&mut self.message, kind, &mut payload);
         self.tools.compact(
             kind,
             seq,
@@ -505,6 +508,48 @@ fn title(payload: &Value) -> &str {
     } else {
         name
     }
+}
+
+/// Readers join consecutive chunks into one text, so a new message starts its own paragraph.
+fn separate(last: &mut [String; 3], kind: &str, payload: &mut Value) {
+    match kind {
+        "agent_message_chunk" | "agent_thought_chunk" => {
+            let id = payload.as_object_mut().and_then(|map| map.remove("messageId"));
+            let next = [kind, field(payload, "_subagent"), id.as_ref().and_then(Value::as_str).unwrap_or_default()].map(str::to_owned);
+            if last[..2] == next[..2] && !last[2].is_empty() && !next[2].is_empty() && last[2] != next[2] {
+                if let Some(text) = payload["text"]["text"].as_str() {
+                    payload["text"]["text"] = json!(format!("\n\n{text}"));
+                }
+            }
+            *last = next;
+        }
+        // These draw no row between two texts.
+        "usage_update" | "session_info_update" | "available_commands_update" | "config_option_update"
+        | "agent_configuration" | "queued_prompt" | "async_task_spawned" | "async_task_state_update" => {}
+        _ => {
+            if kind == "user_message_chunk" {
+                payload.as_object_mut().and_then(|map| map.remove("messageId"));
+            }
+            *last = Default::default();
+        }
+    }
+}
+#[test]
+fn a_new_message_starts_its_own_paragraph() {
+    let mut last = Default::default();
+    let mut send = |kind: &str, id: &str, text: &str| {
+        let mut payload = json!({"text":{"text":text},"messageId":id});
+        separate(&mut last, kind, &mut payload);
+        assert!(payload.get("messageId").is_none() || kind == "usage_update");
+        field(&payload["text"], "text").to_owned()
+    };
+    assert_eq!(send("agent_message_chunk", "a", "One"), "One");
+    assert_eq!(send("agent_message_chunk", "a", " more"), " more");
+    send("usage_update", "", "");
+    assert_eq!(send("agent_message_chunk", "b", "Two"), "\n\nTwo");
+    assert_eq!(send("agent_message_chunk", "", "no id"), "no id");
+    send("user_message_chunk", "u", "hi");
+    assert_eq!(send("agent_message_chunk", "c", "Three"), "Three");
 }
 
 fn chunk(a: &Value, b: &Value, stored: bool) -> Option<Value> {

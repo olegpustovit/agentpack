@@ -119,6 +119,10 @@ pub struct NewSheet {
     found_loaded: bool,
     placed: Option<Box<str>>,
     folder: Option<FolderPage>,
+    /// The folder last asked for, as typed, and whether `folder` is it.
+    asked: Box<str>,
+    listed: bool,
+    folder_fresh: bool,
     agents: Vec<AgentAccount>,
     identities: Vec<GitIdentity>,
     git: Option<CommitsAs>,
@@ -388,6 +392,11 @@ impl NewSheet {
                 self.queue(Read::Files(self.files_of.clone()));
             }
         }
+        // The rest of the machine's projects, for the list to find by name.
+        if self.read.is_none() && !self.reading && !self.searching && !self.found_loaded && !self.agents.is_empty() {
+            self.generation = self.generation.wrapping_add(1);
+            (self.read, self.searching) = (Some(Read::Found), true);
+        }
         self.read
             .take()
             .map(|read| (self.generation, self.node.clone(), read))
@@ -402,9 +411,22 @@ impl NewSheet {
     fn resumed(&self) -> Option<&PastChat> { self.past.get(self.resume.filter(|_| self.resuming && !self.terminal && self.source != Source::Github)?) }
 
     fn browsed(&mut self, page: FolderPage) {
-        self.path.clear();
-        self.path.push_str(&page.path);
         self.folder = Some(page);
+        self.listed = true;
+    }
+
+    /// Goes to a folder: its path in the field, its folders under it.
+    fn enter(&mut self, path: &str) {
+        self.path = with_separator(path);
+        self.type_path();
+    }
+
+    /// Reads the folder the typed path is in; its last part only filters.
+    fn type_path(&mut self) {
+        let (folder, _) = split_path(&self.path);
+        if folder.is_empty() || *folder == *self.asked && (self.listed || self.reading) { return; }
+        (self.asked, self.listed) = (folder.into(), false);
+        self.queue(Read::Browse(self.asked.clone()));
     }
 
     pub fn finish_read(&mut self, generation: u64, read: Read, result: Result<Data, Error>) {
@@ -426,6 +448,8 @@ impl NewSheet {
             Ok(Data::Browse(page)) => self.browsed(page),
             Ok(Data::CreatedFolder(page)) => {
                 let directory = page.path.clone();
+                self.path = with_separator(&directory);
+                self.asked = self.path.as_str().into();
                 self.browsed(page);
                 self.new_folder = None;
                 self.pick_project(directory);
@@ -450,7 +474,7 @@ impl NewSheet {
             Ok(Data::Files(files)) => self.files = files,
             Err(_) if matches!(read, Read::Files(_)) => {}
             Err(error) if matches!(read, Read::Past(_)) => self.past_failed = Some(error),
-            Err(_) if searching => {}
+            Err(_) if searching => self.found_loaded |= matches!(read, Read::Found),
             Err(error) if matches!(read, Read::Options(_)) && error.kind == ErrorKind::NeedsUpdate => {
                 self.options_need_update = true;
             }
@@ -497,6 +521,7 @@ impl NewSheet {
         self.agents.clear();
         self.identities.clear();
         self.folder = None;
+        (self.asked, self.listed) = ("".into(), false);
         self.new_folder = None;
         self.directory = "".into();
         (self.harness, self.picked_agent) = ("".into(), false);
@@ -510,7 +535,7 @@ impl NewSheet {
         self.options.clear();
         self.option_picks.clear();
         self.path.clear();
-        self.path.push('~');
+        self.path.push_str("~/");
         self.source = Source::Recent;
         self.queue(Read::Recent);
     }
@@ -797,12 +822,19 @@ impl NewSheet {
         ui.label("In", PLAIN);
         let project = if self.source == Source::Github { self.github.start().map(|(repo, _)| &*repo.name) } else { self.project_name() }.unwrap_or("a folder");
         let project = Text::from(project);
-        let open = self.recent.iter().filter(|row| row.available);
+        if let Some(path) = picking.filter("start-projects").filter(|text| text.starts_with(['~', '/', '\\']) || text.get(1..3) == Some(":\\")) {
+            // A path turns the list into the folder browser.
+            self.path = path.into();
+            picking.close();
+            self.browse(Source::Browse);
+            dirty = true;
+        }
+        let open = self.recent.iter().chain(&self.found).filter(|row| row.available);
         let current = open.clone().position(|row| row.directory == self.directory);
         let count = open.clone().count();
         self.find_repositories(picking.filter("start-projects"));
         let (picked, directory, repo, found) = {
-            let open = self.recent.iter().filter(|row| row.available);
+            let open = self.recent.iter().chain(&self.found).filter(|row| row.available);
             let known = |repo: &str| self.recent.iter().filter_map(|row| row.project_origin.as_deref()?.strip_prefix("github.com/")).any(|origin| origin.eq_ignore_ascii_case(repo));
             let repos = self.github.listed(known);
             let found = repos.clone().count();
@@ -878,8 +910,8 @@ impl NewSheet {
     fn browse(&mut self, source: Source) {
         (self.source, self.panel, self.identity) = (source, true, None);
         match source {
-            Source::Browse if self.folder.is_none() => self.queue(Read::Browse(self.path.as_str().into())),
-            Source::Found if !self.found_loaded => self.queue(Read::Found),
+            Source::Browse => { self.folder_fresh = true; self.type_path(); }
+            Source::Found if self.found.is_empty() => self.queue(Read::Found),
             Source::Github if !self.github.loaded => self.queue(Read::Github(github::Request::Accounts)),
             _ => {}
         }
@@ -887,6 +919,8 @@ impl NewSheet {
 
     fn draw_failed_read(&mut self, ui: &mut Ui) -> bool {
         let Some((read, error)) = &self.failed_read else { return false; };
+        // The folder browser says so itself.
+        if matches!(read, Read::Browse(_)) && self.panel { return false; }
         if matches!(error.kind, ErrorKind::NeedsUpdate) { ui.label("Needs update", *META); return false; }
         let message = match read {
             Read::Options(_) => "Couldn't load agent options",
@@ -938,7 +972,7 @@ impl NewSheet {
         let below = anchor.y + anchor.h + S[1];
         let overlay = Overlay::DEFAULT.name("Folders").w_px(384.0f32.min(window.w - S[6])).max_h_px((window.h - below - S[3]).min(480.0)).padding(0.0).at(Point::new(anchor.x, below));
         let chosen = Text::from(self.directory());
-        let open = kit::popup(ui, "folder-source", &overlay, false, |ui| {
+        let open = crate::chat::popover::popover(ui, "folder-source", &overlay, false, 1.0, |ui| {
             ui.column(Node::column().w(Size::Grow).pad_x(S[3]).pad_y(S[2]).gap(S[1]), |ui| {
                 if self.reading { ui.label(if self.source == Source::Github { "Loading repositories" } else { "Loading folders" }, *META); }
                 match self.source {
@@ -966,23 +1000,40 @@ impl NewSheet {
         dirty
     }
 
-    /// The folder browser: a path, the folders in it, then what to do with this one.
+    /// The folder browser: a path whose last part filters, what to do with that folder, then the folders in it.
     fn draw_folder(&mut self, ui: &mut Ui) -> bool {
-        let field = kit::field(ui, "folder-path", &self.path, &kit::Field { name: "Folder path", placeholder: "Type a name or path", underlined: true, literal: true, ..Default::default() });
+        let field = kit::field(ui, "folder-path", &self.path, &kit::Field { name: "Folder path", placeholder: "Type a name or path", underlined: true, literal: true, grab: std::mem::take(&mut self.folder_fresh), ..Default::default() });
         let mut dirty = field.changed.is_some();
-        if let Some(path) = field.changed { self.path = path; }
-        if field.focused && ui.key_pressed(pxui::KeyCode::Enter, pxui::Mods::NONE) {
-            self.queue(Read::Browse(self.path.trim().into()));
-            return true;
+        if let Some(path) = field.changed { self.path = path; self.type_path(); }
+        if let Some((read @ Read::Browse(_), error)) = &self.failed_read {
+            // A gateway answers a folder that isn't there with 404, which reads as an old gateway everywhere else.
+            let missing = error.kind == ErrorKind::NeedsUpdate;
+            ui.label(if missing { "No such folder" } else { "Couldn't load folders" }, META.color(kit::DANGER));
+            if !missing {
+                super::copy_trace(ui, error.trace.as_deref());
+                if kit::word(ui, "retry-folder", "Retry").clicked { let read = read.clone(); self.queue(read); return true; }
+            }
+            return dirty;
         }
         let Some(page) = &self.folder else { return dirty; };
-        let mut next = None;
-        if !page.parent.is_empty() && folder_row(ui, -1, "Parent folder", "") { next = Some(Read::Browse(page.parent.clone())); }
-        for (i, entry) in page.entries.iter().filter(|row| !row.hidden).enumerate() {
-            if folder_row(ui, i as i64, &entry.name, "") { next = Some(Read::Browse(join_folder(&page.path, &entry.name))); }
+        let (_, typed) = split_path(&self.path);
+        let filter = if self.listed { typed.to_lowercase() } else { String::new() };
+        let shown = || page.entries.iter().filter(|row| (!row.hidden || filter.starts_with('.')) && row.name.to_lowercase().starts_with(&filter));
+        let (mut next, mut picked) = (None, None);
+        let entered = field.focused && self.listed && ui.key_pressed(pxui::KeyCode::Enter, pxui::Mods::NONE);
+        if filter.is_empty() {
+            let name = page.path.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().filter(|name| !name.is_empty()).unwrap_or(&page.path);
+            if folder_row(ui, -2, "Use this folder", name) || entered { picked = Some(page.path.clone()); }
+            if !page.parent.is_empty() && folder_row(ui, -1, "Parent folder", "") { next = Some(page.parent.clone()); }
+        } else if entered {
+            next = shown().next().map(|entry| join_folder(&page.path, &entry.name));
         }
+        for (i, entry) in shown().enumerate() {
+            if folder_row(ui, i as i64, &entry.name, "") { next = Some(join_folder(&page.path, &entry.name)); }
+        }
+        if shown().next().is_none() { if filter.is_empty() { ui.label("No folders here.", *META); } else { ui.label_fmt(format_args!("No folder starting with “{typed}”."), *META); } }
         if page.truncated { ui.label("More folders are available by path", *META); }
-        let mut picked = None;
+        let mut create = None;
         if let Some(name) = &mut self.new_folder {
             if let Some(text) = kit::field(ui, "new-folder-name", name, &kit::Field { name: "Folder name", placeholder: "Folder name", underlined: true, literal: true, ..Default::default() }).changed { *name = text; dirty = true; }
             let trimmed = name.trim();
@@ -990,19 +1041,18 @@ impl NewSheet {
             let mut cancel = false;
             ui.row(Node::row().gap(S[3]).align(Align::Center), |ui| {
                 if kit::button_small(ui, "create-folder", "Create folder", kit::Level::Edge, !valid || self.reading).clicked {
-                    next = Some(Read::CreateFolder { parent: page.path.clone(), name: trimmed.into() });
+                    create = Some(Read::CreateFolder { parent: page.path.clone(), name: trimmed.into() });
                 }
                 cancel = kit::quiet(ui, "cancel-folder", "Cancel").clicked;
             });
             if cancel { self.new_folder = None; dirty = true; }
-        } else {
-            ui.row(Node::row().gap(S[4]).align(Align::Center), |ui| {
-                if kit::word(ui, "use-folder", "Use this folder").clicked { picked = Some(page.path.clone()); }
-                if kit::quiet(ui, "new-folder", "New folder").clicked { self.new_folder = Some(String::new()); dirty = true; }
-            });
+        } else if kit::quiet(ui, "new-folder", "New folder").clicked {
+            self.new_folder = Some(String::new());
+            dirty = true;
         }
         if let Some(path) = picked { self.panel = false; self.pick_project(path); return true; }
-        if let Some(read) = next { self.queue(read); return true; }
+        if let Some(path) = next { self.folder_fresh = true; self.enter(&path); return true; }
+        if let Some(read) = create { self.queue(read); return true; }
         dirty
     }
 
@@ -1160,6 +1210,16 @@ fn version_tuple(version: &str) -> Option<(u32, u32, u32)> {
         parts.next()?.parse().ok()?,
         parts.next()?.parse().ok()?,
     ))
+}
+
+/// The folder a typed path is in, and what is typed of a name in it. A bare name belongs to the folder already shown.
+fn split_path(path: &str) -> (&str, &str) {
+    if path == "~" { return ("~/", ""); }
+    path.rfind(['/', '\\']).map_or(("", path), |cut| path.split_at(cut + 1))
+}
+
+fn with_separator(path: &str) -> String {
+    if path.ends_with(['/', '\\']) { path.into() } else { join_folder(path, "").into() }
 }
 
 fn join_folder(base: &str, name: &str) -> Box<str> {
@@ -1562,4 +1622,61 @@ fn agents_show_before_the_folders_and_the_last_launch_then_chooses() {
     (sheet.harness, sheet.picked_agent) = ("claude".into(), true);
     sheet.finish_read(generation, read, Ok(Data::Agents(vec![agent("claude"), agent("codex")], Vec::new())));
     assert!(&*sheet.harness == "claude" && !sheet.reading);
+}
+
+#[cfg(test)]
+#[test]
+fn browsing_opens_under_the_project_and_typing_finds_folders() {
+    use app_core::readers::launch::FolderEntry;
+    use pxui::{doc, testing, ui::Role};
+    let store = Store::default();
+    let mut sheet = fixture();
+    let mut ui = doc::frames(3, &mut |ui| { sheet.draw(ui, &store, &Crew::default()); });
+    fn press(ui: &mut Ui, sheet: &mut NewSheet, store: &Store, name: &str) {
+        let at = testing::find(ui, Role::Button, name).unwrap_or_else(|| panic!("no {name}"));
+        testing::click(ui, (at.x + at.w / 2.0).into(), (at.y + at.h / 2.0).into(), &mut |ui| { sheet.draw(ui, store, &Crew::default()); });
+        for _ in 0..3 { testing::frame(ui, &[], &mut |ui| { sheet.draw(ui, store, &Crew::default()); }); }
+    }
+    press(&mut ui, &mut sheet, &store, "Project: Agentpack");
+    press(&mut ui, &mut sheet, &store, "Browse folders…");
+    assert!(matches!(sheet.read.take(), Some(Read::Browse(path)) if &*path == "~/"));
+    let page = |path: &str, names: &[&str]| Ok(Data::Browse(FolderPage {
+        path: path.into(), parent: "/".into(),
+        entries: names.iter().map(|name| FolderEntry { name: (*name).into(), hidden: name.starts_with('.') }).collect(),
+        ..FolderPage::default()
+    }));
+    sheet.finish_read(sheet.generation, Read::Browse("~/".into()), page("/me", &[".cache", "Movies", "projects"]));
+    for _ in 0..3 { testing::frame(&mut ui, &[], &mut |ui| { sheet.draw(ui, &store, &Crew::default()); }); }
+    let word = testing::find(&ui, Role::Button, "Project: Agentpack").unwrap();
+    let row = testing::find(&ui, Role::Button, "projects").unwrap();
+    assert!(row.y > word.y && row.x >= word.x, "{row:?} hangs from {word:?}");
+    assert!(testing::find(&ui, Role::Button, ".cache").is_none());
+    // A bare name filters what is shown, whatever its case.
+    sheet.path = "PRO".into();
+    sheet.type_path();
+    assert!(sheet.read.is_none());
+    for _ in 0..3 { testing::frame(&mut ui, &[], &mut |ui| { sheet.draw(ui, &store, &Crew::default()); }); }
+    assert!(testing::find(&ui, Role::Button, "Movies").is_none());
+    press(&mut ui, &mut sheet, &store, "projects");
+    assert_eq!(sheet.path, "/me/projects/");
+    assert!(matches!(sheet.read.take(), Some(Read::Browse(path)) if &*path == "/me/projects/"));
+    sheet.finish_read(sheet.generation, Read::Browse("/me/projects/".into()), page("/me/projects", &["tool"]));
+    for _ in 0..3 { testing::frame(&mut ui, &[], &mut |ui| { sheet.draw(ui, &store, &Crew::default()); }); }
+    press(&mut ui, &mut sheet, &store, "Use this folder");
+    assert!(&*sheet.directory == "/me/projects" && !sheet.panel);
+    assert_eq!(split_path("C:\\work\\te"), ("C:\\work\\", "te"));
+}
+
+#[cfg(test)]
+#[test]
+fn projects_never_opened_are_found_by_name() {
+    let mut sheet = NewSheet { open: true, ..NewSheet::default() };
+    sheet.choose_machine("remote");
+    sheet.read = None;
+    sheet.reading = false;
+    sheet.agents = vec![AgentAccount { harness: "claude".into(), installed: true, ..AgentAccount::default() }];
+    let (generation, _, read) = sheet.next_read(&Store::default()).unwrap();
+    assert!(matches!(read, Read::Found) && !sheet.reading, "nothing waits for it");
+    sheet.finish_read(generation, read, Err(ErrorKind::Unreachable.into()));
+    assert!(sheet.failed_read.is_none() && sheet.next_read(&Store::default()).is_none());
 }
