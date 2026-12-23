@@ -53,8 +53,8 @@ pub(super) fn network(client: &mut Client) -> Result<Data, Error> {
     })))
 }
 
-/// Prefer the current gateway, or a file-backed Claude sign-in that Vault can share.
-pub(super) fn find_agent(client: &mut Client, harness: &str) -> Result<Option<(settings::Agent, bool)>, Error> {
+/// Prefer Linux, then a machine that can share the credential, with the current gateway first on ties.
+pub(super) fn find_agent(client: &mut Client, harness: &str) -> Result<Option<settings::Agent>, Error> {
     let local = machine_name(client)?;
     let mut machines = client.nodes()?;
     machines.retain(|node| node.online && !node.needs_update && node.id != local.id);
@@ -64,18 +64,36 @@ pub(super) fn find_agent(client: &mut Client, harness: &str) -> Result<Option<(s
         let target = (index > 0).then_some(node.id);
         match part(client.agents(target.as_deref(), false))? {
             Ok(rows) => if let Some(row) = rows.into_iter().find(|row| row.harness.as_ref() == harness && row.installed) {
-                // A successful macOS login can live solely in Claude's Keychain.
-                let file_backed = harness != "claude" || part(client.machine_info(target.as_deref(), false))?
-                    .is_ok_and(|info| matches!(info.os.as_ref(), "linux" | "windows"));
+                let info = part(client.machine_info(target.as_deref(), false))?.unwrap_or_default();
+                let rank = vault_sign_in_rank(harness, &info.os);
                 let agent = agent(row, target, &node.name);
-                if file_backed { return Ok(Some((agent, true))); }
-                if fallback.is_none() { fallback = Some((agent, false)); }
+                if rank == 0 { return Ok(Some(agent)); }
+                if fallback.as_ref().is_none_or(|(best, _)| rank < *best) { fallback = Some((rank, agent)); }
             },
             Err(error) => failed = failed.or(Some(error)),
         }
     }
-    if fallback.is_some() { return Ok(fallback); }
+    if let Some((_, agent)) = fallback { return Ok(Some(agent)); }
     failed.map_or(Ok(None), Err)
+}
+
+fn vault_sign_in_rank(harness: &str, os: &str) -> u8 {
+    match (harness, os) {
+        (_, "linux") => 0,
+        // A Claude or Antigravity login on macOS may stay in Keychain.
+        ("claude" | "agy", "darwin" | "macos" | "") => 2,
+        _ => 1,
+    }
+}
+
+#[test]
+fn vault_sign_in_prefers_linux_for_every_shared_agent() {
+    for harness in ["claude", "codex", "cursor", "grok", "opencode", "agy"] {
+        assert!(vault_sign_in_rank(harness, "linux") < vault_sign_in_rank(harness, "darwin"));
+        assert!(vault_sign_in_rank(harness, "linux") < vault_sign_in_rank(harness, "windows"));
+    }
+    assert!(vault_sign_in_rank("claude", "windows") < vault_sign_in_rank("claude", "darwin"));
+    assert_eq!(vault_sign_in_rank("codex", "darwin"), vault_sign_in_rank("codex", "windows"));
 }
 
 pub(super) fn shared_agents(client: &mut Client) -> Result<Data, Error> {
@@ -239,6 +257,7 @@ pub(super) fn login(target: settings::AgentTarget, step: system_actions::LoginSt
             "url" => settings::LoginInput::Address,
             _ => settings::LoginInput::None,
         },
+        vault: step.vault,
         expires: step.expires_at.as_deref().and_then(utc_time_ms).and_then(|at| clock((at / 1000) as i64)).map(Into::into),
     }
 }

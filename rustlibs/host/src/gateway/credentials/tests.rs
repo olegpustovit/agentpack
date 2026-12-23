@@ -418,7 +418,7 @@ fn temporary_gateway_leaves_user_sign_ins_alone() {
         let failed = Arc::new(Mutex::new(BTreeMap::new()));
         // Caught up: a gateway that owned these sign-ins would publish them, then renew both.
         for _ in 0..4 {
-            sync_all_agent_credentials(&mut db, &home, &mut None, None, true, &failed, None);
+            sync_all_agent_credentials(&mut db, &home, &mut None, true, &failed, None);
         }
         return;
     }

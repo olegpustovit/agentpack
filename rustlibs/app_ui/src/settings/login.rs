@@ -1,5 +1,6 @@
 //! Signing an agent or a GitHub identity in: the web's `features/agents/sign-in.tsx`, in a sheet or under a chat.
 use super::*;
+use app_core::readers::system_actions::LoginVault;
 use app_core::store::Request;
 use pxui::ui::{Align, Justify, Size};
 use pxui::Role;
@@ -29,6 +30,7 @@ pub struct Login {
     pub url: Box<str>,
     pub code: Box<str>,
     pub input: LoginInput,
+    pub vault: Option<LoginVault>,
     /// When it ends, on the person's clock.
     pub expires: Option<Box<str>>,
 }
@@ -155,7 +157,7 @@ impl Settings {
         self.pasted.clear();
     }
 
-    pub fn found_agent(&mut self, harness: &str, found: Result<Option<(Agent, bool)>, Error>) {
+    pub fn found_agent(&mut self, harness: &str, found: Result<Option<Agent>, Error>) {
         if !matches!(&self.open.sheet, Some(Sheet::SignIn(current)) if current.as_ref() == harness) { return; }
         self.open.busy = false;
         match found {
@@ -178,16 +180,13 @@ impl Settings {
     // The sheet's own steps. Whether it closes.
     pub(super) fn sign_in_sheet(&mut self, ui: &mut Ui, harness: &str) -> bool {
         let name = vault::harness_name(harness);
-        ledger::sheet_head(ui, &text!("Sign in to {name}"), &text!("Sign in on the selected machine. Sign-in links expire if left open."));
+        ledger::sheet_head(ui, &text!("Sign in to {name}"), &text!("Vault picks an online Linux machine when one is available."));
         if self.login.is_some() { return self.draw_login(ui, None); }
-        let agent = self.vault_agent.as_ref().map(|(agent, _)| agent);
+        let agent = self.vault_agent.as_ref();
         let mut start = None;
         match agent {
             Some(agent) if !agent.methods.is_empty() => {
                 ledger::note(ui, format_args!("Signing in on {}", agent.machine));
-                if self.vault_agent.as_ref().is_some_and(|(_, shareable)| !shareable) {
-                    ledger::note(ui, format_args!("This sign-in may stay on this machine. A Linux or Windows gateway can share Claude sign-ins through Vault."));
-                }
                 let ways = agent.methods.iter().map(|(id, label)| (&**id, &**label));
                 start = sign_in_ways(ui, self.open.busy, ways).map(|way| Action::Start(agent.target(), way));
             }
@@ -211,14 +210,22 @@ impl Settings {
         let Some(login) = &self.login else { return false };
         let github = login.github_identity.is_some();
         let name = if github { "GitHub" } else { vault::harness_name(&login.target.harness) };
-        let machine = place.or(self.vault_agent.as_ref().map(|(agent, _)| agent).filter(|agent| agent.harness == login.target.harness && agent.node == login.target.node).map(|agent| agent.machine.as_ref()))
+        let machine = place.or(self.vault_agent.as_ref().filter(|agent| agent.harness == login.target.harness && agent.node == login.target.node).map(|agent| agent.machine.as_ref()))
             .or(self.agents.as_ref().and_then(|agents| agents.iter().find(|agent| agent.harness == login.target.harness && agent.node == login.target.node)).map(|agent| agent.machine.as_ref()))
             .or(login.target.node.as_deref()).or(self.machine.as_ref().map(|machine| machine.name.as_ref())).unwrap_or("this machine");
         // The card's words stand in the thread, whose lines are taller than a sheet's.
         let (body, code) = if place.is_some() { (thread_body(), 35.2) } else { (*BODY, 31.9) };
         let mut cancel = false;
         match login.state {
-            LoginState::Done => ledger::done(ui, format_args!("Signed in to {name} on {machine}")),
+            LoginState::Done => {
+                ledger::done(ui, format_args!("Signed in to {name} on {machine}"));
+                match login.vault {
+                    Some(LoginVault::Saved) => ledger::note(ui, format_args!("Saved to Vault for your enrolled machines.")),
+                    Some(LoginVault::Local) => ledger::note(ui, format_args!("This sign-in is available on {machine} only.")),
+                    Some(LoginVault::Failed) => ledger::problem(ui, "Signed in on this machine. Vault could not save the sign-in."),
+                    _ => {}
+                }
+            }
             LoginState::Failed | LoginState::Expired => {
                 let text = if login.state == LoginState::Failed { "Sign-in failed." } else { "Sign-in failed. This attempt is no longer available." };
                 ledger::problem(ui, text);

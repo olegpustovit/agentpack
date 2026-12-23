@@ -153,14 +153,14 @@ impl System {
         let Some(sign_in) = &self.sign_in else { return };
         let settings = &mut self.settings;
         let state = settings.login.as_ref().filter(|login| login.target == sign_in.target).map(|login| login.state);
-        let mut done = state == Some(LoginState::Done);
+        let mut done = false;
         let open = kit::sheet(ui, "agent-sign-in", &sign_in.title, 520.0, |ui| {
             ui.column(Node::column().w(Size::Grow).gap(S[1]), |ui| {
                 ui.label(&sign_in.title, kit::TITLE.role(Role::Heading));
                 ui.label(&sign_in.body, META.grow().wrap());
             });
             if state.is_some() { done |= settings.draw_login(ui, None); }
-            if state == Some(LoginState::Waiting) { return; }
+            if matches!(state, Some(LoginState::Waiting | LoginState::Done)) { return; }
             if sign_in.methods.is_empty() {
                 ui.label(&sign_in.by_hand, META.grow().wrap());
                 return;

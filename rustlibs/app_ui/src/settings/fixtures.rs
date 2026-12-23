@@ -65,9 +65,9 @@ pub fn settings_fixture() -> Settings {
         ..Settings::default()
     };
     settings.open.sheet(Sheet::SignIn(target.harness.clone()));
-    settings.found_agent("grok", Ok(Some((grok(), true))));
+    settings.found_agent("grok", Ok(Some(grok())));
     settings.set_login(Some(Login { github_identity: None, github_account: None, target, id: "fixture-login".into(), state: LoginState::Waiting,
-        url: "https://login.example.test".into(), code: "FIXTURE-123".into(), input: LoginInput::Code, expires: Some("9:05 PM".into()) }));
+        url: "https://login.example.test".into(), code: "FIXTURE-123".into(), input: LoginInput::Code, vault: None, expires: Some("9:05 PM".into()) }));
     settings.defaults.loaded(Ok(app_core::readers::settings::AgentDefaults {
         agentpack_tools: true, replace_subagents: true, bypass_permissions: Some(false), auto_approve_helpers: Some(false), code_mode: Some(true), remote_commands: Some(true),
     }));
@@ -196,10 +196,10 @@ mod tests {
         let mut page = page();
         page.settings.start_sign_in("claude".into());
         assert!(matches!(page.settings.action.take(), Some(Action::FindAgent(harness)) if harness.as_ref() == "claude"));
-        page.settings.found_agent("claude", Ok(Some((Agent {
+        page.settings.found_agent("claude", Ok(Some(Agent {
             harness: "claude".into(), name: "Claude".into(), node: Some("linux-peer".into()),
             machine: "Linux peer".into(), methods: vec![("claudeai".into(), "Claude account".into())], sign_out: true,
-        }, true))));
+        })));
         page.frame();
         assert!(page.shows(Role::Label, "Signing in on Linux peer"));
         page.press(Role::Button, "Sign in with Claude account");

@@ -3,7 +3,8 @@
 //! Never logs login links, codes, or pasted text.
 
 use super::agent_sync::{
-    shared_sign_ins, stop_sharing_agent_credential, sync_all_agent_credentials, SignInRevision,
+    read_local_agent_sign_in, share_completed_login, shared_sign_ins, stop_sharing_agent_credential,
+    SignInRevision,
 };
 use super::harnesses::{AccountInfo, HarnessKind, LoginFlow, ALL_HARNESSES};
 use super::vault_fence::vault_authority_staged;
@@ -51,6 +52,8 @@ pub(crate) struct LoginStep {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub(crate) error: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) vault: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) expires_at: Option<String>,
 }
 
@@ -81,8 +84,14 @@ impl LoginAttempt {
         flow: LoginFlow,
         agentpack_home: std::path::PathBuf,
         logs: Arc<Runtime>,
-        on_done: impl FnOnce(LoginStep) + Send + 'static,
     ) -> Result<Arc<Self>, String> {
+        let credential_path = super::owns_agent_credentials(&agentpack_home)
+            .then(|| flow.harness.credential_file(&agentpack_home))
+            .flatten();
+        let before = credential_path.as_deref().and_then(|path| {
+            let (credential, readable) = read_local_agent_sign_in(path).ok()?;
+            readable.then(|| credential.digest())
+        });
         let mut cmd = Command::new(&flow.executable);
         cmd.args(&flow.args);
         for (k, v) in &flow.env {
@@ -115,6 +124,7 @@ impl LoginAttempt {
                     input: flow.input.clone(),
                     state: "waiting".into(),
                     error: String::new(),
+                    vault: None,
                     expires_at: Some(expires),
                 },
                 found: false,
@@ -177,22 +187,40 @@ impl LoginAttempt {
                 let st = runner.state.lock().unwrap();
                 (st.cancelled, st.timed_out)
             };
-            let outcome: Result<(), String> = if verified || code == 0 {
+            let outcome = if cancelled {
+                Err("sign-in was cancelled".into())
+            } else if verified || code == 0 {
                 runner
                     .harness
                     .finish_login(isolated.as_deref(), &agentpack_home)
             } else if timed_out {
                 Err("sign-in timed out".into())
-            } else if cancelled {
-                Err("sign-in was cancelled".into())
             } else {
                 Err(runner.failure_message(code))
             };
             if let Some(dir) = isolated {
                 let _ = std::fs::remove_dir_all(dir);
             }
+            let mut ev = Event::new(&logs.node, "gateway", "gateway", "agent_login", "");
+            ev.attrs["harness"] = json!(runner.harness.target_name());
+            let vault = outcome.is_ok().then(|| {
+                let Some(path) = credential_path else { return "local"; };
+                let Some(before) = before else {
+                    ev.fail("could not read the previous agent credential file");
+                    return "failed";
+                };
+                match share_completed_login(&agentpack_home, runner.harness, &path, before, &logs) {
+                    Ok(true) => "saved",
+                    Ok(false) => "local",
+                    Err(err) => {
+                        ev.fail(&err);
+                        "failed"
+                    }
+                }
+            });
             let step = {
                 let mut st = runner.state.lock().unwrap();
+                st.step.vault = vault;
                 match outcome {
                     Ok(()) => st.step.state = "done".into(),
                     Err(err) => {
@@ -205,14 +233,14 @@ impl LoginAttempt {
                 st.step.clone()
             };
             runner.cond.notify_all();
-            let mut ev = Event::new(&logs.node, "gateway", "gateway", "agent_login", "");
-            ev.attrs["harness"] = json!(runner.harness.target_name());
             ev.attrs["state"] = json!(step.state);
+            if let Some(vault) = vault {
+                ev.attrs["vault"] = json!(vault);
+            }
             if step.state == "failed" {
                 ev.attrs["error"] = json!(step.error);
             }
             logs.record(ev);
-            on_done(step);
         });
         Ok(attempt)
     }
@@ -549,26 +577,7 @@ pub(in crate::gateway) fn serve_agent_login_start(
     }
     let home = g.archive.home.to_path_buf();
     let logs = g.logs.hook.logs();
-    let refresh_failed = Arc::clone(&g.credentials.agents.refresh_failed);
-    let logs_done = Arc::clone(&logs);
-    let attempt = LoginAttempt::start(flow, home.clone(), logs, move |step| {
-        if step.state == "done" {
-            if let Ok(db_lib) = crate::libraries::load_pinned("db") {
-                if let Ok(mut db) = crate::state::bootstrap::open(&home, &db_lib) {
-                    let mut codec = super::secrets::SecretsCodec::load_pinned().ok();
-                    let _ = sync_all_agent_credentials(
-                        &mut db,
-                        &home,
-                        &mut codec,
-                        Some(harness),
-                        true,
-                        &refresh_failed,
-                        Some(&logs_done),
-                    );
-                }
-            }
-        }
-    })
+    let attempt = LoginAttempt::start(flow, home, logs)
     .map_err(|e| {
         g.logs.hook.fail_msg(&e);
         gateway::UNAVAILABLE

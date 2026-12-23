@@ -473,11 +473,20 @@ fn recorded_integration_credentials_hidden_login() {
 
 #[test]
 fn native_settings_agent_sign_in_reaches_signed_in() {
+    check_native_sign_in(true);
+    check_native_sign_in(false);
+}
+
+fn check_native_sign_in(writes_file: bool) {
     let Some((test, db)) = Gateway::new("native-login") else {
         return;
     };
     drop(db);
     let claude = test.bin.join("claude");
+    fs::create_dir_all(test.user.join(".claude")).unwrap();
+    if !writes_file {
+        fs::write(test.user.join(".claude/.credentials.json"), br#"{"claudeAiOauth":{"accessToken":"older-file"}}"#).unwrap();
+    }
     fs::write(&claude, concat!(
         "#!/bin/sh\n",
         "if [ \"$2\" = status ]; then\n",
@@ -488,9 +497,12 @@ fn native_settings_agent_sign_in_reaches_signed_in() {
         "IFS= read -r value\n",
         "test \"$value\" = 'synthetic-approval' || exit 1\n",
         ": > \"$0.signed-in\"\n",
+        "if [ \"$AP_TEST_FILE_LOGIN\" = 1 ]; then\n",
+        "  printf '%s\\n' '{\"claudeAiOauth\":{\"accessToken\":\"new-file\",\"expiresAt\":4102444800000}}' > \"$HOME/.claude/.credentials.json\"\n",
+        "fi\n",
     )).unwrap();
     fs::set_permissions(&claude, fs::Permissions::from_mode(0o700)).unwrap();
-    let (_server, address, secret) = test.serve(&[]);
+    let (_server, address, secret) = test.serve(&[("AP_TEST_FILE_LOGIN", if writes_file { "1" } else { "0" })]);
     let start = api(address, &secret, "", "POST", "/api/agents/claude/login", r#"{"method":"claudeai"}"#);
     assert_eq!(start.status, 200);
     let attempt: Value = serde_json::from_slice(&start.body).unwrap();
@@ -502,9 +514,15 @@ fn native_settings_agent_sign_in_reaches_signed_in() {
     let state = observe_until(&test, || {
         let response = api(address, &secret, "", "GET", &path, "");
         let step: Value = serde_json::from_slice(&response.body).ok()?;
-        (response.status == 200 && step["state"] != "waiting").then(|| step["state"].clone())
+        (response.status == 200 && step["state"] != "waiting").then_some(step)
     });
-    assert_eq!(state, "done");
+    assert_eq!(state["state"], "done");
+    assert_eq!(state["vault"], if writes_file { "saved" } else { "local" });
+    if writes_file {
+        let response = api(address, &secret, "", "GET", "/api/agents/shared", "");
+        let shared: Value = serde_json::from_slice(&response.body).unwrap();
+        assert!(shared["agents"].as_array().unwrap().iter().any(|row| row["harness"] == "claude" && row["state"] == "shared"));
+    }
     let accounts = api(address, &secret, "", "GET", "/api/agents?fresh=1", "");
     assert_eq!(accounts.status, 200);
     let accounts: Value = serde_json::from_slice(&accounts.body).unwrap();

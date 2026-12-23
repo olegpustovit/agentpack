@@ -71,7 +71,18 @@ pub struct LoginStep {
     pub input: Box<str>,
     #[serde(default)]
     error: Box<str>,
+    pub vault: Option<LoginVault>,
     pub expires_at: Option<Box<str>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LoginVault {
+    Saved,
+    Local,
+    Failed,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize)]

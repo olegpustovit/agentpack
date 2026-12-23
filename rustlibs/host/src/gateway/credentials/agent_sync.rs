@@ -26,6 +26,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use zeroize::Zeroizing;
 
 pub(crate) const RENEWAL_STEP: Duration = Duration::from_secs(5 * 60);
+static SYNC: Mutex<()> = Mutex::new(());
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct SignInRevision {
@@ -454,14 +455,55 @@ pub(crate) fn renewal_turn(
     Ok(Duration::from_secs(turn * RENEWAL_STEP.as_secs()))
 }
 
-pub(crate) fn sync_one_agent_credential(
+/// Publish only a credential file produced by this login. A native keyring login can leave an
+/// older shared file in place, and replication can install a peer's file while the browser is open.
+pub(super) fn share_completed_login(
+    home: &Path,
+    harness: HarnessKind,
+    path: &Path,
+    before: [u8; 32],
+    logs: &Runtime,
+) -> Result<bool, String> {
+    let _sync = SYNC.lock().unwrap();
+    let (mut local, _) = read_local_agent_sign_in(path)?;
+    if !local.present() || !harness.valid_credential(local.bytes()) || before == local.digest() {
+        return Ok(false);
+    }
+    let library = crate::libraries::load_pinned("db")?;
+    let mut db = crate::state::bootstrap::open(home, &library)?;
+    let mut codec = SecretsCodec::load_pinned().ok();
+    let key = harness.credential_key(path);
+    let node = local_node(&mut db)?;
+    let (shared, sealed) = load_shared_agent_sign_in(&mut db, home, &mut codec, &key)?;
+    if local.same(&shared) {
+        return Ok(shared.node == node);
+    }
+    local.rev = shared.rev + 1;
+    local.modified = crate::state::now_ms()?;
+    local.node = node;
+    let sealed = sealed || vault_authority_staged(&mut db)?;
+    persist_agent_sign_in(&mut db, home, &mut codec, &key, &local, sealed)?;
+    borrow_agent_credentials(home, Some(logs));
+    Ok(true)
+}
+
+fn local_node(db: &mut Handle) -> Result<String, String> {
+    let mut node = String::new();
+    bound_rows(db, DB_PREPARE, b"SELECT node_id FROM local_node WHERE id=1", &[], 1, |row| {
+        node = db_string(row)?;
+        Ok(())
+    })?;
+    if node.is_empty() { return Err("gateway node is unavailable".into()); }
+    Ok(node)
+}
+
+fn sync_one_agent_credential(
     db: &mut Handle,
     home: &Path,
     codec: &mut Option<SecretsCodec>,
     harness: HarnessKind,
     path: &Path,
     self_node: &str,
-    signed_in: bool,
     caught_up: bool,
     refresh_failed: &Arc<Mutex<BTreeMap<SignInRevision, DateTime<Utc>>>>,
     logs: Option<&Runtime>,
@@ -488,9 +530,8 @@ pub(crate) fn sync_one_agent_credential(
         local_changed = !shared_usable && !signed_out;
         shared_newer = shared_usable;
     }
-    local_changed = local_changed || signed_in;
     let changed_for_bak = local_changed;
-    if local_changed && !signed_in && !signed_out && local_usable && shared_usable {
+    if local_changed && !signed_out && local_usable && shared_usable {
         if let (Some(mine), Some(theirs)) = (
             harness.freshness(local.bytes()),
             harness.freshness(shared.bytes()),
@@ -505,7 +546,7 @@ pub(crate) fn sync_one_agent_credential(
     let now_ms = crate::state::now_ms()?;
     let seal_writes = sealed || vault_authority_staged(db).unwrap_or(false);
 
-    if local_usable && local_changed && !same && (!signed_out || signed_in) {
+    if local_usable && local_changed && !same && !signed_out {
         local.rev = shared.rev + 1;
         local.modified = now_ms;
         local.node = self_node.to_owned();
@@ -589,7 +630,6 @@ pub(crate) fn sync_all_agent_credentials(
     db: &mut Handle,
     home: &Path,
     codec: &mut Option<SecretsCodec>,
-    signed_in: Option<HarnessKind>,
     caught_up: bool,
     refresh_failed: &Arc<Mutex<BTreeMap<SignInRevision, DateTime<Utc>>>>,
     logs: Option<&Runtime>,
@@ -597,23 +637,10 @@ pub(crate) fn sync_all_agent_credentials(
     if !super::owns_agent_credentials(home) {
         return false;
     }
-    static SYNC: Mutex<()> = Mutex::new(());
     let _sync = SYNC.lock().unwrap();
-    let mut self_node = String::new();
-    let _ = bound_rows(
-        db,
-        DB_PREPARE,
-        b"SELECT node_id FROM local_node WHERE id=1",
-        &[],
-        1,
-        |row| {
-            self_node = db_string(row)?;
-            Ok(())
-        },
-    );
-    if self_node.is_empty() {
+    let Ok(self_node) = local_node(db) else {
         return false;
-    }
+    };
     let mut any_installed = false;
     for harness in ALL_HARNESSES {
         let Some(path) = harness.credential_file(home) else {
@@ -626,7 +653,6 @@ pub(crate) fn sync_all_agent_credentials(
             harness,
             &path,
             &self_node,
-            signed_in == Some(harness),
             caught_up,
             refresh_failed,
             logs,
@@ -903,7 +929,6 @@ pub(in crate::gateway) fn install_before_resume(
             db,
             home,
             &mut codec,
-            None,
             false,
             &refresh_failed,
             Some(logs),
@@ -946,7 +971,6 @@ pub(crate) fn spawn_agent_credentials_loop(
                         &mut db,
                         &home,
                         &mut codec,
-                        None,
                         caught_up,
                         &refresh_failed,
                         Some(&logs),

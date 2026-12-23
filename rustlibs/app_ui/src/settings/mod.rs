@@ -52,7 +52,7 @@ pub struct Settings {
     chat_login: Option<(Box<str>, AgentTarget)>,
     /// The agent no online machine has.
     missing_agent: Option<Box<str>>,
-    vault_agent: Option<(Agent, bool)>,
+    vault_agent: Option<Agent>,
     pub panes: Panes,
     pasted: String,
     public_form: public_access::PublicForm,
