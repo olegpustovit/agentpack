@@ -212,6 +212,14 @@ fn replay_lifecycle(group: &str) {
         command.env("AGENTPACK_TEST_ACP", "3");
     }
     let (gateway, address) = serve(command);
+    // A served request means startup's cleanup of leftover starts is over, so it cannot end the
+    // chat seeded below.
+    let health = HttpObservation {
+        method: "GET".into(),
+        path: "/healthz".into(),
+        ..Default::default()
+    };
+    assert_eq!(health.request(address).status, 200);
     let stop_workers = crate::worker::StopWorkers(&replay.home);
     if matches!(group, "browse" | "discovery" | "snapshots") {
         let step = &mut recorded.http.get_mut("navigation").unwrap()[7];
