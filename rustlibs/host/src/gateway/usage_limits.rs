@@ -18,6 +18,8 @@ use std::{
 const STALE: i64 = 60_000;
 const MANUAL: i64 = 10_000;
 const TURN_GATE: i64 = 5 * 60_000;
+/// How old a reading may get while nobody looks and no turn ends.
+const IDLE: i64 = 30 * 60_000;
 const NO_STATE: Failure = (503, "limits state unavailable");
 const MAX_OUTPUT: usize = 256 << 10;
 const PASSIVE: bool = cfg!(target_os = "macos");
@@ -39,6 +41,11 @@ struct Snapshot {
     #[serde(skip_serializing_if = "String::is_empty")]
     error: String,
     windows: Option<Vec<Window>>,
+    /// Resets the provider granted that the account has not used, and when the first of them lapses.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    free_resets: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    free_resets_until: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -59,7 +66,11 @@ struct Window {
 
 fn attempt(harness: Harness, home: &Path, logs: &Runtime) -> Snapshot {
     let (source, args, seconds): (&str, &[&str], u64) = match harness {
-        Harness::Claude => ("claude -p /usage", &["-p", "/usage"], 20),
+        Harness::Claude => (
+            "claude -p /usage",
+            &["-p", "/usage", "--output-format", "stream-json", "--verbose"],
+            20,
+        ),
         Harness::Cursor => ("Cursor DashboardService/GetCurrentPeriodUsage", &[], 20),
         Harness::Codex => (
             "codex app-server account/rateLimits/read",
@@ -91,6 +102,8 @@ fn attempt(harness: Harness, home: &Path, logs: &Runtime) -> Snapshot {
         plan: String::new(),
         error: String::new(),
         windows: None,
+        free_resets: None,
+        free_resets_until: None,
     };
     let executable = harness.resolve_executable();
     if executable.is_none() && harness != Harness::Cursor {
@@ -586,7 +599,20 @@ fn decode(harness: Harness, bytes: &[u8], snapshot: &mut Snapshot) -> Result<Vec
     };
     if harness == Harness::Claude {
         for line in String::from_utf8_lossy(bytes).lines() {
-            add(&[line])?;
+            let Ok(event) = serde_json::from_str::<Value>(line) else {
+                add(&[line])?;
+                continue;
+            };
+            let limits = &event["usage_report"]["rate_limits"]["limits"];
+            if array(limits).next().is_some() {
+                return array(limits).map(claude).collect();
+            }
+            // A CLI from before the report writes the same as text.
+            if event["type"] == "result" {
+                for line in text(&event["result"]).lines() {
+                    add(&[line])?;
+                }
+            }
         }
         return Ok(windows);
     }
@@ -703,7 +729,28 @@ fn decode(harness: Harness, bytes: &[u8], snapshot: &mut Snapshot) -> Result<Vec
     Ok(windows)
 }
 
+/// One limit of Claude's usage report, named as its text report names it.
+fn claude(limit: &Value) -> Result<Window, String> {
+    let model = text(&limit["scope"]["model"]["display_name"]);
+    let (label, duration) = match text(&limit["kind"]) {
+        "weekly_all" => ("Current week (all models)".to_owned(), "604800"),
+        _ if text(&limit["group"]) == "weekly" => (format!("Current week ({model})"), "604800"),
+        _ => ("Current session".to_owned(), "18000"),
+    };
+    let id = label.to_lowercase().replace(['(', ')'], "").replace(' ', "-");
+    let used = limit["percent"].as_f64().unwrap_or_default().clamp(0., 100.);
+    window(&[&id, &label, &used.to_string(), &(100. - used).to_string(), duration, text(&limit["resets_at"]), ""])
+}
+
 fn codex(lib: &mut Handle, value: &Value, snapshot: &mut Snapshot) -> Result<Vec<Window>, String> {
+    let resets = &value["rateLimitResetCredits"];
+    snapshot.free_resets = resets["availableCount"].as_u64().filter(|count| *count > 0);
+    snapshot.free_resets_until = array(&resets["credits"])
+        .filter(|credit| credit["status"] == "available")
+        .filter_map(|credit| credit["expiresAt"].as_i64())
+        .min()
+        .and_then(|at| DateTime::from_timestamp(at, 0))
+        .map(|at| at.to_rfc3339_opts(SecondsFormat::AutoSi, true));
     let mut buckets = Vec::new();
     let singleton = &value["rateLimits"];
     if !singleton.is_null() {
@@ -951,6 +998,13 @@ pub(in crate::gateway) fn after_turns(
                     attempt(harness, &home, &logs)
                 })
             });
+            let result = result.and_then(|()| {
+                let last = collected(&mut db)?.unwrap_or(i64::MAX);
+                if state::now_ms()?.saturating_sub(last) >= IDLE {
+                    collect(&control, &home, IDLE, &logs)?;
+                }
+                Ok(())
+            });
             if let Err(err) = result {
                 replication::failure(&logs, "gateway.limits_after_turn", &err);
             }
@@ -1036,6 +1090,8 @@ fn limits_after_turn_keeps_changes_during_the_probe_gate() {
                     reset_at: None,
                     reset_text: String::new(),
                 }]),
+                free_resets: None,
+                free_resets_until: None,
             }
         })
         .unwrap();
@@ -1056,4 +1112,15 @@ fn limits_after_turn_keeps_changes_during_the_probe_gate() {
         integer_query(&mut db, b"SELECT count(*) FROM limit_samples", &[]).unwrap(),
         Some(1)
     );
+}
+
+#[cfg(test)]
+#[test]
+fn claude_reports_the_main_week_beside_a_model_with_exact_resets() {
+    let week = |kind: &str, percent: f64, model: Value| json!({"kind":kind,"group":"weekly","percent":percent,"resets_at":"2026-12-30T07:00:00+00:00","scope":model});
+    let limits = json!([{"kind":"session","group":"session","percent":20,"resets_at":null}, week("weekly_all", 40., Value::Null), week("weekly_scoped", 6.5, json!({"model":{"display_name":"Fable"}}))]);
+    let windows: Vec<_> = array(&limits).map(|limit| claude(limit).unwrap()).collect();
+    assert_eq!(windows.iter().map(|window| (window.id.as_str(), window.remaining_percent)).collect::<Vec<_>>(),
+        [("current-session", Some(80.)), ("current-week-all-models", Some(60.)), ("current-week-fable", Some(93.5))]);
+    assert_eq!(windows[1].reset_at.as_deref(), Some("2026-12-30T07:00:00Z"));
 }

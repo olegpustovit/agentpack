@@ -30,7 +30,7 @@ A fix to `ap-host` alone (no migration, no library change) reaches this machine 
 2. **`make hotfix TEST="NAME..."`** runs those tests, builds this host with the `hotfix` profile (release without LTO, incremental), swaps `~/.local/bin/ap` and restarts the gateway. It rolls back to `ap.prev` unless the gateway is healthy within 90 s.
 3. Commit, then **`make hotfix-rollout`**. It runs `make gate` alongside one build per target, each in its own target directory. Then it tags the next free patch version, pushes `dev`, `dev2` and the current branch atomically, and swaps every `HOTFIX_HOSTS` machine (macOS, Linux and Windows swap scripts in `scripts/hotfix/`) as its build lands, each with the same health check and rollback.
 
-**The app has its own lane:** `scripts/with-apple.sh make app-hotfix` on the Mac mini builds the desktop app incrementally (under a minute warm), signs it and swaps it in there and on `APP_HOTFIX_HOSTS`; `make app-hotfix` on Linux swaps it in there. Only the app changes, not its gateway. People reopen the app to get it.
+**The app has its own lane:** `scripts/with-apple.sh make app-hotfix` on the Mac mini builds the desktop app incrementally (under a minute warm), signs it and swaps it in there and on `APP_HOTFIX_HOSTS`; `make app-hotfix` on Linux swaps it in there. Only the app changes, not its gateway. People reopen the app to get it. Use this lane first, right after the focused tests; the full gate and the GitHub release (20–30 minutes) follow in the background.
 
 Once per machine, and after a toolchain change, `sh scripts/hotfix.sh prime` builds every target so later hotfixes rebuild incrementally (about 9 minutes cold on the Mac mini).
 

@@ -173,16 +173,29 @@ fn decode_bounded(bytes: &[u8], max_pixels: usize, max_side: usize) -> Option<Im
     }
     let mut rgba = Vec::with_capacity(w * h * 4);
     let stride = channels.samples();
+    // Each pixel is the mean of those it stands for, weighted by alpha: text stays smooth and clear ones lend no colour.
     for y in 0..h {
         for x in 0..w {
-            let at = ((y * height / h) * width + x * width / w) * stride;
-            let pixel = samples.get(at..at + stride)?;
-            match pixel {
-                [gray] => rgba.extend_from_slice(&[*gray, *gray, *gray, 255]),
-                [gray, a] => rgba.extend_from_slice(&[*gray, *gray, *gray, *a]),
-                [r, g, b] => rgba.extend_from_slice(&[*r, *g, *b, 255]),
-                _ => rgba.extend_from_slice(pixel),
+            let mut sum = [0u64; 4];
+            let mut count = 0;
+            for row in y * height / h..(y + 1) * height / h {
+                for column in x * width / w..(x + 1) * width / w {
+                    let at = (row * width + column) * stride;
+                    let [r, g, b, a] = match *samples.get(at..at + stride)? {
+                        [gray] => [gray, gray, gray, 255],
+                        [gray, a] => [gray, gray, gray, a],
+                        [r, g, b] => [r, g, b, 255],
+                        [r, g, b, a, ..] => [r, g, b, a],
+                        [] => return None,
+                    };
+                    for (sum, value) in sum.iter_mut().zip([r, g, b]) { *sum += u64::from(value) * u64::from(a); }
+                    sum[3] += u64::from(a);
+                    count += 1;
+                }
             }
+            let alpha = sum[3].max(1);
+            rgba.extend(sum[..3].iter().map(|sum| ((sum + alpha / 2) / alpha) as u8));
+            rgba.push((sum[3] / count) as u8);
         }
     }
     Some(Image {
@@ -412,6 +425,15 @@ mod tests {
     }
 
     #[test]
+    fn a_smaller_picture_blends_its_pixels() {
+        let mut bytes = Vec::new();
+        let mut encoder = png::Encoder::new(&mut bytes, 4, 1);
+        encoder.set_color(png::ColorType::Grayscale);
+        encoder.write_header().unwrap().write_image_data(&[0, 200, 100, 100]).unwrap();
+        assert_eq!(decode(&bytes, 2).unwrap().rgba, [100, 100, 100, 255, 100, 100, 100, 255]);
+    }
+
+    #[test]
     fn images_large_jpeg_respects_requested_pixels() {
         let bytes = include_bytes!("../tests/fixtures/4000x3000.jpg");
         assert_eq!(dimensions(bytes, "image/jpeg"), Some((4000, 3000)));
@@ -458,8 +480,8 @@ mod tests {
             .unwrap()
             .write_image_data(&[13, 42, 0, 255])
             .unwrap();
-        let result = decode(&bytes, 1).unwrap();
-        assert_eq!(result.rgba, [13, 13, 13, 42]);
+        assert_eq!(decode(&bytes, 2).unwrap().rgba, [13, 13, 13, 42, 0, 0, 0, 255]);
+        assert_eq!(decode(&bytes, 1).unwrap().rgba, [2, 2, 2, 148]);
         assert!(decode(b"not an image", 1).is_none());
     }
 }

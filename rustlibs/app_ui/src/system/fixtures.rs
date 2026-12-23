@@ -77,11 +77,16 @@ pub fn usage_fixture() -> UsageReport {
             make(86_400, &["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]),
             make(604_800, &["Week 1", "Week 2", "Week 3", "Week 4", "Week 5"]),
         ],
-        limits: Some(Box::new(|_| vec![AgentLimit {
-            harness: "codex".into(),
-            name: "Codex".into(),
-            windows: vec![LimitWindow { left: 30.0, percent: "30% left".into(), label: "5 hours".into(), reset: " · resets 6:30 PM".into(), pace: None }],
-        }])),
+        limits: Some(Box::new(|_| {
+            let window = |left: f32, label: &str, reset: &str| LimitWindow { left, percent: if left == 0.0 { "Used up".into() } else { format!("{left}% left").into() }, label: label.into(), reset: reset.into(), pace: None };
+            let agent = |harness: &str, name: &str, spare: &str, age: &str, windows| AgentLimit { harness: harness.into(), name: name.into(), spare: spare.into(), age: age.into(), windows };
+            vec![
+                agent("claude", "Claude", "", "", vec![window(62.0, "Week, all models", "resets Wed, Dec 30"), window(4.0, "Week, Fable", "resets in 35 m")]),
+                agent("codex", "Codex", "1 free reset, use by Dec 26", "", vec![window(30.0, "5 hours", "resets today 6:30 PM")]),
+                agent("cursor", "Cursor CLI", "", "as of 8 hours ago", vec![window(40.0, "Total", "resets Mon, Dec 28"), window(41.0, "Auto models", "resets Mon, Dec 28"), window(17.0, "API models", "resets Mon, Dec 28")]),
+                agent("agy", "Antigravity", "", "", vec![window(0.0, "Week, Gemini Models", "back Thu 2:26 PM")]),
+            ]
+        })),
         ..Default::default()
     }
 }
@@ -114,7 +119,7 @@ fn usage_route_shows_fixture_totals_limits_and_hover() {
     ui.set_a11y(true);
     ui.frame(&FrameIn::new(1200.0, 800.0), &mut frame).unwrap();
     for (role, name) in [
-        (Role::Label, "5K"), (Role::Label, "$0.60 reported"), (Role::Heading, "Limits"), (Role::Progress, "Codex 5 hours: 30% left"),
+        (Role::Label, "5K"), (Role::Label, "$0.60 reported"), (Role::Heading, "Limits"), (Role::Progress, "Codex 5 hours: 30% left, resets today 6:30 PM"),
         (Role::Button, "this week"), (Role::Label, "Top projects"),
     ] {
         let role = if name == "Top projects" { Role::Heading } else { role };

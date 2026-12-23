@@ -183,6 +183,10 @@ fn dollars(micros: u64) -> Box<str> {
 pub struct AgentLimit {
     pub harness: Box<str>,
     pub name: Box<str>,
+    /// Resets it still has to use.
+    pub spare: Box<str>,
+    /// How old an old reading is.
+    pub age: Box<str>,
     pub windows: Vec<LimitWindow>,
 }
 
@@ -191,7 +195,7 @@ pub struct LimitWindow {
     pub left: f32,
     pub percent: Box<str>,
     pub label: Box<str>,
-    /// When it comes back, after a separator; empty when unknown.
+    /// When it comes back; empty when unknown.
     pub reset: Box<str>,
     pub pace: Option<Box<str>>,
 }
@@ -261,7 +265,7 @@ impl Usage {
         if self.read_minute != minute {
             self.read_minute = minute;
             self.limits = limits(minute * 60).into_iter().map(|limit| LimitRow {
-                spoken: limit.windows.iter().map(|window| format!("{} {}: {}% left", limit.name, window.label, window.left.round()).into()).collect(),
+                spoken: limit.windows.iter().map(|window| format!("{} {}: {}, {}", limit.name, window.label, window.percent, window.reset).into()).collect(),
                 limit,
             }).collect();
         }
@@ -355,75 +359,52 @@ impl Usage {
     }
 }
 
+/// A CLI's name over its limits: which one, how much is left, and when it comes back.
 fn limit(ui: &mut Ui, row: &LimitRow) {
-    let harness = &row.limit.harness;
+    let AgentLimit { harness, name, spare, age, windows } = &row.limit;
+    let phone = kit::phone();
     ui.id(key_of(0, harness), |ui| {
-        let phone = kit::phone();
-        ui.column(Node::column().w(Size::Grow).pad_y(if phone { S[4] } else { S[2] }).role(Role::ListItem), |ui| {
-            let name = |ui: &mut Ui| {
-                ui.row(if phone { Node::row().w(Size::Grow) } else { Node::row().w_px(144.0) }.gap(S[3]).align(Align::Center), |ui| {
-                    swatch(ui, identity(harness));
-                    ui.label(&row.limit.name, BODY.weight(700).grow().ellipsis());
-                });
-            };
-            let line = Node::row().w(Size::Grow).gap(S[4]).align(Align::Center);
-            if row.limit.windows.is_empty() {
-                ui.row(line.min_h(*CTL), |ui| {
-                    name(ui);
-                    ui.label("signed out", BODY.color(TEXT2));
-                });
-            }
-            for (index, (window, spoken)) in row.limit.windows.iter().zip(&row.spoken).enumerate() {
-                ui.id(index as i64, |ui| if phone { stacked_window(ui, harness, window, spoken, (index == 0).then_some(&name)); } else {
-                    let first = index == 0;
-                    ui.row(line.min_h(if first { *CTL } else { 20.0 }), |ui| {
-                        if first { name(ui); } else { ui.node("name", Node::DEFAULT.w_px(144.0)); }
-                        percent(ui, window, if first { BODY.size(16.0).weight(700).tracking(-0.015).line_height(23.2) } else { *META }.w_px(104.0));
-                        bar(ui, harness, window, spoken, first);
-                        ui.row(Node::row().w_px(224.0).wrap(), |ui| names(ui, window, TEXT));
+        ui.column(Node::column().w(Size::Grow).pad_y(S[3]).gap(if phone { S[3] } else { S[1] }).role(Role::ListItem), |ui| {
+            ui.row(Node::row().w(Size::Grow).gap(S[3]).align(Align::Center), |ui| {
+                swatch(ui, identity(harness));
+                ui.label(name, BODY.weight(700));
+                ui.label(spare, *BODY);
+                ui.label(if windows.is_empty() { "signed out" } else { age }, BODY.color(TEXT2));
+            });
+            for (index, (window, spoken)) in windows.iter().zip(&row.spoken).enumerate() {
+                let color = if window.left <= 5.0 { kit::DANGER } else { identity(harness) };
+                let label = |ui: &mut Ui, style: Label| { ui.label(&window.label, style.ellipsis()); };
+                let percent = |ui: &mut Ui| {
+                    let color = if window.left <= 5.0 { kit::DANGER } else if age.is_empty() { TEXT } else { TEXT2 };
+                    ui.label(&window.percent, BODY.weight(700).color(color).w_px(72.0).align(if phone { TextAlign::End } else { TextAlign::Start }));
+                };
+                let bar = |ui: &mut Ui| {
+                    let share = window.left / 100.0;
+                    let bar = ui.node("bar", Node::DEFAULT.w(Size::Grow).h_px(6.0).role(Role::Progress).look(Look::NONE.fill(ink(PRESS))));
+                    ui.canvas(&bar, move |paint, rect| paint.fill(Rect::new(rect.x, rect.y, rect.w * share, rect.h), Fill::new(ink(color))));
+                    ui.a11y_name(&bar, spoken);
+                };
+                let reset = |ui: &mut Ui| {
+                    ui.label(&window.reset, BODY.color(TEXT2));
+                    if let Some(pace) = &window.pace { ui.label(pace, META.weight(700).color(TEXT)); }
+                };
+                let line = Node::row().w(Size::Grow).gap(S[4]).align(Align::Center);
+                ui.id(index as i64, |ui| if phone {
+                    ui.column(Node::column().w(Size::Grow).gap(S[1]), |ui| {
+                        ui.row(line, |ui| { label(ui, BODY.grow()); percent(ui); });
+                        bar(ui);
+                        reset(ui);
                     });
-                    if let Some(pace) = &window.pace {
-                        ui.row(Node::row().w(Size::Grow).justify(pxui::ui::Justify::End), |ui| { ui.label(pace, META.weight(700).color(TEXT).w_px(224.0)); });
-                    }
+                } else {
+                    ui.row(line.min_h(24.0).padding(Edges::ZERO.l(10.0 + S[3])), |ui| {
+                        label(ui, BODY.w_px(152.0));
+                        percent(ui);
+                        ui.column(Node::column().w_px(168.0), reset);
+                        bar(ui);
+                    });
                 });
             }
         });
-    });
-}
-
-fn percent(ui: &mut Ui, window: &LimitWindow, style: Label) {
-    ui.label(&window.percent, if window.left <= 5.0 { style.color(kit::DANGER) } else { style });
-}
-
-fn bar(ui: &mut Ui, harness: &str, window: &LimitWindow, spoken: &str, first: bool) {
-    let color = if window.left <= 5.0 { kit::DANGER } else { identity(harness) };
-    let share = window.left / 100.0;
-    let bar = ui.node("bar", Node::DEFAULT.w(Size::Grow).h_px(if first { 6.0 } else { 3.0 }).role(Role::Progress).look(Look::NONE.fill(ink(PRESS))));
-    ui.canvas(&bar, move |paint, rect| paint.fill(Rect::new(rect.x, rect.y, rect.w * share, rect.h), Fill::new(ink(color))));
-    ui.a11y_name(&bar, spoken);
-}
-
-fn names(ui: &mut Ui, window: &LimitWindow, color: ColorToken) {
-    ui.label(&window.label, META.color(color));
-    if !window.reset.is_empty() { ui.label(&window.reset, *META); }
-}
-
-/// A phone's limit: the CLI's `name` leads its first window, and every bar spans the page under its words.
-fn stacked_window(ui: &mut Ui, harness: &str, window: &LimitWindow, spoken: &str, name: Option<&dyn Fn(&mut Ui)>) {
-    ui.column(Node::column().w(Size::Grow).gap(S[1]).padding(Edges::ZERO.t(if name.is_some() { 0.0 } else { S[3] })), |ui| {
-        ui.row(Node::row().w(Size::Grow).gap(S[4]).align(Align::Center), |ui| match name {
-            Some(name) => {
-                name(ui);
-                percent(ui, window, HEAD.weight(700).tracking(-0.015).line_height(30.0));
-            }
-            None => {
-                ui.row(Node::row().w(Size::Grow).wrap(), |ui| names(ui, window, TEXT2));
-                percent(ui, window, *META);
-            }
-        });
-        if name.is_some() { ui.row(Node::row().w(Size::Grow).wrap(), |ui| names(ui, window, TEXT)); }
-        if let Some(pace) = &window.pace { ui.label(pace, META.weight(700).color(TEXT)); }
-        bar(ui, harness, window, spoken, name.is_some());
     });
 }
 

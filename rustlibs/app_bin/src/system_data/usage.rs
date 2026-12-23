@@ -131,7 +131,11 @@ fn until(seconds: i64) -> String {
 
 /// The shortest way to say when a window comes back: minutes under an hour, then the clock, the weekday, the date.
 fn reset_text(window: &read::Window, now: i64) -> String {
-    let Some(at) = reset(window) else { return window.reset_text.as_deref().unwrap_or_default().into() };
+    let Some(at) = reset(window) else {
+        let text = window.reset_text.as_deref().unwrap_or_default();
+        // Claude's older text names a day and time alone.
+        return if text.starts_with(|first: char| first.is_ascii_uppercase()) { format!("resets {text}") } else { text.into() };
+    };
     let ahead = at - now;
     if ahead <= 0 {
         return "refreshing…".into();
@@ -140,12 +144,12 @@ fn reset_text(window: &read::Window, now: i64) -> String {
         return format!("resets in {}", until(ahead));
     }
     let (Some(time), Some(clock)) = (local(at), clock(at)) else { return String::new() };
-    if ahead < 86_400 {
-        format!("resets {clock}")
+    if ahead < 86_400 && local(now).is_some_and(|today| today.day == time.day) {
+        format!("resets today {clock}")
     } else if ahead < 6 * 86_400 {
         format!("resets {} {clock}", &WEEKDAYS[time.weekday][..3])
     } else {
-        format!("resets {} {}", &MONTHS[time.month][..3], time.day)
+        format!("resets {}, {} {}", &WEEKDAYS[time.weekday][..3], &MONTHS[time.month][..3], time.day)
     }
 }
 
@@ -162,21 +166,38 @@ fn runs_out_in(window: &read::Window, now: i64) -> Option<i64> {
     (end < ahead).then_some(end)
 }
 
-fn limit_window(window: &read::Window, observed: i64, first: bool, now: i64) -> system::LimitWindow {
-    let old = observed > 0 && now - observed > 3_600;
-    let (reset, pace) = if old {
-        (format!("as of {}", relative_time(observed, now)), None)
-    } else {
-        (reset_text(window, now), (!passed(window, now)).then(|| runs_out_in(window, now)).flatten())
-    };
+/// The window's name as people say it: which time, then which models.
+fn window_name(label: &str) -> String {
+    if label == "Included usage" { return "Total".into(); }
+    let named = |suffix: &str, time: &str| label.strip_suffix(suffix).map(|models| if models == "codex" { time.to_owned() } else { format!("{time}, {models}") });
+    named(" 7d", "Week").or_else(|| named(" 5h", "5 hours"))
+        .or_else(|| named(" · Weekly Limit Remaining", "Week")).or_else(|| named(" · Five Hour Limit Remaining", "5 hours"))
+        .unwrap_or_else(|| match label.strip_prefix("Current week (") {
+            Some(models) => format!("Week, {}", models.trim_end_matches(')')),
+            None => label.replace("Current session", "5 hours"),
+        })
+}
+
+fn limit_window(window: &read::Window, now: i64) -> system::LimitWindow {
     let left = left(window).unwrap_or(0.0);
+    // What was left before the reset says nothing about after it.
+    let over = passed(window, now);
+    let used_up = !over && left.round() <= 0.0;
+    let reset = reset_text(window, now);
     system::LimitWindow {
-        left: left as f32,
-        percent: format!("{}%{}", left.round(), if first { " left" } else { "" }).into(),
-        label: window.label.clone(),
-        reset: if reset.is_empty() { "".into() } else { format!(" · {reset}").into() },
-        pace: pace.map(|end| format!("runs out in ~{}", until(end)).into()),
+        left: if over { 100.0 } else { left as f32 },
+        percent: if over { "reset".into() } else if used_up { "Used up".into() } else { format!("{}% left", left.round()).into() },
+        label: window_name(&window.label).into(),
+        reset: if used_up { reset.replace("resets", "back") } else { reset }.into(),
+        pace: runs_out_in(window, now).map(|end| format!("runs out in ~{}", until(end)).into()),
     }
+}
+
+/// "1 free reset, use by Dec 26"
+fn spare_resets(limit: &read::Limit) -> String {
+    let Some(count) = limit.free_resets.filter(|count| *count > 0) else { return String::new() };
+    let until = seconds(limit.free_resets_until.as_deref()).and_then(local).map_or_else(String::new, |time| format!(", use by {} {}", &MONTHS[time.month][..3], time.day));
+    format!("{count} free reset{}{until}", if count == 1 { "" } else { "s" })
 }
 
 fn missing(limit: &read::Limit) -> bool {
@@ -189,7 +210,7 @@ fn needs_login(limit: &read::Limit) -> bool {
         && ["login", "signin", "sign in", "sign-in", "authentication", "signed out"].iter().any(|word| error.contains(word))
 }
 
-/// One row per CLI account: the newest usable reading, its tightest window first and at most two more.
+/// One row per CLI account, from its newest usable reading.
 fn agent_limits(limits: &[read::Limit], signed_out: &[Box<str>], now: i64) -> Vec<system::AgentLimit> {
     let mut providers = BTreeMap::<(usize, &str), Vec<&read::Limit>>::new();
     // Oh My Pi borrows the Codex and Cursor accounts, which have their own rows.
@@ -199,22 +220,19 @@ fn agent_limits(limits: &[read::Limit], signed_out: &[Box<str>], now: i64) -> Ve
     providers.into_iter().filter_map(|((_, harness), reports)| {
         let newest = reports.iter().filter(|limit| limit.state.as_ref() == "available" && !windows(limit).is_empty())
             .max_by_key(|limit| (windows(limit).iter().any(|window| !passed(window, now)), observed(limit)));
-        let tightest = |current: bool| newest.and_then(|limit| windows(limit).iter()
-            .filter(|window| left(window).is_some() && (!current || !passed(window, now)))
-            .min_by(|a, b| left(a).partial_cmp(&left(b)).unwrap()));
-        let first = tightest(true).or_else(|| tightest(false));
-        if first.is_none() && !reports.iter().any(|limit| needs_login(limit)) {
-            return None;
-        }
-        let mut shown = Vec::new();
-        if let (Some(limit), Some(first), false) = (newest, first, signed_out.iter().any(|name| name.as_ref() == harness)) {
-            let mut rest: Vec<_> = windows(limit).iter()
-                .filter(|window| !std::ptr::eq(*window, first) && left(window).is_some_and(|left| left.round() < 100.0)).collect();
-            rest.sort_by(|a, b| left(a).partial_cmp(&left(b)).unwrap());
-            shown = std::iter::once(first).chain(rest.into_iter().take(2)).enumerate()
-                .map(|(index, window)| limit_window(window, observed(limit), index == 0, now)).collect();
-        }
-        Some(system::AgentLimit { harness: harness.into(), name: harness_name(harness).into(), windows: shown })
+        let signed_out = signed_out.iter().any(|name| name.as_ref() == harness);
+        let Some(limit) = newest.filter(|_| !signed_out) else {
+            return (signed_out || reports.iter().any(|limit| needs_login(limit)))
+                .then(|| system::AgentLimit { harness: harness.into(), name: harness_name(harness).into(), spare: "".into(), age: "".into(), windows: Vec::new() });
+        };
+        // Always in the CLI's order, its main limit first. Of the CLIs with a limit per model, only those touched.
+        let main = matches!(harness, "claude" | "codex");
+        let known = || windows(limit).iter().filter(|window| left(window).is_some());
+        let mut shown: Vec<_> = known().filter(|window| main || left(window).is_some_and(|left| left.round() < 100.0)).map(|window| limit_window(window, now)).collect();
+        if shown.is_empty() { shown.extend(known().take(1).map(|window| limit_window(window, now))); }
+        let observed = observed(limit);
+        let age = if observed > 0 && now - observed > 3_600 { format!("as of {}", relative_time(observed, now)) } else { String::new() };
+        Some(system::AgentLimit { harness: harness.into(), name: harness_name(harness).into(), spare: spare_resets(limit).into(), age: age.into(), windows: shown })
     }).collect()
 }
 
@@ -308,7 +326,7 @@ fn hours_follow_the_systems_clock() {
 
 #[cfg(test)]
 #[test]
-fn limits_lead_with_the_tightest_window_and_name_when_it_ends() {
+fn limits_keep_their_order_and_say_what_is_left_and_when_it_comes_back() {
     let window = |label: &str, left: f64, reset: &str, hours: i64| read::Window {
         label: label.into(), remaining_percent: Some(left), reset_at: Some(reset.into()), duration_seconds: Some(hours * 3600), ..Default::default()
     };
@@ -325,12 +343,17 @@ fn limits_lead_with_the_tightest_window_and_name_when_it_ends() {
     let rows = agent_limits(&limits, &[], now);
     assert_eq!(rows.iter().map(|row| row.harness.as_ref()).collect::<Vec<_>>(), ["claude", "codex", "cursor"]);
     let claude = &rows[0].windows;
-    assert_eq!(claude.iter().map(|row| row.percent.as_ref()).collect::<Vec<_>>(), ["10% left", "60%"]);
-    assert_eq!(claude[0].reset.as_ref(), " · resets in 1 h 0 m");
-    assert_eq!(claude[0].pace.as_deref(), Some("runs out in ~27 m"));
-    assert!(claude[1].pace.is_none());
+    assert_eq!(claude.iter().map(|row| row.percent.as_ref()).collect::<Vec<_>>(), ["60% left", "10% left", "100% left"]);
+    assert_eq!(claude[1].reset.as_ref(), "resets in 1 h 0 m");
+    assert_eq!(claude[1].pace.as_deref(), Some("runs out in ~27 m"));
+    assert!(claude[0].pace.is_none());
     assert!(rows[2].windows.is_empty());
     assert!(agent_limits(&limits, &["claude".into()], now)[0].windows.is_empty());
-    assert_eq!(agent_limits(&limits, &[], now + 7200)[0].windows[0].reset.as_ref(), " · as of 2 hours ago");
+    let later = agent_limits(&limits, &[], now + 3600);
+    assert_eq!((later[0].age.as_ref(), later[0].windows[0].percent.as_ref()), ("as of 1 hour ago", "reset"));
+    assert_eq!(["Current week (all models)", "Current session", "codex 7d", "Gemini Models · Weekly Limit Remaining", "API models"].map(window_name),
+        ["Week, all models", "5 hours", "Week", "Week, Gemini Models", "API models"]);
+    let codex = read::Limit { free_resets: Some(1), free_resets_until: Some("2026-03-14T12:00:00Z".into()), ..Default::default() };
+    assert_eq!(spare_resets(&codex), "1 free reset, use by Mar 14");
     assert_eq!(until(3 * 86_400 + 3_600), "3 d 1 h");
 }

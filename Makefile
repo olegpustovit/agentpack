@@ -111,7 +111,13 @@ endif
 	    for crate in ap_thread app_core app_ui app_bin; do \
 	        env PXUI_CONSUMER_DEFAULT_STACK=1 $(APP_SDL_ENV) $(CARGO) t -p $$crate; \
 	    done
-	cd pxui && CARGO_TARGET_DIR="$(abspath $(CARGO_TARGET_DIR))" $(APP_SDL_ENV) $(CARGO) run --locked -p gate -- all
+	@# pxui changes only with its pin: a clean tree that passed with this compiler is not gated again.
+	@set -e; cd pxui; passed="$$(git rev-parse --absolute-git-dir)/gate-$$(git rev-parse 'HEAD^{tree}')-$$(rustc -V | tr -dc 'a-z0-9.')"; \
+	clean() { git diff-index --quiet HEAD --; }; \
+	if [ -f "$$passed" ] && clean; then echo "gate: this pxui already passed"; else \
+	    CARGO_TARGET_DIR="$(abspath $(CARGO_TARGET_DIR))" $(APP_SDL_ENV) $(CARGO) run --locked -p gate -- all; \
+	    if clean; then touch "$$passed"; fi; \
+	fi
 
 app-bundle:
 	CARGO_TARGET_DIR="$(abspath $(CARGO_TARGET_DIR))" PYTHON="$(PYTHON)" \

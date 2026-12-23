@@ -18,6 +18,8 @@ pub struct Limit {
     pub observed_at: Box<str>,
     pub error: Option<Box<str>>,
     pub windows: Option<Vec<Window>>,
+    pub free_resets: Option<u64>,
+    pub free_resets_until: Option<Box<str>>,
 }
 
 #[derive(Clone, Default, Deserialize, PartialEq)]
