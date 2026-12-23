@@ -345,7 +345,11 @@ impl Composer {
             if self.asked && !ready { ui.row(kit::FIT.padding(Edges::ZERO.t(S[1])), |ui| { ui.label("Write a message first.", *META); }); }
             });
             // One line of text is lower than a finger: a tap just beside it writes too.
-            if let Some(input) = input.filter(|_| ui.signal(&around).clicked) { ui.focus_box(&input); }
+            if let Some(input) = input.filter(|_| ui.signal(&around).clicked) {
+                ui.focus_box(&input);
+                // The keyboard opens for a field drawn with the focus.
+                ui.request_frame();
+            }
             ui.row(Node::row().w(Size::Grow).min_h(*CTL).margin(Edges::ZERO.t(S[1])).align(Align::Center).gap(S[6]), |ui| {
                 if ask.attachments {
                     let attach = kit::quiet(ui, "attach", "Attach");
