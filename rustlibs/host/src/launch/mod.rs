@@ -57,10 +57,9 @@ pub(crate) fn prepare_for_worker(
 ) -> Result<PreparedLaunch, String> {
     let target = worker_target(target)?;
     let (definition, workspace, mode) = worker_roots(definition, workspace, mode)?;
-    // A project pack is the project's own definition, so its agents may write their workspace files.
-    let strict = definition != workspace
-        && !crate::libraries::agentpack_home()
-            .is_some_and(|home| crate::gateway::projects::pack::is_folded(&home, &definition));
+    // Only an outside definition keeps agents from writing their workspace files.
+    let home = crate::libraries::agentpack_home().ok_or("cannot find the Agentpack home")?;
+    let strict = !crate::gateway::projects::pack::is_own(&home, &definition, &workspace);
     let mut library =
         crate::libraries::load_pinned(&format!("harness_{target}"))?.allocate()?;
     let mut codex_home = None;

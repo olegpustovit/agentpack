@@ -419,8 +419,16 @@ pub(crate) fn discover_folded(
     Ok(Some(root))
 }
 
+/// Whether a definition is the workspace's own: in it or above it, in another worktree of its repository, or its project pack.
+pub(crate) fn is_own(home: &Path, definition: &Path, workspace: &Path) -> bool {
+    workspace.starts_with(definition)
+        || is_folded(home, definition)
+        || checkout::common_dir(definition)
+            .is_some_and(|common| checkout::common_dir(workspace) == Some(common))
+}
+
 /// A project pack kept outside its checkout.
-pub(crate) fn is_folded(home: &Path, definition: &Path) -> bool {
+fn is_folded(home: &Path, definition: &Path) -> bool {
     definition.parent() == Some(home.join("environments").as_path())
         && definition
             .file_name()
@@ -432,4 +440,25 @@ pub(crate) fn path_base<'a>(home: &Path, definition: &'a Path, workspace: &'a Pa
         return checkout::definition(workspace).0.unwrap_or(workspace);
     }
     definition
+}
+
+#[cfg(test)]
+#[test]
+fn only_a_definition_outside_the_repository_is_not_its_own() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let (home, main, other) = (root.join("home"), root.join("main"), root.join("other"));
+    for path in [&main.join("nested"), &other] {
+        std::fs::create_dir_all(path).unwrap();
+    }
+    let git = |directory: &Path, args: &[&str]| assert!(checkout::git(directory, args).is_some(), "{args:?}");
+    git(&main, &["init", "-q"]);
+    git(&main, &["-c", "user.name=t", "-c", "user.email=t@example.test", "commit", "-q", "--allow-empty", "-m", "first"]);
+    git(&main, &["worktree", "add", "-q", "../linked"]);
+    git(&other, &["init", "-q"]);
+    assert!(is_own(&home, &main, &main.join("nested")));
+    assert!(is_own(&home, &main, &root.join("linked")));
+    assert!(is_own(&home, &home.join("environments/pack-fixture"), &main));
+    assert!(!is_own(&home, &home.join("environments/team"), &main));
+    assert!(!is_own(&home, &other, &main));
 }
