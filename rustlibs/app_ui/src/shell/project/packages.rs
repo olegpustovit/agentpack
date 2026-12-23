@@ -21,6 +21,7 @@ pub(super) struct Packages {
     focus_search: bool,
     /// When the typed text is searched.
     search_at: Option<Instant>,
+    sessions_loading: crate::LoadingRows,
     /// The server whose list of logins is open, and the word it hangs from.
     logins: Option<(usize, Rect)>,
     catalog: Option<Catalog>,
@@ -340,7 +341,7 @@ impl Packages {
     }
 
     /// What the typed text finds or adds: a pasted GitHub source or server first, then the catalog.
-    pub fn draw_review(&mut self, ui: &mut Ui, write: bool, sessions: Option<&[SessionRow]>, error: Option<&Error>, since: Instant, retry: &mut bool) -> bool {
+    pub fn draw_review(&mut self, ui: &mut Ui, write: bool, sessions: Option<&[SessionRow]>, error: Option<&Error>, retry: &mut bool) -> bool {
         let Some(review) = &self.draft_review else { return false; };
         let restore = review.draft.pack_id.is_some();
         let ready = review.digest().is_some();
@@ -367,9 +368,8 @@ impl Packages {
                     }
                     if let Some(error) = error {
                         *retry |= super::chat_read_error(ui, "Couldn't check affected sessions", error, write);
-                    } else if sessions.is_none() {
-                        super::chat_skeleton(ui, since);
                     }
+                    self.sessions_loading.draw(ui, error.is_none() && sessions.is_none(), "Checking affected sessions");
                 }
                 let label = if restore { "Restart affected agents after restore" } else { "Restart affected agents after install" };
                 if ui.checkbox("restart-affected-agents", label, self.draft_restart, &pxui::Checkbox::DEFAULT.disabled(!write)).changed {
@@ -619,7 +619,7 @@ fn project_packages_review_an_exact_pin_and_preserve_mcp_arguments() {
         diff: Some(drafts::Diff { add: vec!["github.com/example/package".into()], update: Vec::new(), remove: Vec::new(),
             preview_digest: Some("accepted".into()) }),
     });
-    let ui = doc::frames(2, &mut |ui| { packages.draw_review(ui, true, None, None, Instant::now(), &mut false); });
+    let ui = doc::frames(2, &mut |ui| { packages.draw_review(ui, true, None, None, &mut false); });
     assert!(testing::find(&ui, Role::Label, "github.com/example/package").is_some());
     assert!(testing::find(&ui, Role::CheckBox, "Restart affected agents after install").is_some());
     packages.intent = Some(Intent::ApplyDraft);
@@ -712,7 +712,7 @@ fn project_packages_restore_review_names_affected_sessions_and_keeps_restart_opt
     ];
     let error = Error::from(ErrorKind::Status(503));
     let mut retry = false;
-    let mut draw = |ui: &mut Ui| { packages.draw_review(ui, true, Some(&sessions), Some(&error), Instant::now(), &mut retry); };
+    let mut draw = |ui: &mut Ui| { packages.draw_review(ui, true, Some(&sessions), Some(&error), &mut retry); };
     let mut ui = doc::frames(2, &mut draw);
     assert!(testing::find(&ui, Role::Label, "Running chat").is_some());
     assert!(testing::find(&ui, Role::Label, "Stopped chat").is_none());

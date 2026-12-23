@@ -13,7 +13,6 @@ use app_core::readers::project::git::{Binding, Removed};
 use app_core::readers::project::snapshots::{SnapshotAction, SnapshotReply};
 use app_core::readers::session_git::CommitsAs;
 use app_core::store::{SessionRow, Store};
-use std::time::{Duration, Instant};
 use app_core::readers::{
     project::{Apps, EnvChange, Target, Variable},
     sessions::Project,
@@ -157,7 +156,7 @@ pub struct ProjectPage {
     read_chats: bool,
     chats_loaded: bool,
     chats_in_flight: bool,
-    chats_loading_at: Instant,
+    chats_loading: crate::LoadingRows,
     chats_error: Option<Error>,
     chat_rows: Option<Vec<SessionRow>>,
     chat_order: Vec<usize>,
@@ -188,7 +187,7 @@ impl ProjectPage {
             read_chats: false,
             chats_loaded: false,
             chats_in_flight: false,
-            chats_loading_at: Instant::now(),
+            chats_loading: Default::default(),
             chats_error: None,
             chat_rows: None,
             chat_order: Vec::new(),
@@ -222,7 +221,6 @@ impl ProjectPage {
                 self.read_chats = true;
                 self.chats_loaded = false;
                 self.chats_in_flight = false;
-                self.chats_loading_at = Instant::now();
                 self.chats_error = None;
                 self.chat_rows = None;
                 self.places = places::Places::default();
@@ -263,7 +261,6 @@ impl ProjectPage {
         self.read_chats = self.target.is_some();
         self.chats_loaded = false;
         self.chats_in_flight = false;
-        self.chats_loading_at = Instant::now();
         self.chats_error = None;
         self.chat_rows = None;
         self.env = env::Env::default();
@@ -584,14 +581,13 @@ impl ProjectPage {
             ledger::group(ui, "Chats", Line::Plain, |ui| {
                 if let Some(error) = &self.chats_error {
                     self.read_chats |= chat_read_error(ui, "Couldn't load chats", error, !self.chats_in_flight);
-                } else if !self.chats_loaded && self.chat_order.is_empty() {
-                    chat_skeleton(ui, self.chats_loading_at);
                 }
+                self.chats_loading.draw(ui, self.chats_error.is_none() && !self.chats_loaded && self.chat_order.is_empty(), "Loading chats");
                 open = self.places.draw_chats(ui, store, chat_rows, &self.chat_order).or(open.take());
             });
         }
         if let Some(row) = row { dirty |= self.snapshots.draw(ui, Some(row), self.busy); }
-        dirty |= self.packages.draw_review(ui, ready && !self.busy, self.chat_rows.as_deref(), self.chats_error.as_ref(), self.chats_loading_at, &mut self.read_chats);
+        dirty |= self.packages.draw_review(ui, ready && !self.busy, self.chat_rows.as_deref(), self.chats_error.as_ref(), &mut self.read_chats);
         dirty |= open.is_some() || self.reload || self.read_chats;
         if open.is_some() { self.open = open; }
         dirty
@@ -658,16 +654,6 @@ impl ProjectPage {
         }
         dirty
     }
-}
-
-fn chat_skeleton(ui: &mut Ui, since: Instant) {
-    let elapsed = since.elapsed();
-    let delay = Duration::from_millis(300);
-    if elapsed < delay { ui.repaint_after((delay - elapsed).as_secs_f64()); return; }
-    let opacity = ((elapsed - delay).as_secs_f32() / 0.15).min(1.0);
-    if opacity < 1.0 { ui.repaint_after(1.0 / 60.0); }
-    ui.node("loading-chats", Node::DEFAULT.w_px(144.0).h_px(12.0)
-        .look(pxui::ui::Look::NONE.fill(kit::ink(kit::SKELETON)).radius(3.0).opacity(opacity)));
 }
 
 fn chat_read_error(ui: &mut Ui, label: &str, error: &Error, enabled: bool) -> bool {

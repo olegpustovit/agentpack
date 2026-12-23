@@ -65,8 +65,6 @@ colors! {
     DEL_STRONG = 0xc4220f4d 0xff6a4d61;
     /// Behind dialogs.
     SCRIM = 0xffffffe0 0x000000d9;
-    /// The 20 % ink line of a loading pane.
-    SKELETON = 0x0a0a0a33 0xffffff33;
     CONTEXT_MESSAGES = 0x255bc5ff 0x7facffff;
     CONTEXT_TOOLS = 0x7941aaff 0xd199faff;
     TOMATO = 0xff4d2eff 0xff4d2eff;
