@@ -27,9 +27,11 @@ for _ in $(seq 45); do
     if [ "$pid" != 0 ] && [ "$pid" != "$old" ] && healthy; then
         # The command line's own copy, where its libraries match.
         for cli in "$HOME/.local/bin/ap" "$HOME/.local/bin/agentpack"; do
-            [ -f "$cli" ] && "$release/ap" verify-installed "$HOME/.local/bin" >/dev/null || continue
+            # Replacing the file the new gateway runs from would leave it unable to start its own helpers.
+            [ -f "$cli" ] && ! [ "$cli" -ef "$release/ap" ] && "$release/ap" verify-installed "$HOME/.local/bin" >/dev/null || continue
             cp -p "$release/ap" "$cli.new" && mv -f "$cli.new" "$cli"
         done
+        case $(readlink "/proc/$pid/exe") in *' (deleted)') echo "$(hostname -s): the gateway's own file was replaced" >&2; exit 1 ;; esac
         echo "$(hostname -s): healthy on $version"
         exit 0
     fi
