@@ -39,10 +39,6 @@ incremental = true
 codegen-units = 256
 overflow-checks = true
 
-# Avoid optimizing the SQLite amalgamation on each clean DB edit build.
-[profile.dev.package.ap_db]
-opt-level = 0
-
 [profile.dev.package.ap_mem]
 opt-level = 3
 
