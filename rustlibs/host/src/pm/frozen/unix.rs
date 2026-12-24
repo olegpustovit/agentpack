@@ -34,6 +34,7 @@ use ap_abi::{
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
+    time::{Duration, Instant},
     fs::{self, File},
     io::{self, Read},
     path::{Component, Path, PathBuf},
@@ -49,6 +50,13 @@ const PREPARE_NEEDS_MANIFEST: i32 = 5;
 pub(crate) enum Error {
     Unsupported(String),
     Refused(String),
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (Self::Unsupported(reason) | Self::Refused(reason)) = self;
+        formatter.write_str(reason)
+    }
 }
 
 impl From<String> for Error {
@@ -91,9 +99,32 @@ impl Lock {
 /// Puts the global packages and servers that apply to `workspace` below the lock's own.
 /// The result is staged from and never written to pack.lock.
 fn add_global(lock: &mut Lock, workspace: &Path) -> Result<(), Error> {
-    let home = libraries::agentpack_home()
-        .ok_or_else(|| rejected("cannot find the Agentpack home"))?;
-    let set = crate::launch::global::load(&home, workspace).map_err(rejected)?;
+    let set = crate::launch::global::load(&global_home()?, workspace);
+    push_global(lock, set);
+    Ok(())
+}
+
+/// `add_global` for what is or was staged without downloading: an item not cached stays out.
+fn add_cached_global(lock: &mut Lock, workspace: &Path) -> Result<(), Error> {
+    use crate::launch::global::{cached, load, Set};
+    let home = global_home()?;
+    let mut items = load(&home, workspace).items;
+    items.retain(|item| item.packages.iter().all(|package| cached(&home, &package.cache_key)));
+    push_global(lock, Set::of(items));
+    Ok(())
+}
+
+fn global_home() -> Result<PathBuf, Error> {
+    libraries::agentpack_home().ok_or_else(|| rejected("cannot find the Agentpack home"))
+}
+
+fn push_global(lock: &mut Lock, set: crate::launch::global::Set) {
+    let has = |module: &str| lock.packages.iter().any(|own| own.module == module);
+    for item in &set.items {
+        if !item.packages.is_empty() && item.packages.iter().all(|package| has(&package.module)) {
+            crate::launch::global::warn(&item.label, "this project already has it");
+        }
+    }
     for package in set.packages {
         if !lock.packages.iter().any(|own| own.module == package.module) {
             lock.global_modules.push(package.module.clone());
@@ -102,54 +133,112 @@ fn add_global(lock: &mut Lock, workspace: &Path) -> Result<(), Error> {
     }
     lock.mcp_servers.extend(set.records);
     lock.global_servers = set.servers;
-    Ok(())
 }
 
-/// Downloads global packages this machine has not cached. One that cannot be fetched is skipped,
-/// so it never blocks a launch; returns whether any was. `add_global` must have run.
-fn restore_global(pm: &mut Handle, home: &Path, lock: &mut Lock, repair: bool) -> bool {
-    let mut client = crate::cli::definition::github::Client::new(home);
-    let mut skipped = false;
-    let Lock { packages, global_modules, .. } = lock;
-    packages.retain(|package| {
-        if !global_modules.contains(&package.module) {
-            return true;
+/// How long a launch waits for all the global packages it lacks.
+const GLOBAL_DOWNLOAD_WAIT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 5 });
+
+/// Leaves out, before anything is staged, each global item whose pins, download or cached content
+/// cannot be used.
+fn admit_global(pm: &mut Handle, home: &Path, workspace: &Path, repair: bool) {
+    use crate::launch::global::{load, skip};
+    let mut usable = Vec::new();
+    for item in load(home, workspace).items {
+        match check_pins(pm, &item.packages) {
+            Ok(()) => usable.push(item),
+            Err(error) => skip(home, &item, &error.to_string(), Vec::new()),
         }
-        // A Library revision comes from the replicated registry, not from GitHub.
-        let library = if package.module.starts_with("library/") {
-            let lock = crate::cli::definition::lock::Lock { packages: vec![package.clone()], ..Default::default() };
-            crate::cli::definition::fetch_missing(pm, home, &lock).map_err(Error::Refused)
-        } else {
-            Ok(())
-        };
-        let restored = library.and_then(|()| {
-            sync::restore_packages(pm, home, std::slice::from_ref(package), repair, &mut client)
-        });
-        let Err(Error::Unsupported(reason) | Error::Refused(reason)) = restored else {
-            return true;
-        };
-        eprintln!("warning: skipped global package {}: {reason}", package.module);
-        crate::state::obs::command_failure(&["global-package".into()]);
-        skipped = true;
-        false
-    });
-    global_modules.retain(|module| packages.iter().any(|package| package.module == *module));
-    skipped
+    }
+    download_global(home, &usable);
+    for item in load(home, workspace).items {
+        let verified = item
+            .packages
+            .iter()
+            .try_for_each(|package| verify_global(pm, home, package, repair));
+        if let Err(error) = verified {
+            skip(home, &item, &error, Vec::new());
+        }
+    }
 }
 
-/// `add_global` for what is or was staged without downloading: a skipped package stays out.
-fn add_cached_global(lock: &mut Lock, workspace: &Path) -> Result<(), Error> {
-    add_global(lock, workspace)?;
-    let Some(cache) = libraries::agentpack_home().map(|home| home.join("cache")) else {
-        return Ok(());
+fn download_global(home: &Path, items: &[crate::launch::global::Selected]) {
+    use crate::launch::global::{cached, skip};
+    let lacking = |packages: &[Package]| -> Vec<Package> {
+        let absent = packages.iter().filter(|package| !cached(home, &package.cache_key));
+        absent.cloned().collect()
     };
+    let wanted: Vec<_> = items
+        .iter()
+        .map(|item| (item, lacking(&item.packages)))
+        .filter(|(_, packages)| !packages.is_empty())
+        .collect();
+    if wanted.is_empty() {
+        return;
+    }
+    let work: Vec<_> = wanted.iter().map(|(_, packages)| packages.clone()).collect();
+    let (send, received) = std::sync::mpsc::channel();
+    let owned = home.to_owned();
+    // A download that outlives the wait is left behind; the cache only ever gets whole entries.
+    std::thread::spawn(move || {
+        for (index, packages) in work.into_iter().enumerate() {
+            // An empty directory is an entry that never arrived.
+            for package in &packages {
+                let _ = fs::remove_dir(owned.join("cache").join(&package.cache_key));
+            }
+            let fetched = libraries::load_pinned("pm")
+                .and_then(|library| library.allocate())
+                .map_err(|error| error.to_string())
+                .and_then(|mut pm| {
+                    let lock = crate::cli::definition::lock::Lock { packages, ..Default::default() };
+                    crate::cli::definition::fetch_missing(&mut pm, &owned, &lock)
+                });
+            if send.send((index, fetched)).is_err() {
+                return;
+            }
+        }
+    });
+    let deadline = Instant::now() + GLOBAL_DOWNLOAD_WAIT;
+    let mut results: std::collections::BTreeMap<_, _> = std::iter::from_fn(|| {
+        received.recv_timeout(deadline.saturating_duration_since(Instant::now())).ok()
+    })
+    .take(wanted.len())
+    .collect();
+    for (index, (item, packages)) in wanted.iter().enumerate() {
+        let missing: Vec<_> = lacking(packages).into_iter().map(|package| package.cache_key).collect();
+        if missing.is_empty() {
+            continue;
+        }
+        let reason = match results.remove(&index) {
+            Some(Err(error)) => format!("its download failed: {error}"),
+            Some(Ok(())) => "its package is not available".into(),
+            None => "its download did not finish in time".into(),
+        };
+        skip(home, item, &reason, missing);
+    }
+}
+
+fn verify_global(pm: &mut Handle, home: &Path, package: &Package, repair: bool) -> Result<(), String> {
+    // Only an explicit `ap sync --repair` replaces content; a Library entry has no download.
+    if repair && !package.module.starts_with("library/") {
+        let mut client = crate::cli::definition::github::Client::new(home);
+        sync::restore_packages(pm, home, std::slice::from_ref(package), true, &mut client)
+            .map_err(|error| error.to_string())?;
+    }
+    let slot = home.join("cache").join(&package.cache_key);
+    if !slot.symlink_metadata().is_ok_and(|info| info.is_dir()) {
+        return Err(format!("cache entry {} is not a directory", slot.display()));
+    }
+    crate::cli::definition::package::verify(pm, home, package).map_err(|error| error.to_string())
+}
+
+/// Drops the global packages that fail a check, for readers that stage nothing.
+fn usable_global(pm: &mut Handle, home: &Path, lock: &mut Lock) {
     let Lock { packages, global_modules, .. } = lock;
     packages.retain(|package| {
         !global_modules.contains(&package.module)
-            || fs::read_dir(cache.join(&package.cache_key)).is_ok_and(|mut entries| entries.next().is_some())
+            || check_pins(pm, std::slice::from_ref(package)).is_ok()
+                && verify_global(pm, home, package, false).is_ok()
     });
-    global_modules.retain(|module| packages.iter().any(|package| package.module == *module));
-    Ok(())
 }
 
 /// A global plugin's server never replaces one that is already there.
@@ -837,6 +926,10 @@ fn validate_selectors(
             Selector::Package(module, path) => {
                 let package = lock.packages.iter().find(|entry| entry.module == *module);
                 if package.is_none() && !manifest.is_some_and(|manifest| manifest.dependencies.contains_key(module)) {
+                    // A global package, which may not load here.
+                    if crate::launch::global::names(&global_home()?).modules.contains(module) {
+                        continue;
+                    }
                     return Err(rejected(format!("mode: unknown package selector target: {module}")));
                 }
                 if let Some(path) = path {
@@ -863,7 +956,9 @@ fn validate_selectors(
                 if let Some(mcp) = authored::mcp(workspace)? {
                     crate::cli::definition::mcp::authored_entries(&mut entries, &mcp, |_, _| {});
                 }
-                if !entries.contains_key(name) && !lock.global_servers.iter().any(|(global, _)| global == name) {
+                if !entries.contains_key(name)
+                    && !crate::launch::global::names(&global_home()?).servers.contains(name)
+                {
                     return Err(rejected(format!("mode: unknown MCP selector target: {name}")));
                 }
             }

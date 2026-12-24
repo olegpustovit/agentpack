@@ -94,9 +94,9 @@ fn a_workspace_gets_the_items_its_remote_and_path_select() {
     let here = format!("local:n1:{}", local.join(".git").display());
     let elsewhere = format!("local:n2:{}", other.join(".git").display());
 
-    assert!(load(&home, &acme).unwrap().digest.is_none(), "no file");
+    assert!(load(&home, &acme).digest.is_none(), "no file");
     write(&home, json!([]));
-    assert!(load(&home, &acme).unwrap().digest.is_none(), "empty file");
+    assert!(load(&home, &acme).digest.is_none(), "empty file");
     write(
         &home,
         json!([
@@ -112,7 +112,7 @@ fn a_workspace_gets_the_items_its_remote_and_path_select() {
             server("foreign", "e", 1, json!({elsewhere: true})),
         ]),
     );
-    let at = |path: &Path| load(&home, path).unwrap();
+    let at = |path: &Path| load(&home, path);
     assert_eq!(commands(&at(&acme)), ["owner", "everywhere"]);
     assert_eq!(
         commands(&at(&acme.join("sub/folder"))),
@@ -189,15 +189,22 @@ fn narrower_then_newer_wins_a_name_and_login_and_records_are_applied() {
     // The gateway's fragment: pack.lock package fields, records as the lock decoder names them.
     newer["lock"] = json!({"packages": [], "mcp_servers": [{"name": "same", "allowUnpinned": true, "treeDigest": "d"}]});
     write(home.path(), json!([old, newer]));
-    let set = load(home.path(), home.path()).unwrap();
+    let set = load(home.path(), home.path());
     assert_eq!(commands(&set), ["newer"]);
     assert_eq!(set.servers[0].1["credential"], "vault-2");
     assert_eq!(
         set.records,
         [json!({"name": "same", "allowUnpinned": true, "treeDigest": "d"})]
     );
-    fs::write(home.path().join(FILE), "{").unwrap();
-    assert!(load(home.path(), home.path()).is_err());
+    // Without a node ID in the file, no folder target can be this machine's.
+    let folder = format!("dir:n1:{}", home.path().canonicalize().unwrap().display());
+    let item = server("folder", "folder", 1, json!({folder: true}));
+    write(home.path(), json!([item]));
+    let work = home.path().join("work");
+    fs::create_dir(&work).unwrap();
+    assert_eq!(commands(&load(home.path(), &work)), ["folder"]);
+    fs::write(home.path().join(FILE), json!({"packages": [item]}).to_string()).unwrap();
+    assert!(load(home.path(), &work).digest.is_none());
 }
 
 #[test]
@@ -215,7 +222,7 @@ fn an_owner_is_the_remote_key_without_its_repository() {
             server("group", "b", 1, json!({"gitlab.example.com/group": true})),
         ]),
     );
-    assert_eq!(commands(&load(root.path(), &nested).unwrap()), ["sub"]);
+    assert_eq!(commands(&load(root.path(), &nested)), ["sub"]);
 }
 
 #[test]
@@ -258,37 +265,148 @@ fn a_global_server_takes_the_vault_login_for_its_url() {
 #[test]
 fn a_session_worker_keeps_the_set_it_started_with() {
     let cell = OnceLock::new();
-    let set = |digest: &str| {
-        Ok(Set {
-            digest: Some(digest.into()),
-            ..Set::default()
-        })
+    let items = |name: &str| {
+        let item = json!({"id": name, "kind": "mcp", "name": name, "server": {"command": name}});
+        vec![select(serde_json::from_value(item).unwrap()).unwrap()]
     };
-    assert_eq!(
-        keep(Some(&cell), || set("first"))
+    for (read, cached, expected) in [
+        ("first", true, "first"),
+        ("second", true, "first"),
+        ("second", false, "second"),
+    ] {
+        let kept = keep(cached.then_some(&cell), || items(read));
+        assert_eq!(kept[0].label, format!("MCP server {expected:?}"));
+    }
+    // What a running chat skipped stays skipped, however old the marker grows.
+    let home = tempfile::tempdir().unwrap();
+    let item = &items("skipped")[0];
+    skip(home.path(), item, "broken", Vec::new());
+    age(home.path(), item);
+    assert_eq!(skip_reason(home.path(), &item.key, true).unwrap(), "broken");
+    assert!(skip_reason(home.path(), &item.key, false).is_none());
+}
+
+fn age(home: &Path, item: &Selected) {
+    fs::File::options()
+        .write(true)
+        .open(home.join(SKIPS).join(&item.key))
+        .unwrap()
+        .set_modified(SystemTime::now() - BACKOFF)
+        .unwrap();
+}
+
+#[test]
+fn a_bad_entry_costs_only_itself() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path();
+    for invalid in ["{", "[]"] {
+        fs::write(home.join(FILE), invalid).unwrap();
+        assert!(load(home, home).digest.is_none(), "{invalid}");
+    }
+    // Unreadable: a directory where the file should be.
+    fs::remove_file(home.join(FILE)).unwrap();
+    fs::create_dir(home.join(FILE)).unwrap();
+    assert!(load(home, home).digest.is_none());
+    fs::remove_dir(home.join(FILE)).unwrap();
+
+    let digest = format!("sha256-tree-v2:{}", "a".repeat(64));
+    let package = |key: &str, content: &str| {
+        json!({"module": "acme/tool", "cache_key": key, "content_hash": content})
+    };
+    let item = |name: &str, fields: Value| {
+        let mut item = json!({"id": name, "kind": "mcp", "name": name, "server": {"command": "run"},
+            "scopes": {"*": true}});
+        item.as_object_mut()
             .unwrap()
-            .digest
-            .as_deref(),
-        Some("first")
+            .extend(fields.as_object().unwrap().clone());
+        item
+    };
+    let skill = |name: &str, lock: Value| item(name, json!({"kind": "skill", "lock": lock}));
+    write(
+        home,
+        json!([
+            item("kind", json!({"kind": "widget"})),
+            item("no-server", json!({"server": null})),
+            item("bad-args", json!({"server": {"command": "run", "args": "x"}})),
+            item("secret", json!({"server": {"command": "run", "env": {"TOKEN": "literal"}}})),
+            item("bad name", json!({})),
+            item("scopes", json!({"scopes": {"*": "yes"}})),
+            skill("lock", json!("oops")),
+            skill("records", json!({"packages": [], "mcp_servers": ["oops"]})),
+            skill("empty", json!({"packages": []})),
+            skill("key", json!({"packages": [package("../../etc", &digest)]})),
+            skill("hash", json!({"packages": [package(&"b".repeat(64), "")]})),
+            skill("v1", json!({"packages": [package(&"b".repeat(64), "sha256-tree-v1:00")]})),
+            item("good", json!({})),
+        ]),
     );
-    assert_eq!(
-        keep(Some(&cell), || set("second"))
-            .unwrap()
-            .digest
-            .as_deref(),
-        Some("first")
+    let set = load(home, home);
+    let names: Vec<_> = set.items.iter().map(|item| item.label.as_str()).collect();
+    assert_eq!(names, ["MCP server \"good\""]);
+}
+
+#[test]
+fn a_skip_lasts_until_its_time_is_up_or_the_content_arrives() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path();
+    write(
+        home,
+        json!([
+            server("a", "a", 1, json!({"*": true})),
+            server("b", "b", 2, json!({"*": true})),
+        ]),
     );
-    assert_eq!(
-        keep(None, || set("second")).unwrap().digest.as_deref(),
-        Some("second")
+    let before = load(home, home);
+    let [b, a] = &before.items[..] else {
+        panic!("two items")
+    };
+    skip(home, a, "broken", Vec::new());
+    skip(home, b, "not there", vec!["c".repeat(64)]);
+    assert!(load(home, home).digest.is_none());
+    age(home, a);
+    assert_eq!(commands(&load(home, home)), ["a"]);
+    let entry = home.join("cache").join("c".repeat(64));
+    fs::create_dir_all(&entry).unwrap();
+    fs::write(entry.join("SKILL.md"), "arrived").unwrap();
+    assert_eq!(commands(&load(home, home)), ["b", "a"]);
+}
+
+#[test]
+fn a_staging_failure_is_traced_to_the_items_that_cause_it() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path();
+    let names = ["bad-a", "good", "bad-b"];
+    write(
+        home,
+        names
+            .iter()
+            .map(|name| server(name, name, 1, json!({"*": true})))
+            .collect(),
     );
+    let staged = || -> Result<Vec<String>, String> {
+        let set = load(home, home);
+        let names: Vec<String> = set.servers.iter().map(|(name, _)| name.clone()).collect();
+        match names.iter().find(|name| name.starts_with("bad")) {
+            Some(name) => Err(format!("cannot stage {name}")),
+            None => Ok(names),
+        }
+    };
+    // The project's own failure is returned as it was, and no item is blamed.
+    let failed = isolate(home, home, || Err::<(), _>("the project is broken"));
+    assert_eq!(failed, Err("the project is broken"));
+    assert_eq!(load(home, home).items.len(), 3);
+    assert_eq!(isolate(home, home, staged).unwrap(), ["good"]);
+    assert_eq!(staged().unwrap(), ["good"]);
 }
 
 /// Runs in its own process, so that the Agentpack home and user home are the fixture's.
+const CONNECTIONS: &str = "AP_TEST_CONNECTIONS";
+
 #[cfg(unix)]
 #[test]
 fn every_agent_stages_global_packages_below_the_project() {
     const CHILD: &str = "AP_TEST_GLOBAL_PACKAGES";
+    // One byte per connection the silent proxy took.
     if let Some(root) = std::env::var_os(CHILD) {
         return staged(Path::new(&root));
     }
@@ -308,6 +426,16 @@ fn every_agent_stages_global_packages_below_the_project() {
     )
     .unwrap();
     fs::create_dir(root.join("user")).unwrap();
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let silent_count = tempfile::NamedTempFile::new().unwrap();
+    let (accepting, mut log) = (silent.try_clone().unwrap(), silent_count.reopen().unwrap());
+    std::thread::spawn(move || {
+        let mut held = Vec::new();
+        for stream in accepting.incoming().flatten() {
+            std::io::Write::write_all(&mut log, b".").unwrap();
+            held.push(stream);
+        }
+    });
     let output = Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
@@ -322,6 +450,10 @@ fn every_agent_stages_global_packages_below_the_project() {
         .env("AGENTPACK_STAGING_ROOT", root.join("staging"))
         .env("AGENTPACK_ACTIVE_PROBES", "0")
         .env("OPENCODE_PATH", &opencode)
+        // Stands for a GitHub that never answers; no request leaves this machine.
+        .env("HTTPS_PROXY", format!("http://{}", silent.local_addr().unwrap()))
+        .env("GITHUB_TOKEN", "unused")
+        .env(CONNECTIONS, silent_count.path())
         .env(CHILD, &root)
         .output()
         .unwrap();
@@ -552,43 +684,131 @@ fn staged(root: &Path) {
     items(json!([server("added", "added", 2, json!({"*": true}))]));
     assert_ne!(stamp(), before);
 
-    // A global package that cannot be downloaded is left out; the launch still starts.
+    // Every global item that cannot be used is left out; the launch starts with the rest, and
+    // the next one is warm.
+    let launch = |target: &str| {
+        prepare_for_worker(&plain, &plain, "default", target)
+            .unwrap_or_else(|error| panic!("{target}: {error}"))
+    };
+    let staged_text = |needle: &str| {
+        let prepared = launch("claude");
+        contains(&prepared.staged, needle, 0)
+    };
+    let launches_warm_without = |needle: &str| {
+        assert!(!staged_text(needle), "{needle} was staged");
+        for target in ["claude", "codex"] {
+            let first = launch(target);
+            let second = launch(target);
+            assert_eq!(first.staged, second.staged, "{needle}: {target} restaged");
+            assert_eq!(current_launch_stamp(&plain, &plain, "default", target).unwrap(), second.stamp);
+        }
+        assert!(staged_text("LIBRARY-SKILL"), "{needle}: the good items are gone");
+    };
+    let only = |name: &str, packages: Value| {
+        let item = json!({"id": name, "kind": "skill", "name": name, "scopes": {"*": true},
+            "lock": {"packages": packages}});
+        items(json!([item]));
+    };
+    let entry = |package: &Value| home.join("cache").join(package["cache_key"].as_str().unwrap());
+
+    // Not downloadable: no GitHub source, and a Library revision that has not replicated.
     let mut missing = skill('c', "global/missing", "MISSING-SKILL");
     missing["name"] = "missing".into();
-    fs::remove_dir_all(home.join("cache").join("c".repeat(64))).unwrap();
+    fs::remove_dir_all(entry(&missing)).unwrap();
+    only("missing", json!([missing]));
+    launches_warm_without("MISSING-SKILL");
     let gone = library("gone", "GONE-SKILL");
-    fs::remove_dir_all(home.join("cache").join(gone["cache_key"].as_str().unwrap())).unwrap();
-    items(
-        json!([{"id": "9", "kind": "skill", "name": "missing", "scopes": {"*": true},
-        "lock": {"packages": [missing, gone]}}]),
-    );
-    for target in ["claude", "codex"] {
-        let prepared = prepare_for_worker(&plain, &plain, "default", target)
-            .unwrap_or_else(|error| panic!("{target}: {error}"));
-        assert_eq!(
-            current_launch_stamp(&plain, &plain, "default", target).unwrap(),
-            prepared.stamp
-        );
-    }
-    let mut pm = crate::libraries::load_pinned("pm")
-        .unwrap()
-        .allocate()
-        .unwrap();
-    let options = crate::pm::frozen::SyncOptions {
-        reuse: true,
-        allow_unverified: true,
-        ..Default::default()
-    };
-    crate::pm::frozen::synchronize(&mut pm, &project, &project, "default", options).unwrap();
+    fs::remove_dir_all(entry(&gone)).unwrap();
+    only("gone", json!([gone]));
+    launches_warm_without("GONE-SKILL");
 
-    items(json!([]));
-    fs::write(
-        home.join("cache").join("a".repeat(64)).join("SKILL.md"),
-        "TAMPERED",
-    )
-    .unwrap();
-    let Err(error) = prepare_for_worker(&plain, &plain, "default", "claude") else {
-        panic!("a tampered global package was staged");
+    // A pin whose cache_key is not its source's.
+    let mut wrong = library("wrong", "WRONG-SKILL");
+    wrong["cache_key"] = "d".repeat(64).into();
+    only("wrong", json!([wrong]));
+    launches_warm_without("WRONG-SKILL");
+
+    // Packages that cannot be staged: no marker, and a manifest that is not JSON.
+    let package = |name: &str, path: &str, body: &str| {
+        let key = hex(&Sha256::digest(name));
+        let file = home.join("cache").join(&key).join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, body).unwrap();
+        let digest = hex(&Sha256::digest(format!("f\0{path}\0{}\0{body}", body.len())));
+        json!({"module": format!("global/{name}"), "name": name, "kind": "plugin", "owner": "path", "repo": name,
+            "url": format!("file:///{name}"), "cache_key": key, "content_hash": format!("sha256-tree-v2:{digest}")})
     };
-    assert!(error.contains("expected sha256-tree-v2:"), "{error}");
+    let unmarked = package("unmarked", "README.md", "UNMARKED");
+    only("unmarked", json!([unmarked]));
+    launches_warm_without("UNMARKED");
+    let garbled = package("garbled", ".claude-plugin/plugin.json", "GARBLED");
+    only("garbled", json!([garbled]));
+    launches_warm_without("GARBLED");
+
+    // Cached content that fails verification is neither loaded nor repaired.
+    let tampered = skill('e', "global/tampered", "TAMPERED-SKILL");
+    let file = entry(&tampered).join("SKILL.md");
+    only("tampered", json!([tampered]));
+    fs::write(&file, "CHANGED-BY-SOMEONE").unwrap();
+    launches_warm_without("CHANGED-BY-SOMEONE");
+    assert_eq!(fs::read_to_string(&file).unwrap(), "CHANGED-BY-SOMEONE");
+
+    // A download that does not answer: the launch waits for it once, then stays warm without
+    // trying again, and picks the package up as soon as something else has cached it.
+    let commit = "1".repeat(40);
+    let mut slow = package("slow", ".claude-plugin/plugin.json", "{\"name\":\"slow\"}");
+    let cached = entry(&slow);
+    let key = hex(&Sha256::digest(format!("github:acme/slow\0\0{commit}")));
+    for (field, value) in [
+        ("module", "github.com/acme/slow"),
+        ("owner", "acme"),
+        ("url", "https://github.com/acme/slow"),
+        ("commit", &commit),
+        ("cache_key", &key),
+    ] {
+        slow[field] = value.into();
+    }
+    only("slow", json!([slow]));
+    let connections = || fs::read(std::env::var_os(CONNECTIONS).unwrap()).unwrap().len();
+    assert_eq!(connections(), 0);
+    let started = std::time::Instant::now();
+    launch("claude");
+    assert!(started.elapsed() < std::time::Duration::from_secs(3), "{:?}", started.elapsed());
+    let tried = connections();
+    assert!(tried > 0, "the download did not go through the proxy");
+    launches_warm_without("acme/slow");
+    assert_eq!(connections(), tried, "the download was retried");
+    let before = launch("claude").staged;
+    fs::rename(&cached, home.join("cache").join(&key)).unwrap();
+    assert_ne!(launch("claude").staged, before, "the arrived package was not picked up");
+
+    // Items the project already has are left to the project.
+    items(json!([server("collides", "shared", 2, json!({"*": true}))]));
+    let prepared = prepare_for_worker(&project, &project, "default", "claude").unwrap();
+    let mcp: Value =
+        serde_json::from_slice(&fs::read(prepared.plugin_dir.join(".mcp.json")).unwrap()).unwrap();
+    assert_eq!(mcp["mcpServers"]["shared"]["command"], "project-shared");
+
+    // A mode may name a global server or package, also one that is not loaded here or at all.
+    items(json!([
+        server("elsewhere", "elsewhere", 2, json!({"github.com/acme": true})),
+        {"id": "gone", "kind": "skill", "name": "gone", "scopes": {"*": true}, "lock": {"packages": [gone]}},
+    ]));
+    let manifest = format!(
+        "name = 'p'\n[modes.pick]\nbase = 'none'\nenable = ['mcp:elsewhere', 'mcp:global-tool', 'package:{}', 'package:global/pdf']\n",
+        gone["module"].as_str().unwrap()
+    );
+    fs::write(plain.join("agentpack.toml"), manifest).unwrap();
+    let prepared = prepare_for_worker(&plain, &plain, "pick", "claude")
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert!(contains(&prepared.staged, "global-tool", 0));
+    assert!(!contains(&prepared.staged, "LIBRARY-SKILL", 0), "the mode picked no such package");
+    fs::remove_file(plain.join("agentpack.toml")).unwrap();
+
+    // A file nothing can read costs all of them and nothing else.
+    fs::write(home.join(FILE), "{").unwrap();
+    for target in ["claude", "codex"] {
+        launch(target);
+    }
+    assert!(!staged_text("GLOBAL-SKILL"));
 }

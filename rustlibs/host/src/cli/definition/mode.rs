@@ -350,6 +350,10 @@ pub(super) fn validate_selector(selector: &Selector, project: &Value, lock: Opti
         Selector::Package(module, rel) => {
             let pkg = lock.and_then(|lock| lock.packages.iter().find(|p| p.module == *module));
             if pkg.is_none() && project["dependencies"].get(module).is_none() {
+                // A global package, which may not load here.
+                if crate::launch::global::names(home).modules.contains(module) {
+                    return Ok(());
+                }
                 return Err(format!("mode: unknown package selector target: {module}"));
             }
             if let Some(rel) = rel {
@@ -361,7 +365,8 @@ pub(super) fn validate_selector(selector: &Selector, project: &Value, lock: Opti
         }
         Selector::Mcp(name) => {
             if project["mcp"]["servers"].get(name).is_none() && !lock.is_some_and(|lock|
-                super::mcp::entries(home, workspace, lock, project).contains_key(name)) {
+                super::mcp::entries(home, workspace, lock, project).contains_key(name))
+                && !crate::launch::global::names(home).servers.contains(name) {
                 return Err(format!("mode: unknown MCP selector target: {name}"));
             }
         }

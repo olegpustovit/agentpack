@@ -98,6 +98,7 @@ fn selected(
     let raw_manifest = document(&definition.join("agentpack.toml"))?;
     let mut lock = read_lock(&mut pm, raw_lock.as_deref())?;
     add_cached_global(&mut lock, workspace)?;
+    super::usable_global(&mut pm, &home, &mut lock);
     check_pins(&mut pm, &lock.packages)?;
     let manifest = raw_manifest
         .as_deref()

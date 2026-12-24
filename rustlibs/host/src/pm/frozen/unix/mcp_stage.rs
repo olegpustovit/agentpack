@@ -34,6 +34,8 @@ pub(super) fn finish_with_warnings(
         // The project's own entry wins; this replaces only a global plugin's server.
         if entries.get(name).is_none_or(|entry| entry.module.as_ref().is_some_and(|module| lock.is_global(module))) {
             entries.insert(name.clone(), Entry { source: "global", module: None, server: server.clone() });
+        } else {
+            crate::launch::global::warn(&format!("MCP server {name:?}"), "this project already defines it");
         }
     }
     apply_enabled(&mut entries, project);

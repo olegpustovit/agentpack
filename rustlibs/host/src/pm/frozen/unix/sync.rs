@@ -98,13 +98,13 @@ pub(in crate::pm::frozen) fn synchronize(
     };
     // What gets staged: the project's packages and the global ones that apply here.
     let mut staging = read_lock(pm, lock_bytes.as_deref())?;
-    let global_digest = || crate::launch::global::load(&builder.home, workspace).map(|set| set.digest).map_err(rejected);
-    let global = global_digest()?;
-    add_global(&mut staging, workspace)?;
-    check_pins(pm, &staging.packages)?;
     let repair = options.repair && !options.frozen;
     restore_packages(pm, &builder.home, &lock.packages, repair, &mut client)?;
-    let skipped = super::restore_global(pm, &builder.home, &mut staging, repair);
+    super::admit_global(pm, &builder.home, workspace, repair);
+    let global_digest = || crate::launch::global::load(&builder.home, workspace).digest;
+    let global = global_digest();
+    add_global(&mut staging, workspace)?;
+    check_pins(pm, &staging.packages)?;
     let mut report = || -> Result<_, Error> {
         let entries = if options.count_cache_entries { client.entry_count()? } else { 0 };
         Ok((skills, plugins, entries))
@@ -136,7 +136,7 @@ pub(in crate::pm::frozen) fn synchronize(
     ).map_err(rejected);
     let inputs_unchanged = || -> Result<bool, Error> {
         Ok(document(&manifest_path)? == manifest_bytes && document(&lock_path)? == lock_bytes
-            && global_digest()? == global
+            && global_digest() == global
             && launch_state::cache_stamp(&cache, &staging.packages)? == stamp)
     };
     if options.reuse && !options.frozen && options.ejected_files.is_empty()
@@ -192,8 +192,7 @@ pub(in crate::pm::frozen) fn synchronize(
             .then(|| crate::launch::cursor::Overlay::install(None, &builder.state, workspace))
             .transpose()?;
         let digest = materialization(root)?;
-        // Without a record the next sync cannot reuse a generation that lacks a skipped package.
-        let synced = (options.ejected_files.is_empty() && !skipped)
+        let synced = options.ejected_files.is_empty()
             .then(|| synced_record(&context, &digest, options.strict_external)).transpose()?;
         let materialized = serde_json::to_string(&super::provenance::Materialized { digest })
             .map_err(|error| rejected(error.to_string()))?;

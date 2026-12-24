@@ -3,6 +3,7 @@ mod eject;
 pub(crate) mod environment;
 mod extra;
 pub(crate) mod github;
+mod global;
 pub(crate) mod lock;
 pub(crate) mod mcp;
 pub(crate) mod mode;
@@ -73,6 +74,12 @@ pub(super) fn run(inv: &Invocation) -> Result<(), Failure> {
             inv.global("quiet") == "true",
         )?;
         return Ok(());
+    }
+    // `--global` needs no project, so it must not resolve one.
+    if matches!(inv.command.path, "add" | "remove" | "update" | "mcp add" | "mcp remove")
+        && (inv.flag("global") == "true" || inv.changed("owner"))
+    {
+        return global::run(inv);
     }
     let mut roots = Roots::resolve(inv)?;
     let action = inv.command.path;
@@ -389,7 +396,7 @@ impl Roots {
         let workspace = selected_workspace(inv)?;
         let allow_missing = matches!(
             inv.command.path,
-            "add" | "config compare" | "support export"
+            "add" | "mcp list" | "config compare" | "support export"
         ) || inv.command.raw || super::ancestor("env", inv.command.path);
         let mut require_definition = !allow_missing || !explicit.is_empty() || !env.is_empty();
         let definition = if let Some(environment) = environment {

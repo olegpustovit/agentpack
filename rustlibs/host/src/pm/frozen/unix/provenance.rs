@@ -281,10 +281,7 @@ fn staged_base(
             Err(_) => return Err("unsafe MCP staging input"),
         }
     }
-    if let Some(digest) = crate::launch::global::load(home, workspace)
-        .map_err(|_| "cannot read global packages")?
-        .digest
-    {
+    if let Some(digest) = crate::launch::global::load(home, workspace).digest {
         context.update(format!("\0global\0{digest}"));
     }
     let staging_root = env_string("AGENTPACK_STAGING_ROOT")?;

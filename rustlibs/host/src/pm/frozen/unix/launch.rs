@@ -25,7 +25,7 @@ pub(in crate::pm::frozen) fn prepare(
     mode: &str,
     strict_external: bool,
     companions: &[u8],
-    render_mcp: impl FnOnce(&Path, &serde_json::Value) -> Result<(), String>,
+    mut render_mcp: impl FnMut(&Path, &serde_json::Value) -> Result<(), String>,
 ) -> Result<Prepared, Error> {
     prepare_target(
         project,
@@ -77,7 +77,7 @@ pub(in crate::pm::frozen) fn prepare_omp(
     mode: &str,
     strict_external: bool,
     inherited: &[PathBuf],
-    render: impl FnOnce(&Path, Option<&serde_json::Value>) -> Result<(), String>,
+    mut render: impl FnMut(&Path, Option<&serde_json::Value>) -> Result<(), String>,
 ) -> Result<Prepared, Error> {
     prepare_target(
         project,
@@ -111,8 +111,8 @@ pub(in crate::pm::frozen) fn prepare_agy<T>(
     strict_external: bool,
     inherited: &[PathBuf],
     verify: impl FnOnce(&Path, &Path) -> Result<bool, String>,
-    render: impl FnOnce(&Path, &Path, Option<&serde_json::Value>) -> Result<T, String>,
-    finish: impl FnOnce(T) -> Result<(), String>,
+    mut render: impl FnMut(&Path, &Path, Option<&serde_json::Value>) -> Result<T, String>,
+    finish: impl FnMut(T) -> Result<(), String>,
 ) -> Result<Prepared, Error> {
     prepare_target(
         project,
@@ -145,12 +145,12 @@ pub(in crate::pm::frozen) fn prepare_codex<T>(
     strict_external: bool,
     inherited: &[PathBuf],
     verify: impl FnOnce(&Path, &Path) -> Result<bool, String>,
-    render: impl FnOnce(
+    mut render: impl FnMut(
         &Path,
         &Path,
         &mut crate::libraries::Handle,
     ) -> Result<(PathBuf, T), String>,
-    finish: impl FnOnce(T) -> Result<(), String>,
+    finish: impl FnMut(T) -> Result<(), String>,
 ) -> Result<Prepared, Error> {
     prepare_target(
         project,
@@ -176,8 +176,8 @@ pub(in crate::pm::frozen) fn prepare_grok<T>(
     strict_external: bool,
     inherited: &[PathBuf],
     verify: impl FnOnce(&Path, &Path) -> Result<bool, String>,
-    render: impl FnOnce(&Path, &Path, Option<&serde_json::Value>) -> Result<T, String>,
-    finish: impl FnOnce(T) -> Result<(), String>,
+    mut render: impl FnMut(&Path, &Path, Option<&serde_json::Value>) -> Result<T, String>,
+    finish: impl FnMut(T) -> Result<(), String>,
 ) -> Result<Prepared, Error> {
     prepare_target(
         project,
@@ -209,7 +209,7 @@ pub(in crate::pm::frozen) fn prepare_cursor(
     mode: &str,
     inherited: &[PathBuf],
     verify: impl FnOnce(&Path, &Path) -> Result<bool, String>,
-    render: impl FnOnce(&Path, &mut crate::libraries::Handle, Option<&serde_json::Value>) -> Result<(), String>,
+    mut render: impl FnMut(&Path, &mut crate::libraries::Handle, Option<&serde_json::Value>) -> Result<(), String>,
 ) -> Result<Prepared, Error> {
     prepare_target(
         project,
@@ -243,7 +243,7 @@ pub(in crate::pm::frozen) fn prepare_opencode(
     strict_external: bool,
     inherited: &[PathBuf],
     verify: impl FnOnce(&Path) -> bool,
-    render: impl FnOnce(&Path, Option<&serde_json::Value>) -> Result<(), String>,
+    mut render: impl FnMut(&Path, Option<&serde_json::Value>) -> Result<(), String>,
 ) -> Result<Prepared, Error> {
     prepare_target(
         project,
@@ -280,12 +280,12 @@ fn prepare_target<T>(
     inherited: &[PathBuf],
     required: &[&str],
     verify: impl FnOnce(&Path, &Path) -> Result<bool, String>,
-    stage: impl FnOnce(
+    mut stage: impl FnMut(
         &Path,
         &Path,
         &mut crate::libraries::Handle,
     ) -> Result<(PathBuf, T), Error>,
-    finish: impl FnOnce(T) -> Result<(), String>,
+    mut finish: impl FnMut(T) -> Result<(), String>,
 ) -> Result<Prepared, Error> {
     let component = crate::cli::definition::mode_component(mode);
     let builder = Builder::open_launch(project, &component)?;
@@ -417,90 +417,93 @@ fn prepare_target<T>(
         check_pins(&mut pm, &lock.packages)?;
         super::staging_profile(workspace, manifest.as_ref(), &lock, mode, true, true)?;
     }
-    let global_digest = || crate::launch::global::load(&builder.home, workspace).map(|set| set.digest).map_err(rejected);
-    let global = global_digest()?;
-    super::add_global(&mut lock, workspace)?;
-    check_pins(&mut pm, &lock.packages)?;
-    super::restore_global(&mut pm, &builder.home, &mut lock, false);
-    let stamp = launch_state::cache_stamp(&cache, &lock.packages)?;
-    super::check_unverified(project, &lock, true)?;
-    let authored = super::authored::Authored::read(&mut pm, workspace)?;
-    let reservation = builder.reserve()?;
-    let result = (|| {
-        let root = &reservation.root;
-        let bundle = root.join(bundle);
-        let parent = bundle.parent().unwrap();
-        fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
-        let (bundle, staged) = stage(&bundle, &builder.state, &mut pm)?;
-        let selected = super::Selection::new(manifest.as_ref().and_then(|manifest| manifest.modes.get(mode))).map_err(rejected)?;
-        let ejected_files = std::collections::BTreeSet::new();
-        authored.write(workspace, target, &bundle, false, &selected, &ejected_files)?;
-        use crate::launch::staging::collisions::Collisions;
-        let native = Collisions::read(workspace, target, &ejected_files).map_err(|error| io_error(workspace, error))?;
-        native.apply(&bundle, target).map_err(|error| io_error(&bundle, error))?;
-        write_inventory(&mut pm, &project.join(".agents"), root, [(target, bundle.as_path())])?;
-        authored.validate(&mut pm, workspace)?;
-        if document(&project.join("pack.lock"))? != raw_lock
-            || document(&project.join("agentpack.toml"))? != raw_manifest
-            || launch_state::cache_stamp(&cache, &lock.packages)? != stamp
-            || global_digest()? != global
-        {
-            return Err(rejected(
-                "project definition or cache changed during staging",
-            ));
-        }
-        let cursor_overlay = if target == "cursor" {
-            Some(crate::launch::cursor::Overlay::install(Some(&bundle), &builder.state, workspace)?)
-        } else if active_cursor && !strict_external {
-            Some(crate::launch::cursor::Overlay::install(None, &builder.state, workspace)?)
-        } else {
-            None
-        };
-        let (materialized, launch, stamp) = records_for(root, &stamp)?;
-        if native != Collisions::read(workspace, target, &ejected_files).map_err(|error| io_error(workspace, error))? {
-            return Err(rejected("native artifacts changed during staging"));
-        }
-        if target == "codex" {
-            finish(staged)?;
-            publication::publish_target(&builder, root, target, record, &materialized, &launch)?;
-        } else {
-            if target == "claude" && mode == "default" {
-                publication::publish_launch(&builder, root, materialized, launch)?;
+    super::admit_global(&mut pm, &builder.home, workspace, false);
+    crate::launch::global::isolate(&builder.home, workspace, || {
+        let mut lock = super::read_lock(&mut pm, raw_lock.as_deref())?;
+        let global_digest = || crate::launch::global::load(&builder.home, workspace).digest;
+        let global = global_digest();
+        super::add_global(&mut lock, workspace)?;
+        check_pins(&mut pm, &lock.packages)?;
+        let stamp = launch_state::cache_stamp(&cache, &lock.packages)?;
+        super::check_unverified(project, &lock, true)?;
+        let authored = super::authored::Authored::read(&mut pm, workspace)?;
+        let reservation = builder.reserve()?;
+        let result = (|| {
+            let root = &reservation.root;
+            let bundle = root.join(bundle);
+            let parent = bundle.parent().unwrap();
+            fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
+            let (bundle, staged) = stage(&bundle, &builder.state, &mut pm)?;
+            let selected = super::Selection::new(manifest.as_ref().and_then(|manifest| manifest.modes.get(mode))).map_err(rejected)?;
+            let ejected_files = std::collections::BTreeSet::new();
+            authored.write(workspace, target, &bundle, false, &selected, &ejected_files)?;
+            use crate::launch::staging::collisions::Collisions;
+            let native = Collisions::read(workspace, target, &ejected_files).map_err(|error| io_error(workspace, error))?;
+            native.apply(&bundle, target).map_err(|error| io_error(&bundle, error))?;
+            write_inventory(&mut pm, &project.join(".agents"), root, [(target, bundle.as_path())])?;
+            authored.validate(&mut pm, workspace)?;
+            if document(&project.join("pack.lock"))? != raw_lock
+                || document(&project.join("agentpack.toml"))? != raw_manifest
+                || launch_state::cache_stamp(&cache, &lock.packages)? != stamp
+                || global_digest() != global
+            {
+                return Err(rejected(
+                    "project definition or cache changed during staging",
+                ));
+            }
+            let cursor_overlay = if target == "cursor" {
+                Some(crate::launch::cursor::Overlay::install(Some(&bundle), &builder.state, workspace)?)
+            } else if active_cursor && !strict_external {
+                Some(crate::launch::cursor::Overlay::install(None, &builder.state, workspace)?)
             } else {
-                publication::publish_target(
-                    &builder,
-                    root,
-                    target,
-                    record,
-                    &materialized,
-                    &launch,
-                )?;
+                None
+            };
+            let (materialized, launch, stamp) = records_for(root, &stamp)?;
+            if native != Collisions::read(workspace, target, &ejected_files).map_err(|error| io_error(workspace, error))? {
+                return Err(rejected("native artifacts changed during staging"));
             }
-            finish(staged)?;
-        }
-        if let Some(overlay) = cursor_overlay {
-            overlay.commit()?;
-        }
-        Ok(stamp)
-    })();
-    let stamp = match result {
-        Ok(stamp) => stamp,
-        Err(error) => {
-            if !publication::referenced(&builder, &reservation.root, record) {
-                reservation.discard()?;
+            if target == "codex" {
+                finish(staged)?;
+                publication::publish_target(&builder, root, target, record, &materialized, &launch)?;
+            } else {
+                if target == "claude" && mode == "default" {
+                    publication::publish_launch(&builder, root, materialized, launch)?;
+                } else {
+                    publication::publish_target(
+                        &builder,
+                        root,
+                        target,
+                        record,
+                        &materialized,
+                        &launch,
+                    )?;
+                }
+                finish(staged)?;
             }
-            return Err(error);
-        }
-    };
-    let (root, lease) = reservation.into_lease();
-    #[cfg(unix)]
-    super::leftovers::mark(project, &builder, target);
-    builder.tidy(target, std::time::Duration::ZERO, true);
-    Ok(Prepared {
-        root,
-        warm: false,
-        stamp,
-        _lease: lease,
+            if let Some(overlay) = cursor_overlay {
+                overlay.commit()?;
+            }
+            Ok(stamp)
+        })();
+        let stamp = match result {
+            Ok(stamp) => stamp,
+            Err(error) => {
+                if !publication::referenced(&builder, &reservation.root, record) {
+                    reservation.discard()?;
+                }
+                return Err(error);
+            }
+        };
+        let (root, lease) = reservation.into_lease();
+        #[cfg(unix)]
+        super::leftovers::mark(project, &builder, target);
+        builder.tidy(target, std::time::Duration::ZERO, true);
+        Ok(Prepared {
+            root,
+            warm: false,
+            stamp,
+            _lease: lease,
+        })
     })
 }
 

@@ -318,6 +318,8 @@ fn background(
             if cache::advertise(&mut db, home).is_err() {
                 failure(&logs, "gateway.content_locations", "verify cache locations")
             }
+            // Retries what a global package still lacks, without waiting for its file to change.
+            super::projects::global::fetch_pins(&mut db, home);
         }
         if projects_at <= Instant::now() {
             projects_at = Instant::now() + Duration::from_secs(60);

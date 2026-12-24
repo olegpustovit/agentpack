@@ -136,7 +136,7 @@ pub(crate) fn prepare_claude(
     mode: &str,
     strict_external: bool,
     companions: &[u8],
-    render_mcp: impl FnOnce(&Path, &serde_json::Value) -> Result<(), String>,
+    render_mcp: impl FnMut(&Path, &serde_json::Value) -> Result<(), String>,
 ) -> Result<unix::launch::Prepared, String> {
     unix::launch::prepare(project, workspace, mode, strict_external, companions, render_mcp)
         .map_err(launch_error)
@@ -149,7 +149,7 @@ pub(crate) fn prepare_omp(
     mode: &str,
     strict_external: bool,
     inherited: &[std::path::PathBuf],
-    render: impl FnOnce(&Path, Option<&serde_json::Value>) -> Result<(), String>,
+    render: impl FnMut(&Path, Option<&serde_json::Value>) -> Result<(), String>,
 ) -> Result<unix::launch::Prepared, String> {
     unix::launch::prepare_omp(project, workspace, mode, strict_external, inherited, render).map_err(launch_error)
 }
@@ -162,8 +162,8 @@ pub(crate) fn prepare_agy<T>(
     strict_external: bool,
     inherited: &[std::path::PathBuf],
     verify: impl FnOnce(&Path, &Path) -> Result<bool, String>,
-    render: impl FnOnce(&Path, &Path, Option<&serde_json::Value>) -> Result<T, String>,
-    finish: impl FnOnce(T) -> Result<(), String>,
+    render: impl FnMut(&Path, &Path, Option<&serde_json::Value>) -> Result<T, String>,
+    finish: impl FnMut(T) -> Result<(), String>,
 ) -> Result<unix::launch::Prepared, String> {
     unix::launch::prepare_agy(project, workspace, mode, strict_external, inherited, verify, render, finish)
         .map_err(launch_error)
@@ -177,12 +177,12 @@ pub(crate) fn prepare_codex<T>(
     strict_external: bool,
     inherited: &[std::path::PathBuf],
     verify: impl FnOnce(&Path, &Path) -> Result<bool, String>,
-    render: impl FnOnce(
+    render: impl FnMut(
         &Path,
         &Path,
         &mut crate::libraries::Handle,
     ) -> Result<(std::path::PathBuf, T), String>,
-    finish: impl FnOnce(T) -> Result<(), String>,
+    finish: impl FnMut(T) -> Result<(), String>,
 ) -> Result<unix::launch::Prepared, String> {
     unix::launch::prepare_codex(project, workspace, mode, strict_external, inherited, verify, render, finish)
         .map_err(launch_error)
@@ -196,8 +196,8 @@ pub(crate) fn prepare_grok<T>(
     strict_external: bool,
     inherited: &[std::path::PathBuf],
     verify: impl FnOnce(&Path, &Path) -> Result<bool, String>,
-    render: impl FnOnce(&Path, &Path, Option<&serde_json::Value>) -> Result<T, String>,
-    finish: impl FnOnce(T) -> Result<(), String>,
+    render: impl FnMut(&Path, &Path, Option<&serde_json::Value>) -> Result<T, String>,
+    finish: impl FnMut(T) -> Result<(), String>,
 ) -> Result<Prepared, String> {
     unix::launch::prepare_grok(project, workspace, mode, strict_external, inherited, verify, render, finish)
         .map_err(launch_error)
@@ -210,7 +210,7 @@ pub(crate) fn prepare_cursor(
     mode: &str,
     inherited: &[std::path::PathBuf],
     verify: impl FnOnce(&Path, &Path) -> Result<bool, String>,
-    render: impl FnOnce(&Path, &mut crate::libraries::Handle, Option<&serde_json::Value>) -> Result<(), String>,
+    render: impl FnMut(&Path, &mut crate::libraries::Handle, Option<&serde_json::Value>) -> Result<(), String>,
 ) -> Result<unix::launch::Prepared, String> {
     unix::launch::prepare_cursor(project, workspace, mode, inherited, verify, render).map_err(launch_error)
 }
@@ -223,7 +223,7 @@ pub(crate) fn prepare_opencode(
     strict_external: bool,
     inherited: &[std::path::PathBuf],
     verify: impl FnOnce(&Path) -> bool,
-    render: impl FnOnce(&Path, Option<&serde_json::Value>) -> Result<(), String>,
+    render: impl FnMut(&Path, Option<&serde_json::Value>) -> Result<(), String>,
 ) -> Result<Prepared, String> {
     unix::launch::prepare_opencode(project, workspace, mode, strict_external, inherited, verify, render)
         .map_err(launch_error)

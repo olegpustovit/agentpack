@@ -23,14 +23,17 @@ pub(super) fn run(
     let quiet = inv.global("quiet") == "true";
     if action == "list" {
         no_args(args, 1)?;
-        let global = crate::launch::global::load(home, &super::selected_workspace(inv)?)?;
-        let lock = lock
-            .or_else(|| global.digest.is_some().then(Lock::default))
-            .ok_or_else(|| super::package::missing_lock(root))?;
-        let project_mcp = project.as_ref().map_or(&Value::Null, |project| &project["mcp"]);
-        let mut merged = entries(home, root, &lock, project.as_ref().unwrap_or(&Value::Null));
+        // A folder with no definition still lists the global servers.
+        let lock = match lock {
+            Some(lock) => lock,
+            None if manifest.is_none() => Lock::default(),
+            None => return Err(super::package::missing_lock(root).into()),
+        };
+        let global = crate::launch::global::load(home, &super::selected_workspace(inv)?);
+        let project = project.unwrap_or_default();
+        let mut merged = entries(home, root, &lock, &project);
         let records_of_global = global.records.clone();
-        add_global_entries(&mut merged, home, &lock, global, project_mcp);
+        add_global_entries(&mut merged, home, &lock, global, &project["mcp"]);
         if merged.is_empty() {
             println!("No MCP servers configured.");
         }
@@ -131,7 +134,7 @@ pub(super) fn run(
     Ok(())
 }
 
-fn cli_server(inv: &Invocation, args: &[&str]) -> Result<String, String> {
+pub(super) fn cli_server(inv: &Invocation, args: &[&str]) -> Result<String, String> {
     if inv.dash.map_or(args.len() > 1, |dash| dash > 1) {
         return Err(format!(
             "unexpected argument {:?}; pass server arguments after --",

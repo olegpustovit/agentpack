@@ -101,6 +101,8 @@ pub(super) static GLOBAL: &[Flag] = flags![
 pub(super) static COMMANDS: &[Command] = &[
     command!("", "ap", "Pin skills and plugins for every coding agent", run = true),
     command!("add", "add SPEC", "Add and pin a package dependency", run = true, flags = flags![
+        ("global", "", Bool, "false", "keep it in your global packages, which new chats on every machine load", false),
+        ("owner", "", Array, "[]", "with --global, load only in this GitHub owner's repositories (OWNER, repeatable)", false),
         ("plugin", "", String, "", "add only the plugin of this name from the marketplace catalog at SPEC (without it, every plugin the catalog lists is added) (NAME)", false),
     ]),
     command!("agent", "agent [ARGS...]", "Launch Cursor Agent with a staged HOME", raw = true, run = true, aliases = &["cursor-agent"]),
@@ -275,7 +277,9 @@ pub(super) static COMMANDS: &[Command] = &[
         ("allow-unpinned", "", Bool, "false", "record the server as unpinned when its registry is unreachable", false),
         ("command", "", String, "", "server executable (local server) (COMMAND)", false),
         ("env", "", Array, "[]", "environment passed to the server (KEY=VALUE, repeatable)", false),
+        ("global", "", Bool, "false", "keep it in your global packages, which new chats on every machine load", false),
         ("header", "", Array, "[]", "header sent to the remote server (KEY=VALUE, repeatable)", false),
+        ("owner", "", Array, "[]", "with --global, load only in this GitHub owner's repositories (OWNER, repeatable)", false),
         ("type", "", String, "", "remote transport, such as http or sse (default http) (TYPE)", false),
         ("url", "", String, "", "remote server URL (instead of --command) (URL)", false),
     ]),
@@ -289,7 +293,9 @@ pub(super) static COMMANDS: &[Command] = &[
         ("var", "", Array, "[]", "store environment variables (read hidden) for local servers that name --label (NAME, repeatable)", false),
     ]),
     command!("mcp logout", "logout CONNECTION", "Remove an MCP connection from every node", run = true),
-    command!("mcp remove", "remove NAME", "Remove an MCP server", run = true),
+    command!("mcp remove", "remove NAME", "Remove an MCP server", run = true, flags = flags![
+        ("global", "", Bool, "false", "remove it from your global packages", false),
+    ]),
     command!("mcp-bridge", "mcp-bridge ID [-- COMMAND...]", "Internal: serve an MCP server with a stored credential", hidden = true, run = true, flags = flags![
         ("header", "", Array, "[]", "header sent to the remote server (KEY=VALUE, repeatable)", false),
         ("sse", "", Bool, "false", "use the SSE transport", false),
@@ -325,7 +331,9 @@ pub(super) static COMMANDS: &[Command] = &[
         ("policy", "", String, "", "policy to bind into receipt freshness (local|ci)", false),
         ("target", "", String, "", "alias for --agent (claude|codex)", true),
     ]),
-    command!("remove", "remove SPEC", "Remove a direct package dependency", run = true),
+    command!("remove", "remove SPEC", "Remove a direct package dependency", run = true, flags = flags![
+        ("global", "", Bool, "false", "remove it from your global packages", false),
+    ]),
     command!("service", "service", "", hidden = true),
     command!("service run", "run", "User service run", hidden = true, run = true),
     command!("session-signal", "session-signal PID", "Signal a private Windows agent console", hidden = true, run = true),
@@ -343,5 +351,7 @@ pub(super) static COMMANDS: &[Command] = &[
         ("update-lock", "", Bool, "false", "refresh the lock before staging", false),
         ("verify-only", "", Bool, "false", "verify existing cache and staging", false),
     ]),
-    command!("update", "update [SPEC...]", "Refresh one dependency, or every floating dependency", run = true),
+    command!("update", "update [SPEC...]", "Refresh one dependency, or every floating dependency", run = true, flags = flags![
+        ("global", "", Bool, "false", "refresh the pins of your global packages (all, or one by name)", false),
+    ]),
 ];

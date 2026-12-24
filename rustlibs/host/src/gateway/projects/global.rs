@@ -6,7 +6,7 @@ use super::{checkout, library::saved, *};
 use crate::cli::definition::{self, lock::Lock, mcp::settings as mcp_settings};
 use crate::state::obs;
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json as value};
+use serde_json::{json as value, Map, Value};
 use std::{collections::BTreeMap, path::PathBuf, sync::Mutex};
 
 const FILE: &str = "global-packages.json";
@@ -101,12 +101,16 @@ impl Item {
     }
 }
 
-fn email(db: &mut Handle, call: &Call) -> Result<String, Failure> {
-    let email = account(db, call)?.email;
-    if email.is_empty() {
+fn enabled_account(db: &mut Handle, call: &Call) -> Result<lifecycle::LocalAccount, Failure> {
+    let account = account(db, call)?;
+    if account.email.is_empty() {
         return Err((403, "an enabled account is required for global packages"));
     }
-    Ok(email)
+    Ok(account)
+}
+
+fn email(db: &mut Handle, call: &Call) -> Result<String, Failure> {
+    Ok(enabled_account(db, call)?.email)
 }
 
 /// The rows under `prefix`, keyed by what follows it.
@@ -247,7 +251,9 @@ fn publish(db: &mut Handle, home: &Path) -> Result<(), Failure> {
         return Ok(());
     }
     let entries: Vec<_> = items.iter().map(Item::entry).collect();
-    let bytes = serde_json::to_vec_pretty(&value!({"packages": entries})).map_err(|_| FAILED)?;
+    // Launches tell this machine's `local:` and `dir:` targets from another's by it.
+    let file = value!({"node": mesh::node_id(db)?, "packages": entries});
+    let bytes = serde_json::to_vec_pretty(&file).map_err(|_| FAILED)?;
     if lifecycle::regular(&path).map_err(|_| UNAVAILABLE)?
         && std::fs::read(&path).is_ok_and(|previous| previous == bytes)
     {
@@ -297,6 +303,9 @@ fn prefetch(home: PathBuf, locks: Vec<Value>) {
     let worker = {
         let home = home.clone();
         move || {
+            // One download at a time: the periodic retry finds what an earlier one brought.
+            static FETCHING: Mutex<()> = Mutex::new(());
+            let _fetching = FETCHING.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             for lock in locks {
                 let fetched = (|| {
                     let mut pm = libraries::load_pinned("pm")?.allocate()?;
@@ -473,7 +482,7 @@ fn check_library(g: &mut Gateway, call: &Call, spec: &str) -> Result<(), Failure
 }
 
 /// Checks a `[mcp.servers.NAME]` definition with its name and refuses literal secrets.
-fn server(mut server: Map<String, Value>) -> Result<(String, Value), Failure> {
+pub(crate) fn server(mut server: Map<String, Value>) -> Result<(String, Value), Failure> {
     let name = server.remove("name");
     let name = name
         .as_ref()
@@ -542,7 +551,8 @@ fn server(mut server: Map<String, Value>) -> Result<(String, Value), Failure> {
 
 /// Owners to offer as scopes: connected GitHub accounts, the organizations last listed for them,
 /// and the owners of projects with chats. Nothing here asks GitHub.
-fn owners(g: &mut Gateway, email: &str) -> Result<Vec<Value>, Failure> {
+fn owners(g: &mut Gateway, account: &lifecycle::LocalAccount) -> Result<Vec<Value>, Failure> {
+    let email = account.email.as_str();
     use super::super::credentials::git_identities::{deliver_git_identity, load_identities};
     let mut names = BTreeMap::<String, (String, usize)>::new();
     let mut codec = g.credentials.codec().ok();
@@ -563,8 +573,12 @@ fn owners(g: &mut Gateway, email: &str) -> Result<Vec<Value>, Failure> {
     bound_rows(
         g.db,
         DB_PREPARE,
-        b"SELECT DISTINCT project_key FROM sessions WHERE project_key LIKE 'github.com/%'",
-        &[],
+        format!(
+            "SELECT DISTINCT project_key FROM sessions WHERE project_key LIKE 'github.com/%' AND {}",
+            crate::gateway::saved_sessions::ACCOUNT_VISIBLE
+        )
+        .as_bytes(),
+        &[&text_param(&account.incarnation)],
         1,
         |row| {
             projects.push(db_string(row)?);
@@ -591,7 +605,7 @@ pub(in crate::gateway) fn list(
     _: &mut Request,
     call: &Call,
 ) -> Result<Reply, Failure> {
-    let email = email(g.db, call)?;
+    let account = enabled_account(g.db, call)?;
     let mut project = Value::Null;
     if let Some(directory) = call
         .arg("directory")
@@ -606,19 +620,16 @@ pub(in crate::gateway) fn list(
             .ok()
             .and_then(|d| checkout::key(&d, &node))
         {
-            // A folder without a remote belongs to no owner.
-            let owner = (!key.starts_with("local:") && !key.starts_with("dir:"))
-                .then(|| key.rsplit_once('/').map(|(owner, _)| owner.to_owned()))
-                .flatten();
+            let owner = crate::launch::global::owner(&key).map(str::to_owned);
             project = value!({"key": key, "owner": owner});
         }
     }
-    let packages: Vec<_> = load(g.db, &email)?
+    let packages: Vec<_> = load(g.db, &account.email)?
         .iter()
         .filter(|item| item.removed_at == 0)
         .map(Item::view)
         .collect();
-    let owners = owners(g, &email)?;
+    let owners = owners(g, &account)?;
     super::json(value!({"packages": packages, "owners": owners, "project": project}))
 }
 

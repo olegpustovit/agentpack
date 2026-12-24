@@ -50,6 +50,27 @@ Give `add` exactly one of `--command` (with repeatable `--env KEY=VALUE` and the
 
 `add` and `remove` edit `[mcp.servers]` and update the server records in `pack.lock`. Agents pick the change up on their next launch; `agentpack sync` stages it for every agent now.
 
+## Global servers and packages
+
+A server or package added with `--global` is loaded by every new chat, terminal and `agentpack <agent>` launch, on every machine, without touching any project:
+
+```sh
+agentpack mcp add artifacts --global --url https://artifacts.example/mcp   # everywhere
+agentpack add acme/skills --global --owner acme                            # only in acme's repositories
+agentpack mcp remove artifacts --global
+agentpack remove acme/skills --global
+agentpack update --global            # or one name: refresh the pinned versions
+```
+
+These commands need the local gateway and a signed-in account; the Agentpack app manages the same list under **Settings → Global packages**. `--owner` takes `acme` or `github.com/acme` and may be repeated. Environment variables and headers must be `${VAR}` references: literal secrets are refused. For a server that needs a login, pick a [Vault connection](#shared-logins-mcp-connections) for it in the app.
+
+- **Where they load.** Everywhere, in the repositories of chosen GitHub owners, or per repository. The most specific setting wins: repository, then owner, then everywhere. A folder without a remote has no owner. Only new sessions change.
+- **Precedence.** A project's own server or package wins over a global one with the same name. Between two global ones, the narrower setting wins, then the newer.
+- **Off in one project.** Use the switch on the project page, or set `artifacts = false` under `[mcp.enabled]`. Modes filter global entries too. Nothing global is ever written into the repository.
+- **Not loaded** in CI, on a machine without a gateway, or in Crew thread chats.
+
+`agentpack mcp list` shows the global servers that apply in the current folder with source `global`, with or without a running gateway.
+
 ## The merge pipeline
 
 After packages and the `./.agents/` overlay are staged, `sync` gathers MCP definitions from three sources and merges them. Later sources win when the same server name appears more than once:

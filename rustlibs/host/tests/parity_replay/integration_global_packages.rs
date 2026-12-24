@@ -1,8 +1,8 @@
-use super::super::{Duration, Instant, Replay, fs, recording};
+use super::super::{fs, recording, Duration, Instant, Replay};
 use super::integration_update::{header, provider, tunnel};
 use super::{gateway_db, peer_http, pin_home, serve, sql};
-use base64::{Engine, engine::general_purpose::STANDARD};
-use serde_json::{Value, json};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     io::{BufRead, BufReader, Write},
@@ -83,13 +83,11 @@ fn start() -> Option<Globals> {
     std::thread::spawn(move || {
         let (mut socket, _) = registry.accept().unwrap();
         let mut lines = BufReader::new(socket.try_clone().unwrap()).lines();
-        assert!(
-            lines
-                .next()
-                .unwrap()
-                .unwrap()
-                .starts_with("GET /demo-mcp/latest ")
-        );
+        assert!(lines
+            .next()
+            .unwrap()
+            .unwrap()
+            .starts_with("GET /demo-mcp/latest "));
         while !lines.next().unwrap().unwrap().is_empty() {}
         let body = json!({"version":"1.2.3","dist":{"integrity":"sha512-demo"}}).to_string();
         write!(
@@ -104,29 +102,41 @@ fn start() -> Option<Globals> {
         .pop()
         .unwrap();
     let (tls, proxy, mut gateway) = provider(&replay);
+    // One more repository than the recordings hold: a single skill, so a launch shows it.
+    let skill = replay.root().join("skill-archive/archive");
+    fs::create_dir_all(&skill).unwrap();
+    fs::write(skill.join("SKILL.md"), "---\nname: shared-skill\ndescription: d\n---\nbody\n").unwrap();
+    let tarball = replay.root().join("skill.tar.gz");
+    let status = std::process::Command::new("tar")
+        .args(["-czf", tarball.to_str().unwrap(), "-C"])
+        .arg(skill.parent().unwrap())
+        .arg("archive")
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let tarball = fs::read(tarball).unwrap();
     proxy.set_nonblocking(false).unwrap();
-    std::thread::spawn(move || {
-        loop {
-            let (socket, _) = proxy.accept().unwrap();
-            let (_, _, mut stream) = tunnel(socket, &tls, &["codeload.github.com:443"]);
-            let (line, _) = header(&mut BufReader::new(&mut stream));
-            let data = STANDARD
-                .decode(
-                    archives[line.split_ascii_whitespace().nth(1).unwrap()]
-                        .as_str()
-                        .unwrap(),
-                )
-                .unwrap();
-            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/gzip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", data.len()).unwrap();
-            stream.write_all(&data).unwrap();
-            stream.conn.send_close_notify();
-            stream.flush().unwrap();
-        }
+    std::thread::spawn(move || loop {
+        let (socket, _) = proxy.accept().unwrap();
+        let (_, _, mut stream) = tunnel(socket, &tls, &["codeload.github.com:443"]);
+        let (line, _) = header(&mut BufReader::new(&mut stream));
+        let path = line.split_ascii_whitespace().nth(1).unwrap();
+        let data = if path.starts_with("/acme/skill/") {
+            tarball.clone()
+        } else {
+            STANDARD.decode(archives[path].as_str().unwrap()).unwrap()
+        };
+        write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/gzip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", data.len()).unwrap();
+        stream.write_all(&data).unwrap();
+        stream.conn.send_close_notify();
+        stream.flush().unwrap();
     });
     gateway
         .env("PATH", "/usr/bin:/bin")
         .env("npm_config_registry", registry_url)
-        .arg("serve-browser");
+        .env("TS_SOCKET", replay.root().join("no-tailscale"))
+        // The managed gateway publishes node.json, which the CLI needs.
+        .args(["gateway", "serve", "--listen", "127.0.0.1:0"]);
     let (server, address) = serve(gateway);
     Some(Globals {
         replay,
@@ -145,6 +155,15 @@ fn until_exists(entry: &Path) {
         );
         std::thread::sleep(Duration::from_millis(5));
     }
+}
+
+fn git(folder: &std::path::Path, args: &[&str]) {
+    let status = std::process::Command::new("git")
+        .current_dir(folder)
+        .args(args)
+        .status()
+        .unwrap();
+    assert!(status.success(), "git {args:?}");
 }
 
 fn names(items: &[Value]) -> Vec<&str> {
@@ -210,19 +229,11 @@ fn global_packages_scopes_undo_secrets_and_local_file() {
 
     let checkout = test.replay.root().join("api");
     fs::create_dir_all(&checkout).unwrap();
-    for args in [
-        &["init", "-q"][..],
+    git(&checkout, &["init", "-q"]);
+    git(
+        &checkout,
         &["remote", "add", "origin", "https://github.com/Acme/API.git"],
-    ] {
-        assert!(
-            std::process::Command::new("git")
-                .current_dir(&checkout)
-                .args(args)
-                .status()
-                .unwrap()
-                .success()
-        );
-    }
+    );
     let listed = test.ok(
         "GET",
         &format!("{path}?directory={}", checkout.display()),
@@ -232,9 +243,17 @@ fn global_packages_scopes_undo_secrets_and_local_file() {
         listed["project"],
         json!({"key":"github.com/acme/api","owner":"github.com/acme"})
     );
+    let acme = json!({"key":"github.com/acme","name":"acme","projects":1});
+    assert_eq!(listed["owners"], json!([acme]));
+    // Another account's private chat names an owner only for that account.
+    sql(
+        &mut test.db,
+        r#"INSERT INTO sessions(id,node_id,directory,harness,transport,project_key,account_private,started_by) VALUES ('s2','elsewhere','/w','codex','acp','github.com/hidden/x',1,'{"incarnation":"member-fixture"}')"#,
+    );
+    assert_eq!(test.ok("GET", path, Value::Null)["owners"], json!([acme]));
     assert_eq!(
-        listed["owners"],
-        json!([{"key":"github.com/acme","name":"acme","projects":1}])
+        test.call("member", "GET", path, Value::Null).1["owners"],
+        json!([acme, {"key":"github.com/hidden","name":"hidden","projects":1}])
     );
     assert_eq!(names(listed["packages"].as_array().unwrap()), ["artifacts"]);
     assert_eq!(test.ok("GET", path, Value::Null)["project"], Value::Null);
@@ -445,12 +464,10 @@ fn global_packages_pin_specs_and_npm_servers() {
     assert_eq!(added["spec"], spec);
     let packages = added["lock"]["packages"].as_array().unwrap();
     assert_eq!(packages.len(), 2);
-    assert!(
-        packages[0]["content_hash"]
-            .as_str()
-            .unwrap()
-            .starts_with("sha256-tree-v2:")
-    );
+    assert!(packages[0]["content_hash"]
+        .as_str()
+        .unwrap()
+        .starts_with("sha256-tree-v2:"));
     assert_eq!(added["summary"], "acme/market/one");
     assert_eq!(
         test.call("owner", "POST", path, json!({"spec":spec})).0,
@@ -478,4 +495,308 @@ fn global_packages_pin_specs_and_npm_servers() {
         json!({"update":true}),
     );
     assert_eq!(updated["lock"], added["lock"]);
+}
+
+#[test]
+fn launches_stage_what_the_gateway_wrote() {
+    let Some(test) = start() else { return };
+    let home = &test.replay.home;
+    if pin_home(home, "harness_claude").is_none() {
+        return;
+    }
+    let root = test.replay.root().canonicalize().unwrap();
+    let folder = |name: &str, origin: Option<&str>| {
+        let folder = root.join(name);
+        fs::create_dir_all(&folder).unwrap();
+        if let Some(origin) = origin {
+            git(&folder, &["init", "-q"]);
+            git(&folder, &["remote", "add", "origin", origin]);
+        }
+        folder
+    };
+    let repo = folder("repo", Some("https://github.com/Acme/API.git"));
+    let plain = folder("plain", None);
+    let other = folder("other", Some("https://github.com/someone/else"));
+    let claude = root.join("claude-stub");
+    fs::write(&claude, "#!/bin/sh\nprintf '%s\\0' \"$@\"\n").unwrap();
+    fs::set_permissions(&claude, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    let env = [
+        ("CLAUDE_CODE_PATH", claude.to_str().unwrap().to_owned()),
+        ("CLAUDE_CONFIG_DIR", root.join("claude-config").display().to_string()),
+        ("HOME", root.join("user").display().to_string()),
+        ("AGENTPACK_STAGING_ROOT", root.join("staging").display().to_string()),
+    ];
+    let env: Vec<_> = env.iter().map(|(key, value)| (*key, value.as_str())).collect();
+    // The servers and the packaged skills of the bundle the agent was started with.
+    let loaded = |folder: &Path| {
+        let (code, text) = test.ap(folder, &env, &["claude"]);
+        assert!(code == 0 && !text.contains("skipped global"), "{code} {text}");
+        let mut args = text.split('\0');
+        args.find(|arg| *arg == "--plugin-dir").unwrap();
+        let bundle = PathBuf::from(args.next().unwrap());
+        // Which of the two MCP files holds a server depends on the agent's code mode.
+        let mut found: Vec<String> = [".mcp.json", "mcp-code-servers.json"]
+            .iter()
+            .filter_map(|file| fs::read(bundle.join(file)).ok())
+            .filter_map(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            .flat_map(|mcp| {
+                // `{"mcpServers":{..}}`, or per agent in code mode.
+                let servers = mcp.get("mcpServers").unwrap_or(&mcp["claude"]);
+                let names = servers.as_object().into_iter().flatten();
+                names.map(|(name, _)| format!("mcp {name}")).collect::<Vec<_>>()
+            })
+            .collect();
+        let mut directories = vec![bundle.clone()];
+        while let Some(directory) = directories.pop() {
+            for entry in fs::read_dir(directory).unwrap() {
+                let path = entry.unwrap().path();
+                let file = path.strip_prefix(&bundle).unwrap().display().to_string();
+                if path.is_dir() {
+                    directories.push(path);
+                } else if !file.ends_with(".json") || file.starts_with("skills") {
+                    found.push(file);
+                }
+            }
+        }
+        found.sort();
+        found.dedup();
+        found
+    };
+    let none = loaded(&plain);
+    assert!(none.is_empty(), "{none:?}");
+
+    let path = "/api/packages/global";
+    let server = test.ok(
+        "POST",
+        path,
+        json!({"server":{"name":"artifacts","url":"https://artifacts.example/mcp"},"scopes":["github.com/acme"]}),
+    );
+    let spec = format!("acme/skill@{}", "c".repeat(40));
+    let package = test.ok("POST", path, json!({"spec":spec}));
+    let expect = |with_server: bool, with_package: bool| {
+        let mut all = loaded(&repo);
+        assert_eq!(all.iter().any(|item| item == "mcp artifacts"), with_server, "{all:?}");
+        all.retain(|item| item != "mcp artifacts");
+        assert_eq!(all != none, with_package, "{all:?} against {none:?}");
+    };
+    expect(true, true);
+    let everywhere = loaded(&plain);
+    assert!(everywhere != none && !everywhere.iter().any(|item| item == "mcp artifacts"));
+    assert_eq!(loaded(&other), everywhere);
+    for folder in [&repo, &plain, &other] {
+        for name in ["pack.lock", "agentpack.toml", ".agents"] {
+            assert!(!folder.join(name).exists(), "{name} was written");
+        }
+    }
+
+    // Off for one project, then removed, then undone.
+    let package = format!("{path}/{}", package["id"].as_str().unwrap());
+    test.ok(
+        "PUT",
+        &format!("{package}/scopes"),
+        json!({"set":{"github.com/acme/api":false}}),
+    );
+    expect(true, false);
+    assert_eq!(loaded(&plain), everywhere);
+    let server = format!("{path}/{}", server["id"].as_str().unwrap());
+    test.ok("DELETE", &server, Value::Null);
+    expect(false, false);
+    test.ok("PATCH", &server, json!({"removed":false}));
+    expect(true, false);
+    test.ok("DELETE", &package, Value::Null);
+    assert_eq!(loaded(&plain), none);
+}
+
+impl Globals {
+    /// Runs `ap` in `folder` and returns its exit code with everything it printed.
+    fn ap(&self, folder: &std::path::Path, env: &[(&str, &str)], args: &[&str]) -> (i32, String) {
+        let output = self
+            .replay
+            .command()
+            .env("PATH", "/usr/bin:/bin")
+            .envs(env.iter().copied())
+            .current_dir(folder)
+            .args(args)
+            .output()
+            .unwrap();
+        let mut text = String::from_utf8(output.stdout).unwrap();
+        text.push_str(&String::from_utf8_lossy(&output.stderr));
+        (output.status.code().unwrap(), text)
+    }
+}
+
+#[test]
+fn global_packages_cli_edits_the_gateway_and_lists_what_applies() {
+    let Some(test) = start() else { return };
+    let path = "/api/packages/global";
+    let root = test.replay.root().canonicalize().unwrap();
+    let [repo, plain] = ["repo", "plain"].map(|name| {
+        let folder = root.join(name);
+        fs::create_dir_all(&folder).unwrap();
+        folder
+    });
+    git(&repo, &["init", "-q"]);
+    git(
+        &repo,
+        &["remote", "add", "origin", "https://github.com/Acme/API.git"],
+    );
+    let ap = |args: &str| {
+        let args: Vec<_> = args.split(' ').collect();
+        let (code, text) = test.ap(&plain, &[], &args);
+        assert_eq!(code, 0, "{args:?}: {text}");
+        text
+    };
+    let refused = |args: &str, code: i32, want: &str| {
+        let args: Vec<_> = args.split(' ').collect();
+        let (got, text) = test.ap(&plain, &[], &args);
+        assert!(got == code && text.contains(want), "{args:?}: {got} {text}");
+        text
+    };
+    for (args, want) in [
+        ("add x/y --owner acme", "The --owner flag requires --global"),
+        (
+            "add x/y --global --mode m",
+            "The --mode flag does not apply",
+        ),
+        (
+            "add x/y --global --plugin p",
+            "The --plugin flag does not apply",
+        ),
+        (
+            "add x/y --global --owner a/b",
+            "The --owner flag takes a GitHub owner",
+        ),
+        ("add --global", "Add requires exactly one package spec"),
+        ("remove --global", "requires one name"),
+        ("update --global a b", "at most one name"),
+        (
+            "mcp add a --global --url https://a.example --allow-unpinned",
+            "The --allow-unpinned flag does not apply",
+        ),
+        (
+            "mcp add a --global --command run --env STAGING",
+            "The --env flag does not apply",
+        ),
+    ] {
+        refused(args, 2, want);
+    }
+    refused(
+        "mcp add a --global",
+        1,
+        "Mcp add requires exactly one of --command or --url",
+    );
+    let secret = refused(
+        "mcp add a --global --command run --env TOKEN=sk-literal",
+        1,
+        "Don't put secrets here",
+    );
+    assert!(!secret.contains("sk-literal"), "{secret}");
+
+    let added = ap(
+        "mcp add artifacts --global --url https://artifacts.example/mcp --header Authorization=${TOKEN} --owner Acme --owner github.com/other",
+    );
+    assert!(
+        added.contains("Added global MCP server \"artifacts\" (Acme, other)."),
+        "{added}"
+    );
+    ap("mcp add demo --global --command bunx -- demo-mcp@latest");
+    let spec = format!("acme/market@{}", "a".repeat(40));
+    let market = ap(&format!("add {spec} --global"));
+    assert!(
+        market.contains("plugin \"market\" (everywhere)"),
+        "{market}"
+    );
+    refused(
+        &format!("add {spec} --global --owner acme"),
+        1,
+        "already global",
+    );
+
+    let listed = test.ok("GET", path, Value::Null)["packages"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(names(&listed), ["artifacts", "demo", "market"]);
+    assert_eq!(
+        listed[0]["scopes"],
+        json!({"github.com/acme":true,"github.com/other":true})
+    );
+    assert_eq!(
+        listed[0]["server"],
+        json!({"type":"http","url":"https://artifacts.example/mcp","headers":{"Authorization":"${TOKEN}"}})
+    );
+    assert_eq!(
+        listed[1]["server"],
+        json!({"command":"bunx","args":["demo-mcp@latest"]})
+    );
+
+    // The registry is gone, so npm pins stay; the plugin is pinned to a commit.
+    let updated = ap("update --global");
+    assert_eq!(updated.matches("is unchanged").count(), 3, "{updated}");
+    assert_eq!(ap("update --global market").matches("unchanged").count(), 1);
+    refused("update --global nope", 1, "No global package named");
+
+    // Outside its owners a server stays out; a folder without any definition still lists.
+    let outside = ap("mcp list");
+    assert!(!outside.contains("artifacts"), "{outside}");
+    assert!(
+        outside.contains("demo: bunx demo-mcp@latest [from global] (pinned demo-mcp@1.2.3)"),
+        "{outside}"
+    );
+    let inside = test.ap(&repo, &[], &["mcp", "list"]).1;
+    assert!(
+        inside.contains("artifacts: https://artifacts.example/mcp [from global]"),
+        "{inside}"
+    );
+
+    // A folder without a remote is targeted by this machine's node ID. Its own entry wins a
+    // name, and its manifest still switches a global server off.
+    fs::write(
+        plain.join("agentpack.toml"),
+        "name = 'p'\nversion = '1'\n[mcp.servers.demo]\ncommand = 'mine'\n[mcp.enabled]\nartifacts = false\n",
+    )
+    .unwrap();
+    fs::write(
+        plain.join("pack.lock"),
+        "lockfile_version = 3\n\n[meta]\nname = 'p'\nversion = '1'\n",
+    )
+    .unwrap();
+    let id = listed[0]["id"].as_str().unwrap();
+    let project = format!("dir:global-node:{}", plain.display());
+    test.ok(
+        "PUT",
+        &format!("{path}/{id}/scopes"),
+        json!({"set":{project:true}}),
+    );
+    let local = ap("mcp list");
+    assert!(local.contains("demo: mine [from manifest]"), "{local}");
+    assert!(local.contains("[from global] (disabled)"), "{local}");
+
+    refused(
+        "mcp remove market --global",
+        1,
+        "No global MCP server named",
+    );
+    refused("remove artifacts --global", 1, "No global package named");
+    ap("mcp remove Artifacts --global");
+    let removed = ap("remove market --global");
+    assert!(
+        removed.contains("Removed global plugin \"market\"."),
+        "{removed}"
+    );
+    assert_eq!(
+        names(
+            test.ok("GET", path, Value::Null)["packages"]
+                .as_array()
+                .unwrap()
+        ),
+        ["demo"]
+    );
+
+    fs::remove_file(test.replay.home.join("network/node.json")).unwrap();
+    refused("remove demo --global", 1, "Gateway is stopped");
+    assert!(test
+        .ap(&repo, &[], &["mcp", "list"])
+        .1
+        .contains("[from global]"));
 }
