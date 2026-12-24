@@ -49,7 +49,7 @@ fn main() {
     }
     println!("cargo:rerun-if-env-changed=PXUI_LIB_DIR");
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo sets OUT_DIR"));
-    let products = out.ancestors().nth(3).expect("Cargo profile directory");
+    let products = out.ancestors().find(|path| path.ends_with("build")).and_then(|build| build.parent()).expect("Cargo profile directory");
     let local_library = products.join(library);
     let local_abi = products.join(abi);
     let installed_library = env::var_os("PXUI_LIB_DIR").map(|dir| PathBuf::from(dir).join(library));

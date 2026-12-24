@@ -8,7 +8,7 @@ fn main() {
     };
     println!("cargo:rustc-link-arg=-Wl,-rpath,{rpath}");
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
-    let products = out.ancestors().nth(3).expect("profile dir");
+    let products = out.ancestors().find(|path| path.ends_with("build")).and_then(|build| build.parent()).expect("Cargo profile directory");
     let local_library = products.join(library);
     let local_abi = products.join(abi);
     println!("cargo:rerun-if-changed={}", local_library.display());

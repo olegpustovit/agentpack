@@ -504,6 +504,7 @@ impl NewSheet {
                 self.asked = self.path.as_str().into();
                 self.browsed(page);
                 self.new_folder = None;
+                self.panel = false;
                 self.pick_browsed_folder(directory);
             }
             Ok(Data::Found(rows)) => {
@@ -1797,11 +1798,15 @@ fn new_session_folder_creation_picks_the_created_path() {
 fn the_harness_picker_shows_missing_harnesses_and_only_selects_installed_ones() {
     use pxui::{A11yStates, Event, FrameIn, Role, testing};
 
-    let mut sheet = fixture();
+    let mut sheet = browse_fixture();
     let installed = |id: &str| AgentAccount { harness: id.into(), installed: true, ..AgentAccount::default() };
     sheet.agents = vec![installed("codex"), installed("omp")];
+    sheet.finish_read(sheet.generation, Read::CreateFolder { parent: "/work/agentpack".into(), name: "Engager".into() },
+        Ok(Data::CreatedFolder(FolderPage { path: "/work/agentpack/Engager".into(), ..Default::default() })));
+    assert_eq!(sheet.project_name(), Some("Engager"));
+    assert!(!sheet.panel);
     let store = Store::default();
-    let crew = Crew::default();
+    let crew = crate::crew::crew_fixture();
     let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
     ui.set_a11y(true);
     let frame = |ui: &mut Ui, sheet: &mut NewSheet, events: &[Event]| {
@@ -1816,6 +1821,9 @@ fn the_harness_picker_shows_missing_harnesses_and_only_selects_installed_ones() 
     for _ in 0..3 { frame(&mut ui, &mut sheet, &[]); }
     let picker = testing::find(&ui, Role::Button, "Harness: Codex").unwrap();
     click(&mut ui, &mut sheet, picker);
+    for agent in &crew.agents {
+        assert!(testing::find(&ui, Role::ListItem, &agent.name).is_none());
+    }
     for (id, installed) in sheet.harness_roster() {
         let label = harness_name(id);
         let row = ui.a11y_nodes().iter().find(|row| row.is_role(Role::ListItem) && ui.a11y_name_of(row) == label).unwrap();
