@@ -32,6 +32,9 @@ Machine-local account bindings and pending joins live in local_node. Browser
 session epochs stay local; mesh_settings retains the shared revocation epoch
 even after users are deleted. Do not reset that key when reclaiming an owner.
 
+mesh_settings also holds global packages: `global_package/<email>/<id>` is one item and
+`global_scope/<email>/<id>/<target>` one scope, so edits of different targets on two machines merge.
+
 archive_event_clocks replicates conflict positions. Keep each clock in one
 JSON cell so a Main handover transfers a complete position. Archive pruning
 records the copied clock before deleting a live event. A late edit is journaled

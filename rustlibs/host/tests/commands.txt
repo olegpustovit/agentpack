@@ -12,6 +12,8 @@ ap --version
 ap --workspace
 ap --yolo
 ap add
+ap add --global
+ap add --owner
 ap add --plugin
 ap agent
 ap agy
@@ -149,7 +151,9 @@ ap mcp add
 ap mcp add --allow-unpinned
 ap mcp add --command
 ap mcp add --env
+ap mcp add --global
 ap mcp add --header
+ap mcp add --owner
 ap mcp add --type
 ap mcp add --url
 ap mcp approve
@@ -162,6 +166,7 @@ ap mcp login --label
 ap mcp login --var
 ap mcp logout
 ap mcp remove
+ap mcp remove --global
 ap mcp-bridge (hidden)
 ap mcp-bridge --header
 ap mcp-bridge --sse
@@ -194,6 +199,7 @@ ap probe --json
 ap probe --policy
 ap probe --target
 ap remove
+ap remove --global
 ap service (hidden)
 ap service run (hidden)
 ap session-signal (hidden)
@@ -210,3 +216,4 @@ ap sync --repair
 ap sync --update-lock
 ap sync --verify-only
 ap update
+ap update --global

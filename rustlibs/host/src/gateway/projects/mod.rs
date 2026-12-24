@@ -20,7 +20,7 @@ pub(super) use packages::{mcp_command, packages};
 pub(super) use remove::remove_checkouts;
 pub(super) use rows::projects;
 mod files;
-pub(in crate::gateway) mod global;
+pub(crate) mod global;
 pub(crate) mod library;
 mod mcp_bindings;
 pub(super) use library::{

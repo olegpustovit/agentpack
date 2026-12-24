@@ -119,6 +119,12 @@ account. Main (or the creating node) renews each rotating refresh token; other
 nodes ask it over the mesh, and take over in node order when it is late, like
 agent sign-ins. See `docs/src/concepts/mcp.md`.
 
+Global packages (`ap add|mcp add --global`, Settings → Global packages) are
+replicated `mesh_settings` rows, one per item and one per item and scope. The
+gateway writes the bound account's items to `global-packages.json`, which
+launches read. A project's own entry wins over a global one, nothing global is
+written into a repository, and literal secrets are refused.
+
 A secret variable a project declares (`set_project_env`) resolves to its binding or, unbound, to
 the owner's one connected Vault env connection providing that name; new agent sessions in the
 project receive it, masked like other agent secrets. Other accounts and ambiguous names need a binding.

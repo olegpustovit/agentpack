@@ -775,7 +775,8 @@ pub(crate) fn local_gateway_call(
     let (record, address) = lifecycle::load_node(&home.join("network"))?;
     let url = format!("http://{address}{path}");
     let auth = format!("Bearer {}", record.secret);
-    let client = lifecycle::local_client(Duration::from_secs(60));
+    // The longest route timeout: adding a global package downloads it.
+    let client = lifecycle::local_client(Duration::from_secs(120));
     let mut response = match method {
         "GET" => client.get(&url).header("Authorization", &auth).call(),
         "POST" => {
