@@ -71,6 +71,12 @@ pub fn settings_fixture() -> Settings {
     settings.defaults.loaded(Ok(app_core::readers::settings::AgentDefaults {
         agentpack_tools: true, replace_subagents: true, bypass_permissions: Some(false), auto_approve_helpers: Some(false), code_mode: Some(true), remote_commands: Some(true),
     }));
+    use app_core::readers::global_packages::{Globals, Item};
+    settings.globals.state.loaded(Ok(Globals {
+        packages: vec![Item { id: "fixture-global".into(), kind: "mcp".into(), name: "docs".into(), summary: "docs.example.test".into(),
+            scopes: [("*".into(), true)].into(), ..Default::default() }],
+        ..Default::default()
+    }));
     settings
 }
 

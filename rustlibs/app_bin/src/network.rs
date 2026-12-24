@@ -1359,6 +1359,7 @@ mod tests {
                 ("/api/agents/shared", "404 Not Found", "{}"),
                 ("/api/git-identities", "404 Not Found", "{}"),
                 ("/api/mcp/credentials", "200 OK", r#"{"credentials":[]}"#),
+                ("/api/packages/global", "404 Not Found", "{}"),
                 ("/api/logs/issues?status=open", "404 Not Found", "{}"),
                 ("/api/identity", "200 OK", r#"{"node":{"id":"desk","version":"1"}}"#),
                 ("/api/library/replication/peers", "200 OK", r#"{"peers":[{"node":"peer","mesh":true}]}"#),
@@ -1387,7 +1388,7 @@ mod tests {
         }).unwrap();
         let data = collect(&mut client, &Page::Settings).unwrap();
         assert!(matches!(data.as_slice(), [
-            Data::Settings(Some(_), Some(network)), Data::Defaults(Err(_)), Data::SharedAgents(Err(_)), Data::Git(Err(error)), Data::Connections(Ok(_)), Data::Problems(..),
+            Data::Settings(Some(_), Some(network)), Data::Defaults(Err(_)), Data::SharedAgents(Err(_)), Data::Git(Err(error)), Data::Connections(Ok(_)), Data::Globals(_), Data::Problems(..),
         ] if network.sharing && error.kind == ErrorKind::NeedsUpdate));
         let data = collect(&mut client, &Page::Machine("peer".into())).unwrap();
         let [Data::Machines(rows)] = data.as_slice() else { panic!("missing machine rows") };

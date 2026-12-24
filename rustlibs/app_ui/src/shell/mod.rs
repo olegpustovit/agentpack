@@ -762,6 +762,7 @@ impl Shell {
                 let Some((machine, open)) = self.project.take_open() else { return dirty; };
                 match open {
                     project::Open::Chat(route) => self.navigate(route),
+                    project::Open::GlobalPackages => self.navigate(Route::System { query: Default::default(), anchor: Some("packages".into()) }),
                     project::Open::Folder(folder) => self.navigate(Route::Project { machine, folder, install: false, find: None }),
                     project::Open::NewChat(folder) => {
                         self.navigate(Route::Sessions { filters: SessionQuery { new: true, ..self.build.query.clone() } });

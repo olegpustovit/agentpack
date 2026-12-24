@@ -29,7 +29,8 @@ impl Queries {
     pub const ISSUES: Self = Self(1 << 14);
     pub const MEMORY: Self = Self(1 << 15);
     pub const CREW_PROGRESS: Self = Self(1 << 16);
-    pub const ALL: Self = Self((Self::CREW_PROGRESS.0 << 1) - 1 - Self::SIGNED_OUT.0);
+    pub const PACKAGES: Self = Self(1 << 17);
+    pub const ALL: Self = Self((Self::PACKAGES.0 << 1) - 1 - Self::SIGNED_OUT.0);
     const SIGNED_OUT: Self = Self(32);
 
     pub const fn union(self, other: Self) -> Self {
@@ -60,7 +61,9 @@ fn state_queries(tables: Option<&[Box<str>]>) -> Queries {
             "project_packs" => Queries::PROJECTS.0,
             "app_instances" | "project_app_configs" | "project_app_secret_bindings" => Queries::CHECKOUT.0,
             "node_settings" => Queries::NODES.0 | Queries::STATUS.0,
-            "mesh_nodes" | "mesh_settings" => Queries::NODES.0,
+            "mesh_nodes" => Queries::NODES.0,
+            // Global packages are rows of mesh_settings.
+            "mesh_settings" => Queries::NODES.0 | Queries::PACKAGES.0,
             "users" | "auth_sessions" => Queries::STATUS.0,
             "limits" => Queries::LIMITS.0,
             "usage_hourly" | "limit_samples" => Queries::USAGE.0,
@@ -426,6 +429,8 @@ mod tests {
         assert_eq!(state_queries(None), Queries::ALL);
         assert_eq!(state_queries(Some(&["app_instances".into()])), Queries::CHECKOUT);
         assert_eq!(state_queries(Some(&["crew_agents".into()])), Queries::CREW);
+        assert_eq!(state_queries(Some(&["mesh_settings".into()])), Queries::NODES.union(Queries::PACKAGES));
+        assert!(Queries::ALL.contains(Queries::PACKAGES));
         assert_eq!(state_queries(Some(&["future_table".into()])), Queries::ALL);
         assert_eq!(
             state_queries(Some(&["sessions".into(), "conversation_events".into()])),
