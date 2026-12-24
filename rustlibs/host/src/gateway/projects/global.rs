@@ -2,7 +2,7 @@
 //! Rows live in the replicated `mesh_settings` table, one per item and one per item and target, so
 //! edits of different targets on two machines merge. The gateway writes the local account's live
 //! items to `global-packages.json`, which launches read.
-use super::{checkout, *};
+use super::{checkout, library::saved, *};
 use crate::cli::definition::{self, lock::Lock, mcp::settings as mcp_settings};
 use crate::state::obs;
 use serde::{Deserialize, Serialize};
@@ -32,6 +32,11 @@ const UNRESOLVED: Failure = (
     502,
     "Couldn't fetch that package. Check the source and this machine's GitHub access.",
 );
+const UNREPLICATED: Failure = (
+    503,
+    "The Library revision is not available here. Retry after replication.",
+);
+const LIBRARY: &str = "library/";
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -60,7 +65,9 @@ impl Item {
 
     fn view(&self) -> Value {
         let mut view = self.entry();
-        let summary = if self.kind == "mcp" {
+        let summary = if self.spec.starts_with(LIBRARY) {
+            "Library".to_owned()
+        } else if self.kind == "mcp" {
             self.server["url"]
                 .as_str()
                 .and_then(|url| url::Url::parse(url).ok())
@@ -200,19 +207,37 @@ fn purge(db: &mut Handle, email: &str) -> Result<(), Failure> {
     Ok(())
 }
 
-/// Brings `global-packages.json` up to date with the account bound to this machine. A change
-/// downloads the pinned packages beside the caller.
-pub(in crate::gateway) fn write_file(db: &mut Handle, home: &Path) -> Result<(), Failure> {
-    // Handlers and resolve threads both write; the later read must be the later write.
-    static WRITING: Mutex<()> = Mutex::new(());
-    let _writing = WRITING
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+/// The live items of the account bound to this machine.
+fn live(db: &mut Handle) -> Result<Vec<Item>, Failure> {
     let mut items = match lifecycle::local_account(db)? {
         Some(account) => load(db, &account.email)?,
         None => Vec::new(),
     };
     items.retain(|item| item.removed_at == 0);
+    Ok(items)
+}
+
+fn report(home: &Path, name: &str, reason: &str) {
+    if let Ok(logs) = obs::runtime::Runtime::start(home) {
+        super::super::replication::failure(&logs, name, reason);
+    }
+}
+
+/// Brings `global-packages.json` up to date. A failure is recorded and left to the next write, so it
+/// never holds back the credential index or a change already saved.
+pub(in crate::gateway) fn write_file(db: &mut Handle, home: &Path) {
+    if let Err((_, reason)) = publish(db, home) {
+        report(home, "gateway.global_file", reason);
+    }
+}
+
+fn publish(db: &mut Handle, home: &Path) -> Result<(), Failure> {
+    // Handlers and resolve threads both write; the later read must be the later write.
+    static WRITING: Mutex<()> = Mutex::new(());
+    let _writing = WRITING
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let items = live(db)?;
     let path = home.join(FILE);
     if items.is_empty()
         && path
@@ -237,20 +262,38 @@ pub(in crate::gateway) fn write_file(db: &mut Handle, home: &Path) -> Result<(),
     Ok(())
 }
 
-/// Downloads and verifies what the pins name and this machine lacks, so a launch finds it cached.
+/// A Library package's content may replicate after the item that pins it.
+pub(in crate::gateway) fn fetch_pins(db: &mut Handle, home: &Path) {
+    match live(db) {
+        Ok(items) => prefetch(
+            home.to_owned(),
+            items.into_iter().map(|item| item.lock).collect(),
+        ),
+        Err((_, reason)) => report(home, "gateway.global_prefetch", reason),
+    }
+}
+
+/// Fetches and verifies what the pins name and this machine lacks, so a launch finds it cached:
+/// GitHub packages by download, Library packages from the replicated registry.
 fn prefetch(home: PathBuf, locks: Vec<Value>) {
+    let cache = home.join("cache");
     let locks: Vec<_> = locks
         .into_iter()
-        .filter(|lock| lock["packages"].as_array().is_some_and(|p| !p.is_empty()))
+        .filter(|lock| {
+            lock["packages"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|package| {
+                    package["cache_key"]
+                        .as_str()
+                        .is_some_and(|key| !cache.join(key).exists())
+                })
+        })
         .collect();
     if locks.is_empty() {
         return;
     }
-    let fail = |home: &Path, reason: &str| {
-        if let Ok(logs) = obs::runtime::Runtime::start(home) {
-            super::super::replication::failure(&logs, "gateway.global_prefetch", reason);
-        }
-    };
     let worker = {
         let home = home.clone();
         move || {
@@ -266,7 +309,7 @@ fn prefetch(home: PathBuf, locks: Vec<Value>) {
                     Ok::<_, String>(())
                 })();
                 if let Err(reason) = fetched {
-                    fail(&home, &reason);
+                    report(&home, "gateway.global_prefetch", &reason);
                 }
             }
         }
@@ -276,7 +319,11 @@ fn prefetch(home: PathBuf, locks: Vec<Value>) {
         .spawn(worker)
         .is_err()
     {
-        fail(&home, "start package prefetch failed");
+        report(
+            &home,
+            "gateway.global_prefetch",
+            "start package prefetch failed",
+        );
     }
 }
 
@@ -284,8 +331,13 @@ fn prefetch(home: PathBuf, locks: Vec<Value>) {
 fn resolve(home: &Path, spec: &str, update: bool) -> Result<Lock, Failure> {
     let folder = tempfile::tempdir().map_err(|_| FAILED)?;
     let root = checkout::canonical(folder.path()).map_err(|_| FAILED)?;
+    let failure = if spec.starts_with(LIBRARY) {
+        UNREPLICATED
+    } else {
+        UNRESOLVED
+    };
     let edit = |action: &str, spec: &str| {
-        definition::edit_dependency(home, &root, &root, action, spec).map_err(|_| UNRESOLVED)
+        definition::edit_dependency(home, &root, &root, action, spec).map_err(|_| failure)
     };
     edit("add", spec)?;
     let lock = read_lock(&root)?;
@@ -408,6 +460,16 @@ fn target(raw: &str) -> Result<String, Failure> {
     } else {
         format!("{host}/{path}")
     })
+}
+
+/// Library packages are the owner's, as in a project install, and the registry says why one is
+/// unavailable before anything resolves.
+fn check_library(g: &mut Gateway, call: &Call, spec: &str) -> Result<(), Failure> {
+    if !account(g.db, call)?.owner {
+        return Err((404, "404 page not found"));
+    }
+    saved::cache::resolve(g.db, spec, true)?;
+    Ok(())
 }
 
 /// Checks a `[mcp.servers.NAME]` definition with its name and refuses literal secrets.
@@ -612,6 +674,7 @@ fn prepare_create(g: &mut Gateway, request: &mut Request, call: &Call) -> Result
             (item.name, item.server) = server(definition)?;
             item.kind = "mcp".into();
         }
+        None if item.spec.starts_with(LIBRARY) => check_library(g, call, &item.spec)?,
         // A folder path would become a dependency on files only this machine has.
         None if !Path::new(&item.spec).is_absolute()
             && !item.spec.starts_with(['.', '/', '\\', '~'])
@@ -620,7 +683,7 @@ fn prepare_create(g: &mut Gateway, request: &mut Request, call: &Call) -> Result
         _ => {
             return Err((
                 400,
-                "send either a GitHub source such as owner/repo or an MCP server",
+                "send either a package source such as owner/repo or an MCP server",
             ));
         }
     }
@@ -644,7 +707,7 @@ fn prepare_create(g: &mut Gateway, request: &mut Request, call: &Call) -> Result
             }
             Ok(())
         })?;
-        write_file(db, home)?;
+        write_file(db, home);
         super::json(item.view())
     }))
 }
@@ -683,8 +746,14 @@ fn prepare_update(g: &mut Gateway, request: &mut Request, call: &Call) -> Result
             return Err((404, "MCP credential not found"));
         }
     }
+    let mut pinned = item;
+    if input.update && pinned.spec.starts_with(LIBRARY) {
+        // An update follows the current saved revision, also past a commit the spec named.
+        let end = pinned.spec.find('@').unwrap_or(pinned.spec.len());
+        pinned.spec.truncate(end);
+        check_library(g, call, &pinned.spec)?;
+    }
     Ok(Box::new(move |db, home| {
-        let mut pinned = item;
         if input.update {
             pin_item(home, &mut pinned, true)?;
         }
@@ -692,7 +761,8 @@ fn prepare_update(g: &mut Gateway, request: &mut Request, call: &Call) -> Result
             // Another request may have changed the item while this one resolved.
             let mut item = find(load(db, &email)?, &id)?;
             if input.update {
-                (item.kind, item.name, item.lock) = (pinned.kind, pinned.name, pinned.lock);
+                (item.kind, item.name, item.spec, item.lock) =
+                    (pinned.kind, pinned.name, pinned.spec, pinned.lock);
             }
             if let Some(login) = input.login {
                 item.login = login;
@@ -707,7 +777,7 @@ fn prepare_update(g: &mut Gateway, request: &mut Request, call: &Call) -> Result
             purge(db, &email)?;
             Ok(item)
         })?;
-        write_file(db, home)?;
+        write_file(db, home);
         super::json(item.view())
     }))
 }
@@ -740,7 +810,7 @@ pub(in crate::gateway) fn scopes(
         purge(db, &email)?;
         find(load(db, &email)?, &id)
     })?;
-    write_file(g.db, g.archive.home)?;
+    write_file(g.db, g.archive.home);
     super::json(item.view())
 }
 
@@ -759,6 +829,34 @@ pub(in crate::gateway) fn remove(
         }
         purge(db, &email)
     })?;
-    write_file(g.db, g.archive.home)?;
+    write_file(g.db, g.archive.home);
     Ok(Response::from_data(Vec::new()).with_status_code(204))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cli::definition::mcp::Entry;
+
+    #[test]
+    fn a_global_server_without_a_login_takes_the_vault_login_for_its_url() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(
+            home.path().join("mcp-credentials.json"),
+            r#"{"credentials":[{"id":"mcpc-1","label":"a","kind":"oauth","match":"https://artifacts.example/mcp"}]}"#,
+        )
+        .unwrap();
+        let definition = value!({"name":"artifacts","url":"https://Artifacts.example/mcp"});
+        let (name, server) = server(definition.as_object().unwrap().clone()).unwrap();
+        let entry = Entry {
+            source: "global",
+            module: None,
+            server,
+        };
+        let entries = BTreeMap::from([(name, entry)]);
+        let plan = crate::launch::mcp::bindings::apply(home.path(), home.path(), entries, None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(plan["bridges"]["artifacts"]["credential"], "mcpc-1");
+    }
 }

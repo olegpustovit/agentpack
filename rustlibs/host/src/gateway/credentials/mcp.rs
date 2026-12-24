@@ -478,7 +478,7 @@ fn account_rows(db: &mut Handle, account: &str) -> Result<Vec<McpCredentialRow>,
 
 pub(in crate::gateway) fn write_index(db: &mut Handle, home: &Path) -> Result<(), Failure> {
     // Every state change that reaches this machine passes here, replicated ones included.
-    crate::gateway::projects::global::write_file(db, home)?;
+    crate::gateway::projects::global::write_file(db, home);
     let mut credentials = Vec::new();
     if let Some(account) = gateway::lifecycle::local_account(db)? {
         bound_rows(db, DB_PREPARE,

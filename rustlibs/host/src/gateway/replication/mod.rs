@@ -419,6 +419,7 @@ fn state_peer(
             if let Some(home) = crate::libraries::agentpack_home() {
                 if changed.iter().any(|table| table.starts_with("registry_") || table == "project_packs") {
                     reconcile_projects(&mut db, &home, &sender, &logs);
+                    super::projects::global::fetch_pins(&mut db, &home);
                 }
                 if let Err((_, message)) = super::credentials::mcp::write_index(&mut db, &home) {
                     failure(&logs, "gateway.mcp_index", message);

@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 use std::{
     io::{BufRead, BufReader, Write},
     net::{SocketAddr, TcpListener},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 struct Globals {
@@ -136,6 +136,17 @@ fn start() -> Option<Globals> {
     })
 }
 
+fn until_exists(entry: &Path) {
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while !entry.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "prefetch did not restore the cache entry"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 fn names(items: &[Value]) -> Vec<&str> {
     items
         .iter()
@@ -250,6 +261,17 @@ fn global_packages_scopes_undo_secrets_and_local_file() {
     assert_eq!(restored["scopes"], scoped["scopes"]);
     assert_eq!(names(&test.file()), ["artifacts"]);
 
+    // A saved login for the server's URL needs no choice: the file leaves `login` empty and the
+    // credential index names the same URL, which is how a launch matches them.
+    test.ok("POST", "/api/mcp/credentials", json!({"kind":"header","url":"https://artifacts.example/mcp","values":{"Authorization":"x"}}));
+    let index = fs::read(test.replay.home.join("mcp-credentials.json")).unwrap();
+    let index: Value = serde_json::from_slice(&index).unwrap();
+    assert_eq!(
+        index["credentials"][0]["match"],
+        test.file()[0]["server"]["url"]
+    );
+    assert_eq!(test.file()[0]["login"], "");
+
     // A Vault login is checked when chosen, and losing it later keeps the list working.
     assert_eq!(
         test.call("owner", "PATCH", &item, json!({"login":"mcpc-none"}))
@@ -295,6 +317,98 @@ fn global_packages_scopes_undo_secrets_and_local_file() {
         "SELECT json(count(*)) FROM mesh_settings WHERE key GLOB '*/gp-old*'",
     );
     assert_eq!(count, json!(0));
+}
+
+#[test]
+fn a_blocked_global_file_leaves_the_credential_index_working() {
+    let Some(test) = start() else { return };
+    fs::create_dir_all(test.replay.home.join("global-packages.json")).unwrap();
+    test.ok(
+        "POST",
+        "/api/packages/global",
+        json!({"server":{"name":"a","url":"https://a.example/mcp"}}),
+    );
+    test.ok(
+        "POST",
+        "/api/mcp/credentials",
+        json!({"kind":"env","label":"e","values":{"E":"x"}}),
+    );
+    let index = fs::read_to_string(test.replay.home.join("mcp-credentials.json")).unwrap();
+    assert!(index.contains("\"env\""), "{index}");
+}
+
+#[test]
+fn global_library_packages_follow_the_registry() {
+    let Some(mut test) = start() else { return };
+    let path = "/api/packages/global";
+    for statement in recording::<String>(
+        "TestRustLibraryGoParity",
+        "save_project_artifacts/saved-seed.json",
+    ) {
+        sql(&mut test.db, &statement);
+    }
+    let saved = super::db_value(
+        &mut test.db,
+        "SELECT json_quote(json_extract(body,'$.agentpack_id')) FROM registry_objects WHERE json_type(body,'$.saved_package')='object'",
+    );
+    let spec = format!("library/{}", saved.as_str().unwrap());
+    assert_eq!(
+        test.call("member", "POST", path, json!({"spec":spec})).0,
+        404
+    );
+    let unknown = json!({"spec":"library/0123456789abcdef0123456789abcdef"});
+    assert_eq!(test.call("owner", "POST", path, unknown).0, 503);
+
+    let added = test.ok("POST", path, json!({"spec":spec}));
+    assert_eq!(
+        (added["kind"].as_str(), added["summary"].as_str()),
+        (Some("plugin"), Some("Library"))
+    );
+    let package = &added["lock"]["packages"][0];
+    assert_eq!(
+        (package["module"].as_str(), package["owner"].as_str()),
+        (Some(spec.as_str()), Some("library"))
+    );
+    assert!(
+        package["content_hash"]
+            .as_str()
+            .unwrap()
+            .starts_with("sha256-tree-v2:")
+    );
+    assert_eq!(
+        test.call("owner", "POST", path, json!({"spec":spec})).0,
+        409
+    );
+
+    // Another machine holds the replicated rows and registry, but no cache entry.
+    let entry = test
+        .replay
+        .home
+        .join("cache")
+        .join(package["cache_key"].as_str().unwrap());
+    fs::remove_dir_all(&entry).unwrap();
+    fs::remove_file(test.replay.home.join("global-packages.json")).unwrap();
+    test.ok(
+        "POST",
+        "/api/mcp/credentials",
+        json!({"kind":"env","label":"e","values":{"E":"x"}}),
+    );
+    until_exists(&entry);
+
+    // An update follows the current saved revision, past whatever the item named before.
+    let id = added["id"].as_str().unwrap();
+    let old = "0".repeat(64);
+    sql(
+        &mut test.db,
+        &format!(
+            "UPDATE mesh_settings SET value=json_set(value,'$.spec','{spec}@{old}','$.lock.packages[0].commit','{old}') WHERE key='global_package/owner@example.com/{id}'"
+        ),
+    );
+    let updated = test.ok("PATCH", &format!("{path}/{id}"), json!({"update":true}));
+    assert_eq!(
+        (&updated["spec"], &updated["lock"]),
+        (&added["spec"], &added["lock"])
+    );
 }
 
 #[test]
@@ -356,14 +470,7 @@ fn global_packages_pin_specs_and_npm_servers() {
         &format!("{path}/{}/scopes", added["id"].as_str().unwrap()),
         json!({"set":{"*":true}}),
     );
-    let deadline = Instant::now() + Duration::from_secs(1);
-    while !entry.exists() {
-        assert!(
-            Instant::now() < deadline,
-            "prefetch did not restore the cache entry"
-        );
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    until_exists(&entry);
 
     let updated = test.ok(
         "PATCH",
