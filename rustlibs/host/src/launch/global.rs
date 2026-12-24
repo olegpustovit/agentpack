@@ -321,7 +321,9 @@ pub(crate) fn names(home: &Path) -> Names {
         .unwrap_or_default();
     for item in file["packages"].as_array().into_iter().flatten() {
         if item["kind"] == "mcp" {
-            names.servers.extend(item["name"].as_str().map(str::to_owned));
+            names
+                .servers
+                .extend(item["name"].as_str().map(str::to_owned));
         }
         for package in item["lock"]["packages"].as_array().into_iter().flatten() {
             let Some(module) = package["module"].as_str() else {

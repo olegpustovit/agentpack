@@ -203,7 +203,11 @@ fn narrower_then_newer_wins_a_name_and_login_and_records_are_applied() {
     let work = home.path().join("work");
     fs::create_dir(&work).unwrap();
     assert_eq!(commands(&load(home.path(), &work)), ["folder"]);
-    fs::write(home.path().join(FILE), json!({"packages": [item]}).to_string()).unwrap();
+    fs::write(
+        home.path().join(FILE),
+        json!({"packages": [item]}).to_string(),
+    )
+    .unwrap();
     assert!(load(home.path(), &work).digest.is_none());
 }
 
@@ -310,9 +314,7 @@ fn a_bad_entry_costs_only_itself() {
     fs::remove_dir(home.join(FILE)).unwrap();
 
     let digest = format!("sha256-tree-v2:{}", "a".repeat(64));
-    let package = |key: &str, content: &str| {
-        json!({"module": "acme/tool", "cache_key": key, "content_hash": content})
-    };
+    let package = |key: &str, content: &str| json!({"module": "acme/tool", "cache_key": key, "content_hash": content});
     let item = |name: &str, fields: Value| {
         let mut item = json!({"id": name, "kind": "mcp", "name": name, "server": {"command": "run"},
             "scopes": {"*": true}});
@@ -327,8 +329,14 @@ fn a_bad_entry_costs_only_itself() {
         json!([
             item("kind", json!({"kind": "widget"})),
             item("no-server", json!({"server": null})),
-            item("bad-args", json!({"server": {"command": "run", "args": "x"}})),
-            item("secret", json!({"server": {"command": "run", "env": {"TOKEN": "literal"}}})),
+            item(
+                "bad-args",
+                json!({"server": {"command": "run", "args": "x"}})
+            ),
+            item(
+                "secret",
+                json!({"server": {"command": "run", "env": {"TOKEN": "literal"}}})
+            ),
             item("bad name", json!({})),
             item("scopes", json!({"scopes": {"*": "yes"}})),
             skill("lock", json!("oops")),
@@ -336,7 +344,10 @@ fn a_bad_entry_costs_only_itself() {
             skill("empty", json!({"packages": []})),
             skill("key", json!({"packages": [package("../../etc", &digest)]})),
             skill("hash", json!({"packages": [package(&"b".repeat(64), "")]})),
-            skill("v1", json!({"packages": [package(&"b".repeat(64), "sha256-tree-v1:00")]})),
+            skill(
+                "v1",
+                json!({"packages": [package(&"b".repeat(64), "sha256-tree-v1:00")]})
+            ),
             item("good", json!({})),
         ]),
     );
@@ -451,7 +462,10 @@ fn every_agent_stages_global_packages_below_the_project() {
         .env("AGENTPACK_ACTIVE_PROBES", "0")
         .env("OPENCODE_PATH", &opencode)
         // Stands for a GitHub that never answers; no request leaves this machine.
-        .env("HTTPS_PROXY", format!("http://{}", silent.local_addr().unwrap()))
+        .env(
+            "HTTPS_PROXY",
+            format!("http://{}", silent.local_addr().unwrap()),
+        )
         .env("GITHUB_TOKEN", "unused")
         .env(CONNECTIONS, silent_count.path())
         .env(CHILD, &root)
@@ -700,16 +714,25 @@ fn staged(root: &Path) {
             let first = launch(target);
             let second = launch(target);
             assert_eq!(first.staged, second.staged, "{needle}: {target} restaged");
-            assert_eq!(current_launch_stamp(&plain, &plain, "default", target).unwrap(), second.stamp);
+            assert_eq!(
+                current_launch_stamp(&plain, &plain, "default", target).unwrap(),
+                second.stamp
+            );
         }
-        assert!(staged_text("LIBRARY-SKILL"), "{needle}: the good items are gone");
+        assert!(
+            staged_text("LIBRARY-SKILL"),
+            "{needle}: the good items are gone"
+        );
     };
     let only = |name: &str, packages: Value| {
         let item = json!({"id": name, "kind": "skill", "name": name, "scopes": {"*": true},
             "lock": {"packages": packages}});
         items(json!([item]));
     };
-    let entry = |package: &Value| home.join("cache").join(package["cache_key"].as_str().unwrap());
+    let entry = |package: &Value| {
+        home.join("cache")
+            .join(package["cache_key"].as_str().unwrap())
+    };
 
     // Not downloadable: no GitHub source, and a Library revision that has not replicated.
     let mut missing = skill('c', "global/missing", "MISSING-SKILL");
@@ -734,7 +757,10 @@ fn staged(root: &Path) {
         let file = home.join("cache").join(&key).join(path);
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::write(&file, body).unwrap();
-        let digest = hex(&Sha256::digest(format!("f\0{path}\0{}\0{body}", body.len())));
+        let digest = hex(&Sha256::digest(format!(
+            "f\0{path}\0{}\0{body}",
+            body.len()
+        )));
         json!({"module": format!("global/{name}"), "name": name, "kind": "plugin", "owner": "path", "repo": name,
             "url": format!("file:///{name}"), "cache_key": key, "content_hash": format!("sha256-tree-v2:{digest}")})
     };
@@ -769,18 +795,30 @@ fn staged(root: &Path) {
         slow[field] = value.into();
     }
     only("slow", json!([slow]));
-    let connections = || fs::read(std::env::var_os(CONNECTIONS).unwrap()).unwrap().len();
+    let connections = || {
+        fs::read(std::env::var_os(CONNECTIONS).unwrap())
+            .unwrap()
+            .len()
+    };
     assert_eq!(connections(), 0);
     let started = std::time::Instant::now();
     launch("claude");
-    assert!(started.elapsed() < std::time::Duration::from_secs(3), "{:?}", started.elapsed());
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(3),
+        "{:?}",
+        started.elapsed()
+    );
     let tried = connections();
     assert!(tried > 0, "the download did not go through the proxy");
     launches_warm_without("acme/slow");
     assert_eq!(connections(), tried, "the download was retried");
     let before = launch("claude").staged;
     fs::rename(&cached, home.join("cache").join(&key)).unwrap();
-    assert_ne!(launch("claude").staged, before, "the arrived package was not picked up");
+    assert_ne!(
+        launch("claude").staged,
+        before,
+        "the arrived package was not picked up"
+    );
 
     // Items the project already has are left to the project.
     items(json!([server("collides", "shared", 2, json!({"*": true}))]));
@@ -802,7 +840,10 @@ fn staged(root: &Path) {
     let prepared = prepare_for_worker(&plain, &plain, "pick", "claude")
         .unwrap_or_else(|error| panic!("{error}"));
     assert!(contains(&prepared.staged, "global-tool", 0));
-    assert!(!contains(&prepared.staged, "LIBRARY-SKILL", 0), "the mode picked no such package");
+    assert!(
+        !contains(&prepared.staged, "LIBRARY-SKILL", 0),
+        "the mode picked no such package"
+    );
     fs::remove_file(plain.join("agentpack.toml")).unwrap();
 
     // A file nothing can read costs all of them and nothing else.
