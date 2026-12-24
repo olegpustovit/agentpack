@@ -67,7 +67,9 @@ These commands need the local gateway and a signed-in account; the Agentpack app
 - **Where they load.** Everywhere, in the repositories of chosen GitHub owners, or per repository. The most specific setting wins: repository, then owner, then everywhere. A folder without a remote has no owner. Only new sessions change.
 - **Precedence.** A project's own server or package wins over a global one with the same name. Between two global ones, the narrower setting wins, then the newer.
 - **Off in one project.** Use the switch on the project page, or set `artifacts = false` under `[mcp.enabled]`. Modes filter global entries too. Nothing global is ever written into the repository.
-- **Not loaded** in CI, on a machine without a gateway, or in Crew thread chats.
+- **Not loaded** on a machine without a gateway (CI included: there is no file, and no special CI check), in Crew thread chats, or with `--strict-external`.
+- **Never in the way.** A global entry that cannot be used is left out with one warning that names it, and the chat starts without it: an unreadable file or entry, a pin or cached copy that fails verification, a package that cannot be staged, a download that fails or takes more than five seconds, or a name the project already uses. A deleted login is treated as none. After a failed download, verification or staging the entry is tried again after ten minutes, or as soon as the gateway has fetched what was missing. Project packages keep failing the launch as before.
+- **Modes** may select `mcp:<global server>` or `package:<global module>`. Where that entry does not load, the selector does nothing.
 
 `agentpack mcp list` shows the global servers that apply in the current folder with source `global`, with or without a running gateway.
 

@@ -122,8 +122,15 @@ agent sign-ins. See `docs/src/concepts/mcp.md`.
 Global packages (`ap add|mcp add --global`, Settings → Global packages) are
 replicated `mesh_settings` rows, one per item and one per item and scope. The
 gateway writes the bound account's items to `global-packages.json`, which
-launches read. A project's own entry wins over a global one, nothing global is
-written into a repository, and literal secrets are refused.
+launches and `mcp list` read through `launch::global`, the one selection rule.
+A project's own entry wins over a global one, nothing global is written into a
+repository, and literal secrets are refused. **Nothing about a global item may
+stop or noticeably delay a chat** (project packages stay strict): an item with a
+bad entry is left out with one warning; one that fails its pins, download (five
+seconds for all of them), verification or staging is left out and noted under
+`global-skips/` for ten minutes, and is in no launch digest meanwhile. A new
+way for staging to fail must run inside `global::isolate`. There is no CI check:
+a machine without a gateway has no file.
 
 A secret variable a project declares (`set_project_env`) resolves to its binding or, unbound, to
 the owner's one connected Vault env connection providing that name; new agent sessions in the
