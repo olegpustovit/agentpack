@@ -60,8 +60,8 @@
       {
         "body": {
           "exit_code": 7,
-          "output": "errisolated:[redacted]",
-          "stdout": "isolated:[redacted]",
+          "output": "err[redacted]:[redacted]",
+          "stdout": "[redacted]:[redacted]",
           "stderr": "err",
           "truncated": false
         },

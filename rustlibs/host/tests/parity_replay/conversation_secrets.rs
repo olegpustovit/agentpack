@@ -243,6 +243,8 @@ fn a_command_on_another_machine_gets_the_chats_named_secret() {
         sql(&mut db, query);
     }
     sql(&mut db, "INSERT INTO registry_peers(node_id,mesh) VALUES('go-node',1)");
+    sql(&mut db, "INSERT OR IGNORE INTO users(email,role,incarnation) VALUES('member@example.com','member','member-fixture')");
+    sql(&mut db, r#"INSERT INTO sessions(id,node_id,name,directory,folder_id,harness,mode,transport,started_by,state,conversation_state,account_private,archived_at) VALUES ('session-member','fixture-cancel-node','','','','','','acp','{"kind":"browser","incarnation":"member-fixture","user":"member@example.com"}','{}','',0,0)"#);
     let (peer, remote) = mesh::FakeServer::tcp(mesh::discovery);
     let network = mesh::Mesh::new(remote);
     let mut command = replay.command();
@@ -250,15 +252,15 @@ fn a_command_on_another_machine_gets_the_chats_named_secret() {
     command.args(["gateway", "serve", "--listen", "127.0.0.1:0"]);
     let (gateway, _) = serve(command);
     network.ready();
-    let exec = |user: &str| {
+    let exec = |session: &str| {
         let reply = HttpObservation {
             method: "POST".into(),
             path: "/api/exec".into(),
             request: [
                 ("X-Agentpack-Browser".into(), "1".into()),
                 ("X-Agentpack-Incarnation".into(), "owner-fixture".into()),
-                ("X-Agentpack-User".into(), user.into()),
-                ("X-Agentpack-Exec-Session".into(), "session-cancel-fixture".into()),
+                ("X-Agentpack-User".into(), "owner@example.com".into()),
+                ("X-Agentpack-Exec-Session".into(), session.into()),
                 ("X-Agentpack-Exec-Secrets".into(), r#"["mine","theirs"]"#.into()),
             ]
             .into(),
@@ -268,12 +270,12 @@ fn a_command_on_another_machine_gets_the_chats_named_secret() {
             ..Default::default()
         }
         .request(network.inbound);
-        assert_eq!(reply.status, 200);
+        assert_eq!(reply.status, 200, "{}", String::from_utf8_lossy(&reply.body));
         let result: Value = serde_json::from_slice(&reply.body).unwrap();
         (result["stdout"].clone(), result["stderr"].clone())
     };
-    assert_eq!(exec("owner@example.com"), (json!("[redacted]"), json!("none")), "the owner's named secret, masked; never another account's");
-    assert_eq!(exec("member@example.com"), (json!(""), json!("none")), "another account gets nothing");
+    assert_eq!(exec("session-cancel-fixture"), (json!("[redacted]"), json!("none")), "the owner's named secret, masked; never another account's");
+    assert_eq!(exec("session-member"), (json!(""), json!("none")), "another account's chat gives the owner nothing");
     drop((gateway, network, peer));
     replay.check_budget(name);
 }

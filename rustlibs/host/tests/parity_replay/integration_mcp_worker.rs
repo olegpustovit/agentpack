@@ -77,8 +77,9 @@ fn upstream(
             path if path.contains("/agent-env?git=1") => {
                 json!({"env":{"WP08_GRANTED":"synthetic-value"},"masked":["WP08_GRANTED"]})
             }
+            // Without git=1 the gateway answers with secrets given to agents and the chat's grants.
             path if path.contains("/agent-env") => {
-                json!({"env":{"WP08_AGENT_ONLY":"synthetic-agent-value"},"masked":["WP08_AGENT_ONLY"]})
+                json!({"env":{"WP08_AGENT_ONLY":"synthetic-agent-value","WP08_GRANTED":"synthetic-value"},"masked":["WP08_AGENT_ONLY","WP08_GRANTED"]})
             }
             "/mcp" => {
                 assert_eq!(request.method(), &tiny_http::Method::Post);

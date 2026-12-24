@@ -468,9 +468,10 @@ impl Work {
         );
         let mut env = self.env.clone();
         env.remove("AGENTPACK_MASKED_ENV");
+        // Secrets given to agents and those named in this chat, masked in the output.
         env.extend(
-            session_environment(&self.home, &self.session, true)
-                .map_err(|_| "could not read this chat's Git identity")?,
+            session_environment(&self.home, &self.session, false)
+                .map_err(|_| "could not read this chat's Vault secrets and Git identity")?,
         );
         let output = shell::run(&self.dir, &env, &self.input.cmd, timeout, || self.active())?;
         let _ = crate::launch::hook::code_command(

@@ -381,7 +381,7 @@ impl Agent {
             }
         }
         let names = shared.into_iter().collect::<Vec<_>>().join(",");
-        // Masked project/Vault values remain exclusive to the agent until a chat grants them to commands.
+        // Masked Vault values reach code mode commands from the gateway on each command, not from this snapshot.
         let masked = env.get("AGENTPACK_MASKED_ENV");
         let shell_env = env
             .iter()
