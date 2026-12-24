@@ -94,12 +94,6 @@ impl Ident {
     }
 }
 
-struct OwnAgent {
-    id: Box<str>,
-    name: Box<str>,
-    instructions: Box<str>,
-}
-
 #[derive(Default)]
 pub struct NewSheet {
     pub open: bool,
@@ -123,10 +117,6 @@ pub struct NewSheet {
     harness: Box<str>,
     /// The agent was chosen by hand, so what loads later leaves it.
     picked_agent: bool,
-    /// The Crew agent the chat starts with, in place of an agent CLI alone.
-    own: Option<OwnAgent>,
-    /// "New agent…" was chosen.
-    pub(super) new_agent: bool,
     past: Vec<PastChat>,
     past_target: Option<StartOptions>,
     past_failed: Option<Error>,
@@ -812,15 +802,8 @@ impl NewSheet {
                 .iter()
                 .find(|gateway| gateway.id == self.node)
                 .is_none_or(|gateway| gateway.online)
-            && (self.terminal
-                || ((if self.resuming { self.resumed().is_some() } else { self.has_message() })
-                    && self.imports == 0
-                    && !self.harness.is_empty()
-                    && self
-                        .agents
-                        .iter()
-                        .find(|item| item.harness == self.harness)
-                        .is_none_or(|item| item.installed)))
+            && self.agents.iter().any(|agent| agent.installed && agent.harness == self.harness)
+            && (self.terminal || (self.imports == 0 && if self.resuming { self.resumed().is_some() } else { self.has_message() }))
     }
 
     pub fn take_start(&mut self) -> Option<(Box<str>, Start)> {
@@ -858,12 +841,7 @@ impl NewSheet {
             harness: self.harness.clone(),
             mode: self.mode.clone(),
             transport: if self.terminal { "terminal" } else { "acp" }.into(),
-            // A Crew agent's instructions lead its first message.
-            first_message: match (&self.own, self.prompt.trim()) {
-                _ if !sends => "".into(),
-                (Some(own), text) if resumed.is_none() && !text.is_empty() && !own.instructions.is_empty() => format!("{}\n\n{text}", own.instructions).into(),
-                (_, text) => text.into(),
-            },
+            first_message: if sends { self.prompt.trim().into() } else { "".into() },
             first_images: if sends { self.images.clone() } else { Vec::new() },
             agent_session_id: resumed.map(|(id, _)| id),
             ..Start::default()
@@ -897,7 +875,7 @@ impl NewSheet {
             kit::headline(ui, "New chat", true);
             if !kit::phone() { ui.row(kit::FIT.padding(Edges::ZERO.t(4.0)), |ui| if kit::quiet(ui, "cancel-start", "Close").clicked { self.dismissed = true; dirty = true; }); }
         });
-        ui.row(Node::row().w(Size::Grow).wrap().gap(4.0).padding(Edges::ZERO.t(17.0)), |ui| dirty |= self.draw_sentence(ui, store, crew, &mut picking));
+        ui.row(Node::row().w(Size::Grow).wrap().gap(4.0).padding(Edges::ZERO.t(17.0)), |ui| dirty |= self.draw_sentence(ui, store, &mut picking));
         dirty |= self.draw_source(ui, store, picking.anchor());
         dirty |= self.draw_failed_read(ui);
         if !self.terminal { dirty |= self.draw_message(ui, store, crew); }
@@ -935,7 +913,7 @@ impl NewSheet {
     }
 
     /// "In project on machine with Agent": each underlined word opens its choices.
-    fn draw_sentence(&mut self, ui: &mut Ui, store: &Store, crew: &Crew, picking: &mut Open) -> bool {
+    fn draw_sentence(&mut self, ui: &mut Ui, store: &Store, picking: &mut Open) -> bool {
         const PLAIN: Label = BODY.0.size(20.0).line_height(34.0).tracking(-0.015).color(kit::TEXT2);
         const WORD: Label = PLAIN.weight(650).color(kit::TEXT);
         const FOOT: [&str; 2] = ["Browse folders…", "Clone from GitHub…"];
@@ -994,29 +972,20 @@ impl NewSheet {
         }
         ui.label("with", PLAIN);
         let agent = if self.harness.is_empty() { "an agent" } else { harness_name(&self.harness) };
-        let agent = match &self.own { Some(own) => (&*own.name).into(), None if self.terminal => text!("{agent} in a terminal"), None => agent.into() };
-        let own = crew.agents.len();
-        let agents = self.agents.iter().filter(|row| row.installed);
-        let count = agents.clone().count();
-        let current = match &self.own {
-            Some(own) => crew.agents.iter().position(|row| row.id == own.id),
-            None => agents.clone().position(|row| row.harness == self.harness).map(|index| own + index),
-        };
-        let other = if self.terminal { "Open as a chat instead" } else { "Open in a terminal instead" };
-        let foot = [if own == 0 { "Create an agent" } else { "New agent…" }, other];
-        let foot = if crew.available() { &foot[..] } else { &foot[1..] };
-        let items = crew.agents.iter().map(|row| Choice { detail: &row.job, look: Some(&row.look), ..Choice::new(&row.name) })
-            .chain(agents.clone().map(|row| Choice { look: Some(Look::mascot(&row.harness)), ..Choice::new(harness_name(&row.harness)) }));
-        if let Some(index) = picker_foot(ui, "start-agent", picking, "Agent", &agent, WORD, items, current, foot) {
-            if let Some(row) = crew.agents.get(index) {
-                self.own = Some(OwnAgent { id: row.id.clone(), name: row.name.clone(), instructions: row.instructions.clone() });
-                if self.agents.iter().any(|agent| agent.installed && agent.harness == row.harness) { (self.harness, self.picked_agent) = (row.harness.clone(), true); }
-            } else if let Some(row) = agents.clone().nth(index - own) {
-                (self.own, self.harness, self.picked_agent) = (None, row.harness.clone(), true);
-            } else if index + 1 == own + count + foot.len() {
-                self.terminal = !self.terminal;
+        let agent = if self.terminal { text!("{agent} in a terminal") } else { agent.into() };
+        let current = self.agents.iter().position(|row| row.harness == self.harness);
+        let foot = [if self.terminal { "Open as a chat instead" } else { "Open in a terminal instead" }];
+        let items = self.agents.iter().map(|row| Choice {
+            look: Some(Look::mascot(&row.harness)),
+            disabled: !row.installed,
+            detail: if row.installed { "" } else { "Not installed" },
+            ..Choice::new(harness_name(&row.harness))
+        });
+        if let Some(index) = picker_foot(ui, "start-agent", picking, "Harness", &agent, WORD, items, current, &foot) {
+            if let Some(row) = self.agents.get(index) {
+                (self.harness, self.picked_agent) = (row.harness.clone(), true);
             } else {
-                self.new_agent = true;
+                self.terminal = !self.terminal;
             }
             dirty = true;
         }
@@ -1592,11 +1561,8 @@ fn enter_in_the_first_message_starts_the_chat() {
 }
 
 #[test]
-fn a_crew_agent_leads_with_its_instructions_and_a_resumed_chat_goes_on_in_its_folder() {
+fn a_resumed_chat_goes_on_in_its_folder() {
     let mut sheet = fixture();
-    sheet.own = Some(OwnAgent { id: "moss".into(), name: "Moss".into(), instructions: "Be brief.".into() });
-    sheet.start = true;
-    assert_eq!(&*sheet.take_start().unwrap().1.first_message, "Be brief.\n\nCheck the fixture");
 
     let target = sheet.option_target.clone().unwrap();
     let (generation, _, read) = sheet.next_read(&Store::default()).unwrap();
@@ -1795,6 +1761,50 @@ fn new_session_folder_creation_picks_the_created_path() {
     );
     assert_eq!(sheet.directory.as_ref(), "/work/agentpack/new-fixture");
     assert!(sheet.new_folder.is_none());
+}
+
+#[cfg(test)]
+#[test]
+fn the_harness_picker_shows_missing_harnesses_and_only_selects_installed_ones() {
+    use pxui::{A11yStates, Event, FrameIn, Role, testing};
+
+    let mut sheet = fixture();
+    let roster = |installed: &[&str]| ["claude", "codex", "agent", "opencode", "grok", "omp", "agy"].into_iter().map(|harness| {
+        AgentAccount { harness: harness.into(), installed: installed.contains(&harness), ..AgentAccount::default() }
+    }).collect();
+    sheet.agents = roster(&["codex", "omp"]);
+    let store = Store::default();
+    let crew = Crew::default();
+    let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
+    ui.set_a11y(true);
+    let frame = |ui: &mut Ui, sheet: &mut NewSheet, events: &[Event]| {
+        ui.frame(&FrameIn::new(900.0, 600.0).events(events), &mut |ui| { sheet.draw(ui, &store, &crew); }).unwrap();
+    };
+    let click = |ui: &mut Ui, sheet: &mut NewSheet, at: Rect| {
+        for kind in [Event::POINTER_PRESSED, Event::POINTER_RELEASED] {
+            frame(ui, sheet, &[Event::pointer(kind, 0, (at.x + at.w / 2.0).into(), (at.y + at.h / 2.0).into())]);
+        }
+        frame(ui, sheet, &[]);
+    };
+    for _ in 0..3 { frame(&mut ui, &mut sheet, &[]); }
+    let picker = testing::find(&ui, Role::Button, "Harness: Codex").unwrap();
+    click(&mut ui, &mut sheet, picker);
+    for harness in &sheet.agents {
+        let label = harness_name(&harness.harness);
+        let row = ui.a11y_nodes().iter().find(|row| row.is_role(Role::ListItem) && ui.a11y_name_of(row) == label).unwrap();
+        assert_eq!(row.states & A11yStates::ENABLED.bits() != 0, harness.installed, "{label}");
+    }
+    let missing = testing::find(&ui, Role::ListItem, "Claude").unwrap();
+    click(&mut ui, &mut sheet, missing);
+    assert_eq!(&*sheet.harness, "codex");
+    for key in [input::Key::ArrowDown, input::Key::ArrowDown, input::Key::Enter] {
+        frame(&mut ui, &mut sheet, &[Event::key(Event::KEY_PRESSED, key.code()), Event::key(Event::KEY_RELEASED, key.code())]);
+    }
+    assert_eq!(&*sheet.harness, "omp");
+    sheet.choose_machine("other");
+    assert!(!sheet.start_enabled(&store));
+    sheet.finish_read(sheet.generation, Read::Recent, Ok(Data::Agents(roster(&["claude"]), Vec::new())));
+    assert_eq!(&*sheet.harness, "claude");
 }
 
 #[cfg(test)]

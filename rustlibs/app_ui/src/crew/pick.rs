@@ -11,10 +11,11 @@ pub(crate) struct Choice<'a> {
     /// Quiet words at the row's end.
     pub detail: &'a str,
     pub look: Option<&'a Character>,
+    pub disabled: bool,
 }
 
 impl<'a> Choice<'a> {
-    pub fn new(label: &'a str) -> Self { Self { label, detail: "", look: None } }
+    pub fn new(label: &'a str) -> Self { Self { label, detail: "", look: None, disabled: false } }
 }
 
 /// The picker that is open; one at a time.
@@ -74,11 +75,15 @@ pub(crate) fn picker_foot<'a, K: Into<Key>>(ui: &mut Ui, key: K, open: &mut Open
     let many = total > SHOWN;
     let needle = open.filter.trim().to_lowercase();
     let matched = || items.clone().enumerate().filter(|(_, item)| needle.is_empty() || item.label.to_lowercase().contains(&needle)).take(SHOWN);
-    let count = matched().count();
-    for (code, first, step) in [(KeyCode::ArrowDown, 0, 1), (KeyCode::ArrowUp, count.max(1) - 1, count.max(1) - 1)] {
-        if ui.key_pressed(code, Mods::NONE) { open.at = Some(open.at.map_or(first, |at| (at + step) % count.max(1))); }
+    let enabled = || matched().filter(|(_, item)| !item.disabled).map(|(index, _)| index);
+    let count = enabled().count();
+    if count > 0 {
+        for (code, first, step) in [(KeyCode::ArrowDown, 0, 1), (KeyCode::ArrowUp, count - 1, count - 1)] {
+            if ui.key_pressed(code, Mods::NONE) { open.at = Some(open.at.map_or(first, |at| (at + step) % count)); }
+        }
     }
-    if ui.key_pressed(KeyCode::Enter, Mods::NONE) && !open.fresh { pick = matched().nth(open.at.unwrap_or(0)).map(|(index, _)| index); }
+    if ui.key_pressed(KeyCode::Enter, Mods::NONE) && !open.fresh { pick = enabled().nth(open.at.unwrap_or(0)); }
+    let highlight = open.at.and_then(|at| enabled().nth(at));
     let still = popover(ui, "choices", &overlay, false, 1.0, |ui| {
         ui.column(Node::column().w(Size::Grow).pad_y(S[1] - 1.0).margin(Edges::new(-1.0, 0.0, -1.0, 0.0)), |ui| {
             if many {
@@ -87,12 +92,12 @@ pub(crate) fn picker_foot<'a, K: Into<Key>>(ui: &mut Ui, key: K, open: &mut Open
                     if let Some(text) = field.changed { (open.filter, open.at) = (text, None); }
                 });
             }
-            for (at, (index, item)) in matched().enumerate() {
+            for (index, item) in matched() {
                 const LIT: States = States::of(Look::NONE.fill(kit::ink(kit::PRESS)));
                 let row = ui.pressable(index as i64, Node::row().role(pxui::Role::ListItem).w(Size::Grow).min_h(*CTL).pad_x(S[3]).pad_y(S[1]).gap(S[2]).align(if item.look.is_some() { Align::Center } else { Align::Start }),
-                    &Pressable::DEFAULT.look(if Some(at) == open.at { &LIT } else { &kit::WASH }).selected(current == Some(index)), |ui, _| {
+                    &Pressable::DEFAULT.look(if highlight == Some(index) { &LIT } else { &kit::WASH }).selected(current == Some(index)).disabled(item.disabled), |ui, _| {
                     if let Some(look) = item.look { face(ui, "face", look, "", 20.0, Mood::Idle); }
-                    ui.label(item.label, BODY.weight(if current == Some(index) { 650 } else { 400 }).grow().ellipsis());
+                    ui.label(item.label, BODY.weight(if current == Some(index) { 650 } else { 400 }).color(if item.disabled { kit::TEXT2 } else { kit::TEXT }).grow().ellipsis());
                     if !item.detail.is_empty() { ui.column(Node::column().w(Size::Fit).max_w(200.0), |ui| { ui.label(item.detail, META.ellipsis()); }); }
                 });
                 ui.a11y_name(&row.handle, item.label);
@@ -102,7 +107,7 @@ pub(crate) fn picker_foot<'a, K: Into<Key>>(ui: &mut Ui, key: K, open: &mut Open
                 let row = kit::press(ui, (total + at) as i64, text, Node::row().w(Size::Grow).min_h(*CTL).pad_x(S[3]).align(Align::Center), &Pressable::DEFAULT.look(&kit::WASH), |ui, _| { ui.label(text, BODY.color(kit::TEXT2)); });
                 if row.clicked { pick = Some(total + at); }
             }
-            if count == 0 && foot.is_empty() { ui.row(kit::FIT.pad_x(S[3]).pad_y(S[1]), |ui| { ui.label("Nothing matches.", *META); }); }
+            if matched().next().is_none() && foot.is_empty() { ui.row(kit::FIT.pad_x(S[3]).pad_y(S[1]), |ui| { ui.label("Nothing matches.", *META); }); }
         });
     }).open;
     open.fresh = false;

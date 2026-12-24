@@ -664,9 +664,7 @@ impl Shell {
         chat: &mut Option<&mut dyn FnMut(&mut Ui, &Route, ChatPart<'_>)>,
     ) -> bool {
         if self.new_sheet.open {
-            let dirty = self.new_sheet.draw(ui, store, &self.crew);
-            if std::mem::take(&mut self.new_sheet.new_agent) { self.navigate(Route::CrewEdit { id: "new".into() }); }
-            return dirty;
+            return self.new_sheet.draw(ui, store, &self.crew);
         }
         match &self.route {
             // The chat last opened, else one that waits for the person, else the latest; a phone stays on the list.
