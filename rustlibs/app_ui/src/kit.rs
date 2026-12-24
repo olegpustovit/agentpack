@@ -496,6 +496,9 @@ struct Leaving {
     context: MenuContext,
 }
 
+/// The menu a row was chosen from stays open: nothing of it fades out.
+pub(crate) fn menu_stays() { MENU_LEAVING.set(None); }
+
 /// Draws the menu that just closed, while it fades. Call it once, after everything else.
 pub fn leaving_menu(ui: &mut Ui) {
     MENU_LEAVING.with_borrow_mut(|leaving| {

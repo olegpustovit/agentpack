@@ -9,6 +9,7 @@ use app_ui::settings;
 pub(super) fn collect(client: &mut Client) -> Result<Vec<Data>, Error> {
     Ok(vec![
         network(client)?, Data::Defaults(client.agent_defaults()), shared_agents(client)?, git(client)?, connections(client)?,
+        Data::Globals(client.global_action(None, None, app_core::readers::global_packages::Action::Read)),
         Data::Problems(OPEN_PROBLEMS, read_problems(client, &OPEN_PROBLEMS)),
     ])
 }

@@ -96,7 +96,7 @@ fn parse_segments(path: &[&str], query: &str, anchor: Option<&str>) -> Result<Ro
                 "connections" => "vault",
                 "diagnostics" => "problems",
                 "replication" => "machines",
-                "agents" | "omp" | "notifications" | "sharing" | "vault" | "git" | "git-identities" | "memory" => *pane,
+                "agents" | "packages" | "omp" | "notifications" | "sharing" | "vault" | "git" | "git-identities" | "memory" => *pane,
                 _ => "settings",
             };
             Ok(Route::System { query: parse_system_query(query), anchor: Some(anchor.into()) })
@@ -295,7 +295,7 @@ mod tests {
         assert_eq!(parse("/limits?range=month"), parse("/system#usage"));
         for (alias, anchor) in [
             ("connections", "vault"), ("diagnostics", "problems"), ("replication", "machines"),
-            ("agents", "agents"), ("omp", "omp"), ("notifications", "notifications"),
+            ("agents", "agents"), ("packages", "packages"), ("omp", "omp"), ("notifications", "notifications"),
             ("sharing", "sharing"), ("other", "settings"),
         ] {
             let params = "issue=abc&status=resolved&callback=ok&oauth_login=opaque&connection=fixture";

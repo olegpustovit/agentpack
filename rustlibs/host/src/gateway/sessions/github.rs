@@ -178,6 +178,18 @@ fn text<'a>(value: &'a Value, key: &str) -> &'a str {
     value[key].as_str().unwrap_or_default()
 }
 
+/// The logins and organizations an earlier read listed for these identities, without asking GitHub.
+pub(in crate::gateway) fn cached_owners(ids: &[String]) -> Vec<String> {
+    OWNERS
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(key, _)| ids.contains(&key.0))
+        .flat_map(|(_, (_, value))| value["owners"].as_array().into_iter().flatten())
+        .filter_map(|name| name.as_str().map(str::to_owned))
+        .collect()
+}
+
 fn owners(client: &Client, id: String, login: String, token: &str) -> Value {
     let now = Instant::now();
     let key = (

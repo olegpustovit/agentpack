@@ -3,6 +3,7 @@
 #[macro_use(text)]
 extern crate app_core;
 
+mod catalog;
 pub mod chat;
 pub mod crew;
 #[cfg(test)]
