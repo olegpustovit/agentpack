@@ -15,6 +15,7 @@ use std::fmt;
 
 mod defaults;
 mod git;
+mod globals;
 pub(crate) mod ledger;
 mod login;
 mod omp;
@@ -22,6 +23,7 @@ mod panes;
 mod public_access;
 mod vault;
 pub use git::{GitHub, GitIdentity};
+pub use globals::Globals;
 pub use login::{Agent, AgentTarget, GitHubLoginPurpose, Login, LoginInput, LoginState};
 pub use omp::{OmpChange, OmpSetting};
 pub use panes::{Connect, Fact, MemoryChange, MemoryState, Pane, PaneAction, Panes};
@@ -48,6 +50,7 @@ pub struct Settings {
     pub network_needs_update: bool,
     pub login: Option<Login>,
     pub defaults: defaults::Defaults,
+    pub globals: Globals,
     login_check: Option<Error>,
     chat_login: Option<(Box<str>, AgentTarget)>,
     /// The agent no online machine has.
@@ -62,14 +65,14 @@ pub struct Settings {
     show_omp: bool,
     linked: Option<Box<str>>,
     /// The linked group, what had arrived, and whether it has been scrolled to.
-    revealed: Option<(Box<str>, u8, bool)>,
+    revealed: Option<(Box<str>, u16, bool)>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Self {
             account: None, machine: None, theme: ThemePreference::default(), theme_change: None, terminal_reader: true, agents: None, shared_agents: None,
-            notifications: None, network: None, network_needs_update: false, login: None, defaults: Default::default(), login_check: None, chat_login: None, missing_agent: None, vault_agent: None,
+            notifications: None, network: None, network_needs_update: false, login: None, defaults: Default::default(), globals: Default::default(), login_check: None, chat_login: None, missing_agent: None, vault_agent: None,
             panes: Panes::default(), pasted: String::new(), public_form: Default::default(), action: None, open: Open::default(),
             more_events: false, show_omp: false, linked: None, revealed: None,
         }
@@ -209,6 +212,7 @@ pub enum Action {
     Sharing(bool),
     Public(PublicAction),
     Pane(PaneAction),
+    Globals(app_core::readers::global_packages::Action),
 }
 
 const THEMES: [(ThemePreference, &str); 3] = [(ThemePreference::System, "Auto"), (ThemePreference::Light, "Light"), (ThemePreference::Dark, "Dark")];
@@ -224,7 +228,7 @@ impl Settings {
 
     pub fn take_theme_change(&mut self) -> Option<ThemePreference> { self.theme_change.take() }
 
-    pub fn take_action(&mut self) -> Option<Action> { self.action.take() }
+    pub fn take_action(&mut self) -> Option<Action> { self.action.take().or_else(|| self.globals.take_request().map(Action::Globals)) }
 
     pub(crate) fn collect_pane_action(&mut self) {
         if let Some(action) = self.panes.take_action() { self.action = Some(Action::Pane(action)); }
@@ -272,6 +276,7 @@ impl Settings {
             self.draw_browser(ui, ledger);
             let mut omp = None;
             let chats = self.draw_defaults(ui, ledger, &mut omp);
+            let packages = self.draw_globals(ui, ledger);
             let notifications = self.draw_notifications(ui, ledger);
             let vault = self.draw_vault(ui, ledger, query, &mut next);
             let network = self.draw_network(ui, ledger);
@@ -280,6 +285,7 @@ impl Settings {
             self.draw_account(ui, ledger);
             target = match anchor {
                 Some("agents") => Some(chats),
+                Some("packages") => Some(packages),
                 Some("omp") => omp,
                 Some("notifications") => Some(notifications),
                 Some("vault" | "git-identities" | "connections") => Some(vault),
@@ -301,8 +307,8 @@ impl Settings {
     fn reveal(&mut self, ui: &mut Ui, page: &Handle, target: Option<Handle>, problems: &Problems) {
         let (Some(anchor), Some(target)) = (&self.linked, target) else { return self.revealed = None };
         let ready = [self.defaults.ready(), self.notifications.is_some(), self.shared_agents.is_some(), self.panes.git.is_some(), self.panes.connections.is_some(),
-            self.network.is_some(), problems.ready(), self.machine.is_some()];
-        let state = ready.iter().enumerate().fold(0u8, |bits, (i, on)| bits | u8::from(*on) << i);
+            self.network.is_some(), problems.ready(), self.machine.is_some(), self.globals.ready()];
+        let state = ready.iter().enumerate().fold(0u16, |bits, (i, on)| bits | u16::from(*on) << i);
         // What arrived in this frame is only placed by the next.
         if self.revealed.as_ref().is_none_or(|(done, at, _)| done != anchor || *at != state) {
             self.revealed = Some((anchor.clone(), state, false));
@@ -344,6 +350,13 @@ impl Settings {
                 }));
                 if self.show_omp { ledger.inset(ui, |ui| self.panes.draw_omp(ui, ledger, &mut self.open)); }
             }
+        })
+    }
+
+    fn draw_globals(&mut self, ui: &mut Ui, ledger: Ledger) -> Handle {
+        ledger.group(ui, "Global packages", First::Word, |_| {}, |ui| {
+            let vault = self.panes.connections.as_ref().and_then(|rows| rows.as_ref().ok()).map(Vec::as_slice);
+            self.globals.draw(ui, ledger, vault);
         })
     }
 

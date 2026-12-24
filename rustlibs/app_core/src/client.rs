@@ -29,6 +29,8 @@ pub(crate) struct Options<'a> {
     pub(crate) timeout: Option<Duration>,
     pub(crate) stream: bool,
     pub(crate) allow_conflict: bool,
+    /// Hand back a refused write, whose text says why.
+    pub(crate) keep_refusal: bool,
     pub(crate) idempotency_key: Option<&'a str>,
     pub(crate) mime: Option<&'a str>,
 }
@@ -356,7 +358,10 @@ impl Client {
                 trace,
             });
         }
-        if !status.is_success() && !(options.allow_conflict && status == StatusCode::CONFLICT) {
+        if !status.is_success()
+            && !(options.allow_conflict && status == StatusCode::CONFLICT)
+            && !(options.keep_refusal && matches!(status.as_u16(), 400 | 409 | 502))
+        {
             let kind = if status == StatusCode::NOT_FOUND {
                 ErrorKind::NeedsUpdate
             } else {

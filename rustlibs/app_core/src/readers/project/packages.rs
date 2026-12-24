@@ -145,11 +145,7 @@ impl Client {
             }
             PackageAction::Draft(action) => return self.project_drafts(place, action).map(PackageReply::Draft),
             PackageAction::Connect(server) => {
-                let address = server.url.as_deref().ok_or(ErrorKind::InvalidResponse)?;
-                if !super::super::system_actions::browser_address(address) {
-                    return Err(ErrorKind::InvalidResponse.into());
-                }
-                let login = self.start_mcp_login(address, &server.name, "/settings/connections")?;
+                let login = self.connect_server(&server)?;
                 return Ok(PackageReply::Login(server, login));
             }
             PackageAction::CheckLogin(server, login) => {
@@ -187,12 +183,20 @@ impl Client {
 }
 
 impl Client {
-    fn project_command(&mut self, node: Option<&str>, directory: &str, name: &str) -> Result<ServerSpec, Error> {
+    pub(crate) fn connect_server(&mut self, server: &Server) -> Result<super::super::system_panes::McpLogin, Error> {
+        let address = server.url.as_deref().ok_or(ErrorKind::InvalidResponse)?;
+        if !super::super::system_actions::browser_address(address) {
+            return Err(ErrorKind::InvalidResponse.into());
+        }
+        self.start_mcp_login(address, &server.name, "/settings/connections")
+    }
+
+    pub(crate) fn project_command(&mut self, node: Option<&str>, directory: &str, name: &str) -> Result<ServerSpec, Error> {
         let path = format!("/api/projects/mcp-command?name={}&directory={}", encode(name), encode(directory));
         decode(self.read(&path, node, Timeout::Default)?)
     }
 
-    fn mesh_catalog(&mut self, query: &str) -> Result<Catalog, Error> {
+    pub(crate) fn mesh_catalog(&mut self, query: &str) -> Result<Catalog, Error> {
         use std::collections::BTreeSet;
         #[derive(Deserialize)]
         struct Pin {

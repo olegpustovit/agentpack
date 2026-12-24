@@ -35,7 +35,7 @@ pub(super) struct Places {
 }
 
 /// What the page should open.
-pub enum Open { Chat(Route), Folder(Box<str>), NewChat(Box<str>) }
+pub enum Open { Chat(Route), Folder(Box<str>), NewChat(Box<str>), GlobalPackages }
 
 fn owner(remote: &str) -> &str { remote.split('/').nth(1).unwrap_or(remote) }
 

@@ -5,6 +5,7 @@ pub mod agents;
 pub mod crew;
 mod git_review;
 pub mod github;
+pub mod global_packages;
 pub mod launch;
 pub mod limits;
 pub mod machines;

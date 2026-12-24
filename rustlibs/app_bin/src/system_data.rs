@@ -12,6 +12,7 @@ use app_core::readers::{
     crew as crew_read, machines as machine_read, settings as settings_read, system_actions, system_panes, threads,
 };
 use app_core::readers::project::{Target, snapshots::{SnapshotAction, SnapshotReply}};
+use app_core::readers::global_packages::Action as GlobalAction;
 use app_core::readers::system_actions::MutationKind;
 use app_ui::Route;
 use app_ui::shell::project::{Action as ProjectAction, Details, Reply as ProjectReply};
@@ -71,6 +72,7 @@ pub(super) enum Data {
     Sheet(Result<(), Error>, &'static str),
     FoundAgent(Box<str>, Result<Option<ui::Agent>, Error>),
     Defaults(Result<settings_read::AgentDefaults, Error>),
+    Globals(app_core::readers::global_packages::Reply),
     DefaultChanged(Result<settings_read::AgentDefaults, Error>),
     Git(Result<Vec<ui::GitIdentity>, Error>),
     GitCreated(Option<Box<str>>),
@@ -458,6 +460,7 @@ impl Request {
                     vec![Data::Project(target, reply, "Couldn't update the project app")]
                 }
                 ProjectAction::OpenApp(_) => return Err(ErrorKind::InvalidResponse.into()),
+                ProjectAction::Globals(action) => vec![project_globals(client, &target, action)],
                 ProjectAction::Reload => {
                     let details = project(client, &target).map(|details| ProjectReply::Details(details, false));
                     vec![Data::Project(target, details, "Couldn't load project")]
@@ -651,6 +654,7 @@ impl Request {
                     vec![Data::FoundAgent(harness, found)]
                 }
                 ui::Action::ReadDefaults => vec![Data::Defaults(client.agent_defaults())],
+                ui::Action::Globals(action) => vec![Data::Globals(client.global_action(None, None, action))],
                 ui::Action::CheckLogin => return Err(ErrorKind::InvalidResponse.into()),
                 ui::Action::ChangeDefault(setting, on) => {
                     vec![Data::DefaultChanged(client.change_agent_default(setting, on))]
@@ -948,13 +952,18 @@ pub(super) fn refresh_open(
         }
         Page::Machines | Page::Machine(_) => Q::NODES.union(Q::AGENTS),
         Page::Problems(_) => Q::ISSUES.union(Q::AGENTS).union(Q::STATUS).union(Q::DEFAULTS),
-        Page::Project(_) => Q::PROJECTS.union(Q::CHECKOUT).union(Q::MCP),
+        Page::Project(target) => {
+            let affected = Q::PROJECTS.union(Q::CHECKOUT).union(Q::MCP);
+            if !topics.contains(affected) && topics.contains(Q::PACKAGES) { return Ok(vec![project_globals(client, target, GlobalAction::Read)]); }
+            affected
+        }
         Page::Memory => Q::MEMORY,
         Page::Settings => {
             let mut rows = Vec::new();
             if topics.contains(Q::AGENTS.union(Q::STATUS)) { rows.push(settings::network(client)?); }
             if topics.contains(Q::AGENTS) { rows.push(settings::agents(client, false)?); rows.push(settings::shared_agents(client)?); }
             if topics.contains(Q::DEFAULTS) { rows.push(Data::Defaults(client.agent_defaults())); }
+            if topics.contains(Q::PACKAGES) { rows.push(Data::Globals(client.global_action(None, None, GlobalAction::Read))); }
             if topics.contains(Q::GIT) { rows.push(settings::git(client)?); }
             if topics.contains(Q::MCP) { rows.push(settings::connections(client)?); }
             if topics.contains(Q::OMP) { rows.push(Data::Omp(settings::omp(client))); }
@@ -989,7 +998,10 @@ pub(super) fn refresh_open(
 pub(super) fn collect(client: &mut Client, page: &Page) -> Result<Vec<Data>, Error> {
     let rows = match page {
         Page::Usage => vec![usage_part(client, system::UsagePart::Tokens), usage_part(client, system::UsagePart::Limits)],
-        Page::Project(target) => vec![Data::Project(target.clone(), project(client, target).map(|details| ProjectReply::Details(details, false)), "Couldn't load project")],
+        Page::Project(target) => vec![
+            Data::Project(target.clone(), project(client, target).map(|details| ProjectReply::Details(details, false)), "Couldn't load project"),
+            project_globals(client, target, GlobalAction::Read),
+        ],
         Page::Machines => vec![Data::Machines(machines(client, None)?)],
         Page::Machine(id) => vec![Data::Machines(machines(client, Some(id))?)],
         Page::Settings => settings::collect(client)?,
@@ -1049,6 +1061,13 @@ fn login_data(target: ui::AgentTarget, step: Result<Option<system_actions::Login
         Ok(step) => Data::Login(step.map(|step| settings::login(target, step, None))),
         Err(error) => Data::Sheet(Err(error), "Couldn't update the agent sign-in"),
     }]
+}
+
+/// The global packages of a project's folder, asked of its machine.
+fn project_globals(client: &mut Client, target: &Target, action: GlobalAction) -> Data {
+    let reply = client.global_action(Some(&target.machine), Some(&target.directory), action);
+    let result = if reply.signed_out() { Err(ErrorKind::SignedOut.into()) } else { Ok(ProjectReply::Globals(reply)) };
+    Data::Project(target.clone(), result, "Couldn't update global packages")
 }
 
 fn project(client: &mut Client, target: &Target) -> Result<Details, Error> {

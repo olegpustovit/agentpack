@@ -903,6 +903,12 @@ impl Runtime {
                     shell.project.replace(&target, Reply::Chats(Err(ErrorKind::Unreachable.into())));
                 }
             }
+            if let Some((target, action)) = shell.project.take_globals() {
+                let failed = action.failed(ErrorKind::Unreachable);
+                if !self.net.command(Command::System(SystemRequest::Project(target.clone(), ProjectAction::Globals(action)))) {
+                    shell.project.replace(&target, Reply::Globals(failed));
+                }
+            }
             if let Some((target, change)) = shell.project.take_action() {
                 if let app_ui::shell::project::Action::OpenApp(url) = change {
                     shell.project.failed(&target, ErrorKind::Unreachable);
@@ -946,6 +952,12 @@ impl Runtime {
                 }
                 Action::CheckLogin => self.login_due = Some(Instant::now()),
                 Action::Read => self.reload_system(),
+                Action::Globals(action) => {
+                    let failed = action.failed(ErrorKind::Unreachable);
+                    if !self.net.command(Command::System(SystemRequest::Settings(Action::Globals(action)))) {
+                        shell.system.settings.globals.reply(failed);
+                    }
+                }
                 Action::TerminalReader(on) => {
                     if save_switch(&self.notification_preference.with_file_name("mute-terminal-reader"), !on).is_ok() {
                         self.terminal_reader = on;
@@ -1415,6 +1427,7 @@ impl Runtime {
                 self.show_system_error(error, "Saved. Couldn't refresh local items", Some(Box::new(request)));
             }
             SystemData::Project(target, Ok(reply @ (app_ui::shell::project::Reply::Chats(_)
+                | app_ui::shell::project::Reply::Globals(_)
                 | app_ui::shell::project::Reply::CheckoutsRemoved(_))), _) => {
                 shell.project.replace(&target, reply);
             }
@@ -1503,6 +1516,18 @@ impl Runtime {
             }
             SystemData::Installed(rows) => shell.system.settings.panes.installed = rows,
             SystemData::Defaults(result) => shell.system.settings.defaults.loaded(result),
+            SystemData::Globals(reply) if reply.signed_out() => self.sign_out(store, shell),
+            SystemData::Globals(reply) => {
+                use app_core::readers::global_packages::Reply;
+                let reply = match reply {
+                    Reply::Login(Ok((_, login))) if platform.open_url(&login.authorize_url).is_err() => {
+                        self.show_error(ErrorKind::Unreachable.into(), "Couldn't open the sign-in link");
+                        Reply::Login(Err(ErrorKind::Unreachable.into()))
+                    }
+                    reply => reply,
+                };
+                shell.system.settings.globals.reply(reply);
+            }
             SystemData::DefaultChanged(result) => shell.system.settings.defaults.finish(result),
             SystemData::GitHubAttached(id) => {
                 let settings = &mut shell.system.settings;

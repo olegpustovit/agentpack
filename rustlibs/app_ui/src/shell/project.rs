@@ -9,6 +9,7 @@ use app_core::client::{Error, ErrorKind};
 use app_core::readers::project::apps::{AppAction, AppReply};
 use app_core::readers::project::artifacts::{ArtifactAction, ArtifactReply};
 use app_core::readers::project::packages::{PackageAction, PackageReply};
+use app_core::readers::global_packages;
 use app_core::readers::project::git::{Binding, Removed};
 use app_core::readers::project::snapshots::{SnapshotAction, SnapshotReply};
 use app_core::readers::session_git::CommitsAs;
@@ -31,7 +32,7 @@ fn adder(ui: &mut Ui, gap: f32, f: impl FnMut(&mut Ui)) {
 }
 
 /// A line's rarer word: seen while the pointer is on the line or the word holds the keyboard.
-fn rare(ui: &mut Ui, key: &'static str, text: &str, name: &str, hot: bool) -> bool {
+pub(crate) fn rare(ui: &mut Ui, key: &'static str, text: &str, name: &str, hot: bool) -> bool {
     let seen = hot || ui.box_of_key(key).is_some_and(|word| ui.focused(&word));
     let style = kit::SMALL.weight(500).color(kit::TEXT2);
     let w = ui.text_service().width(text, style, None).unwrap_or(0.0).ceil();
@@ -40,7 +41,7 @@ fn rare(ui: &mut Ui, key: &'static str, text: &str, name: &str, hot: bool) -> bo
 
 /// A line of the page (web `project-row.tsx`): its state in the margin, the name over where it is from, then its controls. A narrow
 /// page puts the state last.
-fn line(ui: &mut Ui, name: &str, meta: &str, dim: bool, state: impl FnMut(&mut Ui), controls: impl FnMut(&mut Ui, bool)) {
+pub(crate) fn line(ui: &mut Ui, name: &str, meta: &str, dim: bool, state: impl FnMut(&mut Ui), controls: impl FnMut(&mut Ui, bool)) {
     line_in(ui, true, name, meta, if dim { BODY.color(kit::TEXT2) } else { *BODY }, state, controls);
 }
 
@@ -89,6 +90,7 @@ pub enum Action {
     Snapshot(SnapshotAction),
     Artifact(ArtifactAction),
     Package(PackageAction),
+    Globals(global_packages::Action),
     App(AppAction),
     OpenApp(Box<str>),
     Git(Option<Binding>),
@@ -105,6 +107,7 @@ pub enum Reply {
     Snapshot(SnapshotReply),
     Artifact(ArtifactReply),
     Package(PackageReply),
+    Globals(global_packages::Reply),
     App(AppReply),
     Git(Option<CommitsAs>),
     CheckoutsRemoved(Vec<(Box<str>, Removed)>),
@@ -279,6 +282,14 @@ impl ProjectPage {
         self.target.clone()
     }
 
+    /// The global packages this page has to read or change, which wait for nothing else on it.
+    pub fn take_globals(&mut self) -> Option<(Target, global_packages::Action)> {
+        let target = self.target.as_ref()?;
+        let action = if std::mem::take(&mut self.packages.read_globals) { global_packages::Action::Read }
+            else { global_packages::Action::Change(self.packages.globals.take()?) };
+        Some((target.clone(), action))
+    }
+
     pub fn replace(&mut self, target: &Target, reply: Reply) {
         if self.target.as_ref() == Some(target) {
             match reply {
@@ -296,6 +307,14 @@ impl ProjectPage {
                         Ok(rows) => { self.chat_rows = Some(rows); None }
                         Err(error) => Some(error),
                     };
+                    return;
+                }
+                Reply::Globals(reply) => {
+                    match reply {
+                        global_packages::Reply::Read(result) => self.packages.globals.loaded(result),
+                        global_packages::Reply::Changed(result) => self.packages.globals.finish(result),
+                        _ => {}
+                    }
                     return;
                 }
                 Reply::Snapshot(reply) => self.snapshots.replace(reply),
@@ -590,6 +609,7 @@ impl ProjectPage {
         }
         if let Some(row) = row { dirty |= self.snapshots.draw(ui, Some(row), self.busy); }
         dirty |= self.packages.draw_review(ui, ready && !self.busy, self.chat_rows.as_deref(), self.chats_error.as_ref(), &mut self.read_chats);
+        if std::mem::take(&mut self.packages.to_settings) { open = Some(Open::GlobalPackages); }
         dirty |= open.is_some() || self.reload || self.read_chats;
         if open.is_some() { self.open = open; }
         dirty
