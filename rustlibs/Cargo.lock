@@ -3899,6 +3899,7 @@ dependencies = [
  "pxui",
  "pxui_sdl",
  "pxui_wayland",
+ "secure_input_sys",
 ]
 
 [[package]]
@@ -4341,6 +4342,7 @@ dependencies = [
  "cc",
  "file_access_sys",
  "native_layer_token_sys",
+ "secure_input_sys",
 ]
 
 [[package]]
@@ -4382,6 +4384,13 @@ dependencies = [
  "serde",
  "sha2 0.11.3",
  "zbus",
+]
+
+[[package]]
+name = "secure_input_sys"
+version = "0.1.0"
+dependencies = [
+ "cc",
 ]
 
 [[package]]

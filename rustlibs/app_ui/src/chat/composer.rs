@@ -3,7 +3,7 @@ use crate::kit::{self, ink, BODY, CHAT, CTL, META, PRESS, S, TEXT, TEXT2};
 use app_core::conversation::Command;
 use app_core::images::Attachment;
 use pxui::ui::{Align, Edges, Look, Menu, MenuContext, MenuItem, Node, Overlay, Size};
-use pxui::{KeyCode, Mods, ProseArea, ProseMark, TextSpan, Ui};
+use pxui::{KeyCode, Mods, ProseArea, ProseCommand, ProseMark, TextSpan, Ui};
 use std::collections::VecDeque;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
@@ -112,6 +112,7 @@ pub struct Composer {
     marks: Vec<ProseMark>,
     editing: Option<(Box<str>, String)>,
     context: Option<pxui::Point>,
+    context_command: Option<ProseCommand>,
     files: Vec<Attachment>,
     pub(super) queue: VecDeque<Prompt>,
     pub(super) sent: Vec<Prompt>,
@@ -139,6 +140,7 @@ impl Default for Composer {
             marks: Vec::new(),
             editing: None,
             context: None,
+            context_command: None,
             files: Vec::new(),
             queue: VecDeque::new(),
             sent: Vec::new(),
@@ -302,6 +304,7 @@ impl Composer {
             }
             // On a phone one line and its rule are lower than a control.
             let mut input = None;
+            let mut selected = false;
             let around = ui.node("line", Node::column().w(Size::Grow).min_h(*CTL).flags(pxui::ui::Flags::CLICKABLE));
             ui.within(&around, &mut |ui| {
             let line = ui.row(Node::row().w(Size::Grow).align(Align::End).gap(S[3]).padding(Edges::ZERO.t(S[0]).b(S[0] + 2.0)), |ui| {
@@ -309,7 +312,9 @@ impl Composer {
                 let lines = if self.draft.is_empty() || self.width <= 0.0 { 24.0 } else {
                     ui.text_service().measure(&self.draft, body.wrap(), Some(self.width)).map_or(24.0, |text| text.height)
                 };
+                let context_command = self.context_command.take();
                 let options = ProseArea {
+                    command: context_command, focus: context_command.is_some().then_some(true),
                     body, name: "Message", placeholder: ask.placeholder, placeholder_ink: ink(TEXT2),
                     selection: std::mem::take(&mut self.place).then_some([self.caret; 2]),
                     menu_input: self.context.is_some() || enter || interrupt || hint_key.is_some(),
@@ -321,6 +326,7 @@ impl Composer {
                 let area = ui.text_area_prose("message", &self.draft, node, &options).expect("the composer is laid out");
                 let (handle, focused) = (area.response.handle, area.response.focused);
                 input = Some(handle);
+                selected = area.selection[0] != area.selection[1];
                 self.caret = area.selection[1];
                 if focused && (enter || interrupt || area.submitted) {
                     send = Some(interrupt || area.submitted);
@@ -352,17 +358,26 @@ impl Composer {
             if self.asked && !ready { ui.row(kit::FIT.padding(Edges::ZERO.t(S[1])), |ui| { ui.label("Write a message first.", *META); }); }
             });
             if ask.attachments {
-                if let Some(point) = ui.context_at(&around) { self.context = Some(point); }
+                let mut context = MenuContext::DEFAULT;
+                if let Some(point) = ui.context_at(&around) {
+                    self.context = Some(point);
+                    context.input_from = ui.signal(&around).subtree_press.map_or(0, |event| event as usize + 1);
+                }
                 if let Some(point) = self.context {
-                    let items = [MenuItem::new("Attach files"), MenuItem::new("Paste")];
-                    let menu = ui.menu("composer-context", point, &items, &Menu::DEFAULT.context(MenuContext::DEFAULT).name("Message actions"));
+                    let items = [MenuItem::new("Attach files"), MenuItem::new("Cut").disabled(!selected),
+                        MenuItem::new("Copy").disabled(!selected), MenuItem::new("Paste"), MenuItem::new("Select All")];
+                    let menu = ui.menu("composer-context", point, &items, &Menu::DEFAULT.context(context).name("Message actions"));
                     match menu.chosen {
                         Some(0) => action = Some(Edit::Attach),
-                        Some(1) => if let Some(input) = input {
+                        Some(3) => if let Some(input) = input {
                             ui.focus_box(&input);
                             let _ = ui.request_paste();
                         },
-                        _ => {}
+                        Some(index) => {
+                            self.context_command = [None, Some(ProseCommand::Cut), Some(ProseCommand::Copy), None, Some(ProseCommand::SelectAll)][index];
+                            ui.request_frame();
+                        }
+                        None => {}
                     }
                     if menu.dismissed || menu.chosen.is_some() { self.context = None; }
                 }

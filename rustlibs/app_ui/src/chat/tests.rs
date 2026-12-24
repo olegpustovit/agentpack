@@ -576,7 +576,7 @@ fn recall_can_resume_at_the_same_step_after_older_prompts_arrive() {
 }
 
 #[test]
-fn composer_context_offers_attach_and_pastes_into_the_message() {
+fn composer_context_offers_attach_and_edits_the_message() {
     let mut composer = Composer::default();
     let mut build = |ui: &mut Ui| {
         let ask = Ask { attachments: true, ..Ask::default() };
@@ -589,6 +589,16 @@ fn composer_context_offers_attach_and_pastes_into_the_message() {
     let paste = testing::find(&ui, Role::MenuItem, "Paste").unwrap();
     testing::click(&mut ui, (paste.x + paste.w / 2.0).into(), (paste.y + paste.h / 2.0).into(), &mut build);
     assert!(ui.paste_requested());
+    let event = pxui::Event { kind: pxui::Event::PASTE, text: "a draft".into(), ..Default::default() };
+    testing::frame(&mut ui, &[event], &mut build);
+    for item in ["Select All", "Copy"] {
+        let field = testing::find(&ui, Role::TextArea, "Message").unwrap();
+        super::super::context_click(&mut ui, field, &mut build);
+        let rect = testing::find(&ui, Role::MenuItem, item).unwrap();
+        testing::click(&mut ui, (rect.x + rect.w / 2.0).into(), (rect.y + rect.h / 2.0).into(), &mut build);
+        testing::frame(&mut ui, &[], &mut build);
+    }
+    assert_eq!(ui.clipboard_request(), Some("a draft"));
 }
 
 #[test]
