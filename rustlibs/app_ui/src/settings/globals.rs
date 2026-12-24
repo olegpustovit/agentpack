@@ -333,7 +333,7 @@ impl Globals {
             name,
             spec,
             server,
-            command_from: None,
+            directory: None,
             scope: EVERYWHERE.into(),
         });
     }

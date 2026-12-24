@@ -31,9 +31,11 @@ impl Globals {
             &body,
         )
         .request(self.address);
+        // A refusal is a sentence, not JSON.
         (
             reply.status,
-            serde_json::from_slice(&reply.body).unwrap_or(Value::Null),
+            serde_json::from_slice(&reply.body)
+                .unwrap_or_else(|_| String::from_utf8_lossy(&reply.body).into()),
         )
     }
 
@@ -688,7 +690,7 @@ fn global_packages_cli_edits_the_gateway_and_lists_what_applies() {
     let secret = refused(
         "mcp add a --global --command run --env TOKEN=sk-literal",
         1,
-        "Don't put secrets here",
+        "Env TOKEN holds a secret",
     );
     assert!(!secret.contains("sk-literal"), "{secret}");
 
@@ -799,4 +801,85 @@ fn global_packages_cli_edits_the_gateway_and_lists_what_applies() {
         .ap(&repo, &[], &["mcp", "list"])
         .1
         .contains("[from global]"));
+}
+
+#[test]
+fn a_projects_own_server_is_shared_with_its_references_and_login() {
+    use std::os::unix::fs::MetadataExt;
+    let Some(mut test) = start() else { return };
+    let path = "/api/packages/global";
+    let project = test.replay.root().join("own");
+    fs::create_dir_all(project.join(".agents")).unwrap();
+    let project = fs::canonicalize(project).unwrap();
+    fs::write(
+        project.join("agentpack.toml"),
+        r#"
+[mcp.servers.tools]
+command = "run-tools"
+args = ["--stdio"]
+env = { TOKEN = "${TOOLS_TOKEN}" }
+credential = "Tools login"
+
+[mcp.servers.leaky]
+command = "run"
+env = { API_KEY = "sk-literal" }
+"#,
+    )
+    .unwrap();
+    fs::write(
+        project.join(".agents/mcp.json"),
+        r#"{"mcpServers":{
+            "remote":{"type":"http","url":"https://remote.example/mcp","headers":{"X-Team":"${TEAM}"}},
+            "keyed":{"url":"https://keyed.example/mcp","headers":{"X-Key":"sk-literal"}}}}"#,
+    )
+    .unwrap();
+    // The login the project page chose for that address.
+    let digest: String = Sha256::digest(project.to_string_lossy().as_bytes())[..8]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let state = test.replay.home.join("projects").join(digest);
+    fs::create_dir_all(&state).unwrap();
+    fs::write(
+        state.join("mcp-logins.json"),
+        r#"{"https://remote.example/mcp":"remote-id"}"#,
+    )
+    .unwrap();
+    sql(
+        &mut test.db,
+        &format!(
+            "INSERT INTO mcp_credentials(id,label,account) VALUES ('other-id','Tools login','member@example.com'),('tools-id','Tools login','owner@example.com'),('remote-id','Remote','owner@example.com'); INSERT INTO sessions(id,node_id,directory,harness,transport,folder_id) VALUES ('own','global-node','{}','codex','acp','{:x}')",
+            project.display(),
+            fs::metadata(&project).unwrap().ino()
+        ),
+    );
+    let share = |name: &str| json!({"directory":project.to_str().unwrap(),"name":name});
+
+    let tools = test.ok("POST", path, share("tools"));
+    assert_eq!(
+        tools["server"],
+        json!({"command":"run-tools","args":["--stdio"],"env":{"TOKEN":"${TOOLS_TOKEN}"}})
+    );
+    assert_eq!(tools["login"], "tools-id");
+    assert_eq!(tools["scopes"], json!({"*":true}));
+    let remote = test.ok("POST", path, share("remote"));
+    assert_eq!(
+        remote["server"],
+        json!({"type":"http","url":"https://remote.example/mcp","headers":{"X-Team":"${TEAM}"}})
+    );
+    assert_eq!(remote["login"], "remote-id");
+
+    for (name, place) in [("leaky", "Env API_KEY"), ("keyed", "Header X-Key")] {
+        let (status, message) = test.call("owner", "POST", path, share(name));
+        assert_eq!(status, 400);
+        let message = message.as_str().unwrap();
+        assert!(
+            message.starts_with(place) && message.contains("Vault") && !message.contains("sk-"),
+            "{message}"
+        );
+    }
+    assert_eq!(test.call("owner", "POST", path, share("missing")).0, 404);
+    let unknown = json!({"directory":test.replay.root().to_str().unwrap(),"name":"tools"});
+    assert_eq!(test.call("owner", "POST", path, unknown).0, 400);
+    assert_eq!(test.file().len(), 2);
 }

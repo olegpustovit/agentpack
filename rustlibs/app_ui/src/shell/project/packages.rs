@@ -270,7 +270,7 @@ impl Packages {
                 else { server.url.as_deref().and_then(host).map(|host| text!(" · {host}")) }.unwrap_or_default();
             let shared = self.shared(&|item| item.same_server(name));
             let meta = match &shared { Some(word) => text!("MCP server{from} · {word}"), None => text!("MCP server{from}") };
-            let offers = write && server.source.as_ref() == "manifest" && self.offers(&|item| item.same_server(name));
+            let offers = write && server.source.as_ref() != "plugin" && self.offers(&|item| item.same_server(name));
             // A narrow row has no room for it beside Sign in and Edit, so it goes underneath.
             let under = offers && !crate::system::ledger::wide(ui);
             ui.id(key_of(1, name), |ui| {
@@ -361,7 +361,7 @@ impl Packages {
                     name, scope,
                     spec: module.map(|pack| format!("{}@{}", pack.module, pack.commit).into()),
                     server: server.map(|server| ServerSpec { name: server.name.clone(), url: server.url.clone(), transport: server.transport.clone(), ..Default::default() }),
-                    command_from: server.filter(|server| server.url.is_none()).map(|_| row.directory.clone()),
+                    directory: server.map(|_| row.directory.clone()),
                 },
             };
             self.globals.change(change);
@@ -731,7 +731,7 @@ fn project_packages_restore_review_names_affected_sessions_and_keeps_restart_opt
 #[test]
 fn project_packages_inherit_global_rows_and_offer_own_rows_elsewhere() {
     use app_core::client::ErrorKind;
-    use app_core::readers::global_packages::{Globals, Place};
+    use app_core::readers::global_packages::{Globals, Place, Refused};
     use app_core::readers::project::packages::Package;
     use pxui::{FrameIn, Role, testing};
     let global = |id: &str, name: &str, spec: &str, scope: &str| Item {
@@ -783,8 +783,13 @@ fn project_packages_inherit_global_rows_and_offer_own_rows_elsewhere() {
     press(&mut ui, &mut packages, Role::Button, "Use tools elsewhere");
     assert!(testing::find(&ui, Role::MenuItem, "Everywhere").is_some());
     press(&mut ui, &mut packages, Role::MenuItem, "All acme projects");
-    assert!(matches!(packages.globals.take(), Some(Change::Add { name, scope, server: Some(server), command_from: None, .. })
-        if name.as_ref() == "tools" && scope.as_ref() == "github.com/acme" && server.url.is_some()));
+    assert!(matches!(packages.globals.take(), Some(Change::Add { name, scope, directory: Some(directory), .. })
+        if name.as_ref() == "tools" && scope.as_ref() == "github.com/acme" && directory.as_ref() == "/work/api"));
+    packages.globals.finish(Err(Refused { error: ErrorKind::Status(400).into(), message: "Env TOKEN holds a secret.".into() }));
+    frame(&mut ui, &mut packages);
+    assert!(testing::find(&ui, Role::Label, "Couldn't change tools. Env TOKEN holds a secret.").is_some());
+    press(&mut ui, &mut packages, Role::Button, "Retry");
+    assert!(packages.globals.take().is_some());
     packages.globals.finish(Ok(None));
     frame(&mut ui, &mut packages);
     assert!(testing::find(&ui, Role::Label, "MCP server · tools.invalid · also acme").is_some());

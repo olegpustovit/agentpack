@@ -144,7 +144,9 @@ pub(super) fn run(inv: &Invocation) -> Result<(), Failure> {
 
 fn call(method: &str, path: &str, body: Option<Value>) -> Result<Value, String> {
     let body = body.map(|body| body.to_string());
-    let reply = local_gateway_call(method, path, body.as_deref().map(str::as_bytes))?;
+    // The CLI ends an error with its own period.
+    let reply = local_gateway_call(method, path, body.as_deref().map(str::as_bytes))
+        .map_err(|error| error.trim_end_matches('.').to_owned())?;
     if reply.is_empty() {
         return Ok(Value::Null);
     }

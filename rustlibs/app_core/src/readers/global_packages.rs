@@ -61,13 +61,13 @@ pub struct Globals {
 
 #[derive(Clone)]
 pub enum Change {
-    /// A GitHub source, or a server definition with its name. `command_from` is the project folder whose command server is shared,
-    /// read when it is sent.
+    /// A GitHub source, or a server definition with its name. With `directory`, the server is that project's own: the
+    /// gateway reads it there, and `server` only draws the row until it answers.
     Add {
         name: Box<str>,
         spec: Option<Box<str>>,
         server: Option<ServerSpec>,
-        command_from: Option<Box<str>>,
+        directory: Option<Box<str>>,
         scope: Box<str>,
     },
     /// Targets to set; None deletes one.
@@ -501,15 +501,14 @@ impl Client {
                 name,
                 spec,
                 server,
-                command_from,
+                directory,
                 scope,
             } => {
-                let command = command_from
-                    .as_deref()
-                    .map(|directory| self.project_command(node, directory, name))
-                    .transpose()?;
                 let mut body = json!({"scopes":[scope]});
-                if let Some(server) = command.as_ref().or(server.as_ref()) {
+                if let Some(directory) = directory {
+                    body["directory"] = json!(directory);
+                    body["name"] = json!(name);
+                } else if let Some(server) = server {
                     body["server"] = json!(definition(server));
                 } else {
                     body["spec"] = json!(spec);
@@ -840,17 +839,9 @@ mod tests {
                 "POST /api/packages/global",
                 Some(json!({"spec":"github.com/owner/repo","scopes":["*"]})),
             ),
-            (
-                "GET /api/projects/mcp-command?name=tools&directory=%2Fwork",
-                None,
-                200,
-                r#"{"name":"tools","command":"launcher","args":["one value"]}"#,
-            ),
             none(
                 "POST /api/packages/global",
-                Some(
-                    json!({"server":{"name":"tools","command":"launcher","args":["one value"]},"scopes":["github.com/acme"]}),
-                ),
+                Some(json!({"directory":"/work","name":"tools","scopes":["github.com/acme"]})),
             ),
             none(
                 "PUT /api/packages/global/g1/scopes",
@@ -881,7 +872,7 @@ mod tests {
                 name: "repo".into(),
                 spec: Some("github.com/owner/repo".into()),
                 server: None,
-                command_from: None,
+                directory: None,
                 scope: "*".into(),
             },
             Change::Add {
@@ -891,7 +882,7 @@ mod tests {
                     name: "tools".into(),
                     ..Default::default()
                 }),
-                command_from: Some("/work".into()),
+                directory: Some("/work".into()),
                 scope: "github.com/acme".into(),
             },
             item.toggle_owner("github.com/acme"),
@@ -919,7 +910,7 @@ mod tests {
                     name: "remote".into(),
                     spec: None,
                     server: Some(remote),
-                    command_from: None,
+                    directory: None,
                     scope: "*".into(),
                 },
             )

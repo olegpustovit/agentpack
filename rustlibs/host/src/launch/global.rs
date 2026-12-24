@@ -551,7 +551,7 @@ fn check(item: Item) -> Result<Parts, String> {
                 .cloned()
                 .ok_or("it has no server definition")?;
             definition.insert("name".into(), item.name.into());
-            let (name, mut definition) = server(definition).map_err(|(_, reason)| reason)?;
+            let (name, mut definition) = server(definition)?;
             if !item.login.is_empty() {
                 definition["credential"] = item.login.into();
             }
