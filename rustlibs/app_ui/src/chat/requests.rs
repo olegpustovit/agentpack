@@ -102,11 +102,16 @@ fn title(request: &Request, agent: &str) -> Text {
     text!("Allow {} to {does}?", if agent.is_empty() { "the agent" } else { agent })
 }
 
+fn request_text(ui: &mut Ui, text: &str, style: Label) {
+    let label = ui.label(text, style.wrap().grow());
+    ui.selectable_text(&label);
+}
+
 pub(super) fn inline_permission<'a>(ui: &mut Ui, request: &'a Request) -> Option<&'a str> {
     let mut option_id = None;
     ui.id(pxui::ui::key_of(0, &request.id), |ui| { ui.column(Node::column().w(Size::Grow).gap(S[2]).pad(S[3]).look(Look::NONE.fill(ink(kit::SURFACE))), |ui| {
-        ui.label(&title(request, ""), BODY.weight(600).wrap());
-        if let Some(detail) = &request.detail { ui.label(detail, META.font(kit::MONO).wrap()); }
+        request_text(ui, &title(request, ""), BODY.weight(600));
+        if let Some(detail) = &request.detail { request_text(ui, detail, META.font(kit::MONO)); }
         ui.row(Node::row().w(Size::Grow).gap(S[2]).wrap(), |ui| {
             for option in &request.options {
                 let level = if option.primary { kit::Level::Primary } else { kit::Level::Edge };
@@ -151,7 +156,7 @@ impl Dock {
         let mut body = |ui: &mut Ui| {
             let head = |ui: &mut Ui| {
                 ui.row(Node::row().w(Size::Grow).gap(S[3]), |ui| {
-                    ui.label(&title, ink_word(kit::HEAD.line_height(if kit::phone() { 25.0 } else { 20.0 })).wrap());
+                    request_text(ui, &title, ink_word(kit::HEAD.line_height(if kit::phone() { 25.0 } else { 20.0 })));
                     if asker.count > 1 { ui.label_fmt(format_args!("1 of {}", asker.count), ink_word(SMALL.line_height(20.0))); }
                 });
             };
@@ -185,9 +190,9 @@ impl Dock {
                         head(ui);
                         if let Some(detail) = &request.detail {
                             let mono = if request.title.contains(' ') { *SMALL } else { SMALL.font(kit::MONO) };
-                            ui.id("command", |ui| { ui.column(Node::column().w(Size::Grow).max_h(128.0).margin(Edges::ZERO.t(S[1])).flags(Flags::SCROLL.or(Flags::CLIP)), |ui| { ui.label(detail, ink_word(mono).wrap().grow()); }); });
+                            ui.id("command", |ui| { ui.column(Node::column().w(Size::Grow).max_h(128.0).margin(Edges::ZERO.t(S[1])).flags(Flags::SCROLL.or(Flags::CLIP)), |ui| request_text(ui, detail, ink_word(mono))); });
                         }
-                        if !asker.scope.is_empty() { ui.row(Node::row().w(Size::Grow).margin(Edges::ZERO.t(S[1])), |ui| { ui.label(asker.scope, ink_word(*META).wrap().grow()); }); }
+                        if !asker.scope.is_empty() { ui.row(Node::row().w(Size::Grow).margin(Edges::ZERO.t(S[1])), |ui| request_text(ui, asker.scope, ink_word(*META))); }
                     });
                 };
                 let mut more = false;
@@ -219,7 +224,7 @@ impl Dock {
                 ui.row(kit::FIT.margin(Edges::ZERO.b(S[1])), |ui| { ui.label_fmt(format_args!("{} asks", asker.agent), ink_word(*SMALL)); });
             }
             head(ui);
-            if let Some(detail) = request.detail.as_ref() { ui.label(detail, ink_word(*META).wrap().grow()); }
+            if let Some(detail) = request.detail.as_ref() { request_text(ui, detail, ink_word(*META)); }
             if !request.fields.is_empty() {
                 self.form(ui, request, &mut action);
                 return;
@@ -257,10 +262,8 @@ impl Dock {
         ui.column(Node::column().w(Size::Grow).margin(Edges::ZERO.t(S[2])).gap(S[3]), |ui| {
             for (i, (field, input)) in request.fields.iter().zip(&mut self.fields).enumerate() {
                 ui.id(i as u64, |ui| { ui.column(Node::column().w(Size::Grow).gap(S[1]), |ui| {
-                    ui.row(Node::row().w(Size::Grow), |ui| {
-                        ui.label(&field.label, META.weight(600).color(ON_SIGNAL));
-                        if !field.text.is_empty() { ui.label_fmt(format_args!("{}{}", if field.label.is_empty() { "" } else { " · " }, field.text), META.color(ON_SIGNAL).ellipsis()); }
-                    });
+                    if !field.label.is_empty() { request_text(ui, &field.label, META.weight(600).color(ON_SIGNAL)); }
+                    if !field.text.is_empty() { request_text(ui, &field.text, META.color(ON_SIGNAL)); }
                     match &field.kind {
                         RequestFieldKind::Choices(options) => {
                             let stacked = options.iter().any(|option| option.label.chars().count() > 40 || !option.text.is_empty());
@@ -400,6 +403,42 @@ fn answer_field(ui: &mut Ui, name: &str, value: &str) -> Option<String> {
     let (changed, focused, handle) = (area.changed.map(|text| text.replace(['\n', '\r'], " ")), area.response.focused, area.response.handle);
     if focused { ui.canvas_over(&handle, |paint, rect| paint.stroke(rect, pxui::Stroke::new(ink(ON_SIGNAL)).width(2.0))); }
     changed
+}
+
+#[test]
+fn a_long_question_wraps_inside_the_card_and_can_be_copied() {
+    use app_core::store::RequestField;
+    use pxui::{FrameIn, testing};
+
+    const TITLE: &str = "The agent keeps working while you answer. An answer sent after it finishes is not delivered.";
+    const QUESTION: &str = "Choose the release target and explain whether this update should go to both desktop machines today or whether only the MacBook Air should receive it at first.";
+    let requests = [Request { id: "q".into(), title: TITLE.into(), kind: RequestKind::Elicitation, fields: vec![
+        RequestField { id: "release".into(), label: QUESTION.into(), text: "Choose a target for this release.".into(), ..Default::default() },
+    ], ..Default::default() }];
+    let mut dock = Dock::default();
+    dock.prepare(&requests);
+    let mut build = |ui: &mut Ui| { dock.draw(ui, &requests, &Asker { agent: "Codex", count: 2, ..Default::default() }); };
+    let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
+    ui.set_a11y(true);
+    for width in [1400.0, 320.0] {
+        for _ in 0..2 { ui.frame(&FrameIn::new(width, 420.0), &mut build).unwrap(); }
+        let slab = testing::find(&ui, Role::Group, TITLE).unwrap();
+        let prompt = testing::find(&ui, Role::Label, QUESTION).unwrap();
+        let field = testing::find(&ui, Role::TextArea, QUESTION).unwrap();
+        assert!(prompt.x >= slab.x && prompt.x + prompt.w <= slab.x + slab.w);
+        assert!(prompt.y + prompt.h <= field.y);
+        if width == 320.0 { assert!(prompt.h > 35.0, "{prompt:?}"); }
+    }
+    let prompt = testing::find(&ui, Role::Label, QUESTION).unwrap();
+    let start = pxui::Rect::new(prompt.x, prompt.y + 7.0, prompt.w, 0.0);
+    let end = pxui::Rect::new(prompt.x, prompt.y + prompt.h - 7.0, prompt.w, 0.0);
+    super::drag_read_only(&mut ui, start, end, &mut build);
+    super::copy_read_only(&mut ui, &mut build);
+    assert_eq!(ui.clipboard_request(), Some(QUESTION));
+
+    super::select_read_only(&mut ui, QUESTION, 0, 18, &mut build);
+    super::copy_read_only(&mut ui, &mut build);
+    assert_eq!(ui.clipboard_request(), Some("Choose the release"));
 }
 
 #[test]
