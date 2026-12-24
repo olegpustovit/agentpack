@@ -47,6 +47,9 @@ mod integration_mcp_exec;
 #[path = "integration_credentials.rs"]
 mod integration_credentials;
 #[cfg(unix)]
+#[path = "integration_global_packages.rs"]
+mod integration_global_packages;
+#[cfg(unix)]
 #[path = "integration_mcp_code.rs"]
 mod integration_mcp_code;
 #[cfg(unix)]

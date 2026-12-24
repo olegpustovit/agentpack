@@ -20,6 +20,7 @@ DELETE /api/mcp/credentials/{id}
 DELETE /api/mcp/credentials/{id}/approvals
 DELETE /api/omp/settings/{key}
 DELETE /api/packages
+DELETE /api/packages/global/{id}
 DELETE /api/projects/checkouts
 DELETE /api/push/subscription
 DELETE /api/recent
@@ -91,6 +92,7 @@ GET /api/nodes
 GET /api/omp/models
 GET /api/omp/settings
 GET /api/packages
+GET /api/packages/global
 GET /api/projects
 GET /api/projects/apps
 GET /api/projects/apps/{name}/instance
@@ -134,6 +136,7 @@ PATCH /api/crew/wakes/{id}
 PATCH /api/git-identities/{id}
 PATCH /api/library/agentpacks/{id}
 PATCH /api/mcp/credentials/{id}
+PATCH /api/packages/global/{id}
 PATCH /api/push/subscription
 PATCH /api/sessions/{id}
 PATCH /api/sessions/{id}/conversation/goal
@@ -198,6 +201,7 @@ POST /api/node/stop
 POST /api/node/stop-agents
 POST /api/node/update
 POST /api/packages
+POST /api/packages/global
 POST /api/projects/apps/{name}/start
 POST /api/projects/apps/{name}/stop
 POST /api/projects/artifacts/extract
@@ -250,6 +254,7 @@ PUT /api/git-identities/{id}/github/aliases
 PUT /api/git-identity-bindings
 PUT /api/git-identity-bindings/target
 PUT /api/omp/settings/{key}
+PUT /api/packages/global/{id}/scopes
 PUT /api/projects/app-env/{name}
 PUT /api/projects/app-env/{name}/binding
 PUT /api/projects/apps/{name}
