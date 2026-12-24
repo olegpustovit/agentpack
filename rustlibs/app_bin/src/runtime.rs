@@ -2628,6 +2628,9 @@ impl Runtime {
                     shell.new_sheet.finish_read(generation, request, result);
                 }
                 Message::LaunchRead(..) => {}
+                Message::LaunchAgents(node, agents, identities) => if store.auth == Auth::SignedIn {
+                    shell.new_sheet.finish_agents(&node, agents, identities);
+                },
                 Message::StartRecovered(node, input) => {
                     let start = crate::launch::Starting::recover(node, input, shell, store);
                     let selected = self.selected.as_ref().is_some_and(|key| key.session.as_ref() == start.id());
@@ -2793,6 +2796,11 @@ impl Runtime {
         };
         shell.session_tools.select(session);
         if self.visible && store.auth == Auth::SignedIn {
+            while let Some(node) = shell.new_sheet.next_agents(store) {
+                if !self.net.command(Command::LaunchAgents(node.clone())) {
+                    shell.new_sheet.finish_agents(&node, Err(ErrorKind::Unreachable.into()), Vec::new());
+                }
+            }
             if let Some((generation, node, request)) = shell.new_sheet.next_read(store) {
                 if !self
                     .net

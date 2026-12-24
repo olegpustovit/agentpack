@@ -64,6 +64,7 @@ pub(super) enum Command {
     ChatOmpRoles(u64, Box<str>),
     ChatEarlier(u64, ChatKey, u64),
     LaunchRead(u64, Box<str>, app_ui::shell::new_session::Read),
+    LaunchAgents(Box<str>),
     StartSession(Box<str>, app_core::readers::launch::Start, bool),
     RecoveredStartResult(Id, Box<str>, Result<SessionRow, Error>),
     SessionActed(SessionCommand, Result<ActionResult, Error>),
@@ -130,6 +131,7 @@ pub(super) enum Message {
     ChatOmpRoles(u64, Vec<(&'static str, Box<str>)>),
     ChatEarlier(u64, Result<app_core::conversation::Earlier, Error>),
     LaunchRead(u64, app_ui::shell::new_session::Read, Result<app_ui::shell::new_session::Data, Error>),
+    LaunchAgents(Box<str>, Result<Vec<app_core::readers::agents::AgentAccount>, Error>, Vec<app_core::readers::system_panes::GitIdentity>),
     StartRecorded(Box<str>),
     StartRecovered(Box<str>, app_core::readers::launch::Start),
     Started(Box<str>, Result<SessionRow, Error>),
@@ -771,12 +773,13 @@ impl Network {
                 publish(Message::GitChanged(target, action, result));
             }
             Command::LaunchRead(generation, node, request) => self.beside(publish, move |client, publish| {
-                if matches!(request, app_ui::shell::new_session::Read::Recent) {
-                    let agents = crate::launch::read(client, &node, &app_ui::shell::new_session::Read::Agents);
-                    publish(Message::LaunchRead(generation, request.clone(), agents));
-                }
                 let result = crate::launch::read(client, &node, &request);
                 publish(Message::LaunchRead(generation, request, result));
+                None
+            }),
+            Command::LaunchAgents(node) => self.beside(publish, move |client, publish| {
+                let agents = client.agents(Some(&node), false);
+                publish(Message::LaunchAgents(node, agents, client.start_identities().unwrap_or_default()));
                 None
             }),
             Command::StartSession(node, input, retry) => {

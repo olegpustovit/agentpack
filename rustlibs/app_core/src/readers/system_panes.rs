@@ -40,7 +40,7 @@ pub struct GitIdentities {
     pub identities: Option<Vec<GitIdentity>>,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct GitIdentity {
     pub id: Box<str>,
@@ -54,7 +54,7 @@ pub struct GitIdentity {
     pub uses: u64,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct GitHub {
     pub login: Box<str>,
     #[serde(default = "connected")]

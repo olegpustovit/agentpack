@@ -445,65 +445,81 @@ fn replay_loopback_callback(target: &str) -> Result<(), String> {
 
 #[derive(Default)]
 pub(crate) struct AgentAccountsState {
-    cached_at: Option<Instant>,
+    checked: Arc<Mutex<Checked>>,
     pub(crate) cached: Arc<Mutex<Vec<AgentAccountRow>>>,
     attempts: BTreeMap<String, Arc<LoginAttempt>>,
     pub(crate) refresh_failed: Arc<Mutex<BTreeMap<SignInRevision, DateTime<Utc>>>>,
     pub(crate) wake: Option<std::sync::mpsc::SyncSender<()>>,
 }
 
+/// When the agents' own status commands last started and finished. Forgetting moves `epoch`, so a check under way is not kept.
+#[derive(Default)]
+struct Checked {
+    started: Option<Instant>,
+    finished: Option<Instant>,
+    epoch: u64,
+}
+
 impl AgentAccountsState {
     pub(crate) fn forget(&mut self) {
-        self.cached_at = None;
+        let mut checked = self.checked.lock().unwrap();
+        *checked = Checked { epoch: checked.epoch + 1, ..Checked::default() };
         self.cached.lock().unwrap().clear();
     }
 
-    fn read(
-        &mut self,
-        home: &Path,
-        fresh: bool,
-        codec: &mut Option<super::secrets::SecretsCodec>,
-    ) -> Vec<AgentAccountRow> {
-        let passive_default = cfg!(target_os = "macos")
-            && std::env::var("AGENTPACK_ACTIVE_PROBES").as_deref() != Ok("1");
-        let probe = !passive_default || fresh;
-        if !fresh {
-            if let Some(at) = self.cached_at {
-                if !probe || at.elapsed() < AGENT_ACCOUNTS_TTL {
-                    return self.cached.lock().unwrap().clone();
-                }
-            }
-        }
-        let mut rows = Vec::with_capacity(ALL_HARNESSES.len());
-        for harness in ALL_HARNESSES {
-            if !probe {
+    /// What is known now, without running any agent: the last check, and which programs are installed at this moment.
+    fn known(&self) -> Vec<AgentAccountRow> {
+        let cached = self.cached.lock().unwrap();
+        ALL_HARNESSES
+            .into_iter()
+            .map(|harness| {
                 let installed = harness.resolve_executable().is_some();
-                let mut account = AccountInfo {
-                    installed,
-                    ..AccountInfo::default()
-                };
-                if installed {
-                    account.methods = harness.methods();
-                }
-                rows.push(AgentAccountRow {
-                    account,
+                let last = cached.iter().find(|row| row.harness == harness.target_name() && row.account.installed == installed);
+                last.cloned().unwrap_or_else(|| AgentAccountRow {
+                    account: AccountInfo {
+                        installed,
+                        methods: if installed { harness.methods() } else { Default::default() },
+                        ..AccountInfo::default()
+                    },
                     harness: harness.target_name().into(),
                     check_required: installed,
-                });
-            } else {
-                let account = harness.probe_account(home, false, codec);
-                rows.push(AgentAccountRow {
-                    account,
+                })
+            })
+            .collect()
+    }
+
+    /// Whether a new check is due and none started lately; the caller then runs it.
+    fn claim_check(&self) -> bool {
+        let recent = |at: Option<Instant>| at.is_some_and(|at| at.elapsed() < AGENT_ACCOUNTS_TTL);
+        let mut checked = self.checked.lock().unwrap();
+        let due = !recent(checked.finished) && !recent(checked.started);
+        if due {
+            checked.started = Some(Instant::now());
+        }
+        due
+    }
+
+    /// Runs each agent's status command, which takes seconds: never on the gateway's own thread.
+    fn check(&self) -> impl FnOnce(&Path) -> Vec<AgentAccountRow> + Send + 'static {
+        let (checked, cached) = (Arc::clone(&self.checked), Arc::clone(&self.cached));
+        let epoch = checked.lock().unwrap().epoch;
+        move |home| {
+            let mut codec = super::secrets::SecretsCodec::load_pinned().ok();
+            let rows: Vec<_> = ALL_HARNESSES
+                .into_iter()
+                .map(|harness| AgentAccountRow {
+                    account: harness.probe_account(home, false, &mut codec),
                     harness: harness.target_name().into(),
                     check_required: false,
-                });
+                })
+                .collect();
+            let mut checked = checked.lock().unwrap();
+            if checked.epoch == epoch {
+                checked.finished = Some(Instant::now());
+                *cached.lock().unwrap() = rows.clone();
             }
+            rows
         }
-        if probe {
-            self.cached_at = Some(Instant::now());
-            *self.cached.lock().unwrap() = rows.clone();
-        }
-        rows
     }
 
     fn attempt(&self, harness: &str, id: &str) -> Option<Arc<LoginAttempt>> {
@@ -514,20 +530,39 @@ impl AgentAccountsState {
     }
 }
 
-pub(in crate::gateway) fn serve_agents(
-    g: &mut Gateway,
-    _request: &mut Request,
-    call: &Call,
-) -> Result<Reply, Failure> {
-    let fresh = call.arg("fresh") == Some("1");
-    let mut codec = g.credentials.codec().ok();
-    let rows = g
-        .credentials
-        .agents
-        .read(g.archive.home, fresh, &mut codec);
-    Ok(gateway::json_response(
-        format!("{}\n", json!({"agents": rows})),
-    ))
+fn agents_reply(rows: &[AgentAccountRow]) -> Reply {
+    gateway::json_response(format!("{}\n", json!({"agents": rows})))
+}
+
+pub(in crate::gateway) fn serve_agents(g: &mut Gateway, request: Request, call: &Call) {
+    let agents = &g.credentials.agents;
+    if call.arg("fresh") == Some("1") {
+        let check = agents.check();
+        return call.background(g, request, move |home, _| Ok(agents_reply(&check(home))));
+    }
+    // A Mac checks sign-ins only when asked: its status commands can open keychain prompts.
+    let checks = !cfg!(target_os = "macos") || std::env::var("AGENTPACK_ACTIVE_PROBES").as_deref() == Ok("1");
+    let rows = agents.known();
+    if checks && agents.claim_check() {
+        let (check, home) = (agents.check(), g.archive.home.to_path_buf());
+        if std::thread::Builder::new().name("agent-accounts".into()).spawn(move || check(&home)).is_err() {
+            g.logs.hook.fail_msg("could not start the agent sign-in check");
+        }
+    }
+    call.finish(request, Ok(agents_reply(&rows)));
+}
+
+#[test]
+fn agent_rows_need_no_command_and_a_forgotten_check_is_dropped() {
+    let mut state = AgentAccountsState::default();
+    for row in state.known() {
+        let installed = HarnessKind::from_name(&row.harness).unwrap().resolve_executable().is_some();
+        assert_eq!((row.account.installed, row.check_required), (installed, installed), "{}", row.harness);
+    }
+    assert!(state.claim_check() && !state.claim_check(), "one check at a time");
+    let epoch = state.checked.lock().unwrap().epoch;
+    state.forget();
+    assert!(state.checked.lock().unwrap().epoch != epoch && state.claim_check(), "a sign-out checks again");
 }
 
 pub(in crate::gateway) fn serve_agents_shared(

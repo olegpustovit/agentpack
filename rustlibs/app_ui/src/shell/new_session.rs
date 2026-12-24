@@ -31,9 +31,8 @@ use pxui::{Point, Rect};
 
 #[derive(Clone, Debug)]
 pub enum Read {
-    /// The agents, then the folders used before.
+    /// The folders used before.
     Recent,
-    Agents,
     Browse(Box<str>),
     CreateFolder { parent: Box<str>, name: Box<str> },
     Found,
@@ -50,7 +49,6 @@ pub enum Read {
 
 pub enum Data {
     Recent(Vec<Project>),
-    Agents(Result<Vec<AgentAccount>, Error>, Vec<GitIdentity>),
     Browse(FolderPage),
     CreatedFolder(FolderPage),
     Found(Vec<Project>),
@@ -147,6 +145,10 @@ pub struct NewSheet {
     agents: Vec<AgentAccount>,
     agents_error: Option<Error>,
     agents_loaded: bool,
+    /// Each machine's harnesses as last read, shown at once while they are read again.
+    agents_known: Vec<(Box<str>, Vec<AgentAccount>, Vec<GitIdentity>)>,
+    /// The machines asked for their harnesses since the sheet opened.
+    agents_asked: Vec<Box<str>>,
     identities: Vec<GitIdentity>,
     git: Option<CommitsAs>,
     git_menu: Option<Rect>,
@@ -309,6 +311,7 @@ impl NewSheet {
         self.open = matches!(route, Route::Sessions { filters } | Route::Session { filters, .. } if filters.new);
         if !self.open {
             self.panel = false;
+            self.agents_asked.clear();
         }
     }
 
@@ -336,6 +339,7 @@ impl NewSheet {
         *self = Self {
             generation,
             attachment_target: self.attachment_target.wrapping_add(1),
+            agents_known: std::mem::take(&mut self.agents_known),
             ..Self::default()
         };
     }
@@ -386,6 +390,41 @@ impl NewSheet {
         std::mem::take(&mut self.dismissed)
     }
 
+    /// The next machine to ask for its harnesses: this one, then the others. Apart from `next_read`, so no other read replaces it.
+    pub fn next_agents(&mut self, store: &Store) -> Option<Box<str>> {
+        if !self.open || self.node.is_empty() { return None; }
+        let node: Box<str> = std::iter::once(&*self.node).chain([LOCAL]).chain(store.gateways.iter().filter(|row| row.online).map(|row| &*row.id))
+            .find(|id| self.agents_asked.iter().all(|asked| **asked != **id))?.into();
+        self.agents_asked.push(node.clone());
+        Some(node)
+    }
+
+    pub fn finish_agents(&mut self, node: &str, agents: Result<Vec<AgentAccount>, Error>, identities: Vec<GitIdentity>) {
+        match agents {
+            Ok(agents) => {
+                self.agents_known.retain(|(known, ..)| **known != *node);
+                self.agents_known.push((node.into(), agents, identities));
+                if *self.node == *node { self.show_agents(); }
+            }
+            Err(error) if *self.node == *node && self.agents.is_empty() => (self.agents_loaded, self.agents_error) = (true, Some(error)),
+            Err(_) => {}
+        }
+    }
+
+    fn show_agents(&mut self) {
+        let Some((_, agents, identities)) = self.agents_known.iter().find(|(node, ..)| *node == self.node) else {
+            // It failed while another machine was chosen, or was never asked.
+            self.agents_asked.retain(|asked| *asked != self.node);
+            return;
+        };
+        (self.agents, self.identities) = (agents.clone(), identities.clone());
+        (self.agents_loaded, self.agents_error) = (true, None);
+        let mut installed = self.agents.iter().filter(|agent| agent.installed);
+        if !(self.picked_agent && self.agents.is_empty()) && !installed.clone().any(|agent| agent.harness == self.harness) {
+            self.harness = installed.next().map_or_else(|| "claude".into(), |agent| agent.harness.clone());
+        }
+    }
+
     pub fn next_read(&mut self, store: &Store) -> Option<(u64, Box<str>, Read)> {
         if !self.open {
             return None;
@@ -395,7 +434,7 @@ impl NewSheet {
         }
         // This machine's folders are known already, and reading them again can take seconds.
         if &*self.node == LOCAL && matches!(self.read, Some(Read::Recent)) && !store.projects.is_empty() {
-            self.read = Some(Read::Agents);
+            (self.read, self.reading) = (None, false);
             self.show_recent(store.projects.clone());
         }
         if self.read.is_none() {
@@ -429,7 +468,7 @@ impl NewSheet {
             }
         }
         // The rest of the machine's projects, for the list to find by name.
-        if self.read.is_none() && !self.reading && !self.searching && !self.found_loaded && !self.agents.is_empty() {
+        if self.read.is_none() && !self.reading && !self.searching && !self.found_loaded && self.agents_loaded {
             self.generation = self.generation.wrapping_add(1);
             (self.read, self.searching) = (Some(Read::Found), true);
         }
@@ -480,22 +519,9 @@ impl NewSheet {
         if generation != self.generation {
             return;
         }
-        self.reading = matches!((&read, &result), (Read::Recent, Ok(Data::Agents(..))));
+        self.reading = false;
         let searching = std::mem::take(&mut self.searching);
         match result {
-            Ok(Data::Agents(agents, identities)) => {
-                self.identities = identities;
-                self.agents_loaded = true;
-                self.agents_error = None;
-                match agents {
-                    Ok(agents) => self.agents = agents,
-                    Err(error) => { self.agents_error = Some(error); return; }
-                }
-                let mut installed = self.agents.iter().filter(|agent| agent.installed);
-                if !(self.picked_agent && self.agents.is_empty()) && !installed.clone().any(|agent| agent.harness == self.harness) {
-                    self.harness = installed.next().map_or_else(|| "claude".into(), |agent| agent.harness.clone());
-                }
-            }
             Ok(Data::Recent(projects)) => self.show_recent(projects),
             Ok(Data::Browse(page)) => self.browsed(page),
             Ok(Data::CreatedFolder(page)) => {
@@ -651,9 +677,10 @@ impl NewSheet {
         self.path.clear();
         self.path.push_str("~/");
         self.source = Source::Recent;
+        self.show_agents();
         self.queue(Read::Recent);
         if self.found_loaded {
-            self.read = Some(Read::Agents);
+            (self.read, self.reading) = (None, false);
             self.show_recent(known.unwrap_or_default());
         }
     }
@@ -894,7 +921,7 @@ impl NewSheet {
             if kit::banner(ui, "harness-load", kit::Tone::Warn, message, "Retry") {
                 self.agents_loaded = false;
                 self.agents_error = None;
-                self.queue(Read::Agents);
+                self.agents_asked.retain(|asked| *asked != self.node);
                 dirty = true;
             }
         }
@@ -1433,18 +1460,15 @@ pub fn fixture() -> NewSheet {
     sheet.open = true;
     sheet.choose_machine("local");
     let _ = sheet.read.take();
-    sheet.finish_read(
-        sheet.generation,
-        Read::Recent,
-        Ok(Data::Agents(
-            Ok(vec![AgentAccount {
-                harness: "codex".into(),
-                label: Some("Codex".into()),
-                installed: true,
-                ..AgentAccount::default()
-            }]),
-            Vec::new(),
-        )),
+    sheet.finish_agents(
+        "local",
+        Ok(vec![AgentAccount {
+            harness: "codex".into(),
+            label: Some("Codex".into()),
+            installed: true,
+            ..AgentAccount::default()
+        }]),
+        Vec::new(),
     );
     sheet.finish_read(
         sheet.generation,
@@ -1846,12 +1870,12 @@ fn the_harness_picker_shows_missing_harnesses_and_only_selects_installed_ones() 
         let row = ui.a11y_nodes().iter().find(|row| row.is_role(Role::ListItem) && ui.a11y_name_of(row) == label).unwrap();
         assert_eq!(row.states & A11yStates::ENABLED.bits(), 0, "{label}");
     }
-    sheet.finish_read(sheet.generation, Read::Recent, Ok(Data::Agents(Err(ErrorKind::Unreachable.into()), Vec::new())));
+    sheet.finish_agents("other", Err(ErrorKind::Unreachable.into()), Vec::new());
     frame(&mut ui, &mut sheet, &[]);
     assert!(testing::find(&ui, Role::ListItem, "Claude").is_some());
     assert!(testing::find(&ui, Role::Label, "Couldn’t check which harnesses are installed on this machine.").is_some());
     assert!(testing::find(&ui, Role::Button, "Retry").is_some());
-    sheet.finish_read(sheet.generation, Read::Agents, Ok(Data::Agents(Ok(vec![installed("claude")]), Vec::new())));
+    sheet.finish_agents("other", Ok(vec![installed("claude")]), Vec::new());
     assert_eq!(&*sheet.harness, "claude");
 }
 
@@ -1868,18 +1892,52 @@ fn agents_show_before_the_folders_and_the_last_launch_then_chooses() {
     let mut sheet = NewSheet { open: true, ..NewSheet::default() };
     let (generation, _, read) = sheet.next_read(&Store::default()).unwrap();
     assert!(matches!(read, Read::Recent));
-    sheet.finish_read(generation, Read::Recent, Ok(Data::Agents(Ok(vec![agent("claude"), agent("codex")]), Vec::new())));
+    assert_eq!(sheet.next_agents(&Store::default()).as_deref(), Some(LOCAL));
+    sheet.finish_agents(LOCAL, Ok(vec![agent("claude"), agent("codex")]), Vec::new());
     assert!(&*sheet.harness == "claude" && sheet.reading, "the folders are still on their way");
     sheet.finish_read(generation, Read::Recent, Ok(Data::Recent(vec![project.clone()])));
     assert!(&*sheet.harness == "codex" && !sheet.reading);
     // An agent chosen by hand stays, and this machine's known folders need no reading.
     let store = Store { projects: vec![project], ..Store::default() };
     sheet.choose_machine(LOCAL);
-    let (generation, _, read) = sheet.next_read(&store).unwrap();
-    assert!(matches!(read, Read::Agents) && &*sheet.directory == "/work/agentpack" && &*sheet.harness == "codex");
+    let (_, _, read) = sheet.next_read(&store).unwrap();
+    assert!(!matches!(read, Read::Recent) && &*sheet.directory == "/work/agentpack" && &*sheet.harness == "codex");
     (sheet.harness, sheet.picked_agent) = ("claude".into(), true);
-    sheet.finish_read(generation, read, Ok(Data::Agents(Ok(vec![agent("claude"), agent("codex")]), Vec::new())));
-    assert!(&*sheet.harness == "claude" && !sheet.reading);
+    sheet.finish_agents(LOCAL, Ok(vec![agent("claude"), agent("codex")]), Vec::new());
+    assert!(&*sheet.harness == "claude");
+}
+
+#[cfg(test)]
+#[test]
+fn harnesses_show_at_once_on_every_machine_whatever_else_is_read() {
+    let agent = |id: &str| AgentAccount { harness: id.into(), installed: true, ..AgentAccount::default() };
+    let gateway = app_core::store::Gateway { id: "fedora".into(), name: "fedora".into(), online: true, ..Default::default() };
+    let store = Store { gateways: vec![gateway], ..Store::default() };
+    let claude = |sheet: &NewSheet| sheet.harness_roster()[0] == ("claude", true);
+    let mut sheet = NewSheet { open: true, ..NewSheet::default() };
+    sheet.choose_machine(LOCAL);
+    assert_eq!(sheet.next_agents(&store).as_deref(), Some(LOCAL));
+    assert_eq!(sheet.next_agents(&store).as_deref(), Some("fedora"), "before it is chosen");
+    assert!(sheet.next_agents(&store).is_none(), "each once");
+    // The project is not there, so it is cloned; that request must not cost the harnesses.
+    sheet.wanted = Some(Ident { name: "viewer".into(), origin: Some("github.com/me/viewer".into()) });
+    sheet.others.push(("fedora".into(), vec![Project { name: "other".into(), directory: "/f/other".into(), available: true, ..Project::default() }]));
+    sheet.choose_machine("fedora");
+    assert!(matches!(sheet.read, Some(Read::Github(_))) && !sheet.agents_loaded);
+    sheet.finish_agents("fedora", Ok(vec![agent("claude")]), Vec::new());
+    assert!(claude(&sheet) && &*sheet.harness == "claude");
+    // Known from then on: the next sheet has them before any reply, and a failed read keeps them.
+    sheet.reset();
+    sheet.open = true;
+    sheet.choose_machine("fedora");
+    assert!(claude(&sheet) && sheet.agents_loaded);
+    sheet.finish_agents("fedora", Err(ErrorKind::Unreachable.into()), Vec::new());
+    assert!(claude(&sheet) && sheet.agents_error.is_none());
+    // A machine that failed before it was chosen is asked again.
+    sheet.agents_asked.push("mini".into());
+    sheet.finish_agents("mini", Err(ErrorKind::Unreachable.into()), Vec::new());
+    sheet.choose_machine("mini");
+    assert_eq!(sheet.next_agents(&store).as_deref(), Some("mini"));
 }
 
 #[cfg(test)]
@@ -1932,7 +1990,7 @@ fn projects_never_opened_are_found_by_name() {
     sheet.choose_machine("remote");
     sheet.read = None;
     sheet.reading = false;
-    sheet.agents = vec![AgentAccount { harness: "claude".into(), installed: true, ..AgentAccount::default() }];
+    sheet.finish_agents("remote", Ok(vec![AgentAccount { harness: "claude".into(), installed: true, ..AgentAccount::default() }]), Vec::new());
     let (generation, _, read) = sheet.next_read(&Store::default()).unwrap();
     assert!(matches!(read, Read::Found) && !sheet.reading, "nothing waits for it");
     sheet.finish_read(generation, read, Err(ErrorKind::Unreachable.into()));
@@ -1957,17 +2015,14 @@ fn another_machine_keeps_the_project_and_the_list_finds_every_machines() {
     let settle = |sheet: &mut NewSheet, mini: &[Project]| {
         let mut asked = None;
         while let Some((generation, node, read)) = sheet.next_read(&store) {
+            while let Some(node) = sheet.next_agents(&store) { sheet.finish_agents(&node, Ok(vec![agent()]), Vec::new()); }
             let rows = |node: &str| match node {
                 "fedora" => vec![project("other", "/f/other", None), project("Viewer", "/f/code-viewer", Some("github.com/Me/viewer"))],
                 "mini" => mini.to_vec(),
                 _ => vec![project("viewer", "/a/viewer", viewer), project("notes", "/a/notes", None)],
             };
             let data = match &read {
-                Read::Recent => {
-                    sheet.finish_read(generation, Read::Recent, Ok(Data::Agents(Ok(vec![agent()]), Vec::new())));
-                    Data::Recent(rows(&node))
-                }
-                Read::Agents => Data::Agents(Ok(vec![agent()]), Vec::new()),
+                Read::Recent => Data::Recent(rows(&node)),
                 Read::Found => Data::Found(Vec::new()),
                 Read::Elsewhere(node) => Data::Elsewhere(rows(node)),
                 Read::Github(github::Request::Accounts) => Data::Github(github::Data::Accounts(vec![app_core::readers::github::Account { id: "1".into(), login: "me".into() }])),

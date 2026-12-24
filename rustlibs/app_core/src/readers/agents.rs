@@ -7,7 +7,7 @@ struct Accounts {
     agents: Option<Vec<AgentAccount>>,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct AgentAccount {
     pub harness: Box<str>,
@@ -20,7 +20,7 @@ pub struct AgentAccount {
     pub error: Option<Box<str>>,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct SignInMethod {
     pub id: Box<str>,
