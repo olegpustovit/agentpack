@@ -52,6 +52,7 @@ struct ErrorReport<'a> {
 
 pub(super) fn run(inv: &Invocation, args: &[&str], roots: &Roots) -> Result<(), Failure> {
     let probe = inv.command.path == "probe";
+    let _ignore = (inv.global("strict-external") == "true").then(crate::launch::global::ignore);
     let report = inputs(inv, args, probe).and_then(|options| {
         inspect(roots, options)
             .map(|(report, complete)| (options, report, complete))

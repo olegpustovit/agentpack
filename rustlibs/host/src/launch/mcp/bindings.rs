@@ -68,7 +68,12 @@ pub(crate) fn apply(
             continue;
         }
         let url = server["url"].as_str().filter(|_| server["command"].as_str().is_none());
-        let credential = server["credential"].as_str().filter(|id| !id.is_empty());
+        // A global package's login may have been deleted since: stage it as if it had none.
+        let credential = server["credential"].as_str().filter(|id| {
+            !id.is_empty()
+                && (entry.source != "global"
+                    || index.credentials.iter().any(|row| row.id == *id || row.label.eq_ignore_ascii_case(id)))
+        });
         let has_auth = server["headers"].as_object().is_some_and(|headers| {
             headers
                 .keys()

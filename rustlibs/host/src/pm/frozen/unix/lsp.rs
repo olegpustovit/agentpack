@@ -232,7 +232,7 @@ impl LanguageServers {
                 if let Some(scratch) = scratch {
                     if moved.insert(key.clone()) {
                         fs::create_dir_all(&roots).map_err(|error| io_error(&roots, error))?;
-                        super::stage_member(&scratch.join(&key), &path)?;
+                        super::stage_member(&scratch.join(&key), &path, false)?;
                     }
                 }
                 replace_path(&mut value, &super::PLUGIN_ROOT_VARS, &path)?;

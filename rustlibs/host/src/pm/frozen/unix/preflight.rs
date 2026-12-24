@@ -410,7 +410,7 @@ fn plan(
     }
     let ArtifactPlan { artifacts, findings } = hooks.finish(workspace)?;
     plan.extend(artifacts);
-    let mcp = super::mcp_stage::finish_with_warnings(mcp, authored.mcp().as_ref(), Some(&manifest), &selected, |name, reason| {
+    let mcp = super::mcp_stage::finish_with_warnings(mcp, authored.mcp().as_ref(), Some(&manifest), &selected, &lock, |name, reason| {
         let count = plan.iter().filter(|item| item["kind"] == "mcp_omission").count();
         plan.push(json!({"id":format!("mcp-omission:{count}"), "kind":"mcp_omission",
             "name":name, "winner":"omitted", "omitted":true, "reason":reason, "evidence":"generated"}));

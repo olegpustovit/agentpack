@@ -124,7 +124,7 @@ pub(in crate::gateway) fn definition(directory: &Path) -> (Option<&Path>, Option
     (None, pack)
 }
 
-pub(in crate::gateway) fn canonical(path: &Path) -> io::Result<PathBuf> {
+pub(crate) fn canonical(path: &Path) -> io::Result<PathBuf> {
     let real = path.canonicalize()?;
     #[cfg(windows)]
     {
@@ -308,7 +308,7 @@ pub(in crate::gateway) fn refresh_origins(g: &mut Gateway, stop: Arc<std::sync::
     }).is_err() { report("Could not start project origin refresh"); }
 }
 
-pub(in crate::gateway) fn origin_key(home: &Path, raw: &str) -> Option<String> {
+pub(crate) fn origin_key(home: &Path, raw: &str) -> Option<String> {
     normalize_origin(raw).map(|origin| canonical_origin(home, origin))
 }
 

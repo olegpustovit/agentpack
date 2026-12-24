@@ -10,6 +10,7 @@ pub(crate) mod claude;
 pub(crate) mod codex;
 pub(crate) mod cursor;
 pub(crate) mod files;
+pub(crate) mod global;
 pub(crate) mod grok;
 pub(crate) mod omp;
 pub(crate) mod opencode;
@@ -317,6 +318,7 @@ pub(crate) fn dispatch(launch: Invocation) -> Option<ExitCode> {
     ) {
         return None;
     }
+    let _ignore = launch.strict_external.then(global::ignore);
     let result = match target {
         "agent" => cursor::run(launch),
         "agy" => agy::run(launch),

@@ -330,7 +330,10 @@ fn prepare_target<T>(
     }) {
         // A matching launch record binds these exact input bytes to a previously checked lock.
         // Decode only the metadata needed to check the cache, before loading the PM library.
-        let packages = launch_state::lock_metadata(raw_lock.as_deref()).ok();
+        let packages = launch_state::lock_metadata(raw_lock.as_deref()).ok().and_then(|mut lock| {
+            super::add_global(&mut lock, workspace).ok()?;
+            Some(lock)
+        });
         if let (Some(packages), Some(lease)) = (packages, builder.lease(&root)?) {
             if let Ok(stamp) = launch_state::cache_stamp(&cache, &packages.packages) {
                 let staged = provenance::staged_for(
@@ -414,6 +417,11 @@ fn prepare_target<T>(
         check_pins(&mut pm, &lock.packages)?;
         super::staging_profile(workspace, manifest.as_ref(), &lock, mode, true, true)?;
     }
+    let global_digest = || crate::launch::global::load(&builder.home, workspace).map(|set| set.digest).map_err(rejected);
+    let global = global_digest()?;
+    super::add_global(&mut lock, workspace)?;
+    check_pins(&mut pm, &lock.packages)?;
+    super::restore_global(&mut pm, &builder.home, &mut lock, false);
     let stamp = launch_state::cache_stamp(&cache, &lock.packages)?;
     super::check_unverified(project, &lock, true)?;
     let authored = super::authored::Authored::read(&mut pm, workspace)?;
@@ -435,6 +443,7 @@ fn prepare_target<T>(
         if document(&project.join("pack.lock"))? != raw_lock
             || document(&project.join("agentpack.toml"))? != raw_manifest
             || launch_state::cache_stamp(&cache, &lock.packages)? != stamp
+            || global_digest()? != global
         {
             return Err(rejected(
                 "project definition or cache changed during staging",

@@ -1,5 +1,5 @@
 use super::{
-    check_pins, decode_manifest, document, fsops, generation, io_error, launch_state, open_package_file,
+    add_cached_global, check_pins, decode_manifest, document, fsops, generation, io_error, launch_state, open_package_file,
     plugin, provenance, publication, read_lock, rejected, staging_pm, staging_profile,
     validate_cache_key, verify, Error,
 };
@@ -62,7 +62,8 @@ fn current_stamp(
         .as_ref()
         .map_or(legacy.as_path(), |(root, _)| root);
     let raw = document(&definition.join("pack.lock"))?;
-    let lock = launch_state::lock_metadata(raw.as_deref())?;
+    let mut lock = launch_state::lock_metadata(raw.as_deref())?;
+    add_cached_global(&mut lock, workspace)?;
     let cache = launch_state::cache_stamp(&home.join("cache"), &lock.packages)?;
     let staged = provenance::staged_for(
         &home, &state, definition, workspace, root, mode, target, inherited,
@@ -96,6 +97,7 @@ fn selected(
     let raw_lock = document(&definition.join("pack.lock"))?;
     let raw_manifest = document(&definition.join("agentpack.toml"))?;
     let mut lock = read_lock(&mut pm, raw_lock.as_deref())?;
+    add_cached_global(&mut lock, workspace)?;
     check_pins(&mut pm, &lock.packages)?;
     let manifest = raw_manifest
         .as_deref()
@@ -157,8 +159,9 @@ fn selected(
             BTreeSet::new()
         };
         if effective.package(&package.module, "mcp.json") {
+            // Global packages sort first, so the project's servers replace theirs.
             servers
-                .entry(&package.cache_key)
+                .entry((!lock.is_global(&package.module), &package.cache_key))
                 .or_insert_with(BTreeMap::new)
                 .extend(entries);
         }
@@ -223,6 +226,7 @@ fn selected(
         authored.mcp().as_ref(),
         manifest.as_ref(),
         &effective,
+        &lock,
     );
     let mut pinned = servers.clone();
     for (name, entry) in &mut pinned {

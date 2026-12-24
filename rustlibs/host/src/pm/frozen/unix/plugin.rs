@@ -36,6 +36,7 @@ pub(super) fn stage(
     layout: Layout<'_>,
     code_mcp: bool,
     default_hooks: bool,
+    yields: bool,
     guidance: &mut rules::Guidance,
     harnesses: &mut HarnessLibraries,
 ) -> Result<usize, Error> {
@@ -111,6 +112,9 @@ pub(super) fn stage(
                     continue;
                 }
                 let path = output.join(relative);
+                if yields && super::exists(&path)? {
+                    continue;
+                }
                 let parent = path.parent().unwrap();
                 fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
                 let mut input = fs::File::open(&source).map_err(|error| io_error(&source, error))?;
@@ -145,7 +149,7 @@ pub(super) fn stage(
             })
             .collect();
         for member in members {
-            stage_member(&projected.path().join(&member), &output.join(&member))?;
+            stage_member(&projected.path().join(&member), &output.join(&member), yields)?;
         }
         Ok(converted)
     };
@@ -163,7 +167,7 @@ pub(super) fn stage(
         }
     };
     for member in members {
-        stage_member(&snapshot.join(&member), &output.join(&member))?;
+        stage_member(&snapshot.join(&member), &output.join(&member), yields)?;
     }
     Ok(skills.len() + converted)
 }

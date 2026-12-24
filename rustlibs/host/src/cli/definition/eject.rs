@@ -53,6 +53,8 @@ struct Entry {
 }
 
 pub(super) fn run(inv: &Invocation, args: &[&str], roots: &Roots) -> Result<(), Failure> {
+    // Ejected files belong to the repository; global packages never do.
+    let _ignore = crate::launch::global::ignore();
     if inv.flag("remove") != "true" {
         #[cfg(unix)]
         return apply::run(inv, args, roots);

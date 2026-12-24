@@ -75,6 +75,99 @@ struct Lock {
     legacy_content_hashes: usize,
     #[serde(default)]
     mcp_servers: Vec<serde_json::Value>,
+    /// Modules of the global packages appended to `packages`, highest precedence first.
+    #[serde(skip)]
+    global_modules: Vec<String>,
+    #[serde(skip)]
+    global_servers: Vec<(String, serde_json::Value)>,
+}
+
+impl Lock {
+    fn is_global(&self, module: &str) -> bool {
+        self.global_modules.iter().any(|global| global == module)
+    }
+}
+
+/// Puts the global packages and servers that apply to `workspace` below the lock's own.
+/// The result is staged from and never written to pack.lock.
+fn add_global(lock: &mut Lock, workspace: &Path) -> Result<(), Error> {
+    let home = libraries::agentpack_home()
+        .ok_or_else(|| rejected("cannot find the Agentpack home"))?;
+    let set = crate::launch::global::load(&home, workspace).map_err(rejected)?;
+    for package in set.packages {
+        if !lock.packages.iter().any(|own| own.module == package.module) {
+            lock.global_modules.push(package.module.clone());
+            lock.packages.push(package);
+        }
+    }
+    lock.mcp_servers.extend(set.records);
+    lock.global_servers = set.servers;
+    Ok(())
+}
+
+/// Downloads global packages this machine has not cached. One that cannot be fetched is skipped,
+/// so it never blocks a launch; returns whether any was. `add_global` must have run.
+fn restore_global(pm: &mut Handle, home: &Path, lock: &mut Lock, repair: bool) -> bool {
+    let mut client = crate::cli::definition::github::Client::new(home);
+    let mut skipped = false;
+    let Lock { packages, global_modules, .. } = lock;
+    packages.retain(|package| {
+        if !global_modules.contains(&package.module) {
+            return true;
+        }
+        // A Library revision comes from the replicated registry, not from GitHub.
+        let library = if package.module.starts_with("library/") {
+            let lock = crate::cli::definition::lock::Lock { packages: vec![package.clone()], ..Default::default() };
+            crate::cli::definition::fetch_missing(pm, home, &lock).map_err(Error::Refused)
+        } else {
+            Ok(())
+        };
+        let restored = library.and_then(|()| {
+            sync::restore_packages(pm, home, std::slice::from_ref(package), repair, &mut client)
+        });
+        let Err(Error::Unsupported(reason) | Error::Refused(reason)) = restored else {
+            return true;
+        };
+        eprintln!("warning: skipped global package {}: {reason}", package.module);
+        crate::state::obs::command_failure(&["global-package".into()]);
+        skipped = true;
+        false
+    });
+    global_modules.retain(|module| packages.iter().any(|package| package.module == *module));
+    skipped
+}
+
+/// `add_global` for what is or was staged without downloading: a skipped package stays out.
+fn add_cached_global(lock: &mut Lock, workspace: &Path) -> Result<(), Error> {
+    add_global(lock, workspace)?;
+    let Some(cache) = libraries::agentpack_home().map(|home| home.join("cache")) else {
+        return Ok(());
+    };
+    let Lock { packages, global_modules, .. } = lock;
+    packages.retain(|package| {
+        !global_modules.contains(&package.module)
+            || fs::read_dir(cache.join(&package.cache_key)).is_ok_and(|mut entries| entries.next().is_some())
+    });
+    global_modules.retain(|module| packages.iter().any(|package| package.module == *module));
+    Ok(())
+}
+
+/// A global plugin's server never replaces one that is already there.
+fn plugin_entries(
+    servers: &mut std::collections::BTreeMap<String, crate::cli::definition::mcp::Entry>,
+    root: &Path,
+    module: &str,
+    global: bool,
+) {
+    if !global {
+        crate::cli::definition::mcp::plugin_entries(servers, root, module);
+        return;
+    }
+    let mut own = Default::default();
+    crate::cli::definition::mcp::plugin_entries(&mut own, root, module);
+    for (name, entry) in own {
+        servers.entry(name).or_insert(entry);
+    }
 }
 
 #[derive(Default, Deserialize)]
@@ -164,7 +257,7 @@ pub(crate) fn sync_with_pm(
         Some(required_document(&lock_path)?)
     };
     let raw_manifest = document(&manifest_path)?;
-    render_packages(&project, workspace, mode, output, pm, builder.as_ref(), raw_manifest.as_deref(), raw_lock.as_deref(), None, None, &mut Default::default(), || {
+    render_packages(&project, workspace, workspace, mode, output, pm, builder.as_ref(), raw_manifest.as_deref(), raw_lock.as_deref(), None, None, &mut Default::default(), || {
         if document(&lock_path)? != raw_lock || document(&manifest_path)? != raw_manifest {
             return Err(rejected("project definition changed during frozen sync"));
         }
@@ -175,6 +268,8 @@ pub(crate) fn sync_with_pm(
 fn render_packages(
     project: &Path,
     workspace: &Path,
+    // Where the launch happens; `workspace` may be a candidate copy of its authored files.
+    launch_workspace: &Path,
     mode: &str,
     output: super::Output<'_>,
     pm: &mut Handle,
@@ -196,11 +291,7 @@ fn render_packages(
         | Output::LaunchOverlay(path, _) => Some(path),
         Output::CheckGeneration => None,
     };
-    let lock = read_lock(pm, raw_lock)?;
-    check_pins(pm, &lock.packages)?;
-    let manifest = raw_manifest
-        .map(|bytes| decode_manifest(pm, bytes, project))
-        .transpose()?;
+    let mut lock = read_lock(pm, raw_lock)?;
     let target = match output {
         Output::ClaudeLaunch(_, _) => Some("claude"),
         Output::CodexLaunch(_, _) => Some("codex"),
@@ -209,6 +300,13 @@ fn render_packages(
     };
     let publish_mode = matches!(output, Output::ModeOverlay(..));
     let supports_mcp = target.is_some() || publish_mode;
+    if supports_mcp {
+        add_cached_global(&mut lock, launch_workspace)?;
+    }
+    check_pins(pm, &lock.packages)?;
+    let manifest = raw_manifest
+        .map(|bytes| decode_manifest(pm, bytes, project))
+        .transpose()?;
     let effective = staging_profile(
         workspace,
         manifest.as_ref(),
@@ -290,7 +388,11 @@ fn render_packages(
         }
         let mut servers = std::collections::BTreeMap::new();
         let mut inputs = inputs;
-        inputs.sort_by_key(|entry| &entry.package.cache_key);
+        // The project's packages first, so theirs win a skill or command name.
+        inputs.sort_by_key(|entry| {
+            let global = lock.global_modules.iter().position(|module| *module == entry.package.module);
+            (global.map_or(0, |index| index + 1), &entry.package.cache_key)
+        });
         for entry in inputs {
             if !entry.stage && !entry.restore {
                 continue;
@@ -303,6 +405,7 @@ fn render_packages(
             }
             if entry.stage {
                 let module = &entry.package.module;
+                let global = lock.is_global(module);
                 let sources = (!hooks.is_empty())
                     .then(|| hooks::package_sources(snapshot.path(), module, &effective))
                     .transpose()?;
@@ -321,7 +424,7 @@ fn render_packages(
                     let layout = match output {
                         Output::ModeOverlay(..) => {
                             if let Some(servers) = plugin_mcp.as_deref_mut().filter(|_| effective.package(&entry.package.module, "mcp.json")) {
-                                crate::cli::definition::mcp::plugin_entries(servers, snapshot.path(), &entry.package.module);
+                                plugin_entries(servers, snapshot.path(), &entry.package.module, global);
                             }
                             plugin::Layout::Mode
                         }
@@ -330,9 +433,9 @@ fn render_packages(
                         _ => plugin::Layout::Target("claude"),
                     };
                     if target.is_some() && effective.package(&entry.package.module, "mcp.json") {
-                        crate::cli::definition::mcp::plugin_entries(&mut servers, snapshot.path(), &entry.package.module);
+                        plugin_entries(&mut servers, snapshot.path(), &entry.package.module, global);
                     }
-                    staged += plugin::stage(pm, snapshot.path(), &stage, &entry.package.module, layout, supports_mcp, default_hooks, &mut guidance, harnesses)?;
+                    staged += plugin::stage(pm, snapshot.path(), &stage, &entry.package.module, layout, supports_mcp, default_hooks, global, &mut guidance, harnesses)?;
                     staged_plugins += 1;
                 } else {
                     plugin::files::stage_overlay(pm, snapshot.path(), module, false)?;
@@ -342,10 +445,10 @@ fn render_packages(
                             Output::LaunchOverlay(_, target) => Some(target),
                             _ => target.or(Some("claude")),
                         };
-                        stage_skill(snapshot.path(), &stage, entry.package, target)?;
+                        stage_skill(snapshot.path(), &stage, entry.package, target, global)?;
                         staged += 1;
                     } else {
-                        stage_member(snapshot.path(), &stage.join("skills").join(skill_folder(entry.package)?))?;
+                        stage_member(snapshot.path(), &stage.join("skills").join(skill_folder(entry.package)?), global)?;
                     }
                 }
             }
@@ -389,7 +492,7 @@ fn render_packages(
         };
         if let Some(root) = launch_root {
             let authored = authored::mcp(workspace)?;
-            let mut servers = mcp_stage::finish(servers, authored.as_ref(), manifest.as_ref(), &effective);
+            let mut servers = mcp_stage::finish(servers, authored.as_ref(), manifest.as_ref(), &effective, &lock);
             let mut trees = mcp::Trees::new(root);
             for (name, entry) in &mut servers {
                 if let Some(server) = mcp::pin(name, &entry.server, &lock.mcp_servers, Some(&mut trees))? {
@@ -760,7 +863,7 @@ fn validate_selectors(
                 if let Some(mcp) = authored::mcp(workspace)? {
                     crate::cli::definition::mcp::authored_entries(&mut entries, &mcp, |_, _| {});
                 }
-                if !entries.contains_key(name) {
+                if !entries.contains_key(name) && !lock.global_servers.iter().any(|(global, _)| global == name) {
                     return Err(rejected(format!("mode: unknown MCP selector target: {name}")));
                 }
             }
@@ -808,12 +911,28 @@ fn check_dot_agents(project: &Path) -> Result<(), Error> {
 }
 
 fn overlay(pm: &mut Handle, lock: &Lock) -> Result<Vec<u8>, Error> {
-    if lock.packages.is_empty() {
+    let all: Vec<_> = lock.packages.iter().collect();
+    let mut flags = overlay_of(pm, lock, &all)?;
+    if !lock.global_modules.is_empty() {
+        // A global package never shadows one of the project's own.
+        let own: Vec<_> = all.iter().copied().filter(|package| !lock.is_global(&package.module)).collect();
+        let mut own = overlay_of(pm, lock, &own)?.into_iter();
+        for (package, flags) in all.iter().zip(&mut flags) {
+            if !lock.is_global(&package.module) {
+                *flags = own.next().unwrap();
+            }
+        }
+    }
+    Ok(flags)
+}
+
+fn overlay_of(pm: &mut Handle, lock: &Lock, selected: &[&Package]) -> Result<Vec<u8>, Error> {
+    if selected.is_empty() {
         return Ok(Vec::new());
     }
     let mut packages = Vec::new();
     let mut disabled = Vec::new();
-    for entry in &lock.packages {
+    for entry in selected {
         packages.push(if entry.kind == "plugin" { b'p' } else { b's' });
         for field in [
             &entry.cache_key,
@@ -831,10 +950,10 @@ fn overlay(pm: &mut Handle, lock: &Lock) -> Result<Vec<u8>, Error> {
     let (status, [flags]) = pm.invoke(
         OP_PM_STAGE_OVERLAY,
         &[&packages, &disabled],
-        lock.packages.len(),
+        selected.len(),
     )?;
     if status != ERR_OK
-        || flags.len() != lock.packages.len()
+        || flags.len() != selected.len()
         || flags.iter().any(|flag| flag & !7 != 0)
     {
         return Err(rejected("invalid native package overlay decision"));
@@ -1179,7 +1298,7 @@ fn select_package_files(pm: &mut Handle, snapshot: &Path, package: &Package, sel
     Ok(())
 }
 
-fn stage_skill(snapshot: &Path, stage: &Path, entry: &Package, target: Option<&str>) -> Result<(), Error> {
+fn stage_skill(snapshot: &Path, stage: &Path, entry: &Package, target: Option<&str>, global: bool) -> Result<(), Error> {
     let folder = skill_folder(entry)?;
     if let Some(target) = target {
         let skill = snapshot.join("SKILL.md");
@@ -1188,7 +1307,7 @@ fn stage_skill(snapshot: &Path, stage: &Path, entry: &Package, target: Option<&s
     #[cfg(unix)]
     fsops::set_mode(snapshot, 0o755)
         .map_err(|error| io_error(snapshot, error))?;
-    stage_member(snapshot, &stage.join("skills").join(folder))
+    stage_member(snapshot, &stage.join("skills").join(folder), global)
 }
 
 fn render_markdown_file(target: &str, source: &Path, destination: &Path, folder: &str) -> Result<(), Error> {
@@ -1203,11 +1322,16 @@ fn write_rendered(target: &Path, rendered: String) -> Result<(), Error> {
         .map_err(|error| io_error(target, error))
 }
 
-fn stage_member(source: &Path, target: &Path) -> Result<(), Error> {
+/// `yields`: a global package gives way where another package already owns the output.
+fn stage_member(source: &Path, target: &Path, yields: bool) -> Result<(), Error> {
     let parent = target.parent().unwrap();
     fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
     match fsops::rename_noreplace(source, target) {
         Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists && yields => {
+            eprintln!("warning: skipped {:?} from a global package: another package already provides it", target.file_name().unwrap_or_default());
+            Ok(())
+        }
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(unsupported(format!(
             "multiple packages own output {}",
             target.display()

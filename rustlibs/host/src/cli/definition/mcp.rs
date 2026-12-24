@@ -23,8 +23,14 @@ pub(super) fn run(
     let quiet = inv.global("quiet") == "true";
     if action == "list" {
         no_args(args, 1)?;
-        let lock = lock.ok_or_else(|| super::package::missing_lock(root))?;
-        let merged = entries(home, root, &lock, project.as_ref().unwrap_or(&Value::Null));
+        let global = crate::launch::global::load(home, &super::selected_workspace(inv)?)?;
+        let lock = lock
+            .or_else(|| global.digest.is_some().then(Lock::default))
+            .ok_or_else(|| super::package::missing_lock(root))?;
+        let project_mcp = project.as_ref().map_or(&Value::Null, |project| &project["mcp"]);
+        let mut merged = entries(home, root, &lock, project.as_ref().unwrap_or(&Value::Null));
+        let records_of_global = global.records.clone();
+        add_global_entries(&mut merged, home, &lock, global, project_mcp);
         if merged.is_empty() {
             println!("No MCP servers configured.");
         }
@@ -46,6 +52,7 @@ pub(super) fn run(
             let pin = lock
                 .mcp_servers
                 .iter()
+                .chain(&records_of_global)
                 .find(|record| record["name"] == name && record["definition"] == digest);
             let label = match pin {
                 Some(record) if record["status"] == "pinned" && present(&record["version"]) => {
@@ -233,6 +240,32 @@ pub(crate) fn entries(
     }
     merge_project(&mut output, root, &project["mcp"], true, mcp_warning);
     output
+}
+
+/// Lists global servers below the project's own, as staging merges them.
+fn add_global_entries(
+    output: &mut BTreeMap<String, Entry>,
+    home: &Path,
+    lock: &Lock,
+    global: crate::launch::global::Set,
+    project_mcp: &Value,
+) {
+    for (name, server) in global.servers {
+        output.entry(name).or_insert(Entry { source: "global", module: None, server });
+    }
+    for package in global.packages.iter().filter(|package| {
+        package.kind == "plugin"
+            && super::package::valid_cache_key(&package.cache_key)
+            && !lock.packages.iter().any(|own| own.module == package.module)
+    }) {
+        let mut own = BTreeMap::new();
+        plugin_entries(&mut own, &home.join("cache").join(&package.cache_key), &package.module);
+        for (name, mut entry) in own {
+            entry.source = "global";
+            output.entry(name).or_insert(entry);
+        }
+    }
+    apply_enabled(output, project_mcp);
 }
 
 pub(crate) fn merge_project(
@@ -680,11 +713,10 @@ pub(crate) fn pinned_argument<'a>(
     server: &Value,
     records: &'a [Value],
 ) -> Option<(usize, String, &'a Value)> {
-    let record = records.iter().find(|record| record["name"] == name)?;
-    if record["status"] != "pinned"
-        || record["launcher"] != "npm"
-        || record["definition"] != definition(server)
-    {
+    // A global record may share a name with a stale project one; the definition decides.
+    let digest = definition(server);
+    let record = records.iter().find(|record| record["name"] == name && record["definition"] == digest)?;
+    if record["status"] != "pinned" || record["launcher"] != "npm" {
         return None;
     }
     let command = server["command"].as_str()?;

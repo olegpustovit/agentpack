@@ -12,8 +12,9 @@ pub(super) fn finish(
     authored: Option<&Value>,
     manifest: Option<&Manifest>,
     mode: &Selection,
+    lock: &Lock,
 ) -> BTreeMap<String, Entry> {
-    finish_with_warnings(entries, authored, manifest, mode, mcp_warning)
+    finish_with_warnings(entries, authored, manifest, mode, lock, mcp_warning)
 }
 
 pub(super) fn finish_with_warnings(
@@ -21,12 +22,19 @@ pub(super) fn finish_with_warnings(
     authored: Option<&Value>,
     manifest: Option<&Manifest>,
     mode: &Selection,
+    lock: &Lock,
     warn: impl FnMut(&str, &str),
 ) -> BTreeMap<String, Entry> {
     let project = manifest.and_then(|m| m.mcp.as_ref()).unwrap_or(&Value::Null);
     manifest_entries(&mut entries, project);
     if let Some(authored) = authored.filter(|_| mode.authored("mcp.json")) {
         authored_entries(&mut entries, authored, warn);
+    }
+    for (name, server) in &lock.global_servers {
+        // The project's own entry wins; this replaces only a global plugin's server.
+        if entries.get(name).is_none_or(|entry| entry.module.as_ref().is_some_and(|module| lock.is_global(module))) {
+            entries.insert(name.clone(), Entry { source: "global", module: None, server: server.clone() });
+        }
     }
     apply_enabled(&mut entries, project);
     entries.retain(|name, _| mode.mcp(name));
@@ -122,7 +130,7 @@ pub(super) fn resolve_plugin_paths(
         if super::exists(&root)? {
             fs::remove_dir_all(&root).map_err(|error| super::io_error(&root, error))?;
         }
-        super::stage_member(scratch.path(), &root)?;
+        super::stage_member(scratch.path(), &root, false)?;
     }
     for directory in planned.data {
         fs::create_dir_all(&directory).map_err(|error| super::io_error(&directory, error))?;

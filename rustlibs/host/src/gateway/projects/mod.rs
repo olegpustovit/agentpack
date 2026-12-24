@@ -5,7 +5,7 @@ use std::path::Path;
 pub(in crate::gateway) mod apps;
 pub(crate) mod apps_config;
 pub(super) mod artifacts;
-pub(in crate::gateway) mod checkout;
+pub(crate) mod checkout;
 pub(super) use apps::{apps, environment, logs, offline_apps, reap_apps};
 mod command;
 pub(crate) mod pack;

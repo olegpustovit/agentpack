@@ -1,5 +1,5 @@
 use super::{
-    check_dot_agents, check_pins, decode_manifest, document, fsops, generation::Builder,
+    add_global, check_dot_agents, check_pins, decode_manifest, document, fsops, generation::Builder,
     io_error, launch::write_inventory, launch_state, publication, read_lock, rejected, render_packages,
     required_document, staging_profile, Error,
 };
@@ -20,6 +20,7 @@ pub(in crate::pm::frozen) fn synchronize(
     mode: &str,
     options: SyncOptions,
 ) -> Result<(usize, usize, usize), Error> {
+    let _ignore = options.strict_external.then(crate::launch::global::ignore);
     let component = crate::cli::definition::mode_component(mode);
     let builder = Builder::open_launch(definition, &component)?;
     let manifest_path = definition.join("agentpack.toml");
@@ -95,7 +96,15 @@ pub(in crate::pm::frozen) fn synchronize(
         staging_profile(workspace, manifest.as_ref(), &lock, mode, true, options.allow_unverified)?;
         None
     };
-    restore_packages(pm, &builder.home, &lock.packages, options.repair && !options.frozen, &mut client)?;
+    // What gets staged: the project's packages and the global ones that apply here.
+    let mut staging = read_lock(pm, lock_bytes.as_deref())?;
+    let global_digest = || crate::launch::global::load(&builder.home, workspace).map(|set| set.digest).map_err(rejected);
+    let global = global_digest()?;
+    add_global(&mut staging, workspace)?;
+    check_pins(pm, &staging.packages)?;
+    let repair = options.repair && !options.frozen;
+    restore_packages(pm, &builder.home, &lock.packages, repair, &mut client)?;
+    let skipped = super::restore_global(pm, &builder.home, &mut staging, repair);
     let mut report = || -> Result<_, Error> {
         let entries = if options.count_cache_entries { client.entry_count()? } else { 0 };
         Ok((skills, plugins, entries))
@@ -112,7 +121,7 @@ pub(in crate::pm::frozen) fn synchronize(
     };
     let current = Staging::read(&builder.state, &component)?;
     let changes = staged_drift(pm, &current, &builder.state, definition, mode, "", false)?;
-    let stamp = launch_state::cache_stamp(&cache, &lock.packages)?;
+    let stamp = launch_state::cache_stamp(&cache, &staging.packages)?;
     let synced_name = format!("synced-{component}.json");
     let context = ModeStage {
         definition,
@@ -127,11 +136,12 @@ pub(in crate::pm::frozen) fn synchronize(
     ).map_err(rejected);
     let inputs_unchanged = || -> Result<bool, Error> {
         Ok(document(&manifest_path)? == manifest_bytes && document(&lock_path)? == lock_bytes
-            && launch_state::cache_stamp(&cache, &lock.packages)? == stamp)
+            && global_digest()? == global
+            && launch_state::cache_stamp(&cache, &staging.packages)? == stamp)
     };
     if options.reuse && !options.frozen && options.ejected_files.is_empty()
         && changes.as_ref().is_some_and(Vec::is_empty)
-        && lock.packages.iter().all(|package| !package.content_hash.is_empty())
+        && staging.packages.iter().all(|package| !package.content_hash.is_empty())
         && !super::exists(&current.generation.join(".rebuild.json"))?
     {
         if let Some(recorded) = publication::private_record(&builder.state.join(&synced_name), builder.owner)? {
@@ -139,7 +149,7 @@ pub(in crate::pm::frozen) fn synchronize(
             if recorded == synced_record(&context, &digest, options.strict_external)?
                 && staged_drift(pm, &current, &builder.state, definition, mode, "", true)?.is_some_and(|drift| drift.is_empty())
             {
-                for package in &lock.packages {
+                for package in &staging.packages {
                     crate::cli::definition::package::verify(pm, &builder.home, package)?;
                 }
                 if inputs_unchanged()?
@@ -182,7 +192,8 @@ pub(in crate::pm::frozen) fn synchronize(
             .then(|| crate::launch::cursor::Overlay::install(None, &builder.state, workspace))
             .transpose()?;
         let digest = materialization(root)?;
-        let synced = options.ejected_files.is_empty()
+        // Without a record the next sync cannot reuse a generation that lacks a skipped package.
+        let synced = (options.ejected_files.is_empty() && !skipped)
             .then(|| synced_record(&context, &digest, options.strict_external)).transpose()?;
         let materialized = serde_json::to_string(&super::provenance::Materialized { digest })
             .map_err(|error| rejected(error.to_string()))?;
@@ -316,6 +327,7 @@ pub(super) fn stage_mode(
     render_packages(
         stage.definition,
         authored_workspace,
+        stage.workspace,
         stage.mode,
         Output::ModeOverlay(&overlay, stage.root, codex.root()),
         pm,
@@ -334,10 +346,11 @@ pub(super) fn stage_mode(
         project.as_ref().and_then(|manifest| manifest.modes.get(stage.mode)),
     ).map_err(rejected)?;
     let project_mcp = project.as_ref().and_then(|manifest| manifest.mcp.as_ref());
-    let mut servers = super::mcp_stage::finish(servers, authored.mcp().as_ref(), project.as_ref(), &selected);
+    let mut lock = read_lock(pm, Some(lock))?;
+    super::add_cached_global(&mut lock, stage.workspace)?;
+    let mut servers = super::mcp_stage::finish(servers, authored.mcp().as_ref(), project.as_ref(), &selected, &lock);
     let mut trees = super::mcp::Trees::new(stage.root);
     if !servers.is_empty() {
-        let lock = read_lock(pm, Some(lock))?;
         for (name, entry) in &mut servers {
             if let Some(server) = super::mcp::pin(name, &entry.server, &lock.mcp_servers, Some(&mut trees))? {
                 entry.server = server;
