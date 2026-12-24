@@ -57,7 +57,39 @@ pub(super) fn sweep(home: &Path, owner: u32, launch: bool) -> Result<(), ()> {
     let codex = codex::homes_base()
         .map_err(|_| ())
         .and_then(|base| sweep_parent(&base, "", Some(home), owner, launch));
-    stage.and(codex)
+    stage.and(codex).and(sweep_downloads(&home.join("cache")))
+}
+
+/// A download cut off by its process exiting leaves its folder in the cache.
+fn sweep_downloads(cache: &Path) -> Result<(), ()> {
+    // Far longer than any download may take, so one in progress is never touched.
+    const STALE: Duration = Duration::from_secs(24 * 60 * 60);
+    if requires_user_access(cache) {
+        return Ok(());
+    }
+    let entries = match fs::read_dir(cache) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(_) => return Err(()),
+    };
+    let mut result = Ok(());
+    for entry in entries.flatten() {
+        let stale = entry
+            .file_name()
+            .as_bytes()
+            .starts_with(b".agentpack-pkg-")
+            && entry.metadata().is_ok_and(|info| {
+                info.is_dir()
+                    && info
+                        .modified()
+                        .is_ok_and(|at| at.elapsed().is_ok_and(|age| age > STALE))
+            });
+        // Another process may remove it first.
+        if stale && fs::remove_dir_all(entry.path()).is_err() && entry.path().exists() {
+            result = Err(());
+        }
+    }
+    result
 }
 
 fn sweep_parent(
@@ -193,4 +225,26 @@ fn remove(
         fs::remove_dir_all(directory).map_err(|_| ())?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_old_download_folders_are_swept() {
+        let cache = tempfile::tempdir().unwrap();
+        let [old, fresh, entry] = [".agentpack-pkg-old", ".agentpack-pkg-new", "entry"]
+            .map(|name| cache.path().join(name));
+        for path in [&old, &fresh, &entry] {
+            fs::create_dir(path).unwrap();
+            fs::write(path.join("file"), "x").unwrap();
+        }
+        let past = std::time::SystemTime::now() - Duration::from_secs(48 * 60 * 60);
+        for path in [&old, &entry] {
+            fs::File::open(path).unwrap().set_modified(past).unwrap();
+        }
+        assert_eq!(sweep_downloads(cache.path()), Ok(()));
+        assert!(!old.exists() && fresh.exists() && entry.exists());
+    }
 }

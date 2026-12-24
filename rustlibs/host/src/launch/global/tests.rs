@@ -677,12 +677,17 @@ fn staged(root: &Path) {
         .unwrap()
         .allocate()
         .unwrap();
-    let options = crate::pm::frozen::SyncOptions {
-        reuse: true,
-        allow_unverified: true,
-        ..Default::default()
+    // `ap sync`, and the gateway's restage after a package edit.
+    let mut sync = || {
+        let options = crate::pm::frozen::SyncOptions {
+            reuse: true,
+            allow_unverified: true,
+            ..Default::default()
+        };
+        crate::pm::frozen::synchronize(&mut pm, &project, &project, "default", options)
+            .unwrap_or_else(|error| panic!("{error}"));
     };
-    crate::pm::frozen::synchronize(&mut pm, &project, &project, "default", options).unwrap();
+    sync();
     assert_eq!(fs::read_to_string(project.join("pack.lock")).unwrap(), lock);
 
     // Another owner's item leaves this folder's stamp alone; one that applies changes it.
@@ -766,6 +771,7 @@ fn staged(root: &Path) {
     };
     let unmarked = package("unmarked", "README.md", "UNMARKED");
     only("unmarked", json!([unmarked]));
+    sync();
     launches_warm_without("UNMARKED");
     let garbled = package("garbled", ".claude-plugin/plugin.json", "GARBLED");
     only("garbled", json!([garbled]));

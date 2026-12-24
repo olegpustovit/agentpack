@@ -416,6 +416,17 @@ fn global_library_packages_follow_the_registry() {
     );
     until_exists(&entry);
 
+    // Nothing asks for it: the gateway's own loop, whose first round is at its start, still
+    // fetches what is missing.
+    drop(test._server);
+    fs::remove_dir_all(&entry).unwrap();
+    let mut gateway = test.replay.command();
+    gateway
+        .env("TS_SOCKET", test.replay.root().join("no-tailscale"))
+        .args(["gateway", "serve", "--listen", "127.0.0.1:0"]);
+    (test._server, test.address) = serve(gateway);
+    until_exists(&entry);
+
     // An update follows the current saved revision, past whatever the item named before.
     let id = added["id"].as_str().unwrap();
     let old = "0".repeat(64);
@@ -731,6 +742,15 @@ fn global_packages_cli_edits_the_gateway_and_lists_what_applies() {
         listed[1]["server"],
         json!({"command":"bunx","args":["demo-mcp@latest"]})
     );
+
+    // A mode may name a global server or package, also one that does not load here.
+    let module = listed[2]["lock"]["packages"][0]["module"].as_str().unwrap();
+    fs::write(plain.join("agentpack.toml"), "name = 'p'\nversion = '1'\n").unwrap();
+    ap("mode create pick");
+    ap("mode enable pick mcp:artifacts");
+    ap(&format!("mode enable pick package:{module}"));
+    refused("mode enable pick mcp:nope", 1, "unknown MCP selector target");
+    fs::remove_file(plain.join("agentpack.toml")).unwrap();
 
     // The registry is gone, so npm pins stay; the plugin is pinned to a commit.
     let updated = ap("update --global");

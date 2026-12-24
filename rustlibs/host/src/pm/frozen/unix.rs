@@ -119,12 +119,6 @@ fn global_home() -> Result<PathBuf, Error> {
 }
 
 fn push_global(lock: &mut Lock, set: crate::launch::global::Set) {
-    let has = |module: &str| lock.packages.iter().any(|own| own.module == module);
-    for item in &set.items {
-        if !item.packages.is_empty() && item.packages.iter().all(|package| has(&package.module)) {
-            crate::launch::global::warn(&item.label, "this project already has it");
-        }
-    }
     for package in set.packages {
         if !lock.packages.iter().any(|own| own.module == package.module) {
             lock.global_modules.push(package.module.clone());

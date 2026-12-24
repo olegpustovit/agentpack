@@ -96,143 +96,146 @@ pub(in crate::pm::frozen) fn synchronize(
         staging_profile(workspace, manifest.as_ref(), &lock, mode, true, options.allow_unverified)?;
         None
     };
-    // What gets staged: the project's packages and the global ones that apply here.
-    let mut staging = read_lock(pm, lock_bytes.as_deref())?;
     let repair = options.repair && !options.frozen;
     restore_packages(pm, &builder.home, &lock.packages, repair, &mut client)?;
     super::admit_global(pm, &builder.home, workspace, repair);
-    let global_digest = || crate::launch::global::load(&builder.home, workspace).digest;
-    let global = global_digest();
-    add_global(&mut staging, workspace)?;
-    check_pins(pm, &staging.packages)?;
-    let mut report = || -> Result<_, Error> {
-        let entries = if options.count_cache_entries { client.entry_count()? } else { 0 };
-        Ok((skills, plugins, entries))
-    };
-    // Pin the bytes for this publication without recording hashes in the user's lock.
-    let staged_lock = if let Some(lock) = unverified.as_mut() {
-        for package in lock.packages.iter_mut().filter(|package| package.content_hash.is_empty()) {
-            super::validate_cache_key(package)?;
-            package.content_hash = super::digest(pm, cache.join(&package.cache_key).as_os_str().as_encoded_bytes())?;
-        }
-        Some(lock.encode())
-    } else {
-        None
-    };
-    let current = Staging::read(&builder.state, &component)?;
-    let changes = staged_drift(pm, &current, &builder.state, definition, mode, "", false)?;
-    let stamp = launch_state::cache_stamp(&cache, &staging.packages)?;
-    let synced_name = format!("synced-{component}.json");
-    let context = ModeStage {
-        definition,
-        workspace,
-        mode,
-        state: &builder.state,
-        root: &current.generation,
-        agentpack: &builder.home,
-    };
-    let materialization = |root| super::provenance::full_materialization(
-        &builder.home, &builder.state, definition, workspace, root, mode,
-    ).map_err(rejected);
-    let inputs_unchanged = || -> Result<bool, Error> {
-        Ok(document(&manifest_path)? == manifest_bytes && document(&lock_path)? == lock_bytes
-            && global_digest() == global
-            && launch_state::cache_stamp(&cache, &staging.packages)? == stamp)
-    };
-    if options.reuse && !options.frozen && options.ejected_files.is_empty()
-        && changes.as_ref().is_some_and(Vec::is_empty)
-        && staging.packages.iter().all(|package| !package.content_hash.is_empty())
-        && !super::exists(&current.generation.join(".rebuild.json"))?
-    {
-        if let Some(recorded) = publication::private_record(&builder.state.join(&synced_name), builder.owner)? {
-            let digest = materialization(&current.generation)?;
-            if recorded == synced_record(&context, &digest, options.strict_external)?
-                && staged_drift(pm, &current, &builder.state, definition, mode, "", true)?.is_some_and(|drift| drift.is_empty())
-            {
-                for package in &staging.packages {
-                    crate::cli::definition::package::verify(pm, &builder.home, package)?;
-                }
-                if inputs_unchanged()?
-                    && recorded == synced_record(&context, &materialization(&current.generation)?, options.strict_external)?
-                {
-                    builder.tidy("sync", std::time::Duration::from_millis(200), false);
-                    return report();
-                }
-                return Err(rejected("project definition or cache changed during staging verification"));
+    // As at launch, a global item that cannot be staged is skipped, not an error.
+    crate::launch::global::isolate(&builder.home, workspace, || {
+        // What gets staged: the project's packages and the global ones that apply here.
+        let mut staging = read_lock(pm, lock_bytes.as_deref())?;
+        let global_digest = || crate::launch::global::load(&builder.home, workspace).digest;
+        let global = global_digest();
+        add_global(&mut staging, workspace)?;
+        check_pins(pm, &staging.packages)?;
+        let mut report = || -> Result<_, Error> {
+            let entries = if options.count_cache_entries { client.entry_count()? } else { 0 };
+            Ok((skills, plugins, entries))
+        };
+        // Pin the bytes for this publication without recording hashes in the user's lock.
+        let staged_lock = if let Some(lock) = unverified.as_mut() {
+            for package in lock.packages.iter_mut().filter(|package| package.content_hash.is_empty()) {
+                super::validate_cache_key(package)?;
+                package.content_hash = super::digest(pm, cache.join(&package.cache_key).as_os_str().as_encoded_bytes())?;
             }
-        }
-    }
-    let reservation = builder.reserve()?;
-    let root = &reservation.root;
-    let pointer = builder.pointer();
-    let referenced = || {
-        super::generation::named_by_record(&builder.state, root, &component).unwrap_or(true)
-            || super::exists(&pointer).unwrap_or(true)
-            && super::generation::read_pointer_file(&pointer, builder.owner, &component)
-                .map_or(true, |name| {
-                    root.file_name().is_some_and(|root| root == name.as_str())
-                })
-    };
-    let result = (|| {
-        let context = ModeStage { root, ..context };
-        let mut harnesses = stage_mode(
-            pm,
-            &context,
+            Some(lock.encode())
+        } else {
+            None
+        };
+        let current = Staging::read(&builder.state, &component)?;
+        let changes = staged_drift(pm, &current, &builder.state, definition, mode, "", false)?;
+        let stamp = launch_state::cache_stamp(&cache, &staging.packages)?;
+        let synced_name = format!("synced-{component}.json");
+        let context = ModeStage {
+            definition,
             workspace,
-            manifest_bytes.as_deref(),
-            staged_lock.as_deref().map(str::as_bytes).unwrap_or_else(|| lock_bytes.as_deref().unwrap()),
-            &options.ejected_files,
-        )?;
-        if !inputs_unchanged()? {
-            return Err(rejected(
-                "project definition or cache changed during staging",
-            ));
-        }
-        let cursor = (!options.strict_external)
-            .then(|| crate::launch::cursor::Overlay::install(None, &builder.state, workspace))
-            .transpose()?;
-        let digest = materialization(root)?;
-        let synced = options.ejected_files.is_empty()
-            .then(|| synced_record(&context, &digest, options.strict_external)).transpose()?;
-        let materialized = serde_json::to_string(&super::provenance::Materialized { digest })
-            .map_err(|error| rejected(error.to_string()))?;
-        let name = format!("materialized-{}.json", builder.component);
-        let mut records = vec![(name.as_str(), materialized.as_str())];
-        if let Some(synced) = &synced {
-            records.push((&synced_name, synced));
-        }
-        let published = publication::publish_generation(&builder, root, &records, || {
-            harnesses.publish_codex(root)
-        });
-        if published.is_ok() || referenced() {
-            harnesses.retain_grok();
-            if let Some(cursor) = cursor {
-                cursor.commit()?;
+            mode,
+            state: &builder.state,
+            root: &current.generation,
+            agentpack: &builder.home,
+        };
+        let materialization = |root| super::provenance::full_materialization(
+            &builder.home, &builder.state, definition, workspace, root, mode,
+        ).map_err(rejected);
+        let inputs_unchanged = || -> Result<bool, Error> {
+            Ok(document(&manifest_path)? == manifest_bytes && document(&lock_path)? == lock_bytes
+                && global_digest() == global
+                && launch_state::cache_stamp(&cache, &staging.packages)? == stamp)
+        };
+        if options.reuse && !options.frozen && options.ejected_files.is_empty()
+            && changes.as_ref().is_some_and(Vec::is_empty)
+            && staging.packages.iter().all(|package| !package.content_hash.is_empty())
+            && !super::exists(&current.generation.join(".rebuild.json"))?
+        {
+            if let Some(recorded) = publication::private_record(&builder.state.join(&synced_name), builder.owner)? {
+                let digest = materialization(&current.generation)?;
+                if recorded == synced_record(&context, &digest, options.strict_external)?
+                    && staged_drift(pm, &current, &builder.state, definition, mode, "", true)?.is_some_and(|drift| drift.is_empty())
+                {
+                    for package in &staging.packages {
+                        crate::cli::definition::package::verify(pm, &builder.home, package)?;
+                    }
+                    if inputs_unchanged()?
+                        && recorded == synced_record(&context, &materialization(&current.generation)?, options.strict_external)?
+                    {
+                        builder.tidy("sync", std::time::Duration::from_millis(200), false);
+                        return report();
+                    }
+                    return Err(rejected("project definition or cache changed during staging verification"));
+                }
             }
         }
-        published
-    })();
-    drop(current);
-    if let Err(error) = result {
-        if !referenced() {
-            reservation.discard()?;
+        let reservation = builder.reserve()?;
+        let root = &reservation.root;
+        let pointer = builder.pointer();
+        let referenced = || {
+            super::generation::named_by_record(&builder.state, root, &component).unwrap_or(true)
+                || super::exists(&pointer).unwrap_or(true)
+                && super::generation::read_pointer_file(&pointer, builder.owner, &component)
+                    .map_or(true, |name| {
+                        root.file_name().is_some_and(|root| root == name.as_str())
+                    })
+        };
+        let result = (|| {
+            let context = ModeStage { root, ..context };
+            let mut harnesses = stage_mode(
+                pm,
+                &context,
+                workspace,
+                manifest_bytes.as_deref(),
+                staged_lock.as_deref().map(str::as_bytes).unwrap_or_else(|| lock_bytes.as_deref().unwrap()),
+                &options.ejected_files,
+            )?;
+            if !inputs_unchanged()? {
+                return Err(rejected(
+                    "project definition or cache changed during staging",
+                ));
+            }
+            let cursor = (!options.strict_external)
+                .then(|| crate::launch::cursor::Overlay::install(None, &builder.state, workspace))
+                .transpose()?;
+            let digest = materialization(root)?;
+            let synced = options.ejected_files.is_empty()
+                .then(|| synced_record(&context, &digest, options.strict_external)).transpose()?;
+            let materialized = serde_json::to_string(&super::provenance::Materialized { digest })
+                .map_err(|error| rejected(error.to_string()))?;
+            let name = format!("materialized-{}.json", builder.component);
+            let mut records = vec![(name.as_str(), materialized.as_str())];
+            if let Some(synced) = &synced {
+                records.push((&synced_name, synced));
+            }
+            let published = publication::publish_generation(&builder, root, &records, || {
+                harnesses.publish_codex(root)
+            });
+            if published.is_ok() || referenced() {
+                harnesses.retain_grok();
+                if let Some(cursor) = cursor {
+                    cursor.commit()?;
+                }
+            }
+            published
+        })();
+        drop(current);
+        if let Err(error) = result {
+            if !referenced() {
+                reservation.discard()?;
+            }
+            return Err(error);
         }
-        return Err(error);
-    }
-    if let Some(changes) = changes.filter(|changes| !changes.is_empty()) {
-        let mut shown: Vec<_> = changes.iter().take(5).map(|change| {
-            let (kind, path) = change.split_once(' ').unwrap();
-            format!("{kind} {}", path.trim_start())
-        }).collect();
-        if changes.len() > shown.len() {
-            shown.push(format!("and {} more", changes.len() - shown.len()));
+        if let Some(changes) = changes.filter(|changes| !changes.is_empty()) {
+            let mut shown: Vec<_> = changes.iter().take(5).map(|change| {
+                let (kind, path) = change.split_once(' ').unwrap();
+                format!("{kind} {}", path.trim_start())
+            }).collect();
+            if changes.len() > shown.len() {
+                shown.push(format!("and {} more", changes.len() - shown.len()));
+            }
+            eprintln!("warning: {} staged file(s) changed since the last sync and were replaced from the verified cache: {}", changes.len(), shown.join("; "));
         }
-        eprintln!("warning: {} staged file(s) changed since the last sync and were replaced from the verified cache: {}", changes.len(), shown.join("; "));
-    }
-    #[cfg(unix)]
-    super::leftovers::mark(definition, &builder, "sync");
-    builder.tidy("sync", std::time::Duration::from_millis(200), true);
-    report()
+        #[cfg(unix)]
+        super::leftovers::mark(definition, &builder, "sync");
+        builder.tidy("sync", std::time::Duration::from_millis(200), true);
+        report()
+    })
 }
 
 fn synced_record(stage: &ModeStage<'_>, digest: &str, strict_external: bool) -> Result<String, Error> {
