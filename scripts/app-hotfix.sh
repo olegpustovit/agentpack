@@ -22,6 +22,14 @@ if [[ $(uname -s) == Linux ]]; then
     exit 0
 fi
 
+version=${VERSION:-$(sh scripts/build-version.sh)}
+version=${version#v}
+if [[ ! $version =~ ^([0-9]+[.][0-9]+[.][0-9]+)([-+][0-9A-Za-z.+-]+)?$ ]]; then
+    echo "Invalid release version: $version" >&2
+    exit 1
+fi
+bundle_version=${BASH_REMATCH[1]}
+
 sparkle=$HOME/.cache/agentpack/sparkle
 [[ -d $sparkle/Sparkle.framework ]] || scripts/fetch-sparkle.sh "$sparkle"
 minimum=$(plutil -extract LSMinimumSystemVersion raw -o - macos/Info.plist)
@@ -35,10 +43,8 @@ app=$work/Agentpack.app
 ditto /Applications/Agentpack.app "$app"
 binary=$app/Contents/MacOS/Agentpack
 pxui=$app/Contents/Frameworks/libpxui.2.dylib
-# The last release, then the commits since: later than that release and older than the next one, as Sparkle compares them.
-IFS=- read -r version commits _ < <(git describe --tags --long --match 'v[0-9]*' | sed 's/^v//')
-plutil -replace CFBundleShortVersionString -string "$version" "$app/Contents/Info.plist"
-plutil -replace CFBundleVersion -string "$version.$commits" "$app/Contents/Info.plist"
+plutil -replace CFBundleShortVersionString -string "$bundle_version" "$app/Contents/Info.plist"
+plutil -replace CFBundleVersion -string "$bundle_version" "$app/Contents/Info.plist"
 cp "$target/hotfix/agentpack-app" "$binary"
 cp -L "$target/hotfix/libpxui.2.dylib" "$pxui"
 for file in "$binary" "$pxui"; do

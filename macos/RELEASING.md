@@ -62,6 +62,8 @@ make apns-key   # on the Main gateway's machine
 
 Use `make dmg VERSION="$version" MACOS_DMG_MODE=--unsigned` to run the disk image checks without signing credentials.
 
+For a signed SSH hotfix, run `scripts/with-apple.sh make app-hotfix VERSION="$version"`. Choose a three-part version above the installed build when Sparkle must see it as newer. Sparkle treats a hotfix and a published DMG with the same bundle version as equal, so a DMG that must replace the hotfix through Sparkle needs a higher patch version.
+
 ## Verify a Sparkle update in isolation
 
 Use a fresh macOS account or an isolated test bundle identifier and keep both versions outside `/Applications`. Sign both with the same Developer ID identity, keep the same Sparkle public key in both bundles, notarize both images, and confirm `spctl -a -vv` accepts each mounted app.

@@ -206,6 +206,39 @@ class RustReleaseTest(unittest.TestCase):
         self.assertLess(build, check)
         self.assertLess(check, bundle)
 
+    @unittest.skipIf(os.name == 'nt', 'The macOS hotfix uses Bash')
+    def test_macos_hotfix_stamps_three_part_bundle_versions(self):
+        scripts = self.root / 'scripts'
+        scripts.mkdir()
+        script = scripts / 'app-hotfix.sh'
+        script.write_bytes((SCRIPTS / script.name).read_bytes())
+        (scripts / 'build-version.sh').write_text('echo 0.15.49-dev.2+abcd.dirty\n')
+        (Path.home() / '.cache/agentpack/sparkle/Sparkle.framework').mkdir(parents=True)
+        for name, body in {
+            'uname': 'echo Darwin',
+            'make': 'exit 0',
+            'ditto': 'exit 0',
+            'plutil': 'if [ "$1" = -extract ]; then echo 14.0; else echo "$2 $4"; fi',
+            'cp': 'exit 42',  # Stop before signing or swapping the fixture.
+        }.items():
+            command = scripts / name
+            command.write_text(f'#!/bin/sh\n{body}\n')
+            command.chmod(0o755)
+        env = dict(os.environ, PATH=f'{scripts}{os.pathsep}{os.environ["PATH"]}')
+        for version, expected in (('v0.15.48', '0.15.48'), ('', '0.15.49'), ('0.15.45.1', None)):
+            with self.subTest(version=version):
+                result = subprocess.run(['bash', script], env=dict(env, VERSION=version),
+                                        capture_output=True, text=True)
+                if expected is None:
+                    self.assertEqual(result.returncode, 1)
+                    self.assertEqual(result.stdout, '')
+                    self.assertIn('Invalid release version: 0.15.45.1', result.stderr)
+                else:
+                    self.assertEqual(result.returncode, 42, result.stderr)
+                    self.assertEqual(result.stdout.splitlines()[1:], [
+                        f'CFBundleShortVersionString {expected}', f'CFBundleVersion {expected}',
+                    ])
+
     def test_linux_desktop_release_notes_state_the_runtime_floor(self):
         notes = builder['release_notes']('1.2.3', 'example/agentpack')
         self.assertIn('glibc 2.39 or newer', notes)
