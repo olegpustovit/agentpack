@@ -4,6 +4,7 @@
 //! items to `global-packages.json`, which launches read.
 use super::{checkout, library::saved, *};
 use crate::cli::definition::{self, lock::Lock, mcp::settings as mcp_settings};
+use crate::gateway::credentials::mcp::login_url;
 use crate::state::obs;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json as value};
@@ -16,14 +17,9 @@ const UNDO_MS: i64 = 86_400_000;
 const FAILED: Failure = (500, "gateway operation failed");
 const NOT_FOUND: Failure = (404, "global package not found");
 const DUPLICATE: Failure = (409, "This package or server is already global.");
-const SECRET: Failure = (
-    400,
-    "Don't put secrets here. Use a ${VAR} reference or a Vault login.",
-);
-const BAD_SERVER: Failure = (
-    400,
-    "a server needs a name of letters, numbers, hyphens or underscores and either a command or an http(s) URL",
-);
+const BAD_SERVER: &str = "a server needs a name of letters, numbers, hyphens or underscores and either a command or an http(s) URL";
+const UNKNOWN_FOLDER: Failure = (400, "choose a recent folder from this node");
+const NO_SERVER: Failure = (404, "project MCP server not found");
 const BAD_SCOPE: Failure = (
     400,
     "scope must be *, an owner such as github.com/acme, or a project key",
@@ -473,7 +469,7 @@ fn check_library(g: &mut Gateway, call: &Call, spec: &str) -> Result<(), Failure
 }
 
 /// Checks a `[mcp.servers.NAME]` definition with its name and refuses literal secrets.
-fn server(mut server: Map<String, Value>) -> Result<(String, Value), Failure> {
+fn server(mut server: Map<String, Value>) -> Result<(String, Value), String> {
     let name = server.remove("name");
     let name = name
         .as_ref()
@@ -487,7 +483,7 @@ fn server(mut server: Map<String, Value>) -> Result<(String, Value), Failure> {
         .ok_or(BAD_SERVER)?;
     let reference =
         regex_lite::Regex::new(r"^(?:(?:Bearer|Basic|Token) )?\$\{[A-Za-z_][A-Za-z0-9_]*\}$")
-            .map_err(|_| FAILED)?;
+            .map_err(|_| "gateway operation failed")?;
     let is_reference = |value: &Value| value.as_str().is_some_and(|text| reference.is_match(text));
     let remote = server.contains_key("url");
     for (key, field) in &server {
@@ -508,36 +504,105 @@ fn server(mut server: Map<String, Value>) -> Result<(String, Value), Failure> {
                     .and_then(|url| url::Url::parse(url).ok())
                     .ok_or(BAD_SERVER)?;
                 if !url.username().is_empty() || url.password().is_some() {
-                    return Err(SECRET);
+                    return Err(secret("The URL"));
                 }
                 matches!(url.scheme(), "http" | "https") && url.host_str().is_some()
             }
             "env" | "headers" => {
                 let values = field.as_object().ok_or(BAD_SERVER)?;
-                if !values.values().all(is_reference) {
-                    return Err(SECRET);
+                if let Some((name, _)) = values.iter().find(|(_, value)| !is_reference(value)) {
+                    let kind = if key == "env" { "Env" } else { "Header" };
+                    return Err(secret(&format!("{kind} {name}")));
                 }
                 remote == (key == "headers")
             }
             "oauth" => {
                 let values = field.as_object().ok_or(BAD_SERVER)?;
-                if values.iter().any(|(key, value)| {
-                    key.to_ascii_lowercase().contains("secret") && !is_reference(value)
+                if let Some((name, _)) = values.iter().find(|(name, value)| {
+                    name.to_ascii_lowercase().contains("secret") && !is_reference(value)
                 }) {
-                    return Err(SECRET);
+                    return Err(secret(&format!("OAuth {name}")));
                 }
                 remote
             }
             _ => false,
         };
         if !valid {
-            return Err(BAD_SERVER);
+            return Err(BAD_SERVER.into());
         }
     }
     if !remote && !server.contains_key("command") {
-        return Err(BAD_SERVER);
+        return Err(BAD_SERVER.into());
     }
     Ok((name.to_owned(), server.into()))
+}
+
+fn secret(place: &str) -> String {
+    format!(
+        "{place} holds a secret. Save it in the Vault first, then use a ${{VAR}} reference or a Vault login."
+    )
+}
+
+/// A project's own server as a global one, with the Vault login that project uses for it.
+/// The inner error is a refusal to show the person.
+fn project_server(
+    db: &mut Handle,
+    home: &Path,
+    email: &str,
+    (directory, node): &(PathBuf, String),
+    name: &str,
+) -> Result<Result<(Value, String), String>, Failure> {
+    let definition = super::packages::definition(home, directory, node)?;
+    let (lock, project) = super::packages::project_files(&definition)?;
+    let entry = definition::mcp::entries(home, directory, &lock, &project)
+        .remove(name)
+        .filter(|entry| entry.source != "plugin");
+    let Some(Value::Object(mut fields)) = entry.map(|entry| entry.server) else {
+        return Err(NO_SERVER);
+    };
+    let text = |key: &str| fields.get(key).and_then(Value::as_str).unwrap_or_default();
+    let mut login = text("credential").to_owned();
+    let authorized = fields
+        .get("headers")
+        .and_then(Value::as_object)
+        .is_some_and(|headers| {
+            headers
+                .keys()
+                .any(|key| key.eq_ignore_ascii_case("authorization"))
+        });
+    if let Some(url) = login_url(text("url"))
+        .ok()
+        .filter(|_| login.is_empty() && !authorized)
+    {
+        let file = checkout::state_dir(home, &definition).join("mcp-logins.json");
+        let (_, mut chosen) = super::mcp_bindings::read::<String>(&file)?;
+        login = chosen.remove(&url).unwrap_or_default();
+    }
+    if !login.is_empty() {
+        // A manifest may name the login by its label.
+        login = super::scalar(
+            db,
+            b"SELECT id FROM mcp_credentials WHERE account=? AND (id=? OR label=?)",
+            &[&text_param(email), &text_param(&login), &text_param(&login)],
+        )?
+        .unwrap_or_default();
+    }
+    fields.retain(|key, field| {
+        let empty = field.is_null()
+            || field.as_str().is_some_and(str::is_empty)
+            || field.as_array().is_some_and(Vec::is_empty)
+            || field.as_object().is_some_and(Map::is_empty);
+        !empty
+            && matches!(
+                key.as_str(),
+                "command" | "cwd" | "args" | "type" | "url" | "env" | "headers" | "oauth"
+            )
+    });
+    if !fields.contains_key("url") {
+        fields.remove("type");
+    }
+    fields.insert("name".into(), name.into());
+    Ok(server(fields).map(|(_, server)| (server, login)))
 }
 
 /// Owners to offer as scopes: connected GitHub accounts, the organizations last listed for them,
@@ -652,6 +717,9 @@ fn prepare_create(g: &mut Gateway, request: &mut Request, call: &Call) -> Result
         #[serde(default)]
         spec: String,
         server: Option<Map<String, Value>>,
+        /// With `name`: share the server this project defines.
+        directory: Option<String>,
+        name: Option<String>,
         scopes: Option<Vec<String>>,
     }
     let email = email(g.db, call)?;
@@ -669,17 +737,35 @@ fn prepare_create(g: &mut Gateway, request: &mut Request, call: &Call) -> Result
         scopes: targets.into_iter().map(|target| (target, true)).collect(),
         ..Item::default()
     };
-    match input.server {
-        Some(definition) if item.spec.is_empty() => {
-            (item.name, item.server) = server(definition)?;
+    let mut from_project = None;
+    match (input.server, input.directory, input.name) {
+        (Some(definition), None, None) if item.spec.is_empty() => {
+            (item.name, item.server) = match server(definition) {
+                Ok(server) => server,
+                Err(message) => {
+                    return Ok(Box::new(move |_, _| {
+                        Ok(crate::gateway::error(400, &message))
+                    }));
+                }
+            };
             item.kind = "mcp".into();
         }
-        None if item.spec.starts_with(LIBRARY) => check_library(g, call, &item.spec)?,
+        (None, Some(directory), Some(name)) if item.spec.is_empty() => {
+            let directory = Path::new(&directory);
+            if !super::known_project_directory(g, call, directory)? {
+                return Err(UNKNOWN_FOLDER);
+            }
+            let directory = checkout::canonical(directory).map_err(|_| UNKNOWN_FOLDER)?;
+            from_project = Some((directory, mesh::node_id(g.db)?));
+            (item.name, item.kind) = (name, "mcp".into());
+        }
+        (None, None, None) if item.spec.starts_with(LIBRARY) => check_library(g, call, &item.spec)?,
         // A folder path would become a dependency on files only this machine has.
-        None if !Path::new(&item.spec).is_absolute()
-            && !item.spec.starts_with(['.', '/', '\\', '~'])
-            && !item.spec.split(['/', '\\']).any(|part| part == "..")
-            && definition::github::Source::from_spec(&item.spec).is_ok() => {}
+        (None, None, None)
+            if !Path::new(&item.spec).is_absolute()
+                && !item.spec.starts_with(['.', '/', '\\', '~'])
+                && !item.spec.split(['/', '\\']).any(|part| part == "..")
+                && definition::github::Source::from_spec(&item.spec).is_ok() => {}
         _ => {
             return Err((
                 400,
@@ -695,6 +781,12 @@ fn prepare_create(g: &mut Gateway, request: &mut Request, call: &Call) -> Result
         return Err(DUPLICATE);
     }
     Ok(Box::new(move |db, home| {
+        if let Some(project) = from_project {
+            match project_server(db, home, &email, &project, &item.name)? {
+                Ok((server, login)) => (item.server, item.login) = (server, login),
+                Err(message) => return Ok(crate::gateway::error(400, &message)),
+            }
+        }
         pin_item(home, &mut item, false)?;
         transaction(db, true, |db| {
             if load(db, &email)?.iter().any(|other| item.duplicates(other)) {

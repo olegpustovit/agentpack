@@ -215,7 +215,7 @@ pub(super) fn read_packages(
     Ok(lock.packages.into_iter().map(Package::from).collect())
 }
 
-fn project_files(definition: &Path) -> Result<(lock::Lock, Value), Failure> {
+pub(super) fn project_files(definition: &Path) -> Result<(lock::Lock, Value), Failure> {
     let lock = read_optional(&definition.join("pack.lock"))?;
     let source = read_optional(&definition.join("agentpack.toml"))?;
     if lock.is_none() && source.is_none() {
