@@ -47,7 +47,7 @@ permissions:
   contents: read
 
 env:
-  RUST_CACHE_SAVE: ${{ (github.event_name == 'push' && github.ref_type == 'tag') || (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/dev2') && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner) }}
+  RUST_CACHE_SAVE: ${{ (github.event_name == 'push' && github.ref_type == 'tag') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/dev' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner) }}
   NATIVE_RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || (github.event_name == 'workflow_dispatch' && inputs.mode == 'native-qualification' && inputs.native_tag) || '' }}
 
 jobs:

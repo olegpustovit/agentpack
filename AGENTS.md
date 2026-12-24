@@ -31,7 +31,7 @@ The tag's workflow in `.github/workflows/release.yml` is the fallback for when t
 
 ### Hotfix lane
 
-A fix to `ap-host` alone (no migration, no library change) reaches this machine in minutes and the mesh right after. Work in the live checkout: `dev` and `dev2` are the Rust product.
+A fix to `ap-host` alone (no migration, no library change) reaches this machine in minutes and the mesh right after. Work in the live checkout on `dev`, the Rust product branch.
 
 0. **Unblock first.** When a chat is stuck because its old `session-worker` predates a fix, `scripts/restart-worker-when-idle.sh SESSION` restarts that worker on the current binary as soon as its turn is idle, often with no code change at all.
 1. **Test only what you touched:** `cd rustlibs && cargo t -p ap-host NAME...`. `cargo t` builds the replay libraries from this workspace and sets every missing `AGENTPACK_RUST_*`, so a replay runs instead of passing early (`AP_T_ALLOW_SKIP=1` restores skipping). Its 60 s limit counts test time, not compilation. `make test` runs the host suite in shards of 20 cases and requires every replay on Linux. On macOS it keeps replays optional, because all of them take about 8 minutes more on the Mac mini and load pushes some past their 2 s budget (run them with `AP_T_ALLOW_SKIP= make test`). A push gated on a Mac therefore also needs a `make test` pass on Linux.

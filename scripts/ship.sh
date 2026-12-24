@@ -2,7 +2,7 @@
 # Tag a gated HEAD and push it with the release branches; stops at the first failure.
 #   scripts/ship.sh next [patch|minor]       print the tag ship would use (the next free number)
 #   scripts/ship.sh push [patch|minor|TAG]   tag HEAD and push it atomically
-# RELEASE_BRANCHES (default: dev, dev2 and the current branch) all move to HEAD.
+# RELEASE_BRANCHES (default: dev and the current branch) all move to HEAD.
 set -eu
 cd "$(git rev-parse --show-toplevel)"
 taken() {
@@ -25,7 +25,7 @@ push() {
     tag=$1
     git diff-index --quiet HEAD -- || { echo "ship: commit or stash your changes first" >&2; exit 1; }
     refs=
-    for branch in ${RELEASE_BRANCHES:-dev dev2 $(git branch --show-current)}; do
+    for branch in ${RELEASE_BRANCHES:-dev $(git branch --show-current)}; do
         case " $refs " in *" HEAD:refs/heads/$branch "*) ;; *) refs="$refs HEAD:refs/heads/$branch" ;; esac
     done
     created=
