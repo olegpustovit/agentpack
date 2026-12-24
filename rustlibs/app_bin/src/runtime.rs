@@ -120,11 +120,9 @@ impl ChatInbox {
                     Patch::History { changes, before } => {
                         rows.clear();
                         self.controls = Controls::default();
-                        self.context = None;
                         self.commands.clear();
                         self.commands_revision = self.commands_revision.wrapping_add(1);
                         self.file_hints.clear();
-                        self.configuration.clear();
                         self.sign_in = None;
                         self.move_step = None;
                         self.caught_up |= self.history_ready;
@@ -504,6 +502,8 @@ pub(super) struct ChatReads {
     pub file: Option<(Box<str>, Option<Result<crate::network::TextFile, Error>>)>,
     pub details_pending: bool,
     options_asked: bool,
+    options: Vec<ConfigSetting>,
+    context: Option<app_core::conversation::ContextUse>,
     agents_asked: bool,
     pub missing_agents: Vec<Box<str>>,
     omp_roles_asked: bool,
@@ -1778,6 +1778,7 @@ impl Runtime {
         if current == chat {
             return false;
         }
+        self.chat = None;
         self.reset_chat_reads();
         self.selected = chat.map(|(node, session)| ChatKey {
             node: node.into(),
@@ -1822,10 +1823,18 @@ impl Runtime {
     pub(super) fn reopen(&mut self) {
         self.chat_unavailable = None;
         self.generation = self.generation.wrapping_add(1);
-        self.chat = None;
+        self.keep_composer();
+        if self.chat_reads.options.is_empty() { self.chat_reads.options_asked = false; }
         let key = self.selected.as_ref().filter(|_| self.visible);
         self.opening_chat = key.is_some();
         self.net.open_chat(self.generation, key, self.chat_text.as_ref());
+    }
+
+    fn keep_composer(&mut self) {
+        if let Some(chat) = self.chat.take() {
+            if !chat.configuration.is_empty() { self.chat_reads.options = chat.configuration; }
+            if chat.context.is_some() { self.chat_reads.context = chat.context; }
+        }
     }
 
     #[cfg(target_os = "ios")]
@@ -1942,8 +1951,7 @@ impl Runtime {
         }
     }
 
-    /// The loaded end of a long chat may not hold its settings, so they are read on their own; a chat without any shows those the
-    /// agent last offered in the folder.
+    /// Fetch settings alongside history. A chat without its own settings can show what the agent last offered in the folder.
     pub fn load_chat_options(&mut self, row: &app_core::store::SessionRow) {
         if self.chat_reads.options_asked || row.harness.is_empty() || !self.configuration().is_empty() { return; }
         let target = app_core::readers::launch::StartOptions {
@@ -2035,10 +2043,13 @@ impl Runtime {
         self.chat.as_ref().map_or(&[], |chat| &chat.file_hints)
     }
 
-    pub fn context(&self) -> Option<&app_core::conversation::ContextUse> { self.chat.as_ref()?.context.as_ref() }
+    pub fn context(&self) -> Option<&app_core::conversation::ContextUse> {
+        self.chat.as_ref().and_then(|chat| chat.context.as_ref()).or(self.chat_reads.context.as_ref())
+    }
 
     pub fn configuration(&self) -> &[ConfigSetting] {
-        self.chat.as_ref().map_or(&[], |chat| &chat.configuration)
+        self.chat.as_ref().filter(|chat| !chat.configuration.is_empty())
+            .map_or(&self.chat_reads.options, |chat| &chat.configuration)
     }
 
     pub fn pending_configuration(&self, option: &ConfigSetting) -> Option<usize> {
@@ -2419,7 +2430,7 @@ impl Runtime {
                     }
                 }
                 Message::ChatOptions(generation, options) if generation == self.chat_read_generation => {
-                    if let Some(chat) = self.chat.as_mut().filter(|chat| chat.configuration.is_empty()) { chat.configuration = options; }
+                    if self.chat_reads.options.is_empty() { self.chat_reads.options = options; }
                 }
                 Message::ChatAgents(generation, missing) if generation == self.chat_read_generation => self.chat_reads.missing_agents = missing,
                 Message::ChatOmpRoles(generation, roles) if generation == self.chat_read_generation => self.chat_reads.omp_roles = roles,
@@ -2720,7 +2731,7 @@ impl Runtime {
                     redraw = true;
                 }
                 Err(error) => {
-                    self.chat = None;
+                    self.keep_composer();
                     self.chat_unavailable = Some(error.kind.unavailable_label().unwrap_or(LOAD_FAILED));
                     if self.chat_unavailable == Some(LOAD_FAILED) {
                         self.show_error(error, LOAD_FAILED);

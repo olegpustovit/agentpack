@@ -1077,12 +1077,16 @@ impl Conversation {
             history_loaded: true,
             ..Self::default()
         };
-        let changes = next.ingest_page(&page.events).map_err(|kind| Error { kind, trace: page.trace.clone() })?;
+        let mut changes = next.ingest_page(&page.events).map_err(|kind| Error { kind, trace: page.trace.clone() })?;
         if next.through < self.through {
             return Err(ErrorKind::Unreachable.into());
         }
         next.returned = self.returned.take();
         *self = next;
+        // The layout worker prepares transcript rows before releasing History.
+        for change in changes.extract_if(.., |change| matches!(change.patch, Patch::Configuration(_) | Patch::Context(_))) {
+            publish(change);
+        }
         publish(RowsChanged { first: 0, count: 0, patch: Patch::History { changes, before: page.before } });
         Ok(())
     }

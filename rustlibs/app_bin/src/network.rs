@@ -1940,6 +1940,42 @@ mod tests {
     }
 
     #[test]
+    fn composer_metadata_arrives_while_the_transcript_is_still_being_laid_out() {
+        use app_core::conversation::{Patch, RowPreparation};
+
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let gateway = Gateway::new(&format!("http://{}", server.local_addr().unwrap()), "", "test").unwrap();
+        let host = thread::spawn(move || {
+            let page = concat!(
+                r#"{"seq":1,"kind":"agent_configuration","payload":{"configOptions":[{"id":"model","type":"select","currentValue":"sonnet","options":[{"value":"sonnet","name":"Sonnet"}]}]}}"#, "\n",
+                r#"{"seq":2,"kind":"prompt","payload":{"text":"Read the fixture"}}"#, "\n",
+                r#"{"seq":3,"kind":"usage_update","payload":{"used":190,"size":1000}}"#, "\n",
+            );
+            answer(incoming(&server, "/api/sessions/chat/conversation?node=desk").0, "200 OK", page);
+            answer(incoming(&server, "/api/events?session=chat&owner=desk&since=3").0, "401 Unauthorized", "");
+        });
+        let client = Client::new(gateway, TokenStorage {
+            save: |_, _| Ok(()), load: |_| Ok(Some(format!("app-{}", "a".repeat(64)))),
+        }).unwrap();
+        let (wake, inbox) = mpsc::channel();
+        let (release, layout) = mpsc::channel();
+        let worker = ConversationWorker::start(&client, "desk", "chat", Arc::new(move || { let _ = wake.send(()); }), |_| {}, move |request| {
+            if let RowPreparation::Changed(Some(_)) = request { let _ = layout.recv_timeout(Duration::from_secs(3)); }
+        }).unwrap();
+        let next = || {
+            inbox.recv_timeout(Duration::from_secs(2)).unwrap();
+            worker.rows.try_recv().unwrap().unwrap().changes.into_iter().flatten().next()
+        };
+        assert!(matches!(next().unwrap().patch, Patch::Configuration(options) if app_ui::chat::ChatConfig::model_name(&options) == Some("Sonnet")));
+        assert!(matches!(next().unwrap().patch, Patch::Context(context) if &*context.label == "19% context"));
+        assert!(matches!(worker.rows.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        release.send(()).unwrap();
+        assert!(next().is_none()); // The first row's layout is delivered separately.
+        assert!(matches!(next().unwrap().patch, Patch::History { changes, .. } if changes.len() == 1));
+        host.join().unwrap();
+    }
+
+    #[test]
     fn opening_empty_history_wakes_the_window_without_a_row() {
         let server = TcpListener::bind("127.0.0.1:0").unwrap();
         let gateway = Gateway::new(&format!("http://{}", server.local_addr().unwrap()), "", "test").unwrap();

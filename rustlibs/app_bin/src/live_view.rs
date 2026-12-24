@@ -473,8 +473,8 @@ impl LiveView {
         if store.auth == Auth::SignedIn && self.refresh_details(row, live.chat_reads.details_pending) {
             live.load_chat_details(row.map_or("", |row| row.directory.as_ref()), self.review_open);
         }
-        if let Some(row) = row.filter(|_| store.auth == Auth::SignedIn && !live.loading_chat()) {
-            live.load_chat_options(row);
+        if let Some(row) = row.filter(|_| store.auth == Auth::SignedIn) {
+            if writable(store, live) { live.load_chat_options(row); }
             if self.configuration.shows_agents() { live.load_missing_agents(row); }
             if row.harness.as_ref() == "omp" && self.configuration.shows_models()
                 && live.configuration().iter().any(|option| option.role == app_core::store::ConfigRole::Model) {
