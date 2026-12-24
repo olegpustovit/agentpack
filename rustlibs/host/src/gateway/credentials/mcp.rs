@@ -2169,7 +2169,7 @@ fn chat_secrets_key(id: &str) -> String {
 }
 
 /// The connections a person named in this chat: IDs only, kept across restarts. Ownership is rechecked on each command.
-fn chat_secrets(db: &mut Handle, id: &str) -> Result<BTreeSet<String>, Failure> {
+pub(in crate::gateway) fn chat_secrets(db: &mut Handle, id: &str) -> Result<BTreeSet<String>, Failure> {
     let ids = gateway::mesh::setting(db, &chat_secrets_key(id))?;
     Ok(serde_json::from_str(&ids).unwrap_or_default())
 }
@@ -2202,6 +2202,29 @@ fn session_agent_env(
     masks_only: bool,
     grants: Option<&BTreeSet<String>>,
 ) -> Result<Reply, Failure> {
+    let (env, masked, credentials) = session_env(db, home, session_id, git_only, masks_only, grants, None)?;
+    let mut body = json!({"env": env, "masked": masked});
+    if !credentials.is_empty() {
+        body["credentials"] = json!(credentials);
+    }
+    let mut reply = gateway::json_response(format!("{body}\n"));
+    if git_only {
+        // A command worker discards responses from gateways that ignored its git-only filter.
+        reply = gateway::add(reply, "X-Agentpack-Agent-Env", "git");
+    }
+    Ok(reply)
+}
+
+/// The variables, masked names and connection IDs a session's agent gets. A `requester` other than the owner gets none.
+pub(in crate::gateway) fn session_env(
+    db: &mut Handle,
+    home: &Path,
+    session_id: &str,
+    git_only: bool,
+    masks_only: bool,
+    grants: Option<&BTreeSet<String>>,
+    requester: Option<&str>,
+) -> Result<(BTreeMap<String, String>, BTreeSet<String>, Vec<String>), Failure> {
     let info = gateway::saved_sessions::lookup(db, session_id, false, "")?
         .ok_or((404, "session not found"))?;
     let mut account = String::new();
@@ -2222,6 +2245,9 @@ fn session_agent_env(
             },
         )
         .map_err(|_| gateway::UNAVAILABLE)?;
+    }
+    if requester.is_some_and(|email| email != account) {
+        account.clear();
     }
     let named = grants.filter(|_| {
         info.transport == "acp" && info.writable_by_account(&account, &incarnation, true)
@@ -2323,16 +2349,7 @@ fn session_agent_env(
         }
     }
 
-    let mut body = json!({"env": env, "masked": masked});
-    if !credentials.is_empty() {
-        body["credentials"] = json!(credentials);
-    }
-    let mut reply = gateway::json_response(format!("{body}\n"));
-    if git_only {
-        // A command worker discards responses from gateways that ignored its git-only filter.
-        reply = gateway::add(reply, "X-Agentpack-Agent-Env", "git");
-    }
-    Ok(reply)
+    Ok((env, masked, credentials))
 }
 
 pub(crate) fn spawn_mcp_credentials_loop(

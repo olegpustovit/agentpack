@@ -234,11 +234,19 @@ fn remote(
         }
     })?;
     let body = json!({"cmd":body["cmd"],"cwd":body["cwd"],"timeout_ms":body["timeout_ms"],"project":project,"file":body["file"]});
+    // The other machine gives the command this chat's Vault secrets, as this machine's worker does.
+    let session = row.id.clone();
+    let grants = ctx
+        .gateway(move |g| crate::gateway::credentials::mcp::chat_secrets(g.db, &session))?
+        .map_err(|e| e.1.to_owned())?;
+    let grants = serde_json::to_string(&grants).map_err(|e| e.to_string())?;
     let headers = [
         ("X-Agentpack-User", ctx.actor.email.as_str()),
         ("X-Agentpack-Incarnation", ctx.actor.incarnation.as_str()),
         ("X-Agentpack-Exec-Harness", row.harness.as_str()),
         ("X-Agentpack-Exec-Mode", row.mode.as_str()),
+        ("X-Agentpack-Exec-Session", row.id.as_str()),
+        ("X-Agentpack-Exec-Secrets", grants.as_str()),
     ];
     let response = send(
         ctx,

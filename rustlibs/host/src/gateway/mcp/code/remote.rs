@@ -1,6 +1,7 @@
 use super::*;
 use crate::gateway::worker::conversation::exec::{file::FileOp, shell};
 use serde::Deserialize;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 #[derive(Default, Deserialize)]
@@ -84,6 +85,9 @@ pub(in crate::gateway) fn serve(g: &mut Gateway, mut request: Request, call: &Ca
         .flatten()
         .unwrap_or_default()
         .to_owned();
+    let header = |name| unique_header(&request, name).ok().flatten().unwrap_or_default().to_owned();
+    let (user, session) = (header("X-Agentpack-User"), header("X-Agentpack-Exec-Session"));
+    let grants: BTreeSet<String> = serde_json::from_str(&header("X-Agentpack-Exec-Secrets")).unwrap_or_default();
     let logs = g.logs.hook.logs();
     if std::thread::Builder::new()
         .name("remote-code-command".into())
@@ -96,7 +100,14 @@ pub(in crate::gateway) fn serve(g: &mut Gateway, mut request: Request, call: &Ca
                 "remote_exec",
                 &parent,
             );
-            let result = run(&request, &home, &path, &target, harness, &mode, command);
+            let secrets = if session.is_empty() { Ok(BTreeMap::new()) } else { vault_env(&home, &session, &grants, &user) };
+            let secrets = secrets.unwrap_or_else(|_| {
+                let mut failed = crate::state::obs::Event::new(&logs.node, "gateway", "gateway.code_cell", "remote_exec_env", &parent);
+                failed.fail("could not read the chat's Vault secrets");
+                logs.record(failed);
+                BTreeMap::new()
+            });
+            let result = run(&request, &home, &path, &target, harness, &mode, command, secrets);
             let reply = match result {
                 Ok(value) => add(
                     Response::from_data(value.to_string() + "\n"),
@@ -131,6 +142,18 @@ fn recent(g: &mut Gateway, project: &str) -> Result<Option<PathBuf>, Failure> {
     Ok(result)
 }
 
+/// The chat's agent secrets and named grants, masked in output like the chat machine's own commands.
+fn vault_env(home: &Path, session: &str, grants: &BTreeSet<String>, user: &str) -> Result<BTreeMap<String, String>, Failure> {
+    let mut db = crate::gateway::sessions::connection().map_err(|_| UNAVAILABLE)?;
+    let grants = Some(grants).filter(|ids| !ids.is_empty());
+    let (mut env, masked, _) = crate::gateway::credentials::mcp::session_env(&mut db, home, session, false, false, grants, Some(user))?;
+    if !masked.is_empty() {
+        env.insert("AGENTPACK_MASKED_ENV".into(), masked.into_iter().collect::<Vec<_>>().join(","));
+    }
+    Ok(env)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn run(
     request: &Request,
     home: &Path,
@@ -139,6 +162,7 @@ fn run(
     harness: &str,
     mode: &str,
     command: Command,
+    secrets: BTreeMap<String, String>,
 ) -> Result<Value, String> {
     let socket = request.upgrade_socket().ok();
     if let Some(socket) = &socket {
@@ -176,9 +200,10 @@ fn run(
             None,
         )?;
     }
-    let env = std::env::vars_os()
+    let mut env: BTreeMap<String, String> = std::env::vars_os()
         .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
         .collect();
+    env.extend(secrets);
     let timeout = Duration::from_millis(
         command
             .timeout_ms
