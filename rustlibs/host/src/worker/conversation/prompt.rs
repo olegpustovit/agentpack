@@ -308,7 +308,7 @@ impl Chat<'_> {
     fn deliver(&mut self, mut item: Value) -> Result<()> {
         let key = field(&item, "queueId").to_owned();
         self.crew_from = self.log.seq;
-        let blocks = match self.blocks(&mut item) {
+        let mut blocks = match self.blocks(&mut item) {
             Ok(blocks) => blocks,
             Err(_) if !key.is_empty() => {
                 failure("acp.deliver", 400, "");
@@ -322,6 +322,11 @@ impl Chat<'_> {
             }
             Err(e) => return Err(e),
         };
+        if self.agent.is_some() {
+            if let Some(context) = self.log.handoff_context()? {
+                blocks.insert(0, json!({"type":"text","text":context}));
+            }
+        }
         item.as_object_mut()
             .ok_or("invalid prompt")?
             .remove("steer");

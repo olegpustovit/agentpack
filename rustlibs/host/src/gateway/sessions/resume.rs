@@ -124,7 +124,9 @@ pub(in crate::gateway) fn claim_in(
         bound_rows(
             db,
             DB_PREPARE,
-            b"SELECT fingerprint FROM session_start_requests WHERE session_id=?",
+            b"SELECT fingerprint FROM session_start_requests WHERE session_id=?1
+              AND NOT EXISTS (SELECT 1 FROM conversation_events WHERE session_id=?1 AND kind='notice'
+                  AND json_extract(body,'$.payload.code')='harness_changed' AND json_type(body,'$.payload.sessionUpdate') IS NULL)",
             &[&text_param(id)],
             1,
             |cells| {
@@ -212,13 +214,7 @@ pub(in crate::gateway) fn harness(g: &mut Gateway, mut request: Request, call: &
                 stop_and_wait(g.db, &record, &id).map_err(|_| UNAVAILABLE)?;
             }
         }
-        let mut switched = None;
-        bound_rows(g.db, DB_PREPARE, b"UPDATE sessions SET harness=?,agent_session_id='',agent_capabilities='' WHERE id=? AND ended_at>0 AND archived_at=0 AND node_id=(SELECT node_id FROM local_node WHERE id=1) RETURNING id", &[&text_param(&input.harness), &text_param(&id)], 1, |cells| {
-            switched = Some(db_string(cells)?);
-            Ok(())
-        })
-        .map_err(|_| UNAVAILABLE)?;
-        switched.ok_or(CONFLICT)?;
+        transaction(g.db, true, |db| switch_harness(db, &id, &input.harness))?;
         let (row, launch) = claim(g, &id, "", "", false)?;
         Ok((saved_sessions::render(&row)?, launch))
     })();
@@ -229,6 +225,30 @@ pub(in crate::gateway) fn harness(g: &mut Gateway, mut request: Request, call: &
         result,
         "Couldn't switch the chat's agent.",
     );
+}
+
+fn switch_harness(db: &mut Handle, id: &str, harness: &str) -> Result<(), Failure> {
+    let now = now_nanos();
+    let id = text_param(id);
+    let seq = integer_query(db, b"UPDATE sessions SET harness=?,agent_session_id='',agent_capabilities='',last_seq=last_seq+1,last_event_at=?
+        WHERE id=? AND ended_at>0 AND archived_at=0 AND node_id=(SELECT node_id FROM local_node WHERE id=1) RETURNING last_seq",
+        &[&text_param(harness), &integer(now), &id]).map_err(|_| UNAVAILABLE)?.ok_or(CONFLICT)?;
+    let body = serde_json::json!({"seq":seq,"ts":now / 1_000_000,"kind":"notice","payload":{"code":"harness_changed","title":"Switched coding agents"}}).to_string();
+    exec(db, &[b"INSERT INTO conversation_events(session_id,seq,body) VALUES (?,?,?)", &id, &integer(seq), &text_param(&body)])
+}
+
+#[test]
+fn switching_harness_records_the_boundary_after_the_original_chat() {
+    let path = std::env::var_os("AGENTPACK_RUST_DB").expect("run with cargo t");
+    let home = tempfile::tempdir().unwrap();
+    let lib = libraries::open_test_lib(Path::new(&path), "libap_db").unwrap();
+    let mut db = crate::state::bootstrap::open(home.path(), &lib).unwrap();
+    exec(&mut db, &[b"INSERT INTO sessions(id,directory,harness,agent_session_id,last_seq,ended_at,node_id)
+        SELECT 'chat','/test','codex','old-native',9,1,node_id FROM local_node"]).unwrap();
+    transaction(&mut db, true, |db| switch_harness(db, "chat", "claude")).unwrap();
+    assert_eq!(integer_query(&mut db, b"SELECT count(*) FROM sessions s JOIN conversation_events e ON s.id=e.session_id AND s.last_seq=e.seq
+        WHERE s.id='chat' AND s.harness='claude' AND s.agent_session_id='' AND e.seq=10 AND e.kind='notice'
+        AND json_extract(e.body,'$.payload.code')='harness_changed'", &[]).unwrap(), Some(1));
 }
 
 // POST /api/sessions/{id}/tools turns the chat's agentpack tools on or off.

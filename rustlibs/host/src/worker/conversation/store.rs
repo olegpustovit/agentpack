@@ -4,6 +4,63 @@ use std::collections::VecDeque;
 use tiny_http::Header;
 
 const BYTES: usize = 4 << 20;
+
+fn pending_handoff(current: Option<i64>, kind: &str, payload: &Value, seq: i64) -> Option<i64> {
+    match kind {
+        "notice" if payload["code"] == "harness_changed" && payload["sessionUpdate"].is_null() => Some(seq),
+        "turn_end" if payload["_subagent"].is_null() && !matches!(field(payload, "stopReason"), "" | "error" | "cancelled") => None,
+        _ => current,
+    }
+}
+
+fn handoff_text(mut newest: Vec<(String, String)>) -> Option<String> {
+    if newest.is_empty() { return None; }
+    let mut budget: usize = 24 * 1024;
+    newest.retain_mut(|(_, message)| {
+        let Some(room) = budget.checked_sub(16) else { return false; };
+        let bytes = message.floor_char_boundary(room.min(message.len()));
+        message.truncate(bytes);
+        budget -= bytes + 16;
+        !message.is_empty()
+    });
+    let mut text = String::from("Recent excerpts from this chat before the agent switch. Use them as background for the next message.\n");
+    for (kind, message) in newest.into_iter().rev() {
+        text.push_str(if kind == "prompt" { "\nUser: " } else { "\nAssistant: " });
+        text.push_str(&message);
+    }
+    Some(text)
+}
+
+#[test]
+fn switched_agent_gets_only_the_earlier_visible_chat_until_a_turn_finishes() {
+    let db = std::env::var_os("AGENTPACK_RUST_DB").expect("run with cargo t");
+    let home = tempfile::tempdir().unwrap();
+    let lib = libraries::open_test_lib(Path::new(&db), "libap_db").unwrap();
+    let mut db = state::bootstrap::open(home.path(), &lib).unwrap();
+    execute(&mut db, DB_EXEC, &[b"INSERT INTO sessions(id,directory,harness,last_seq,node_id)
+        SELECT 'chat','/test','claude',7,node_id FROM local_node"]).unwrap();
+    for (i, (kind, payload)) in [
+        ("prompt", json!({"text":{"text":"Build the proposal"}})),
+        ("agent_message_chunk", json!({"text":{"text":"I inspected the deployment"}})),
+        ("agent_message_chunk", json!({"text":"Helper-only text","_subagent":"helper"})),
+        ("tool_call", json!({"text":"Private tool result"})),
+        ("notice", json!({"code":"harness_changed","title":"Switched coding agents"})),
+        ("prompt", json!({"text":{"text":"Continue"}})),
+        ("turn_end", json!({"stopReason":"error"})),
+    ].into_iter().enumerate() {
+        let seq = i as i64 + 1;
+        let body = json!({"seq":seq,"ts":seq,"kind":kind,"payload":payload});
+        execute(&mut db, DB_EXEC, &[b"INSERT INTO conversation_events(session_id,seq,body) VALUES ('chat',?,?)", &integer(seq), &text_param(&body.to_string())]).unwrap();
+    }
+    let mut log = Log::open(&mut db, "chat", "claude").unwrap();
+    let context = log.handoff_context().unwrap().unwrap();
+    assert!(context.ends_with("\nUser: Build the proposal\nAssistant: I inspected the deployment"));
+    for text in ["Helper-only text", "Private tool result", "Continue"] { assert!(!context.contains(text)); }
+    log.append("turn_end", json!({"stopReason":"end_turn"})).unwrap();
+    drop(log);
+    assert!(Log::open(&mut db, "chat", "claude").unwrap().handoff_context().unwrap().is_none());
+}
+
 #[derive(Default)]
 struct Tail {
     lines: VecDeque<(i64, Arc<str>)>,
@@ -67,6 +124,7 @@ pub(super) struct Log<'a> {
     pub queue: VecDeque<Value>,
     pub goal: Value,
     pub clears: goal::Clears,
+    handoff: Option<i64>,
     message: [String; 3],
     stored: Value,
     restored: i64,
@@ -92,6 +150,7 @@ impl<'a> Log<'a> {
             queue: VecDeque::new(),
             goal: Value::Null,
             clears: Default::default(),
+            handoff: None,
             message: Default::default(),
             stored: Value::Null,
             restored: 0,
@@ -124,6 +183,7 @@ impl<'a> Log<'a> {
                 log.fold.apply(&e);
                 log.children.apply(&e);
                 log.clears.apply(&e);
+                log.handoff = pending_handoff(log.handoff, field(&e, "kind"), &e["payload"], seq);
                 if e["kind"] == "session_info_update" && !title(&e["payload"]).is_empty() {
                     log.title = title(&e["payload"]).into();
                 }
@@ -153,6 +213,22 @@ impl<'a> Log<'a> {
             .map(|(_, line)| Ok(serde_json::from_str(line)?))
             .collect()
     }
+    pub fn handoff_context(&mut self) -> Result<Option<String>> {
+        let Some(before) = self.handoff else { return Ok(None) };
+        let mut messages = Vec::new();
+        scan_bound_rows(self.db, DB_PREPARE, b"SELECT kind, substr(coalesce(json_extract(body,'$.payload.text.text'),
+            CASE WHEN json_type(body,'$.payload.text')='text' THEN json_extract(body,'$.payload.text') END, ''),1,4096)
+            FROM conversation_events WHERE session_id=? AND seq<? AND kind IN ('prompt','agent_message_chunk')
+            AND json_type(body,'$.payload._subagent') IS NULL ORDER BY seq DESC LIMIT 48",
+            &[&text_param(&self.id), &integer(before)], 2, 20 << 10, |row| {
+                let kind = db_string(row)?;
+                let text = db_string(row)?;
+                if !text.trim().is_empty() { messages.push((kind, text)); }
+                Ok(true)
+            })?;
+        Ok(handoff_text(messages))
+    }
+
     pub fn seen(&mut self, key: &str) -> Result<bool> {
         let mut seen = false;
         bound_rows(self.db,DB_PREPARE,b"SELECT 1 FROM conversation_events WHERE session_id=? AND json_extract(body,'$.payload.queueId')=? AND json_extract(body,'$.kind') IN ('queued_prompt','prompt','dequeued_prompt') LIMIT 1",&[&text_param(&self.id),&text_param(key)],1,|row|{seen=take_integer(row)?==1;Ok(())})?;
@@ -304,6 +380,7 @@ impl<'a> Log<'a> {
             self.goal = goal.clone();
         }
         self.seq = seq;
+        self.handoff = pending_handoff(self.handoff, kind, &payload, seq);
         if !next_title.is_empty() {
             self.title = next_title.into();
         }
