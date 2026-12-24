@@ -533,7 +533,7 @@ pub(super) struct Runtime {
     generation: u64,
     chat: Option<ChatInbox>,
     chat_unavailable: Option<&'static str>,
-    opening_chat: bool,
+    chat_open: ChatOpen,
     visible: bool,
     focused: bool,
     notices: Notices,
@@ -573,6 +573,13 @@ pub(super) struct Runtime {
     push_events_pending: bool,
     #[cfg(target_os = "ios")]
     push_key: String,
+}
+
+#[derive(PartialEq, Eq)]
+enum ChatOpen {
+    Idle,
+    WaitingForStart,
+    Opening,
 }
 
 struct ConnectionLogin {
@@ -623,7 +630,7 @@ impl Runtime {
             generation: 0,
             chat: None,
             chat_unavailable: None,
-            opening_chat: false,
+            chat_open: ChatOpen::Idle,
             visible: true,
             focused: false,
             notices: Notices::default(),
@@ -1792,7 +1799,7 @@ impl Runtime {
     }
 
     pub fn loading_chat(&self) -> bool {
-        self.opening_chat || self.chat.as_ref().is_some_and(|chat| !chat.history_ready)
+        self.chat_open == ChatOpen::Opening || self.chat.as_ref().is_some_and(|chat| !chat.history_ready)
     }
 
     pub(super) fn selected_start(&self) -> Option<&crate::launch::Starting> {
@@ -1826,8 +1833,19 @@ impl Runtime {
         self.keep_composer();
         if self.chat_reads.options.is_empty() { self.chat_reads.options_asked = false; }
         let key = self.selected.as_ref().filter(|_| self.visible);
-        self.opening_chat = key.is_some();
-        self.net.open_chat(self.generation, key, self.chat_text.as_ref());
+        // History returns 404 until the owner records the provisional session.
+        self.chat_open = match key {
+            None => ChatOpen::Idle,
+            Some(_) if self.selected_start().is_some_and(|start| !start.registered()) => ChatOpen::WaitingForStart,
+            Some(_) => ChatOpen::Opening,
+        };
+        self.net.open_chat(self.generation, key.filter(|_| self.chat_open == ChatOpen::Opening), self.chat_text.as_ref());
+    }
+
+    fn open_registered_chat(&mut self) {
+        if self.chat_open == ChatOpen::WaitingForStart && self.selected_start().is_some_and(|start| start.registered()) {
+            self.reopen();
+        }
     }
 
     fn keep_composer(&mut self) {
@@ -2333,7 +2351,7 @@ impl Runtime {
     ) -> bool {
         let mut redraw = false;
         if let Some((_, opened)) = self.net.take_chat().filter(|(generation, _)| self.visible && *generation == self.generation) {
-            self.opening_chat = false;
+            self.chat_open = ChatOpen::Idle;
             match opened {
                 Ok(worker) => self.chat = Some(ChatInbox::live(worker)),
                 Err(error) if error.kind == ErrorKind::SignedOut => self.sign_out(store, shell),
@@ -2611,7 +2629,11 @@ impl Runtime {
                 }
                 Message::LaunchRead(..) => {}
                 Message::StartRecovered(node, input) => {
-                    self.starting.push(crate::launch::Starting::recover(node, input, shell, store));
+                    let start = crate::launch::Starting::recover(node, input, shell, store);
+                    let selected = self.selected.as_ref().is_some_and(|key| key.session.as_ref() == start.id());
+                    let unregistered = !start.registered();
+                    self.starting.push(start);
+                    if selected && unregistered { self.reopen(); }
                 }
                 Message::StartRecorded(id) => {
                     if let Some(starting) = self.starting.iter().find(|item| item.id() == &*id) {
@@ -2693,6 +2715,7 @@ impl Runtime {
             }
             redraw = true;
         }
+        self.open_registered_chat();
         if let (Some(chat), Some(key)) = (&mut self.chat, &self.selected) {
             let rows = match store
                 .cached_chats
@@ -2806,7 +2829,7 @@ impl Runtime {
         self.reset_chat_reads();
         self.net.invalidate();
         self.chat = None;
-        self.opening_chat = false;
+        self.chat_open = ChatOpen::Idle;
         self.starting.clear();
         self.visibility.clear();
         self.session_action = None;
@@ -2932,6 +2955,67 @@ fn runtime_forks_chat_text_only_when_selecting_a_chat() {
     assert!(runtime.chat_text.is_none());
     assert!(runtime.select(&mut ui, Some(("fixture", "chat"))));
     assert!(runtime.chat_text.is_some());
+}
+
+#[test]
+fn new_chat_shows_prompt_composer_and_progress_before_the_owner_registers_it() {
+    use app_core::{auth::TokenStorage, client::Client, gateway::Gateway, readers::launch::Start};
+    use pxui::{FrameIn, Role, testing};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let gateway = Gateway::new(&format!("http://{}", listener.local_addr().unwrap()), "", "fixture").unwrap();
+    let data = PathBuf::from(std::env::var_os("AGENTPACK_TEST_HOME").expect("run with cargo t"));
+    let storage = TokenStorage { save: |_, _| Ok(()), load: |_| Ok(None) };
+    let client = Client::new(gateway.clone(), storage).unwrap();
+    let mut live = Runtime::start(
+        Arc::new(|| {}),
+        crate::startup::Setup { gateway, data, snapshot_sign_in: None },
+        crate::startup::Ready { client, storage, sessions: None },
+        "fixture@example.test".into(),
+    ).unwrap();
+    let mut store = Store::default();
+    store.auth = Auth::SignedIn;
+    let mut app = app_ui::AppUi::new(app_ui::parse("/sessions").unwrap());
+    let start = Start {
+        id: "session-0123456789abcdef0123456789abcdef".into(), directory: "/fixture".into(), harness: "claude".into(),
+        transport: "acp".into(), first_message: "First prompt".into(), ..Start::default()
+    };
+    let mut row = start.provisional("desk");
+    row.launch_step = app_core::store::LaunchStep::Startup;
+    assert!(live.start_session(app.shell_mut(), &mut store, "desk".into(), start));
+    let route = app.shell().route.clone();
+    let mut ui = Ui::new(&pxui::UiDesc::DEFAULT).unwrap();
+    ui.set_a11y(true);
+    assert!(live.select(&mut ui, Some(("desk", &row.id))));
+    assert!(live.chat_open == ChatOpen::WaitingForStart);
+    live.starting[0].preserve(&mut store.sessions);
+    live.open_registered_chat();
+    assert!(live.chat_open == ChatOpen::WaitingForStart);
+    assert!(live.net.take_chat().is_none());
+
+    let mut view = crate::live_view::LiveView::default();
+    view.select(live.selected.as_ref());
+    let images = pxui::images::Images::default();
+    view.prepare(&store, &mut live, &route, 0.0);
+    ui.frame(&FrameIn::new(900.0, 600.0), &mut |ui| {
+        app.frame_with_session(ui, &store, &mut |ui, selected, part| {
+            if matches!(part, app_ui::shell::ChatPart::Chat(_)) { view.draw(ui, &store, &live, &images, selected, part); }
+        });
+    }).unwrap();
+    assert!(testing::find(&ui, Role::Label, "First prompt").is_some());
+    assert!(testing::find(&ui, Role::Label, "Starting Claude").is_some());
+    assert!(testing::find(&ui, Role::TextArea, "Message").is_some());
+    assert!(live.chat_unavailable().is_none());
+
+    // The session list can reach the app before the creation response.
+    let mut rows = vec![row];
+    live.starting[0].preserve(&mut rows);
+    store.sessions = rows;
+    live.open_registered_chat();
+    assert!(live.chat_open == ChatOpen::Opening);
+    let generation = live.generation;
+    live.open_registered_chat();
+    assert_eq!(live.generation, generation);
 }
 
 #[test]

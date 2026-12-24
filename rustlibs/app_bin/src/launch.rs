@@ -153,8 +153,8 @@ impl Starting {
     }
 
     pub(super) fn preserve(&mut self, rows: &mut Vec<SessionRow>) {
-        if rows.iter().any(|row| row.id == self.input.id) {
-            self.listed = true;
+        if let Some(row) = rows.iter().find(|row| row.id == self.input.id) {
+            self.listed |= row.launch_step != LaunchStep::Pending;
             return;
         }
         let row = self
@@ -194,6 +194,10 @@ impl Starting {
 
     pub(super) fn id(&self) -> &str {
         &self.input.id
+    }
+
+    pub(super) fn registered(&self) -> bool {
+        self.listed || self.accepted.is_some()
     }
 
     pub(super) fn settled(&self, store: &Store) -> bool {

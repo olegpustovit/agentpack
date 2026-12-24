@@ -1848,6 +1848,24 @@ mod tests {
     }
 
     #[test]
+    fn chat_worker_reports_an_unsupported_conversation_endpoint() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let gateway = Gateway::new(&format!("http://{}", server.local_addr().unwrap()), "", "test").unwrap();
+        let peer = thread::spawn(move || {
+            answer(incoming(&server, "/api/sessions/chat/conversation?node=desk").0, "404 Not Found", "");
+        });
+        let client = Client::new(gateway, TokenStorage {
+            save: |_, _| Ok(()), load: |_| Ok(Some(format!("app-{}", "a".repeat(64)))),
+        }).unwrap();
+        let (wake, inbox) = mpsc::channel();
+        let chat = ConversationWorker::start(&client, "desk", "chat", Arc::new(move || { let _ = wake.send(()); }), |_| {}, |_| ()).unwrap();
+        inbox.recv_timeout(Duration::from_secs(2)).unwrap();
+        let error = chat.rows.try_recv().unwrap().err().unwrap();
+        assert_eq!(error.kind, ErrorKind::NeedsUpdate);
+        peer.join().unwrap();
+    }
+
+    #[test]
     fn ended_chat_does_not_reconnect_to_a_finite_fallback() {
         let server = TcpListener::bind("127.0.0.1:0").unwrap();
         let gateway = Gateway::new(&format!("http://{}", server.local_addr().unwrap()), "", "test").unwrap();
@@ -2299,11 +2317,12 @@ mod tests {
             directory: "/fixture".into(), harness: "claude".into(), transport: "acp".into(),
             first_message: "First prompt".into(), ..Start::default()
         };
-        let pending = crate::launch::Starting::begin(&net, &mut shell, &mut store, "desk".into(), start).unwrap();
+        let mut pending = crate::launch::Starting::begin(&net, &mut shell, &mut store, "desk".into(), start).unwrap();
         let route = shell.route.clone();
         let id = pending.id().to_owned();
         assert_eq!(store.session("desk", &id).unwrap().launch_step, LaunchStep::Pending);
         assert!(pending.first.is_some());
+        assert!(!pending.registered());
         drop(net);
         drop(status);
         drop(server);
@@ -2312,6 +2331,10 @@ mod tests {
         shell.navigate(home.clone());
         pending.record(&mut shell);
         assert_eq!(shell.route, home);
+        let mut row = store.session("desk", &id).unwrap().clone();
+        row.launch_step = LaunchStep::Startup;
+        pending.accept(row, &mut shell, &mut store);
+        assert!(pending.registered());
     }
 
     #[test]
