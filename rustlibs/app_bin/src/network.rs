@@ -811,9 +811,14 @@ impl Network {
                 publish(Message::ChatFile(generation, path, content));
                 None
             }),
-            // Only a stand-in for what the chat's own agent reports, so a failure shows nothing.
             Command::ChatOptions(generation, key, target) => self.beside(publish, move |client, publish| {
-                publish(Message::ChatOptions(generation, client.start_options(&key.node, &target, &key.session).unwrap_or_default().0));
+                let mut options = client.start_options(&key.node, &target, &key.session);
+                // The newest history page can have no settings of its own.
+                if matches!(&options, Err(error) if matches!(error.kind, ErrorKind::Unreachable | ErrorKind::Status(500 | 502..=504))) {
+                    thread::sleep(Backoff::default().retry_at(Instant::now()).saturating_duration_since(Instant::now()));
+                    options = client.start_options(&key.node, &target, &key.session);
+                }
+                publish(Message::ChatOptions(generation, options.unwrap_or_default().0));
                 None
             }),
             Command::ChatAgents(generation, node) => self.beside(publish, move |client, publish| {
@@ -1955,6 +1960,38 @@ mod tests {
         ]);
         drop(chat);
         server.join().unwrap();
+    }
+
+    #[test]
+    fn chat_recovers_saved_model_and_permissions_when_snapshot_read_is_interrupted() {
+        use app_core::store::{ConfigKind, ConfigRole};
+
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let gateway = Gateway::new(&format!("http://{}", server.local_addr().unwrap()), "", "test").unwrap();
+        let host = thread::spawn(move || {
+            let path = "/api/agent-snapshot?owner=desk&definition_root=%2Ffixture&harness=claude&mode=default&model_fallback=1&session=chat";
+            answer(incoming(&server, path).0, "503 Service Unavailable", "{}");
+            answer(incoming(&server, path).0, "200 OK", r#"{"config":{"configOptions":[
+                {"id":"mode","type":"select","currentValue":"bypassPermissions","options":[{"value":"default","name":"Default"},{"value":"bypassPermissions","name":"Bypass Permissions"}]},
+                {"id":"model","type":"select","currentValue":"opus","options":[{"value":"opus","name":"Opus"}]}
+            ]}}"#);
+        });
+        let client = Client::new(gateway, TokenStorage {
+            save: |_, _| Ok(()), load: |_| Ok(Some(format!("app-{}", "a".repeat(64)))),
+        }).unwrap();
+        let directory = PathBuf::from(std::env::var_os("AGENTPACK_TEST_HOME").expect("run with cargo t")).join("chat-options-retry");
+        let mut network = Network::new(client, &directory);
+        let key = ChatKey { node: "desk".into(), session: "chat".into() };
+        let target = app_core::readers::launch::StartOptions { directory: "/fixture".into(), harness: "claude".into(), mode: "default".into() };
+        // No configuration event was replayed from the current page of history.
+        network.command(Command::ChatOptions(1, key, target), &|message| {
+            let Message::ChatOptions(1, options) = message else { panic!("expected chat options"); };
+            assert_eq!(app_ui::chat::ChatConfig::model_name(&options), Some("Opus"));
+            let mode = options.iter().find(|option| option.role == ConfigRole::Permissions).unwrap();
+            let ConfigKind::Choice { selected, choices } = &mode.kind else { panic!("expected permission modes"); };
+            assert_eq!(&*choices[*selected].id, "bypassPermissions");
+        });
+        host.join().unwrap();
     }
 
     #[test]
