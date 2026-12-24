@@ -1981,17 +1981,22 @@ the strict replay runs. Its passing round measured 1.185 s for extract and
 
 ## Global packages (2026-12-24)
 
-Linux x86_64 (24 cores, shared and loaded, `taskset -c 0-3`), release builds of
-`887079a1` and the global packages launch change, the same release PM and Codex
-libraries, and isolated directories under `/dev/shm`. This is not the ARM64
-reference host: `benchmark_startup` was patched locally to accept x86_64. Five
-alternating runs; each value is the median of five run medians.
+Linux x86_64 (24 cores, shared, load average about 13, `taskset -c 0-3`), release
+builds of `887079a1` and the finished global packages change, the same release
+PM and Codex libraries, and isolated directories under `/dev/shm`. This is not
+the ARM64 reference host: `benchmark_startup` was patched locally to accept
+x86_64. Ten alternating runs; each value is the median of the run medians
+(individual runs spread widely under this load).
 
 "With a global file" holds two MCP servers, one scoped to a repository, so the
 launch reads the project's `origin` remote.
 
 | Benchmark | Before | No global file | With a global file | Budget |
 | --- | ---: | ---: | ---: | ---: |
-| `BenchmarkMaterializationHome` | 55.7 µs | 56.8 µs | 158 µs | <1 ms |
-| `BenchmarkCodexSetup/warm` | 71.7 µs | 74.1 µs | 273 µs | <1 ms |
-| `BenchmarkCodexSetup/cold` | 6.16 ms | 6.15 ms | 6.86 ms | <20 ms |
+| `BenchmarkMaterializationHome` | 97 µs | 97 µs | 274 µs | <1 ms |
+| `BenchmarkCodexSetup/warm` | 137 µs | 95 µs | 450 µs | <1 ms |
+| `BenchmarkCodexSetup/cold` | 8.98 ms | 8.85 ms | 10.9 ms | <20 ms |
+
+Two of ten runs of each build without a global file stopped in the cold loop
+with `current.lock: operation would block` (the background reclaim of the
+previous iteration), so their cold value is from eight runs.
