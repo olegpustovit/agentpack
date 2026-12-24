@@ -590,7 +590,15 @@ impl Conversation {
         let options = item["options"].as_array().map_or(&[][..], Vec::as_slice);
         let id = field(result, if key == "requestId" { "optionId" } else { "value" });
         let option = options.iter().find(|option| option["id"] == id);
-        let label = option.map_or(id, |option| field(option, "label"));
+        let label = match serde_json::from_str::<serde_json::Map<String, Value>>(id) {
+            // A form's answers, in the order its fields were asked, each choice by its label.
+            Ok(answers) => item["fields"].as_array().map_or(&[][..], Vec::as_slice).iter().filter_map(|form| {
+                let value = answers.get(field(form, "key"))?.as_str().filter(|value| !value.trim().is_empty())?;
+                let choices = form["options"].as_array().map_or(&[][..], Vec::as_slice);
+                Some(choices.iter().find(|choice| choice["value"] == value).map_or(value, |choice| field(choice, "label")))
+            }).collect::<Vec<_>>().join(" · "),
+            Err(_) => option.map_or(id, |option| field(option, "label")).to_owned(),
+        };
         let text = if result["cancelled"] == true {
             "No longer active".into()
         } else if key == "requestId" {
@@ -601,7 +609,7 @@ impl Conversation {
                 _ => format!("Answered {label}"),
             }
         } else {
-            format!("Answered: {}", if label.is_empty() { "—" } else { label })
+            format!("Answered: {}", if label.is_empty() { "—" } else { &label })
         };
         let summary = field(item, "summary");
         Some((field(item, "_subagent").into(), if summary.is_empty() || key != "requestId" { text } else { format!("{text}: {summary}") }))
@@ -1864,6 +1872,22 @@ mod tests {
         assert!(controls(br#"{"seq":7,"kind":"persistence","payload":{"failing":true}}"#).unsaved);
         assert_eq!(settled, ["Allowed: notes.md"], "an answered request leaves one line");
         assert!(conversation.rows().iter().any(|row| matches!(row.extra.as_deref(), Some(Extra::Helper(helper)) if !helper.needs_you)));
+    }
+
+    #[test]
+    fn an_answered_form_shows_its_choices_not_json() {
+        let mut chat = Conversation::default();
+        let mut mirror = Vec::new();
+        let answers = serde_json::json!({"question_0": "give", "question_0_custom": ""}).to_string();
+        for event in [
+            serde_json::json!({"seq": 1, "kind": "elicitation", "payload": {"elicitationId": "e", "prompt": "How?", "fields": [
+                {"key": "question_0", "options": [{"label": "Give to agents", "value": "give"}]}, {"key": "question_0_custom", "title": "Other"}]}}),
+            serde_json::json!({"seq": 2, "kind": "elicitation_result", "payload": {"elicitationId": "e", "value": answers}}),
+        ] {
+            if let Some(change) = chat.ingest(event.to_string().as_bytes()).unwrap() { change.apply(&mut mirror); }
+        }
+        assert!(chat.rows().iter().any(|row| row.kind == Kind::Elicitation && row.text == "Answered: Give to agents"),
+            "{:?}", chat.rows().iter().map(|row| &row.text).collect::<Vec<_>>());
     }
 
     #[test]
