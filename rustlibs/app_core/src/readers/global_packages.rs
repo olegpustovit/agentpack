@@ -534,6 +534,11 @@ impl Client {
             ),
             Change::Remove { item: row } => (Method::DELETE, item(&row.id)?, None),
         };
+        self.refusable(node, method, &path, body)
+    }
+
+    /// Sends a change and keeps the gateway's own words when it refuses.
+    pub(super) fn refusable(&mut self, node: Option<&str>, method: Method, path: &str, body: Option<Value>) -> Result<(), Refused> {
         let body = body.map(|body| body.to_string());
         // Adding resolves and downloads the package.
         let options = Options {
@@ -542,7 +547,7 @@ impl Client {
             keep_refusal: true,
             ..Options::default()
         };
-        let mut response = self.open(method, &path, body.as_deref().map(str::as_bytes), options)?;
+        let mut response = self.open(method, path, body.as_deref().map(str::as_bytes), options)?;
         let status = response.status();
         if status.is_success() {
             return Ok(());
@@ -582,7 +587,8 @@ impl Client {
                 self.change_global_package(node, &change)
                     .map(|()| self.global_packages(node, directory).ok()),
             ),
-            Action::Search(query) => Reply::Catalog(self.mesh_catalog(&query)),
+            Action::Search(query) => Reply::Catalog(self.public_catalog(&query)),
+            Action::Mesh => Reply::Catalog(self.mesh_catalog()),
             Action::Connect(server) => {
                 Reply::Login(self.connect_server(&server).map(|login| (server, login)))
             }
@@ -596,7 +602,10 @@ impl Client {
 pub enum Action {
     Read,
     Change(Change),
+    /// The public catalogs, for a typed query or all they list first.
     Search(Box<str>),
+    /// What the owner's machines already use.
+    Mesh,
     /// Starts the browser sign-in to a server.
     Connect(Server),
     /// The sign-in of one item.
@@ -612,7 +621,7 @@ impl Action {
         match self {
             Self::Read => Reply::Read(Err(kind.into())),
             Self::Change(_) => Reply::Changed(Err(Error::from(kind).into())),
-            Self::Search(_) => Reply::Catalog(Err(kind.into())),
+            Self::Search(_) | Self::Mesh => Reply::Catalog(Err(kind.into())),
             Self::Connect(_) => Reply::Login(Err(kind.into())),
             Self::CheckLogin { id, .. } => Reply::LoginChecked(id.clone(), Err(kind.into())),
         }

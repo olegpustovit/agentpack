@@ -1,9 +1,9 @@
 use app_core::{client::Error, store::SessionRow};
-use crate::catalog::{Found, LoginPress, Logins, Pick, Search};
-use app_core::readers::global_packages::{Change, GlobalsState, Item, EVERYWHERE, owner_name};
+use crate::catalog::{self, LoginPress, Logins, Pick, Search};
+use app_core::readers::global_packages::{Change, GlobalsState, Item, Refused, EVERYWHERE, owner_name};
 use app_core::readers::{
     project::drafts::{self, Draft, Review},
-    project::packages::{Catalog, CatalogItem, PackageAction, Server, ServerSpec},
+    project::packages::{CatalogItem, PackageAction, Server, ServerSpec},
     sessions::Project,
     system_panes::{Connection, McpLogin, McpLoginState},
 };
@@ -14,7 +14,9 @@ use pxui::{Button, Dialog, DialogButton, Label, Overlay, Segmented, TextField, U
 
 #[derive(Default)]
 pub(super) struct Packages {
-    search: Search,
+    pub search: Search,
+    /// Installs under way or refused, in the order they were pressed.
+    installs: Vec<Install>,
     sessions_loading: crate::LoadingRows,
     logins: Logins,
     /// What this project loads from Settings, and its changes under way.
@@ -37,6 +39,14 @@ pub(super) struct Packages {
     drafts_asked: bool,
 }
 
+/// A package or server that has its row before the gateway has it.
+struct Install {
+    name: Box<str>,
+    pick: Pick,
+    sent: bool,
+    refused: Option<Refused>,
+}
+
 #[derive(Clone, Copy)]
 enum Removal {
     Package(usize),
@@ -52,7 +62,6 @@ enum Own {
 
 #[derive(Clone, Copy)]
 enum Intent {
-    Found(Found),
     Enable(usize),
     SignIn(usize),
     UseLogin(usize, usize),
@@ -137,11 +146,51 @@ impl Packages {
     }
 
     pub fn seed(&mut self, text: &str, focus: bool) {
-        self.intent = self.search.seed(text, focus).then_some(Intent::Found(Found::Search));
+        self.search.seed(text, focus);
     }
 
-    pub fn replace(&mut self, catalog: Catalog) {
-        self.search.catalog = Some(catalog);
+    fn install(&mut self, pick: Pick) {
+        let name = match &pick {
+            Pick::Spec(spec) => catalog::spec_name(spec).into(),
+            Pick::Server(server) => server.name.clone(),
+        };
+        self.installs.push(Install { name, pick, sent: false, refused: None });
+    }
+
+    /// The next install to send; one at a time, since they write the same files.
+    pub fn take_install(&mut self) -> Option<PackageAction> {
+        if self.installs.iter().any(|install| install.sent) { return None; }
+        let next = self.installs.iter_mut().find(|install| install.refused.is_none())?;
+        next.sent = true;
+        Some(match &next.pick {
+            Pick::Spec(spec) => PackageAction::Install(spec.clone()),
+            Pick::Server(server) => PackageAction::InstallServer(server.clone()),
+        })
+    }
+
+    pub fn installed(&mut self, refused: Option<Refused>) {
+        let Some(at) = self.installs.iter().position(|install| install.sent) else { return; };
+        if refused.is_none() { self.installs.remove(at); return; }
+        (self.installs[at].sent, self.installs[at].refused) = (false, refused);
+    }
+
+    /// What was just added, in place at once; a refused one says why, with Retry.
+    fn draw_installs(&mut self, ui: &mut Ui) -> bool {
+        let (mut retry, mut dismiss) = (None, None);
+        for (i, install) in self.installs.iter().enumerate() {
+            ui.id(key_of(4, &install.name), |ui| {
+                let Some(refused) = &install.refused else { return super::line(ui, &install.name, "Installing", false, |_| {}, |_, _| {}); };
+                let text = text!("Couldn't install {}. {} {}", install.name, catalog::reason(refused), refused.error.trace.as_deref().unwrap_or(""));
+                ui.row(Node::row().w(pxui::ui::Size::Grow).gap(S[3]).align(Align::Center).wrap(), |ui| {
+                    ui.label(&text, META.color(kit::DANGER).grow().wrap());
+                    if kit::word(ui, "retry-install", "Retry").clicked { retry = Some(i); }
+                    if kit::word(ui, "dismiss-install", "Dismiss").clicked { dismiss = Some(i); }
+                });
+            });
+        }
+        if let Some(i) = retry { self.installs[i].refused = None; }
+        if let Some(i) = dismiss { self.installs.remove(i); }
+        retry.or(dismiss).is_some()
     }
 
     pub fn draw(
@@ -167,6 +216,7 @@ impl Packages {
                 });
             });
         }
+        redraw |= self.draw_installs(ui);
         redraw |= self.draw_servers(ui, row, vault, write);
         redraw |= self.draw_globals(ui, row, write);
         redraw |= self.draw_share(ui, row);
@@ -191,8 +241,12 @@ impl Packages {
             }
         } else { self.discard_draft = None; }
         if !self.draft_notice.is_empty() { ui.label(self.draft_notice, META.grow().wrap()); }
-        let (found, again) = self.search.draw(ui, write, enabled, "", |item| already_installed(row, item));
-        if let Some(found) = found { self.intent = Some(Intent::Found(found)); }
+        // Another request of this page holds up neither the search nor an install.
+        let (found, again) = self.search.draw(ui, row.available && row.error.is_empty(), "", |item| already_installed(row, item));
+        if let Some(pick) = found.and_then(|found| self.search.pick(found)) {
+            self.install(pick);
+            self.search.clear();
+        }
         redraw |= again;
         if let Some(editor) = &mut self.editor {
             let mut cancel = false;
@@ -460,9 +514,6 @@ impl Packages {
             let (server, login) = self.logins.poll()?;
             return Some(PackageAction::CheckLogin(server.clone(), login.into()));
         };
-        if matches!(intent, Intent::Found(Found::Search)) {
-            return Some(PackageAction::Search(self.search.find.trim().into()));
-        }
         match intent {
             Intent::ListDrafts => return Some(PackageAction::Draft(drafts::Action::List)),
             Intent::ReviewDraft(index) => return Some(PackageAction::Draft(drafts::Action::Review(self.drafts.as_ref()?.get(index)?.id.clone()))),
@@ -474,13 +525,6 @@ impl Packages {
         }
         let server = |i| row.mcp.as_ref()?.get(i);
         Some(match intent {
-            Intent::Found(found) => {
-                if matches!(found, Found::Catalog(at) if self.search.item(at).is_some_and(|item| already_installed(row, item))) { return None; }
-                match self.search.pick(found)? {
-                    Pick::Spec(spec) => PackageAction::Install(spec),
-                    Pick::Server(server) => PackageAction::InstallServer(server),
-                }
-            }
             Intent::Enable(i) => {
                 let server = server(i)?;
                 PackageAction::EnableServer(server.name.clone(), server.disabled)
@@ -568,7 +612,7 @@ fn field(ui: &mut Ui, id: &'static str, label: &'static str, text: &mut String) 
 
 #[test]
 fn project_packages_accepts_github_sources_and_prevents_reinstalling_the_same_pin() {
-    use app_core::readers::project::packages::Package;
+    use app_core::readers::project::packages::{Catalog, Package};
     use crate::catalog::source_path;
     use pxui::{Role, doc, testing};
     assert_eq!(source_path(" https://www.github.com/owner/example.git/ "), Some("owner/example"));
@@ -581,20 +625,43 @@ fn project_packages_accepts_github_sources_and_prevents_reinstalling_the_same_pi
         module: "github.com/owner/example".into(), commit: "fixture-pin".into(), ..Default::default()
     }]), ..Default::default() };
     surface.seed("https://github.com/owner/example.git", false);
-    surface.replace(Catalog { items: vec![CatalogItem {
+    surface.search.merge(Ok(Catalog { items: vec![CatalogItem {
         name: "Fixture package".into(), spec: Some("github.com/owner/example@fixture-pin".into()), ..Default::default()
-    }], partial: false });
+    }], partial: false }));
     let ui = doc::frames(2, &mut |ui| { surface.draw(ui, &row, &[], true); });
     // What the project already pins is not offered again.
     assert!(testing::find(&ui, Role::Button, "Install Fixture package").is_none());
     assert!(testing::find(&ui, Role::Button, "Install owner/example").is_some());
-    surface.intent = Some(Intent::Found(Found::Catalog(0)));
-    assert!(surface.take(&row, &[]).is_none());
-    surface.intent = Some(Intent::Found(Found::Source));
-    assert!(matches!(surface.take(&row, &[]), Some(PackageAction::Install(spec)) if spec.as_ref() == "github.com/owner/example"));
     row.error = "Could not check pins".into();
-    surface.intent = Some(Intent::Found(Found::Source));
-    assert!(surface.take(&row, &[]).is_none());
+    let ui = doc::frames(2, &mut |ui| { surface.draw(ui, &row, &[], true); });
+    assert!(testing::find(&ui, Role::Button, "Install owner/example").is_none());
+}
+
+#[test]
+fn an_install_has_its_row_at_once_waits_for_no_other_request_and_says_why_it_was_refused() {
+    use app_core::client::ErrorKind;
+    use pxui::{Role, doc, testing};
+    let row = Project { available: true, ..Default::default() };
+    let mut surface = Packages::default();
+    surface.seed("https://github.com/owner/repo/tree/dev/skills/lean-stack", false);
+    // The page is busy with another request.
+    let ui = doc::frames(2, &mut |ui| { surface.draw(ui, &row, &[], false); });
+    assert!(testing::find(&ui, Role::Button, "Install lean-stack").is_some());
+    let pick = surface.search.pick(catalog::Found::Source).unwrap();
+    surface.install(pick);
+    surface.install(Pick::Spec("github.com/owner/second".into()));
+    surface.search.clear();
+    let ui = doc::frames(2, &mut |ui| { surface.draw(ui, &row, &[], false); });
+    assert!(testing::find(&ui, Role::Label, "lean-stack").is_some() && testing::find(&ui, Role::Label, "Installing").is_some());
+    assert!(matches!(surface.take_install(), Some(PackageAction::Install(spec)) if &*spec == "github.com/owner/repo/skills/lean-stack@dev"));
+    assert!(surface.take_install().is_none(), "one at a time");
+    surface.installed(Some(Refused { error: ErrorKind::Status(400).into(), message: "There is no skill.".into() }));
+    let ui = doc::frames(2, &mut |ui| { surface.draw(ui, &row, &[], true); });
+    assert!(testing::find(&ui, Role::Label, "Couldn't install lean-stack. There is no skill. ").is_some());
+    assert!(testing::find(&ui, Role::Button, "Retry").is_some());
+    assert!(matches!(surface.take_install(), Some(PackageAction::Install(spec)) if &*spec == "github.com/owner/second"));
+    surface.installed(None);
+    assert_eq!(surface.installs.len(), 1);
 }
 
 #[test]

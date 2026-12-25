@@ -850,6 +850,14 @@ fn recorded_integration_project_package_edits() {
     ]);
     let (_server, gateway) = serve(command);
     test.check_at("package_edits", gateway, Some((address, receive)));
+    // A source without a package says so, instead of a bare failure.
+    fs::create_dir(work.join("empty")).unwrap();
+    let input = json!({"directory": work, "spec": "./empty", "restart": false}).to_string();
+    let headers = json!({"Cookie": "agentpack_session=owner", "Origin": "$ORIGIN"});
+    let refused = peer_http("POST", "/api/packages", headers, &input).request(gateway);
+    let reason = String::from_utf8_lossy(&refused.body).into_owned();
+    assert_eq!(refused.status, 400, "{reason}");
+    assert!(reason.starts_with("There is no skill or plugin"), "{reason}");
     drop(worker);
     test.replay.check_budget(READS);
 }

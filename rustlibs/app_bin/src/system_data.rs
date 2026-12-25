@@ -296,7 +296,6 @@ impl Request {
                 ProjectAction::Artifact(ArtifactAction::Move { selection, digest } | ArtifactAction::RetryMove { selection, digest }) => {
                     ProjectAction::Artifact(ArtifactAction::RetryMove { selection: selection.clone(), digest: digest.clone() })
                 }
-                ProjectAction::Package(PackageAction::Search(query)) => ProjectAction::Package(PackageAction::Search(query.clone())),
                 ProjectAction::Package(PackageAction::Remove(id) | PackageAction::RemoveServer(id)) => {
                     let change = if matches!(action, ProjectAction::Package(PackageAction::Remove(_))) {
                         PackageAction::Remove(id.clone())

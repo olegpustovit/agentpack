@@ -1,6 +1,6 @@
 //! What every new chat loads, whatever its project or machine.
 use super::*;
-use crate::catalog::{self, Found, LoginPress, Logins, Pick, Search};
+use crate::catalog::{self, LoginPress, Logins, Pick, Search};
 use crate::shell::project::{line, rare};
 use app_core::readers::global_packages::{
     Action as Request, Change, GlobalsState, Item, Reply, EVERYWHERE,
@@ -18,7 +18,7 @@ pub struct Globals {
     signing: Box<str>,
     /// The item whose list of scopes is open, and the word it hangs from.
     scopes: Option<(Box<str>, Rect)>,
-    /// A request that is not a change: the search, or a sign-in.
+    /// A request that is not a change: a read, or a sign-in.
     request: Option<Request>,
 }
 
@@ -27,15 +27,7 @@ impl Globals {
         match reply {
             Reply::Read(result) => self.state.loaded(result),
             Reply::Changed(result) => self.state.finish(result),
-            Reply::Catalog(result) => {
-                self.search.catalog =
-                    Some(
-                        result.unwrap_or_else(|_| app_core::readers::project::packages::Catalog {
-                            partial: true,
-                            ..Default::default()
-                        }),
-                    )
-            }
+            Reply::Catalog(result) => self.search.merge(result),
             Reply::Login(Ok((server, login))) => self.logins.begin(server, login),
             Reply::Login(Err(_)) => self.logins.refuse(),
             Reply::LoginChecked(id, Ok(result)) => {
@@ -52,7 +44,7 @@ impl Globals {
 
     /// The next request to send.
     pub fn take_request(&mut self) -> Option<Request> {
-        if let Some(request) = self.request.take() {
+        if let Some(request) = self.request.take().or_else(|| self.search.take()) {
             return Some(request);
         }
         if let Some((_, login)) = self.logins.poll() {
@@ -273,33 +265,20 @@ impl Globals {
                 })
             })
         };
-        let (found, again) = self.search.draw(ui, true, true, " everywhere", taken);
+        let (found, again) = self.search.draw(ui, true, " everywhere", taken);
         if again {
             ui.request_frame();
         }
-        match found {
-            Some(Found::Search) => {
-                self.request = Some(Request::Search(self.search.find.trim().into()))
-            }
-            Some(found) => {
-                if let Some(pick) = self.search.pick(found) {
-                    self.add(pick);
-                    self.search.find.clear();
-                }
-            }
-            None => {}
+        if let Some(pick) = found.and_then(|found| self.search.pick(found)) {
+            self.add(pick);
+            self.search.clear();
         }
     }
 
     fn add(&mut self, pick: Pick) {
         let (name, spec, server): (Box<str>, _, _) = match pick {
             Pick::Spec(spec) => {
-                let module = app_core::readers::global_packages::module_of(&spec);
-                (
-                    module.rsplit('/').next().unwrap_or(module).into(),
-                    Some(spec),
-                    None,
-                )
+                (catalog::spec_name(&spec).into(), Some(spec), None)
             }
             Pick::Server(mut server) => {
                 // The gateway takes letters, digits, _ and -; a second server from one host needs its own name.

@@ -24,10 +24,6 @@ const BAD_SCOPE: Failure = (
     400,
     "scope must be *, an owner such as github.com/acme, or a project key",
 );
-const UNRESOLVED: Failure = (
-    502,
-    "Couldn't fetch that package. Check the source and this machine's GitHub access.",
-);
 const UNREPLICATED: Failure = (
     503,
     "The Library revision is not available here. Retry after replication.",
@@ -217,7 +213,7 @@ fn live(db: &mut Handle) -> Result<Vec<Item>, Failure> {
     Ok(items)
 }
 
-fn report(home: &Path, name: &str, reason: &str) {
+pub(crate) fn report(home: &Path, name: &str, reason: &str) {
     if let Ok(logs) = obs::runtime::Runtime::start(home) {
         super::super::replication::failure(&logs, name, reason);
     }
@@ -336,13 +332,9 @@ fn prefetch(home: PathBuf, locks: Vec<Value>) {
 fn resolve(home: &Path, spec: &str, update: bool) -> Result<Lock, Failure> {
     let folder = tempfile::tempdir().map_err(|_| FAILED)?;
     let root = checkout::canonical(folder.path()).map_err(|_| FAILED)?;
-    let failure = if spec.starts_with(LIBRARY) {
-        UNREPLICATED
-    } else {
-        UNRESOLVED
-    };
     let edit = |action: &str, spec: &str| {
-        definition::edit_dependency(home, &root, &root, action, spec).map_err(|_| failure)
+        definition::edit_dependency(home, &root, &root, action, spec)
+            .map_err(|failure| if spec.starts_with(LIBRARY) { UNREPLICATED } else { failure })
     };
     edit("add", spec)?;
     let lock = read_lock(&root)?;

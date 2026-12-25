@@ -216,7 +216,16 @@ pub(crate) fn edit_dependency(
         previous,
         false,
     )
-    .map_err(|_| FAILED)
+    .map_err(|error| {
+        crate::gateway::projects::global::report(home, "gateway.package_edit", &error.message);
+        if action == "remove" {
+            FAILED
+        } else if error.message.contains(" is not a package: ") {
+            (400, "There is no skill or plugin at that address. Use the link to the folder that holds it.")
+        } else {
+            (502, "Couldn't fetch that package. Check the source and this machine's GitHub access.")
+        }
+    })
 }
 
 /// Build an artifact move's pinned definition without resolving any unrelated dependency.

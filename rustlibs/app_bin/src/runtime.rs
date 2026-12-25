@@ -903,10 +903,14 @@ impl Runtime {
                     shell.project.replace(&target, Reply::Chats(Err(ErrorKind::Unreachable.into())));
                 }
             }
-            if let Some((target, action)) = shell.project.take_globals() {
-                let failed = action.failed(ErrorKind::Unreachable);
-                if !self.net.command(Command::System(SystemRequest::Project(target.clone(), ProjectAction::Globals(action)))) {
-                    shell.project.replace(&target, Reply::Globals(failed));
+            while let Some((target, action)) = shell.project.take_beside() {
+                let failed = match &action {
+                    ProjectAction::Globals(action) => Reply::Globals(action.failed(ErrorKind::Unreachable)),
+                    _ => Reply::Package(app_core::readers::project::packages::PackageReply::Installed(
+                        Err(app_core::client::Error::from(ErrorKind::Unreachable).into()))),
+                };
+                if !self.net.command(Command::System(SystemRequest::Project(target.clone(), action))) {
+                    shell.project.replace(&target, failed);
                 }
             }
             if let Some((target, change)) = shell.project.take_action() {
@@ -932,7 +936,7 @@ impl Runtime {
                 }
             }
         }
-        if let Some(action) = shell.system.settings.take_action() {
+        while let Some(action) = shell.system.settings.take_action() {
             match action {
                 Action::OpenLogin(url) => {
                     if notify::open_url(platform, &url).is_err() {

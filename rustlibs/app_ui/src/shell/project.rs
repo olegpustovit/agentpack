@@ -282,11 +282,15 @@ impl ProjectPage {
         self.target.clone()
     }
 
-    /// The global packages this page has to read or change, which wait for nothing else on it.
-    pub fn take_globals(&mut self) -> Option<(Target, global_packages::Action)> {
+    /// Global packages, the catalog search and installs, which wait for nothing else on this page.
+    pub fn take_beside(&mut self) -> Option<(Target, Action)> {
         let target = self.target.as_ref()?;
-        let action = if std::mem::take(&mut self.packages.read_globals) { global_packages::Action::Read }
-            else { global_packages::Action::Change(self.packages.globals.take()?) };
+        let packages = &mut self.packages;
+        let action = std::mem::take(&mut packages.read_globals).then_some(global_packages::Action::Read)
+            .or_else(|| packages.search.take())
+            .or_else(|| packages.globals.take().map(global_packages::Action::Change))
+            .map(Action::Globals)
+            .or_else(|| packages.take_install().map(Action::Package))?;
         Some((target.clone(), action))
     }
 
@@ -313,13 +317,22 @@ impl ProjectPage {
                     match reply {
                         global_packages::Reply::Read(result) => self.packages.globals.loaded(result),
                         global_packages::Reply::Changed(result) => self.packages.globals.finish(result),
+                        global_packages::Reply::Catalog(result) => self.packages.search.merge(result),
                         _ => {}
                     }
                     return;
                 }
                 Reply::Snapshot(reply) => self.snapshots.replace(reply),
                 Reply::Artifact(reply) => self.artifacts.replace(reply),
-                Reply::Package(PackageReply::Catalog(catalog)) => self.packages.replace(catalog),
+                Reply::Package(PackageReply::Installed(result)) => {
+                    match (&result, &mut self.details) {
+                        (Ok(Some(row)), Some(details)) => details.row = Some(row.clone()),
+                        (Ok(None), _) => self.reload = true,
+                        _ => {}
+                    }
+                    self.packages.installed(result.err());
+                    return;
+                }
                 Reply::Package(PackageReply::Project(row)) => {
                     if let Some(details) = &mut self.details {
                         details.row = row;
@@ -442,10 +455,10 @@ impl ProjectPage {
         }
         if section == Section::Packages {
             use app_core::readers::project::packages::{Catalog, CatalogItem, ServerSpec};
-            self.packages.replace(Catalog { items: vec![CatalogItem {
+            self.packages.search.merge(Ok(Catalog { items: vec![CatalogItem {
                 name: "Fixture command server".into(), description: Some("MCP on another machine".into()), spec: None,
                 server: Some(ServerSpec { name: "fixture-command".into(), command: Some("fixture-launcher".into()), ..Default::default() }),
-            }], partial: false });
+            }], partial: false }));
         }
         self.details = Some(Details {
             row: Some(Project {
@@ -751,10 +764,10 @@ mod tests {
                 && node.states & pxui::A11yStates::FOCUSED.bits() != 0
                 && ui.a11y_value_of(node) == Some("deploy")
         }));
-        assert!(matches!(page.take_action(), Some((target, Action::Package(PackageAction::Search(query))))
-            if target.directory.as_ref() == "/checkout" && query.as_ref() == "deploy"));
-        page.replace(&target, Reply::Package(PackageReply::Catalog(Default::default())));
-        assert!(!matches!(page.take_action(), Some((_, Action::Package(_)))));
+        use app_core::readers::global_packages::Action as Ask;
+        assert!(matches!(page.take_beside(), Some((target, Action::Globals(Ask::Search(all)))) if &*target.directory == "/checkout" && all.is_empty()));
+        assert!(matches!(page.take_beside(), Some((_, Action::Globals(Ask::Mesh)))));
+        assert!(page.take_beside().is_none(), "the catalogs are read once");
     }
 
     #[test]

@@ -1,3 +1,4 @@
+use super::super::global_packages::Refused;
 use super::{Project, Target, decode, encode};
 use crate::client::{Client, Error, ErrorKind, Timeout};
 use serde::{Deserialize, Serialize};
@@ -74,7 +75,6 @@ pub struct CatalogItem {
 }
 
 pub enum PackageAction {
-    Search(Box<str>),
     Install(Box<str>),
     InstallServer(ServerSpec),
     Remove(Box<str>),
@@ -89,7 +89,8 @@ pub enum PackageAction {
 }
 
 pub enum PackageReply {
-    Catalog(Catalog),
+    /// An install that finished, or why it was refused.
+    Installed(Result<Option<Project>, Refused>),
     Project(Option<Project>),
     ServerDefinition(ServerSpec),
     ServerEdited(Option<Project>),
@@ -107,24 +108,19 @@ impl Client {
     ) -> Result<PackageReply, Error> {
         let directory = &place.directory;
         let (method, path, body) = match action {
-            PackageAction::Search(value) => {
-                return self.mesh_catalog(&value).map(PackageReply::Catalog);
+            PackageAction::Install(spec) => {
+                let body = json!({"directory":directory,"spec":spec,"restart":true});
+                return self.install(place, Method::POST, "/api/packages", body);
             }
-            PackageAction::Install(spec) => (
-                Method::POST,
-                "/api/packages",
-                json!({"directory":directory,"spec":spec,"restart":true}),
-            ),
             PackageAction::Remove(module) => (
                 Method::DELETE,
                 "/api/packages",
                 json!({"directory":directory,"module":module}),
             ),
-            PackageAction::InstallServer(server) => (
-                Method::PUT,
-                "/api/projects/settings",
-                json!({"directory":directory,"servers":[server]}),
-            ),
+            PackageAction::InstallServer(server) => {
+                let body = json!({"directory":directory,"servers":[server]});
+                return self.install(place, Method::PUT, "/api/projects/settings", body);
+            }
             PackageAction::EnableServer(name, on) => (
                 Method::PUT,
                 "/api/projects/settings",
@@ -180,6 +176,14 @@ impl Client {
         self.project_write(place, method, path, body)?;
         self.project(place).map(PackageReply::Project)
     }
+
+    fn install(&mut self, place: &Target, method: Method, path: &str, body: serde_json::Value) -> Result<PackageReply, Error> {
+        match self.refusable(Some(&place.machine), method, path, Some(body)) {
+            Err(refused) if refused.error.kind == ErrorKind::SignedOut => Err(refused.error),
+            // It is installed even when the page cannot be read again now.
+            result => Ok(PackageReply::Installed(result.map(|()| self.project(place).ok().flatten()))),
+        }
+    }
 }
 
 impl Client {
@@ -196,35 +200,40 @@ impl Client {
         decode(self.read(&path, node, Timeout::Default)?)
     }
 
-    pub(crate) fn mesh_catalog(&mut self, query: &str) -> Result<Catalog, Error> {
+    pub(crate) fn public_catalog(&mut self, query: &str) -> Result<Catalog, Error> {
+        #[derive(Deserialize)]
+        struct Source { error: Option<Box<str>> }
+        #[derive(Deserialize)]
+        struct Public {
+            #[serde(default)] items: Vec<CatalogItem>,
+            #[serde(default)] sources: Vec<Source>,
+        }
+        let public: Public = decode(self.read(&format!("/api/library/catalog?q={}", encode(query)), None, Timeout::Minute)?)?;
+        Ok(Catalog { items: public.items, partial: public.sources.iter().any(|source| source.error.is_some()) })
+    }
+
+    pub(crate) fn mesh_catalog(&mut self) -> Result<Catalog, Error> {
         use std::collections::BTreeSet;
         #[derive(Deserialize)]
         struct Pin {
             module: Box<str>, commit: Box<str>, url: Box<str>,
             #[serde(default)] name: Box<str>,
         }
-        let public: Result<Catalog, Error> = self.read(&format!("/api/library/catalog?q={}", encode(query)), None, Timeout::Minute).and_then(decode);
-        if matches!(&public, Err(error) if error.kind == ErrorKind::SignedOut) { return public; }
-        let mut partial = public.is_err();
-        let public = public.unwrap_or_default();
+        let mut partial = false;
         let mut seen: BTreeSet<Box<str>> = BTreeSet::new();
-        let mut items = Vec::new();
-        let nodes = match self.nodes() {
-            Ok(nodes) => nodes,
-            Err(error) if error.kind == ErrorKind::SignedOut => return Err(error),
-            Err(_) => { partial = true; Vec::new() }
-        };
-        let needle = query.to_lowercase();
+        // Checkouts of one project share their servers: a command is read once per name.
+        let mut commands: BTreeSet<Box<str>> = BTreeSet::new();
+        let mut items: Vec<CatalogItem> = Vec::new();
+        let nodes = self.nodes()?;
         for (node, name) in std::iter::once((None, "this gateway")).chain(nodes.iter().filter(|node| node.online).map(|node| (Some(node.id.as_ref()), node.name.as_ref()))) {
-            let pins: Result<Vec<Pin>, Error> = self.read("/api/library/packages", node, Timeout::Default).and_then(decode);
+            let pins: Result<Vec<Pin>, Error> = self.read("/api/library/packages", node, Timeout::Minute).and_then(decode);
             let pins = match pins {
                 Ok(pins) => pins,
                 Err(error) if error.kind == ErrorKind::SignedOut => return Err(error),
                 Err(_) => { partial = true; Vec::new() }
             };
             for pin in pins {
-                if pin.url.starts_with("file:") || pin.url.as_ref() == "<local>" || pin.module.is_empty() || pin.commit.is_empty()
-                    || !(pin.name.to_lowercase().contains(&needle) || pin.module.to_lowercase().contains(&needle)) {
+                if pin.url.starts_with("file:") || pin.url.as_ref() == "<local>" || pin.module.is_empty() || pin.commit.is_empty() {
                     continue;
                 }
                 let spec: Box<str> = format!("{}@{}", pin.module, pin.commit).into();
@@ -235,20 +244,18 @@ impl Client {
                     description: Some(format!("Pinned on {name} · {suffix}").into()), spec: Some(spec), server: None,
                 });
             }
-            let projects = match self.projects(node) {
-                Ok(projects) => projects,
+            let projects = match self.read("/api/projects", node, Timeout::Minute).and_then(decode::<Option<Vec<Project>>>) {
+                Ok(projects) => projects.unwrap_or_default(),
                 Err(error) if error.kind == ErrorKind::SignedOut => return Err(error),
                 Err(_) => { partial = true; continue; }
             };
             for project in projects {
                 for server in project.mcp.unwrap_or_default() {
-                    let name_matches = server.name.to_lowercase().contains(&needle);
                     let definition = if let Some(url) = server.url {
-                        if !super::super::system_actions::browser_address(&url)
-                            || !(name_matches || url.to_lowercase().contains(&needle)) { continue; }
+                        if !super::super::system_actions::browser_address(&url) { continue; }
                         ServerSpec { name: server.name, url: Some(url), transport: server.transport, ..Default::default() }
                     } else {
-                        if !name_matches || !project.available || server.source.as_ref() != "manifest" { continue; }
+                        if !project.available || server.source.as_ref() != "manifest" || !commands.insert(server.name.clone()) { continue; }
                         match self.project_command(node, &project.directory, &server.name) {
                             Ok(spec) if spec.name == server.name && spec.url.is_none() && spec.command.as_deref().is_some_and(|command| !command.is_empty()) => spec,
                             Ok(_) | Err(Error { kind: ErrorKind::NeedsUpdate | ErrorKind::Status(403 | 404), .. }) => continue,
@@ -264,7 +271,6 @@ impl Client {
                 }
             }
         }
-        items.extend(public.items.into_iter().filter(|item| item.spec.as_ref().is_none_or(|spec| !seen.contains(spec))));
         Ok(Catalog { items, partial })
     }
 }
@@ -302,7 +308,7 @@ fn project_catalog_reads_the_remote_manifest_and_writes_the_selected_checkout() 
     let gateway = Gateway::new(&format!("http://{}", server.local_addr().unwrap()), "", "test").unwrap();
     let net = std::thread::spawn(move || {
         for (request, reply) in [
-            ("GET /api/library/catalog?q=fixture", r#"{"items":[]}"#),
+            ("GET /api/library/catalog?q=fixture", r#"{"items":[],"sources":[{"name":"MCP Registry","count":0,"error":"down"}]}"#),
             ("GET /api/nodes", r#"[{"id":"source","name":"Source","online":true},{"id":"offline","online":false}]"#),
             ("GET /api/library/packages", "[]"),
             ("GET /api/projects", "[]"),
@@ -338,12 +344,14 @@ fn project_catalog_reads_the_remote_manifest_and_writes_the_selected_checkout() 
         save: |_, _| Ok(()), load: |_| Ok(Some(format!("app-{}", "a".repeat(64)))),
     }).unwrap();
     let place = Target { machine: "destination".into(), directory: "/selected".into() };
-    let PackageReply::Catalog(mut catalog) = client.project_package_action(&place, PackageAction::Search("fixture".into())).unwrap() else { panic!("expected catalog") };
+    let public = client.public_catalog("fixture").unwrap();
+    assert!(public.partial && public.items.is_empty(), "a source that failed is not hidden");
+    let mut catalog = client.mesh_catalog().unwrap();
     assert!(!catalog.partial);
     assert_eq!(catalog.items.len(), 1);
     let item = catalog.items.remove(0);
     assert_eq!(item.description.as_deref(), Some("MCP on Source"));
-    let PackageReply::Project(Some(project)) = client.project_package_action(&place, PackageAction::InstallServer(item.server.unwrap())).unwrap() else { panic!("expected applied project") };
+    let PackageReply::Installed(Ok(Some(project))) = client.project_package_action(&place, PackageAction::InstallServer(item.server.unwrap())).unwrap() else { panic!("expected applied project") };
     assert_eq!(project.mcp.unwrap()[0].name.as_ref(), "fixture");
     net.join().unwrap();
 }

@@ -2,18 +2,19 @@
 //! result rows, and the login of a remote server.
 use crate::kit::{self, Level, BODY, META, S};
 use crate::shell::project::line;
-use app_core::client::ErrorKind;
+use app_core::client::{Error, ErrorKind};
 use app_core::readers::{
-    global_packages::GlobalsState,
+    global_packages::{module_of, Action, GlobalsState, Refused},
     project::packages::{Catalog, CatalogItem, Server, ServerSpec},
     system_panes::{self, McpLogin, McpLoginState},
 };
 use pxui::geom::Edges;
 use pxui::ui::{key_of, Align, Node, Size};
 use pxui::{KeyCode, MenuItem, Mods, Rect, Ui};
+use std::collections::{HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
-/// Typing rests this long before the catalog is asked.
+/// Typing rests this long before the registry is asked for it.
 const SETTLE: Duration = Duration::from_millis(300);
 
 /// The field that finds a package or server, and what it found.
@@ -21,15 +22,22 @@ const SETTLE: Duration = Duration::from_millis(300);
 pub(crate) struct Search {
     pub find: String,
     focus: bool,
-    /// When the typed text is searched.
+    /// When the registry is asked for the typed text.
     at: Option<Instant>,
-    pub catalog: Option<Catalog>,
+    /// What the catalogs answered, each with the lowercase text it is found by. It only grows, so indices hold.
+    items: Vec<(Box<str>, CatalogItem)>,
+    known: HashSet<Box<str>>,
+    /// The items the typed text matches. Later answers go below, so no row moves under the pointer.
+    shown: Vec<usize>,
+    asked: bool,
+    asks: VecDeque<Action>,
+    waiting: usize,
+    partial: bool,
 }
 
 /// The result row that was pressed.
 #[derive(Clone, Copy)]
 pub(crate) enum Found {
-    Search,
     Source,
     Pasted,
     Catalog(usize),
@@ -41,28 +49,82 @@ pub(crate) enum Pick {
 }
 
 impl Search {
-    /// Returns whether the seeded text is to be searched now.
-    pub fn seed(&mut self, text: &str, focus: bool) -> bool {
-        self.find.clear();
-        self.find.push_str(text);
+    pub fn seed(&mut self, text: &str, focus: bool) {
+        self.set(text);
         self.focus = focus;
-        self.catalog = None;
-        !text.trim().is_empty()
     }
 
-    pub fn item(&self, at: usize) -> Option<&CatalogItem> {
-        self.catalog.as_ref()?.items.get(at)
+    fn set(&mut self, text: &str) {
+        self.find.clear();
+        self.find.push_str(text);
+        self.at = (!text.trim().is_empty()).then(|| Instant::now() + SETTLE);
+        self.shown = self.matching(0);
+    }
+
+    pub fn clear(&mut self) {
+        self.set("");
+    }
+
+    /// The next catalog request to send.
+    pub fn take(&mut self) -> Option<Action> {
+        self.asks.pop_front()
+    }
+
+    fn ask(&mut self, action: Action) {
+        self.waiting += 1;
+        self.asks.push_back(action);
+    }
+
+    pub fn merge(&mut self, reply: Result<Catalog, Error>) {
+        self.waiting = self.waiting.saturating_sub(1);
+        let Ok(catalog) = reply else {
+            self.partial = true;
+            return;
+        };
+        self.partial |= catalog.partial;
+        let from = self.items.len();
+        for item in catalog.items {
+            let about = item.description.as_deref().unwrap_or("");
+            let (key, source) = match (&item.server, &item.spec) {
+                (Some(server), _) => {
+                    let (url, command) = (server.url.as_deref().unwrap_or(""), server.command.as_deref().unwrap_or(""));
+                    let source = format!("{url} {command} {}", server.args_json());
+                    (format!("{}\n{source}", server.name), source)
+                }
+                (None, Some(spec)) => (spec.to_string(), spec.to_string()),
+                (None, None) => continue,
+            };
+            if self.known.insert(key.into()) {
+                let text = format!("{}\n{source}\n{about}", item.name).to_lowercase();
+                self.items.push((text.into(), item));
+            }
+        }
+        let more = self.matching(from);
+        self.shown.extend(more);
+    }
+
+    /// The items from `from` on that hold every typed word, those named for the text first.
+    fn matching(&self, from: usize) -> Vec<usize> {
+        let typed = self.find.trim().to_lowercase();
+        if typed.is_empty() {
+            return Vec::new();
+        }
+        let mut found: Vec<usize> = (from..self.items.len())
+            .filter(|&i| typed.split_whitespace().all(|word| self.items[i].0.contains(word)))
+            .collect();
+        found.sort_by_key(|&i| {
+            let name = self.items[i].0.split('\n').next().unwrap_or("");
+            (!name.starts_with(&typed), !name.contains(&typed))
+        });
+        found
     }
 
     pub fn pick(&self, found: Found) -> Option<Pick> {
         match found {
-            Found::Search => None,
-            Found::Source => Some(Pick::Spec(
-                text!("github.com/{}", source_path(&self.find)?).into(),
-            )),
+            Found::Source => Some(Pick::Spec(source_spec(source_path(&self.find)?))),
             Found::Pasted => pasted_server(&self.find).map(Pick::Server),
             Found::Catalog(at) => {
-                let item = self.item(at)?;
+                let (_, item) = self.items.get(at)?;
                 item.server
                     .clone()
                     .map(Pick::Server)
@@ -77,11 +139,10 @@ impl Search {
         &mut self,
         ui: &mut Ui,
         write: bool,
-        enabled: bool,
         install: &str,
         taken: impl Fn(&CatalogItem) -> bool,
     ) -> (Option<Found>, bool) {
-        let mut pressed = None;
+        let waiting = self.waiting;
         ui.row(
             Node::row().w(Size::Grow).padding(Edges::ZERO.t(S[2])),
             |ui| {
@@ -101,44 +162,55 @@ impl Search {
                 );
                 self.focus = false;
                 if let Some(text) = search.changed {
-                    self.find = text;
-                    self.at = Some(Instant::now() + SETTLE);
+                    self.set(&text);
                 }
                 if search.focused
                     && !self.find.is_empty()
                     && ui.key_pressed(KeyCode::Escape, Mods::NONE)
                 {
-                    self.find.clear();
+                    self.clear();
+                }
+                // Read ahead of the first letter, so typing only filters.
+                if !self.asked && (search.focused || !self.find.is_empty()) {
+                    self.asked = true;
+                    self.ask(Action::Search("".into()));
+                    self.ask(Action::Mesh);
                 }
             },
         );
+        let source = source_path(&self.find).map(source_spec);
+        let pasted = source
+            .is_none()
+            .then(|| pasted_server(&self.find))
+            .flatten();
         if let Some(at) = self.at {
             let wait = at.saturating_duration_since(Instant::now());
             if !wait.is_zero() {
                 ui.repaint_after(wait.as_secs_f64());
-            } else if enabled {
+            } else {
                 self.at = None;
-                self.catalog = None;
-                if !self.find.trim().is_empty() {
-                    pressed = Some(Found::Search);
+                if source.is_none() && pasted.is_none() {
+                    self.ask(Action::Search(self.find.trim().into()));
                 }
             }
         }
+        let mut pressed = None;
         if !self.find.trim().is_empty() {
-            self.results(ui, write, enabled, install, taken, &mut pressed);
+            self.results(ui, write, install, taken, source.as_deref(), pasted.as_ref(), &mut pressed);
         }
-        let redraw = pressed.is_some();
+        let redraw = pressed.is_some() || self.waiting > waiting;
         (pressed, redraw)
     }
 
     /// What the typed text finds or adds: a pasted GitHub source or server first, then the catalog.
     fn results(
-        &self,
+        &mut self,
         ui: &mut Ui,
         write: bool,
-        enabled: bool,
         suffix: &str,
         taken: impl Fn(&CatalogItem) -> bool,
+        source: Option<&str>,
+        pasted: Option<&ServerSpec>,
         pressed: &mut Option<Found>,
     ) {
         let mut install = |ui: &mut Ui, name: &str, note: &str, found: Found| {
@@ -162,15 +234,15 @@ impl Search {
                 )
             });
         };
-        let source = source_path(&self.find);
-        let pasted = source
-            .is_none()
-            .then(|| pasted_server(&self.find))
-            .flatten();
-        if let Some(source) = source {
-            install(ui, source, "Plugin · GitHub", Found::Source);
+        if let Some(spec) = source {
+            let path = module_of(spec);
+            match path.match_indices('/').nth(1) {
+                // A folder in a repository is known by its own name.
+                Some((at, _)) => install(ui, spec_name(spec), &text!("Plugin · {}", &path[..at]), Found::Source),
+                None => install(ui, path, "Plugin · GitHub", Found::Source),
+            }
         }
-        if let Some(server) = &pasted {
+        if let Some(server) = pasted {
             let note = if server.url.is_some() {
                 "MCP server · Pasted address"
             } else {
@@ -178,18 +250,12 @@ impl Search {
             };
             install(ui, &server.name, note, Found::Pasted);
         }
-        let Some(catalog) = &self.catalog else {
-            if source.is_none() && pasted.is_none() {
-                ui.label("Searching", *META);
-            }
-            return;
-        };
         let mut found = 0;
-        for (i, item) in catalog
-            .items
+        for (i, item) in self
+            .shown
             .iter()
-            .enumerate()
-            .filter(|(_, item)| (item.spec.is_some() || item.server.is_some()) && !taken(item))
+            .map(|&i| (i, &self.items[i].1))
+            .filter(|(_, item)| !taken(item))
             .take(7)
         {
             found += 1;
@@ -204,17 +270,29 @@ impl Search {
                 .map_or_else(|| text!("{kind}"), |about| text!("{kind} · {about}"));
             install(ui, &item.name, &note, Found::Catalog(i));
         }
-        if catalog.partial {
+        if source.is_some() || pasted.is_some() {
+            return;
+        }
+        if self.partial {
             ui.row(Node::row().gap(S[2]).align(Align::Center), |ui| {
                 ui.label("Some catalog sources are unavailable", *META);
-                if enabled && kit::quiet(ui, "retry-search", "Retry").clicked {
-                    *pressed = Some(Found::Search);
+                if kit::quiet(ui, "retry-search", "Retry").clicked {
+                    (self.partial, self.asked, self.at) = (false, false, Some(Instant::now()));
+                    ui.request_frame();
                 }
             });
-        } else if found == 0 && source.is_none() && pasted.is_none() {
+        } else if found == 0 && (self.waiting > 0 || self.at.is_some()) {
+            ui.label("Searching", *META);
+        } else if found == 0 {
             ui.label("Nothing matches. Paste a GitHub source like owner/repo, or a server's URL or command.", META.grow().wrap());
         }
     }
+}
+
+/// What a package is called before it is read: its folder, or its repository.
+pub(crate) fn spec_name(spec: &str) -> &str {
+    let module = module_of(spec);
+    module.rsplit('/').next().unwrap_or(module)
 }
 
 /// A stored login a server can use.
@@ -425,17 +503,22 @@ impl Logins {
     }
 }
 
+/// Why the gateway refused, in its own words when it gave them.
+pub(crate) fn reason(refused: &Refused) -> &str {
+    match &refused.error.kind {
+        _ if !refused.message.is_empty() => &refused.message,
+        ErrorKind::NeedsUpdate => "Needs update.",
+        ErrorKind::Unreachable => "The gateway can't be reached.",
+        _ => "The request failed.",
+    }
+}
+
 /// A change to global packages the gateway refused, with Retry. Returns whether it was pressed.
 pub(crate) fn refused(ui: &mut Ui, state: &mut GlobalsState) -> bool {
     let Some((change, refused)) = &state.refused else {
         return false;
     };
-    let why = match &refused.error.kind {
-        _ if !refused.message.is_empty() => &refused.message,
-        ErrorKind::NeedsUpdate => "Needs update.",
-        ErrorKind::Unreachable => "The gateway can't be reached.",
-        _ => "The request failed.",
-    };
+    let why = reason(refused);
     let name = state.shown().map_or("", |shown| change.name(shown));
     let text = app_core::text::Text::joined(
         " ",
@@ -512,7 +595,11 @@ pub(crate) fn pasted_server(input: &str) -> Option<ServerSpec> {
 }
 
 pub(crate) fn source_path(input: &str) -> Option<&str> {
-    let input = input.trim().trim_end_matches('/');
+    let mut input = input.trim();
+    if input.contains("://") {
+        input = input.split(['?', '#']).next()?;
+    }
+    let input = input.trim_end_matches('/');
     let path = if let Some((scheme, rest)) = input.split_once("://") {
         if !scheme.eq_ignore_ascii_case("https") && !scheme.eq_ignore_ascii_case("http") {
             return None;
@@ -544,6 +631,23 @@ pub(crate) fn source_path(input: &str) -> Option<&str> {
         && part(repository)
         && revision.is_none_or(part))
     .then_some(path)
+}
+
+/// The package a GitHub path names. A browser's `tree/REF/folder` link is `folder@REF`, so its name and source read as any other.
+fn source_spec(path: &str) -> Box<str> {
+    let mut parts = path.splitn(5, '/');
+    let (owner, repo, kind, reference) = (parts.next(), parts.next(), parts.next(), parts.next());
+    let folder = parts.next().unwrap_or("");
+    if let (Some(owner), Some(repo), Some(kind @ ("tree" | "blob")), Some(reference)) = (owner, repo, kind, reference) {
+        let folder = if folder == "SKILL.md" { "" } else { folder.strip_suffix("/SKILL.md").unwrap_or(folder) };
+        // The gateway finds the package around any other file.
+        if kind == "blob" && path.ends_with(".json") {
+            return text!("https://github.com/{path}").into();
+        }
+        let slash = if folder.is_empty() { "" } else { "/" };
+        return text!("github.com/{owner}/{repo}{slash}{folder}@{reference}").into();
+    }
+    text!("github.com/{path}").into()
 }
 
 /// A pasted launcher line is a server, named for the package it runs.
@@ -649,4 +753,37 @@ fn a_pasted_command_is_a_server_and_keeps_its_arguments() {
     for input in ["npx", "npx 'open", "linear issues", "owner/repo"] {
         assert!(pasted_server(input).is_none(), "{input}");
     }
+}
+
+#[test]
+fn a_link_to_a_folder_names_the_package_in_it() {
+    for (input, spec) in [
+        ("https://github.com/owner/repo/tree/dev/skills/lean-stack?tab=readme", "github.com/owner/repo/skills/lean-stack@dev"),
+        ("https://github.com/owner/repo/blob/main/skills/lean/SKILL.md", "github.com/owner/repo/skills/lean@main"),
+        ("https://github.com/owner/repo/tree/dev", "github.com/owner/repo@dev"),
+        ("owner/repo/skills/lean@v1", "github.com/owner/repo/skills/lean@v1"),
+        ("https://github.com/owner/repo.git", "github.com/owner/repo"),
+    ] {
+        assert_eq!(&*source_spec(source_path(input).unwrap()), spec, "{input}");
+    }
+}
+
+#[test]
+fn typing_filters_what_is_held_and_later_answers_go_below() {
+    let item = |name: &str, about: &str| CatalogItem {
+        name: name.into(),
+        description: Some(about.into()),
+        spec: Some(name.into()),
+        ..Default::default()
+    };
+    let names = |search: &Search| search.shown.iter().map(|&i| search.items[i].1.name.to_string()).collect::<Vec<_>>();
+    let mut search = Search::default();
+    search.merge(Ok(Catalog { items: vec![item("other", "Deploy things"), item("deploy", "")], partial: false }));
+    assert!(names(&search).is_empty());
+    search.seed("Deploy", false);
+    assert_eq!(names(&search), ["deploy", "other"]);
+    search.merge(Ok(Catalog { items: vec![item("deploy", ""), item("deploy-more", ""), item("else", "")], partial: false }));
+    assert_eq!(names(&search), ["deploy", "other", "deploy-more"]);
+    search.merge(Err(ErrorKind::Unreachable.into()));
+    assert!(search.partial && search.shown.len() == 3);
 }

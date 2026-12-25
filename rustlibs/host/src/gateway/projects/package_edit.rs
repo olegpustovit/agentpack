@@ -20,11 +20,53 @@ struct Install {
     preview_digest: String,
 }
 
-pub(in crate::gateway) fn install(
+type Change = Result<Option<PathBuf>, Failure>;
+
+/// Edits off the gateway's main loop, since resolving asks GitHub or a registry, then finishes on it.
+fn off_loop(
     g: &mut Gateway,
-    request: &mut Request,
+    request: Request,
     call: &Call,
-) -> Result<Reply, Failure> {
+    edit: impl FnOnce(&mut Handle, &Path, &events::Hub) -> Change + Send + 'static,
+    finish: impl FnOnce(&mut Gateway, Change) -> Result<Reply, Failure> + Send + 'static,
+) {
+    let (sender, events) = (g.mesh.sender.clone(), g.events.clone());
+    let current = std::sync::Arc::clone(&g.logs.hook.current.borrow());
+    call.background(g, request, move |home, _| {
+        let change = crate::gateway::sessions::connection()
+            .map_err(|_| UNAVAILABLE)
+            .and_then(|mut db| edit(&mut db, home, &events));
+        let (tx, rx) = std::sync::mpsc::channel();
+        sender.post(Box::new(move |g, _| {
+            // What finishing records belongs to this request's trace.
+            let previous = g.logs.hook.current.replace(current);
+            let reply = finish(g, change);
+            if let Err((500.., message)) = &reply {
+                record_failure(g, message);
+            }
+            g.logs.hook.current.replace(previous);
+            let _ = tx.send(reply);
+        }));
+        rx.recv().unwrap_or(Err(UNAVAILABLE))
+    });
+}
+
+pub(in crate::gateway) fn install(g: &mut Gateway, mut request: Request, call: &Call) {
+    let (input, library) = match prepare_install(g, &mut request, call) {
+        Ok(input) => input,
+        Err(failure) => return call.finish(request, Err(failure)),
+    };
+    let restart = input.restart.unwrap_or(true);
+    off_loop(
+        g,
+        request,
+        call,
+        move |db, home, events| edit(db, home, events, &input.directory, "add", &[input.spec], &input.preview_digest, None),
+        move |g, change| installed(g, change, library, restart),
+    );
+}
+
+fn prepare_install(g: &mut Gateway, request: &mut Request, call: &Call) -> Result<(Install, bool), Failure> {
     let input: Install = read(request)?;
     if input.spec.is_empty() || !known_project_directory(g, call, Path::new(&input.directory))? {
         return Err((400, "choose a recent folder and package"));
@@ -33,14 +75,18 @@ pub(in crate::gateway) fn install(
     if library && !account(g.db, call)?.owner {
         return Err((404, "404 page not found"));
     }
-    let change = match edit(g.db, g.archive.home, &g.events, &input.directory, "add", &[input.spec], &input.preview_digest, None) {
+    Ok((input, library))
+}
+
+fn installed(g: &mut Gateway, change: Change, library: bool, restart: bool) -> Result<Reply, Failure> {
+    let change = match change {
         Err(SOURCE_CONFLICT) if library => return artifacts::artifact_result(g, 409, "source_conflict", SOURCE_CONFLICT.1),
         Err(pack::journal::CHANGED) if library => return artifacts::artifact_result(g, 409, "source_changed", "List the folder again and review the current selection."),
         Err((503, message)) if library => return artifacts::artifact_result(g, 503, "revision_unavailable", message),
         Err((409, "The Library package was removed.")) if library => return artifacts::artifact_result(g, 409, "library_removed", "The Library package was removed."),
         change => change?,
     };
-    if input.restart.unwrap_or(true) {
+    if restart {
         reload(g, change, true)?;
     }
     super::json(serde_json::json!({"installed": true}))
@@ -97,11 +143,34 @@ impl Settings {
     }
 }
 
-pub(in crate::gateway) fn settings(
-    g: &mut Gateway,
-    request: &mut Request,
-    call: &Call,
-) -> Result<Reply, Failure> {
+pub(in crate::gateway) fn settings(g: &mut Gateway, mut request: Request, call: &Call) {
+    let input = match prepare_settings(g, &mut request, call) {
+        Ok(input) => input,
+        Err(failure) => return call.finish(request, Err(failure)),
+    };
+    off_loop(
+        g,
+        request,
+        call,
+        move |db, home, events| {
+            let settings = (!input.servers.is_empty()
+                || !input.remove_mcp.is_empty()
+                || !input.rename_mcp.is_empty()
+                || !input.mcp_enabled.is_empty()
+                || input.logins.as_ref().is_some_and(|urls| !urls.is_empty())
+                || input.plugin_logins.as_ref().is_some_and(|plugins| !plugins.is_empty()))
+            .then_some(&input);
+            edit(db, home, events, &input.directory, "add", &input.add, "", settings)
+        },
+        |g, change| {
+            reload(g, change?, false)
+                .map_err(|_| (502, "A session could not reload. Save again to retry."))?;
+            Ok(Response::from_data(Vec::new()).with_status_code(204))
+        },
+    );
+}
+
+fn prepare_settings(g: &mut Gateway, request: &mut Request, call: &Call) -> Result<Settings, Failure> {
     let mut input: Settings = read(request)?;
     let directory = Path::new(&input.directory);
     let browser = matches!(
@@ -124,17 +193,7 @@ pub(in crate::gateway) fn settings(
     let urls = input.logins.get_or_insert_default();
     let plugins = input.plugin_logins.get_or_insert_default();
     mcp_bindings::validate(g.db, call, urls, plugins)?;
-    let settings = (!input.servers.is_empty()
-        || !input.remove_mcp.is_empty()
-        || !input.rename_mcp.is_empty()
-        || !input.mcp_enabled.is_empty()
-        || !urls.is_empty()
-        || !plugins.is_empty())
-    .then_some(&input);
-    let change = edit(g.db, g.archive.home, &g.events, &input.directory, "add", &input.add, "", settings)?;
-    reload(g, change, false)
-        .map_err(|_| (502, "A session could not reload. Save again to retry."))?;
-    Ok(Response::from_data(Vec::new()).with_status_code(204))
+    Ok(input)
 }
 
 pub(in crate::gateway) fn edit(
