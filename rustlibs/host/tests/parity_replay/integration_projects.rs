@@ -814,8 +814,9 @@ fn recorded_integration_project_package_edits() {
         .join(project_hash(&work))
         .join("modes");
     let (notify, receive) = mpsc::channel();
-    let (reloaded, stuck) = (std::sync::Arc::new(std::sync::Mutex::new(())), std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)));
-    let (reloading, entered) = (reloaded.clone(), stuck.clone());
+    let (stuck, reached) = mpsc::channel();
+    let (release, held) = mpsc::channel::<()>();
+    let mut restarts = 0;
     let (worker, address) = FakeServer::tcp(move |request| {
         assert!(
             request
@@ -827,8 +828,11 @@ fn recorded_integration_project_package_edits() {
         let body = match request.url() {
             "/state" => r#"{"running":true,"interactive":true}"#,
             "/restart?when=idle" => {
-                entered.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                drop(reloading.lock().unwrap());
+                restarts += 1;
+                if restarts == 2 {
+                    stuck.send(()).unwrap();
+                    let _ = held.recv();
+                }
                 assert!(
                     request
                         .headers()
@@ -863,17 +867,15 @@ fn recorded_integration_project_package_edits() {
     assert_eq!(refused.status, 400, "{reason}");
     assert!(reason.starts_with("There is no skill or plugin"), "{reason}");
     // A chat that does not come back holds up neither the answer nor the gateway.
-    let held = reloaded.lock().unwrap();
-    let before = stuck.load(std::sync::atomic::Ordering::SeqCst);
+    let endpoint = test.replay.home.join("network/sessions/session-package-edits-fixture/worker.json");
+    private_write(&endpoint, &json!({"id": "session-package-edits-fixture", "address": address, "secret": "a".repeat(64)}).to_string());
     let input = json!({"directory": work, "servers": [{"name": "voices", "url": "https://fixture.invalid/mcp", "type": "http"}]}).to_string();
     let headers = json!({"Cookie": "agentpack_session=owner", "Origin": "$ORIGIN"});
     let installed = peer_http("PUT", "/api/projects/settings", headers, &input).request(gateway);
     assert_eq!(installed.status, 204, "{}", String::from_utf8_lossy(&installed.body));
-    while stuck.load(std::sync::atomic::Ordering::SeqCst) == before {
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
+    reached.recv_timeout(Duration::from_secs(1)).unwrap();
     assert_eq!(peer_http("GET", "/healthz", json!({}), "").request(gateway).status, 200);
-    drop(held);
+    drop(release);
     drop(worker);
     test.replay.check_budget(READS);
 }
