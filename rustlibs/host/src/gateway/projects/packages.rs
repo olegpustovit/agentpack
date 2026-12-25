@@ -211,19 +211,28 @@ pub(super) fn read_packages(
     directory: &Path,
     node: &str,
 ) -> Result<Vec<Package>, Failure> {
-    let (lock, _) = project_files(&definition(home, directory, node)?)?;
+    let (lock, _) = project_files(&mut None, &definition(home, directory, node)?)?;
     Ok(lock.packages.into_iter().map(Package::from).collect())
 }
 
-pub(super) fn project_files(definition: &Path) -> Result<(lock::Lock, Value), Failure> {
+// `pm` is allocated on first use and kept by the caller: loading it hashes the whole library.
+pub(super) fn project_files(
+    pm: &mut Option<Handle>,
+    definition: &Path,
+) -> Result<(lock::Lock, Value), Failure> {
     let lock = read_optional(&definition.join("pack.lock"))?;
     let source = read_optional(&definition.join("agentpack.toml"))?;
     if lock.is_none() && source.is_none() {
         return Ok((lock::Lock::default(), Value::Null));
     }
-    let mut pm = libraries::load_pinned("pm")
-        .and_then(|lib| lib.allocate())
-        .map_err(|_| UNAVAILABLE)?;
+    let pm = match pm {
+        Some(pm) => pm,
+        None => pm.insert(
+            libraries::load_pinned("pm")
+                .and_then(|lib| lib.allocate())
+                .map_err(|_| UNAVAILABLE)?,
+        ),
+    };
     let lock = if let Some(data) = lock {
         let (status, [decoded]) = pm
             .invoke(OP_PM_DECODE_PROJECT_LOCK, &[&data], LIMIT as usize)
@@ -237,13 +246,14 @@ pub(super) fn project_files(definition: &Path) -> Result<(lock::Lock, Value), Fa
     };
     let project = source
         .as_deref()
-        .map(|data| manifest(&mut pm, definition, data))
+        .map(|data| manifest(pm, definition, data))
         .transpose()?
         .unwrap_or(Value::Null);
     Ok((lock, project))
 }
 
 pub(super) fn contents(
+    pm: &mut Option<Handle>,
     home: &Path,
     directory: &Path,
     node: &str,
@@ -262,7 +272,7 @@ pub(super) fn contents(
             checkout::key(root, node)
         }
     })?;
-    let (lock, project) = project_files(&definition)?;
+    let (lock, project) = project_files(pm, &definition)?;
     let entries = mcp::entries(home, directory, &lock, &project);
     let bindings = checkout::state_dir(home, &definition);
     let urls = mcp_bindings::read::<String>(&bindings.join("mcp-logins.json"))

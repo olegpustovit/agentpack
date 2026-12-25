@@ -556,7 +556,7 @@ fn project_server(
     name: &str,
 ) -> Result<Result<(Value, String), String>, Failure> {
     let definition = super::packages::definition(home, directory, node)?;
-    let (lock, project) = super::packages::project_files(&definition)?;
+    let (lock, project) = super::packages::project_files(&mut None, &definition)?;
     let entry = definition::mcp::entries(home, directory, &lock, &project)
         .remove(name)
         .filter(|entry| entry.source != "plugin");
