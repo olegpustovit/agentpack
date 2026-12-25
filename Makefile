@@ -48,7 +48,7 @@ ifeq ($(OS),Windows_NT)
 EXE := .exe
 endif
 
-.PHONY: help all build release install uninstall check-clean fmt fmt-check lint test ci ci-full ci-full-run gate hotfix app-hotfix hotfix-rollout check-release-targets hooks release-check artifact dev-deploy local-release publish-release public-smoke host-smoke rust-release ship-minor ship-patch ship-dev
+.PHONY: help all build release install uninstall check-clean fmt fmt-check lint test ci ci-full ci-full-run gate hotfix app-hotfix hotfix-rollout ship-fix check-release-targets hooks release-check artifact dev-deploy local-release publish-release public-smoke host-smoke rust-release ship-minor ship-patch ship-dev
 .PHONY: app-lib app-build app-run app-test app-perf app-perf-idle check-app-counting app-bundle app-install dmg apns-key
 .DEFAULT_GOAL := help
 
@@ -67,6 +67,7 @@ help:
 	@echo "hotfix           TEST=\"name ...\": test, build and swap this machine's ap"
 	@echo "app-hotfix       build the desktop app and swap it in here and on APP_HOTFIX_HOSTS"
 	@echo "hotfix-rollout   swap every machine (HOTFIX_HOSTS), then gate, tag and push; TEST=\"NAME...\" runs first"
+	@echo "ship-fix         Mac mini: app-hotfix and hotfix-rollout in one; TEST=\"NAME...\" [FROM=host:path]"
 
 	@echo "app-bundle       assemble the local macOS app with a qualified host archive"
 	@echo "app-install      install the local macOS app (FORCE=1 to replace it)"
@@ -284,6 +285,11 @@ app-hotfix:
 
 hotfix-rollout:
 	$(SLOT) env TEST="$(TEST)" sh scripts/hotfix.sh rollout
+
+# FROM=host:path first fast-forwards this checkout from that remote's dev branch.
+ship-fix:
+	$(if $(FROM),git pull --ff-only "$(FROM)" dev && git submodule update --init)
+	$(MAKE) --no-print-directory hotfix-rollout SHIP_APP=1
 
 hooks:
 	git config core.hooksPath .githooks

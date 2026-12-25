@@ -5,8 +5,9 @@
 #                                       hotfix profile, swap ~/.local/bin/ap and restart the gateway
 #   scripts/hotfix.sh prime             build every target once, so later hotfixes rebuild incrementally
 #   scripts/hotfix.sh rollout [HOST:TARGET...]
-#                                       on a clean HEAD: run the TEST="..." names, swap each machine as
-#                                       its build lands, then start the gate below as a detached job
+#                                       on a clean HEAD: build while the TEST="..." names run; once they
+#                                       pass, swap each machine as its build lands (with SHIP_APP=1 the
+#                                       app lane too), then start the gate below as a detached job
 #   scripts/hotfix.sh gate TAG          tag and push HEAD once ci-full passes
 # local and rollout sign the macOS ap, so run them through scripts/with-apple.sh, in the foreground.
 # Every swap keeps the previous binary (ap.prev) and rolls back unless the gateway is healthy
@@ -109,16 +110,40 @@ swap_when_built() {
 run_tests() {
     [ $# -gt 0 ] || return 0
     log "testing $*"
-    (cd rustlibs && cargo t -p ap-host "$@") >"$run/test.log" 2>&1 || die "tests failed: $run/test.log"
+    (cd rustlibs && cargo t -p ap-host "$@") >"$run/test.log" 2>&1 || return 1
     log "tests passed"
+}
+
+# start_builds VERSION TARGET...: in the background, so they run beside the tests.
+start_builds() {
+    wanted_version=$1
+    shift
+    builds=
+    for target in "$@"; do
+        (build "$target" "$wanted_version" && log "built ${target%.2.17} in $(cat "$run/built-${target%.2.17}")s" ||
+            log "build ${target%.2.17} failed: $run/build-${target%.2.17}.log") &
+        builds="$builds $!"
+    done
+}
+
+# A killed shell leaves cargo and rustc running, so take the children first.
+kill_tree() {
+    for child in $(pgrep -P "$1"); do kill_tree "$child"; done
+    kill "$1" 2>/dev/null || true
+}
+
+tests_failed() {
+    for job in $builds; do kill_tree "$job"; done
+    die "tests failed, builds stopped, nothing swapped: $run/test.log"
 }
 
 local_lane() {
     version=$(sh scripts/build-version.sh)
-    run_tests "$@"
     log "building $native $version"
-    build "$native" "$version" || die "build failed: $run/build-$native.log"
-    log "built in $(cat "$run/built-$native")s"
+    start_builds "$version" "$native"
+    run_tests "$@" || tests_failed
+    wait
+    [ -f "$run/built-$native" ] || die "build failed: $run/build-$native.log"
     swap_when_built local "$native" "$version" || die "the local gateway did not come up; ap.prev is back"
     log "done: this machine runs $version"
 }
@@ -133,12 +158,20 @@ rollout_lane() {
         case " $wanted " in *" ${entry#*:} "*) ;; *) wanted="$wanted ${entry#*:}" ;; esac
     done
     log "rolling out $tag ($(git rev-parse --short HEAD)); building $wanted"
+    # shellcheck disable=SC2086 # both are lists
+    start_builds "$version" $wanted
     # shellcheck disable=SC2086 # TEST is a list of names
-    run_tests ${TEST:-}
-    for target in $wanted; do
-        (build "$target" "$version" && log "built ${target%.2.17} in $(cat "$run/built-${target%.2.17}")s" ||
-            log "build ${target%.2.17} failed: $run/build-${target%.2.17}.log") &
-    done
+    run_tests ${TEST:-} || tests_failed
+    # The app lane (make ship-fix) swaps machines too, so it also waits for the tests.
+    if [ -n "${SHIP_APP:-}" ]; then
+        (if make --no-print-directory app-hotfix VERSION="$version" >"$run/app.log" 2>&1; then
+            log "app: $(grep LIVE "$run/app.log" | sed 's/.*LIVE/LIVE/' | tr '\n' ' ')"
+            echo ok >"$run/result-app"
+        else
+            log "app lane failed: $run/app.log"
+            echo failed >"$run/result-app"
+        fi) &
+    fi
     swap_when_built local "$native" "$version" &
     for entry in $hosts; do
         swap_when_built "${entry%%:*}" "${entry#*:}" "$version" &
@@ -170,10 +203,8 @@ prime() {
     for entry in $hosts; do
         case " $wanted " in *" ${entry#*:} "*) ;; *) wanted="$wanted ${entry#*:}" ;; esac
     done
-    for target in $wanted; do
-        (build "$target" "$version" && log "built ${target%.2.17} in $(cat "$run/built-${target%.2.17}")s" ||
-            log "build ${target%.2.17} failed: $run/build-${target%.2.17}.log") &
-    done
+    # shellcheck disable=SC2086 # a list
+    start_builds "$version" $wanted
     wait
     for target in $wanted; do [ -f "$run/built-${target%.2.17}" ] || die "not every target built"; done
     log "primed: $wanted"

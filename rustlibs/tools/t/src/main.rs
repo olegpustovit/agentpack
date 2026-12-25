@@ -378,8 +378,40 @@ impl TestHome {
     }
 }
 
+// One of the machine-wide compile slots of scripts/build-slot.py, so parallel agents cannot
+// exhaust memory. None under a parent that already holds one.
+fn build_slot() -> io::Result<Option<std::fs::File>> {
+    if std::env::var_os("AP_BUILD_SLOT").is_some() {
+        return Ok(None);
+    }
+    let count = std::env::var("AP_BUILD_SLOTS")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(2)
+        .max(1);
+    let root = std::env::home_dir()
+        .unwrap_or_default()
+        .join(".cache/agentpack/build-slots");
+    std::fs::create_dir_all(&root)?;
+    let mut waiting = false;
+    loop {
+        for slot in 0..count {
+            let file = std::fs::File::options()
+                .append(true)
+                .create(true)
+                .open(root.join(format!("slot-{slot}")))?;
+            if file.try_lock().is_ok() {
+                return Ok(Some(file));
+            }
+        }
+        if !std::mem::replace(&mut waiting, true) {
+            eprintln!("cargo t: waiting for a build slot");
+        }
+        thread::sleep(Duration::from_secs(2));
+    }
+}
+
 fn run() -> Result<bool, String> {
-    let build_deadline = Instant::now() + BUILD_LIMIT;
     let args: Vec<_> = std::env::args().skip(1).collect();
     let usage = || "usage: cargo t -p PACKAGE [--exact] [FILTER ...]".to_owned();
     let [flag, package, filters @ ..] = args.as_slice() else {
@@ -392,6 +424,8 @@ fn run() -> Result<bool, String> {
     {
         return Err(usage());
     }
+    let slot = build_slot().map_err(|error| format!("taking a build slot: {error}"))?;
+    let build_deadline = Instant::now() + BUILD_LIMIT;
     let mut command = cargo_command();
     // shortcut: --no-run discovers libtest binaries; doctests need separate rustdoc support.
     let (status, artifacts) = run_child(
@@ -417,6 +451,7 @@ fn run() -> Result<bool, String> {
         "app_core" => native_host::environment(&home.0, build_deadline)?,
         _ => Vec::new(),
     };
+    drop(slot);
     let deadline = Instant::now() + RUN_LIMIT;
     let mut slowest = Vec::new();
     let mut passed = true;
