@@ -6,7 +6,9 @@
 #   scripts/hotfix.sh prime             build every target once, so later hotfixes rebuild incrementally
 #   scripts/hotfix.sh rollout [HOST:TARGET...]
 #                                       on a clean HEAD: run the TEST="..." names, swap each machine as
-#                                       its build lands, and tag and push once ci-full passes behind it
+#                                       its build lands, then start the gate below as a detached job
+#   scripts/hotfix.sh gate TAG          tag and push HEAD once ci-full passes
+# local and rollout sign the macOS ap, so run them through scripts/with-apple.sh, in the foreground.
 # Every swap keeps the previous binary (ap.prev) and rolls back unless the gateway is healthy
 # within 90 s. Run it in the foreground: it waits for its own jobs and prints one line per step.
 set -eu
@@ -23,6 +25,10 @@ run=$(mktemp -d "${TMPDIR:-/tmp}/ap-hotfix.XXXXXX")
 ssh_options="-o BatchMode=yes -o ConnectTimeout=8 -o ServerAliveInterval=15 -o ServerAliveCountMax=4"
 native=$(rustc -vV | sed -n 's/^host: //p')
 [ "$native" = aarch64-apple-darwin ] || die "the hotfix lane swaps a macOS gateway; this host is $native"
+# macOS ties its folder permissions to the signature: an ad-hoc one makes every update ask again.
+case ${1:-} in
+local | rollout) [ -n "${MACOS_SIGNING_IDENTITY:-}" ] || die "run it through scripts/with-apple.sh, which signs ap" ;;
+esac
 
 # build TARGET VERSION: one target directory per target, so the builds run side by side.
 build() {
@@ -36,6 +42,14 @@ build() {
     if (cd rustlibs && AGENTPACK_VERSION=$2 cargo "$command" --locked --profile hotfix -p ap-host \
         --target "$target" --target-dir "$targets/$name") >"$run/build-$name.log" 2>&1; then
         cp "$targets/$name/$name/hotfix/ap-host$exe" "$run/ap-$name$exe"
+        # The release's identifier, so an answer given to either build holds for both.
+        case $name:${MACOS_SIGNING_IDENTITY:-} in
+        *darwin:?*)
+            codesign --force --identifier ap --timestamp=none --keychain "$MACOS_SIGNING_KEYCHAIN" \
+                --sign "$MACOS_SIGNING_IDENTITY" "$run/ap-$name" >>"$run/build-$name.log" 2>&1 ||
+                { touch "$run/failed-$name"; return 1; }
+            ;;
+        esac
         echo $(($(date +%s) - begun)) >"$run/built-$name"
     else
         touch "$run/failed-$name"
@@ -130,18 +144,24 @@ rollout_lane() {
         swap_when_built "${entry%%:*}" "${entry#*:}" "$version" &
     done
     wait
-    log "every reachable machine is updated; ci-full decides the tag"
-    make gate >"$run/gate.log" 2>&1 ||
-        die "ci-full failed, so $tag is not tagged or pushed: fix it and roll out again ($run/gate.log)"
-    log "ci-full passed ($(grep -E '^gate:|host cargo t:' "$run/gate.log" | tr '\n' ' '))"
-    sh scripts/ship.sh push "$tag" >"$run/ship.log" 2>&1 || die "push failed: $run/ship.log"
-    log "pushed $tag"
+    log "every reachable machine is updated; ci-full decides the tag (scripts/detach.sh wait hotfix-gate)"
+    bash scripts/detach.sh start hotfix-gate sh scripts/hotfix.sh gate "$tag"
     failed=
     for result in "$run"/result-*; do
         [ "$(cat "$result")" = ok ] || failed="$failed ${result##*/result-}"
     done
     [ -z "$failed" ] || die "not rolled out to:$failed (logs in $run)"
     log "done: $tag on this machine and $(echo "$hosts" | wc -w | tr -d ' ') hosts"
+}
+
+# The rest of a rollout, detached: it needs no signing key and outlasts an agent shell.
+gate_lane() {
+    tag=$1
+    make gate >"$run/gate.log" 2>&1 ||
+        die "ci-full failed, so $tag is not tagged or pushed: fix it and roll out again ($run/gate.log)"
+    log "ci-full passed ($(grep -E '^gate:|host cargo t:' "$run/gate.log" | tr '\n' ' '))"
+    sh scripts/ship.sh push "$tag" >"$run/ship.log" 2>&1 || die "push failed: $run/ship.log"
+    log "pushed $tag"
 }
 
 prime() {
@@ -163,8 +183,9 @@ case ${1:-} in
 prime) prime ;;
 local) shift; local_lane "$@" ;;
 rollout) shift; rollout_lane "$@" ;;
+gate) shift; gate_lane "$@" ;;
 *)
-    echo "usage: scripts/hotfix.sh prime | local [TEST...] | rollout [HOST:TARGET...]" >&2
+    echo "usage: scripts/hotfix.sh prime | local [TEST...] | rollout [HOST:TARGET...] | gate TAG" >&2
     exit 2
     ;;
 esac

@@ -109,8 +109,8 @@ The native cutover requires [parity sign-off](app/parity.md). See the [contribut
 |---|---|
 | Bump minor + tag + push (→ CI release) | `make ship-minor` |
 | Bump patch + tag + push (→ CI release) | `make ship-patch` |
-| Hotfix `ap-host` on this machine (test, build, swap) | `make hotfix TEST="name ..."` |
-| Swap every machine, then gate, tag and push | `make hotfix-rollout` |
+| Hotfix `ap-host` on this machine (test, build, swap) | `scripts/with-apple.sh make hotfix TEST="name ..."` |
+| Swap every machine, then gate, tag and push | `scripts/with-apple.sh make hotfix-rollout` |
 | `ci-full`, skipped for a tree that already passed | `make gate` |
 | Bump version only (no release) | `make minor` / `make patch` |
 
