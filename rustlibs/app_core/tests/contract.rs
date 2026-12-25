@@ -1052,7 +1052,7 @@ fn native_project_saves_installs_syncs_and_removes_a_library_skill() {
 
     let destination = home.join("destination project");
     let (place, destination_chat) = start_project(&mut client, &destination);
-    let PackageReply::Project(Some(project)) = client
+    let PackageReply::Installed(Ok(Some(project))) = client
         .project_package_action(&place, PackageAction::Install(module.clone()))
         .unwrap()
     else {

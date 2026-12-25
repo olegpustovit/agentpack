@@ -19,7 +19,7 @@ die() {
     log "FAILED: $*"
     exit 1
 }
-hosts=${HOTFIX_HOSTS:-olegs-macbook-air:aarch64-apple-darwin oracle-vm:aarch64-unknown-linux-gnu.2.17 cube-fedora:x86_64-unknown-linux-gnu.2.17}
+hosts=${HOTFIX_HOSTS:-olegs-macbook-air:aarch64-apple-darwin cube-fedora:x86_64-unknown-linux-gnu.2.17}
 targets=${HOTFIX_TARGET_ROOT:-$HOME/.cache/agentpack/hotfix-target}
 run=$(mktemp -d "${TMPDIR:-/tmp}/ap-hotfix.XXXXXX")
 ssh_options="-o BatchMode=yes -o ConnectTimeout=8 -o ServerAliveInterval=15 -o ServerAliveCountMax=4"
