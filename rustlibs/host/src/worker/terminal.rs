@@ -236,7 +236,7 @@ impl<'a> Worker<'a> {
         }
         Ok(())
     }
-    pub(super) fn env(&self) -> Result<(BTreeMap<String, String>, BTreeSet<String>)> {
+    pub(super) fn env(&self, fresh: Option<BTreeMap<String, String>>) -> Result<(BTreeMap<String, String>, BTreeSet<String>)> {
         let mut env: BTreeMap<String, String> = match &self.launch.environment {
             None => std::env::vars_os()
                 .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
@@ -264,7 +264,7 @@ impl<'a> Worker<'a> {
         ]);
         let mut projected = BTreeSet::new();
         if self.launch.transport != "shell" {
-            match session_environment(self.home, &self.endpoint.id, false) {
+            match fresh.map_or_else(|| session_environment(self.home, &self.endpoint.id, false), Ok) {
                 Ok(vars) => {
                     projected.extend(vars.keys().cloned());
                     extra.extend(vars);
@@ -297,7 +297,7 @@ impl<'a> Worker<'a> {
         let mut cmd = Command::new(&l.program);
         cmd.current_dir(&l.directory)
             .env_clear()
-            .envs(self.env()?.0)
+            .envs(self.env(None)?.0)
             .args(l.arguments.as_deref().unwrap_or_default());
         if !self.agent_id.is_empty() && l.transport != "shell" {
             match field(&l.session, "harness") {

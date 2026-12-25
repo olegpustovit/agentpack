@@ -35,6 +35,10 @@ pub(super) fn attempt(id: &str) -> bool {
 }
 
 impl Relay {
+    pub(super) fn running(&self) -> bool {
+        self.state.active.load(Ordering::Acquire) != 0
+    }
+
     pub(super) fn open(home: &Path, endpoint: &Endpoint, crew: bool) -> Result<Self> {
         load_node(&home.join("network"))?;
         let server = Arc::new(tiny_http::Server::http("127.0.0.1:0")?);

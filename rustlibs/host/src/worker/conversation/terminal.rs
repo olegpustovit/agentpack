@@ -66,6 +66,10 @@ pub(super) struct Pool {
     terminals: BTreeMap<String, Terminal>,
 }
 impl Pool {
+    pub(super) fn retained(&self) -> bool {
+        !self.terminals.is_empty()
+    }
+
     fn create(&mut self, root: &Path, p: &Value) -> Result<Value> {
         let mut cmd = Command::new(field(p, "command"));
         let cwd = resolve(root, field(p, "cwd"))?;

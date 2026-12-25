@@ -215,6 +215,12 @@ pub(super) struct Commands {
     active: Arc<AtomicUsize>,
 }
 
+impl Commands {
+    pub(super) fn running(&self) -> bool {
+        self.active.load(Ordering::Acquire) != 0
+    }
+}
+
 impl Default for Commands {
     fn default() -> Self {
         let (signal, updates) = mpsc::channel();

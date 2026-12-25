@@ -145,6 +145,10 @@ impl Drop for Log<'_> {
     }
 }
 impl<'a> Log<'a> {
+    pub(super) fn has_live_children(&self) -> bool {
+        self.children.0.values().any(|child| child["state"] != "idle")
+    }
+
     pub fn open(db: &'a mut Handle, id: &str, harness: &str) -> Result<Self> {
         let mut log = Self {
             db,

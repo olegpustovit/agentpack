@@ -56,7 +56,12 @@ impl Chat<'_> {
         let method = req.method().as_str().to_owned();
         if matches!(method.as_str(), "GET" | "HEAD") {
             match path.as_str() {
-                "/conversation" => self.log.serve(req, self.home),
+                "/conversation" => {
+                    if method == "GET" && query(req.url(), "stream").as_deref() == Some("1") {
+                        self.opened_conversation();
+                    }
+                    self.log.serve(req, self.home);
+                }
                 "/state" => reply(
                     req,
                     json!({"running":true,"exit_code":-1,"restarting":false,"interactive":false,"rows":0,"columns":0}),
@@ -87,6 +92,12 @@ impl Chat<'_> {
                 Err((s, msg)) => fail(req, s, msg),
             }
             return;
+        }
+        if self.idle_agent.sleeping
+            && method == "POST"
+            && matches!(path.as_str(), "/conversation/config" | "/conversation/goal" | "/restart")
+        {
+            return self.defer_idle_control(req);
         }
         let p = if method == "DELETE" || path.ends_with("/steer") {
             json!({})
@@ -239,6 +250,11 @@ impl Chat<'_> {
                 return self.queue(key, method, p);
             }
             ("POST", ["conversation", "cancel"]) => {
+                if let Some(operation) = p.get("operation_id") {
+                    if !self.current.as_ref().is_some_and(|(_, key)| operation.as_str() == Some(key.as_str())) {
+                        return Err((409, "turn already ended"));
+                    }
+                }
                 let child = field(p, "subagent");
                 if !child.is_empty() {
                     if child == self.session

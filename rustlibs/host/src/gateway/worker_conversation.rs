@@ -229,9 +229,27 @@ fn dispatch(g: &mut Gateway, mut request: Request, call: &Call, action: Action) 
             Err(failure) => return call.finish(request, Err(failure)),
         };
     }
+    forward(g, request, action, worker, operation, body);
+}
+
+pub(super) fn forward_config(g: &Gateway, request: Request, call: &Call, id: &str, body: Vec<u8>) {
+    match WorkerRecord::load(g.archive.home, id) {
+        Ok(worker) => forward(g, request, Action::Control("/config"), worker, None, body),
+        Err(failure) => call.finish(request, Err(failure)),
+    }
+}
+
+fn forward(
+    g: &Gateway,
+    request: Request,
+    action: Action,
+    worker: WorkerRecord,
+    operation: Option<String>,
+    body: Vec<u8>,
+) {
     let slots = &g.worker_slots;
     let lane = match action {
-        Action::Prompt | Action::PromptImages => Some((
+        Action::Prompt | Action::PromptImages | Action::Control("/config" | "/goal") => Some((
             &slots.prompts,
             MAX_ACTIVE_PROMPTS,
             "too many prompt requests",

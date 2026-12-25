@@ -11,6 +11,7 @@ mod daemon;
 pub(in crate::gateway) mod exec;
 mod goal;
 mod history;
+mod idle;
 mod options;
 pub(in crate::gateway) mod prompt;
 mod questions;
@@ -129,7 +130,7 @@ pub(super) fn run(
             return Err("worker startup cancelled".into());
         }
         // The gateway serves agent-env and may itself be waiting for prompt.lock.
-        let env = prepare_agent(&mut launch, &endpoint, home, &fixture)?;
+        let env = prepare_agent(&mut launch, &endpoint, home, &fixture, None)?;
         let handoff =
             crate::gateway::lifecycle::open_lock(&endpoint.dir.join("prompt.lock"), true)?;
         handoff.lock()?;
@@ -182,6 +183,7 @@ pub(super) fn run(
         } else {
             None
         };
+        let idle_agent = idle::IdleAgent::new(&launch.session, &fixture);
         let mut chat = Chat {
             tools_relay,
             log,
@@ -192,6 +194,7 @@ pub(super) fn run(
             fixture,
             session,
             agent: None,
+            idle_agent,
             pending: BTreeMap::new(),
             exec_commands: exec::Commands::default(),
             current: None,
@@ -421,6 +424,7 @@ fn prepare_agent(
     endpoint: &Endpoint,
     home: &Path,
     fixture: &str,
+    fresh: Option<idle::AgentEnv>,
 ) -> Result<Option<PreparedAgent>> {
     if matches!(fixture, "1" | "2") {
         return Ok(None);
@@ -431,7 +435,7 @@ fn prepare_agent(
     }
     let prepared = crate::launch::prepare_for_worker(&definition, workspace, mode, target)?;
     let owner = super::terminal::Worker::new(launch, endpoint, home)?;
-    let (mut env, projected) = owner.env()?;
+    let (mut env, projected) = owner.env(fresh)?;
     if !prepared.environment.is_empty() {
         let mut shared: std::collections::BTreeSet<String> = env
             .remove("AGENTPACK_SHARED_ENV")
@@ -467,6 +471,7 @@ struct Chat<'a> {
     home: &'a Path,
     endpoint: &'a Endpoint,
     agent: Option<Agent>,
+    idle_agent: idle::IdleAgent,
     session: String,
     fixture: String,
     replay: Vec<Value>,
@@ -496,7 +501,7 @@ struct Chat<'a> {
     crew_from: i64,
 }
 impl Chat<'_> {
-    fn connect(&mut self) -> Result<()> {
+    fn connect(&mut self, fresh: Option<idle::AgentEnv>) -> Result<()> {
         self.agent = None;
         if let Some(relay) = &self.tools_relay {
             relay.revoke();
@@ -513,7 +518,13 @@ impl Chat<'_> {
         if self.fixture == "2" {
             self.replay = replay_fixture()?;
         }
-        let env = prepare_agent(self.launch, self.endpoint, self.home, &self.fixture)?;
+        let env = prepare_agent(
+            self.launch,
+            self.endpoint,
+            self.home,
+            &self.fixture,
+            fresh,
+        )?;
         self.start(env, true)
     }
     /// Stages the skills this chat's MCP servers publish. The first chat with a set of servers waits
@@ -548,7 +559,7 @@ impl Chat<'_> {
                 false => Err("MCP skills refused".into()),
             }
         };
-        if known.as_deref() == Some(set.as_str()) {
+        if self.idle_agent.sleeping || known.as_deref() == Some(set.as_str()) {
             thread::spawn(move || {
                 if ask(Duration::from_secs(60)).is_err() {
                     failure("worker.mcp_skills", 502, "");
@@ -608,6 +619,7 @@ impl Chat<'_> {
                 &self.session,
                 &mut self.log,
                 self.tools_relay.as_ref(),
+                self.idle_agent.sleeping,
             )?;
             native_owner(self.log.db, &self.launch.session, &agent.session, true)?;
             self.session.clone_from(&agent.session);
@@ -622,7 +634,7 @@ impl Chat<'_> {
                 self.sign_in_lost = false;
             }
         }
-        execute(self.log.db,DB_EXEC,&[b"UPDATE sessions SET state=json_set(json_remove(state,'$.launch_step'),'$.running',json('true'),'$.exit_code',-1),ended_at=0,conversation_state=?,agent_session_id=?,agent_capabilities=? WHERE id=? AND archived_at=0 AND node_id=(SELECT node_id FROM local_node WHERE id=1)",&text_param(self.log.fold.state.status()),&text_param(&self.session),&text_param(&caps.to_string()),&text_param(&self.log.id)])?;
+        execute(self.log.db,DB_EXEC,&[b"UPDATE sessions SET state=json_set(json_remove(state,'$.launch_step','$.agent_sleeping'),'$.running',json('true'),'$.exit_code',-1),ended_at=0,conversation_state=?,agent_session_id=?,agent_capabilities=? WHERE id=? AND archived_at=0 AND node_id=(SELECT node_id FROM local_node WHERE id=1)",&text_param(self.log.fold.state.status()),&text_param(&self.session),&text_param(&caps.to_string()),&text_param(&self.log.id)])?;
         self.deferred = None;
         if let Err(e) = fs::remove_file(self.endpoint.dir.join("restart_pending")) {
             if e.kind() != io::ErrorKind::NotFound {
@@ -641,6 +653,7 @@ impl Chat<'_> {
                 Err(_) => failure("worker.record_environment", 500, ""),
             }
         }
+        self.idle_agent.awake();
         Ok(())
     }
     fn stale(&mut self) -> Result<bool> {
@@ -678,12 +691,15 @@ impl Chat<'_> {
             self.log
                 .append("turn_end", json!({"stopReason":"cancelled"}))?;
         }
-        self.connect()?;
+        self.connect(None)?;
+        self.remember_restart(key.to_owned());
+        Ok(())
+    }
+    fn remember_restart(&mut self, key: String) {
         if self.restarts.len() == 64 {
             self.restarts.pop_front();
         }
-        self.restarts.push_back(key.to_owned());
-        Ok(())
+        self.restarts.push_back(key);
     }
     fn continue_interrupted(&mut self) -> Result<()> {
         let stamp = self.endpoint.dir.join("resume_at");
@@ -710,7 +726,10 @@ impl Chat<'_> {
                         break;
                     };
                     match agent.frame(&mut self.log) {
-                        Ok(Some(frame)) => self.frame(frame)?,
+                        Ok(Some(frame)) => {
+                            self.idle_agent.activity();
+                            self.frame(frame)?;
+                        }
                         Ok(None) => break,
                         Err(_) => {
                             failure("worker.acp_agent", 500, "");
@@ -724,7 +743,7 @@ impl Chat<'_> {
                                 return Err("agent disconnected".into());
                             }
                             self.restored = true;
-                            if self.connect().is_err() {
+                            if self.connect(None).is_err() {
                                 failure("worker.replace_lost_agent", 500, "");
                                 return Err("agent unavailable".into());
                             }
@@ -768,15 +787,20 @@ impl Chat<'_> {
                     self.log.append("turn_end", json!({"stopReason":reason}))?;
                 }
             }
-            if self.deferred.is_some() && self.idle() {
+            if self.deferred.is_some() && !self.idle_agent.sleeping && self.idle() {
                 let key = self.deferred.take().unwrap();
                 if self.restart(&key).is_err() {
                     failure("worker.restart_when_idle", 500, "");
                 }
             }
             self.drain()?;
+            self.idle_agent_tick();
             let timeout = if self.current.is_some() {
                 Duration::from_millis(12)
+            } else if self.waking_agent() {
+                Duration::from_millis(25)
+            } else if self.idle_agent.sleeping {
+                Duration::from_secs(1)
             } else {
                 Duration::from_millis(100)
             };
@@ -859,6 +883,9 @@ impl Chat<'_> {
                 }
             } else if u.get("_subagent").is_none() && kind == "tool_call" {
                 self.used_tools = true;
+            }
+            if self.log.harness == "claude" {
+                self.idle_agent.observe_claude_tool(&kind, &u);
             }
             let native = if u.get("_subagent").is_none() {
                 match kind.as_str() {

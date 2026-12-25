@@ -684,7 +684,7 @@ pub(in crate::gateway) fn end_worker_session(
     end(
         db,
         id,
-        "json_set(state,'$.running',json('false'),'$.restarting',json('false'),'$.exit_code',?)",
+        "json_set(json_remove(state,'$.agent_sleeping'),'$.running',json('false'),'$.restarting',json('false'),'$.exit_code',?)",
         &integer(code),
     )
 }

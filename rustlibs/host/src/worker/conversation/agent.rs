@@ -459,7 +459,7 @@ impl Agent {
         let capabilities = json!({"protocolVersion":1,"clientCapabilities":{"_meta":{"jetbrains":{"air":{"version":1,"capabilities":["asyncTasks"]}}},"fs":{"readTextFile":true,"writeTextFile":true},"terminal":true,"elicitation":{"form":{},"url":{}},"session":{"configOptions":{"boolean":{}},"notices":{},"compaction":{}},"subagents":{}}});
         let init = if let Some(log) = log.as_deref_mut() {
             crate::gateway::sessions::launch_step(log.db, &log.id, "handshake")?;
-            agent.rpc("initialize", capabilities, log)?
+            agent.rpc("initialize", capabilities, log, false)?
         } else {
             agent.probe_rpc("initialize", capabilities, deadline)?
         };
@@ -479,7 +479,7 @@ impl Agent {
             }
             let params = json!({"methodId":method});
             if let Some(log) = log {
-                agent.rpc("authenticate", params, log)?;
+                agent.rpc("authenticate", params, log, false)?;
             } else {
                 agent.probe_rpc("authenticate", params, deadline)?;
             }
@@ -538,6 +538,7 @@ impl Agent {
         load: &str,
         log: &mut store::Log,
         relay: Option<&relay::Relay>,
+        resume_only: bool,
     ) -> Result<Self> {
         let info = &launch.session;
         let target = field(info, "harness");
@@ -608,7 +609,7 @@ impl Agent {
             }
             params["sessionId"] = json!(load);
             agent.session = load.into();
-            agent.rpc("session/load", params, log)?
+            agent.rpc("session/load", params, log, !resume_only)?
         } else {
             let method = if fork.is_empty() {
                 "session/new"
@@ -619,14 +620,14 @@ impl Agent {
                 params["sessionId"] = json!(fork);
                 "session/fork"
             };
-            let mut result = agent.rpc(method, params.clone(), log)?;
+            let mut result = agent.rpc(method, params.clone(), log, false)?;
             agent.session = field(&result, "sessionId").into();
             if agent.session.is_empty() || agent.session == *fork {
                 return Err("invalid native session ID".into());
             }
             if !fork.is_empty() && agent.capabilities["loadSession"] == true {
                 params["sessionId"] = json!(agent.session);
-                let loaded = agent.rpc("session/load", params, log)?;
+                let loaded = agent.rpc("session/load", params, log, true)?;
                 for key in ["configOptions", "modes"] {
                     if let Some(value) = loaded.get(key) {
                         result[key] = value.clone();
@@ -711,7 +712,7 @@ impl Agent {
             return Err("unavailable config".into());
         }
         let (method, params) = self.config_call(key, value);
-        let result = self.rpc(method, params, log)?;
+        let result = self.rpc(method, params, log, false)?;
         self.permission.select(key, value);
         if key == "mode" {
             config["modes"]["currentModeId"] = value.clone();
@@ -1029,9 +1030,15 @@ impl Agent {
         }
         Some((kind, u))
     }
-    fn rpc(&mut self, method: &str, params: Value, log: &mut store::Log) -> Result<Value> {
+    fn rpc(
+        &mut self,
+        method: &str,
+        params: Value,
+        log: &mut store::Log,
+        load_fallback: bool,
+    ) -> Result<Value> {
         let replay = method != "session/load" || log.seq == 0;
-        let fallback = (method == "session/load" && !replay).then(|| params.clone());
+        let fallback = (load_fallback && method == "session/load" && !replay).then(|| params.clone());
         let id = self.request(method, params)?;
         let deadline = Instant::now() + Duration::from_secs(120);
         loop {
@@ -1055,7 +1062,7 @@ impl Agent {
                         if let Some(mut new_params) = fallback {
                             new_params.as_object_mut().unwrap().remove("sessionId");
                             self.session.clear();
-                            let new = self.rpc("session/new", new_params, log)?;
+                            let new = self.rpc("session/new", new_params, log, false)?;
                             self.session = field(&new, "sessionId").into();
                             if self.session.is_empty() {
                                 return Err("invalid native session ID".into());

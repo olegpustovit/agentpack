@@ -584,7 +584,7 @@ pub(super) fn upload(g: &mut Gateway, req: &mut Request, call: &Call) -> Result<
         let saved = blobs::save(g.db, &dir, &data)?;
         return Ok(json_response(format!("{saved}\n")));
     }
-    forward(g, &id, req.method(), "/blobs", &data)
+    forward(g.archive.home, &id, req.method(), "/blobs", &data)
 }
 fn body(req: &mut Request) -> Result<Vec<u8>, Failure> {
     let mut data = Vec::new();
@@ -762,88 +762,106 @@ pub(super) fn prompt(g: &mut Gateway, mut req: Request, call: &Call) {
     }
 }
 
-pub(super) fn config(g: &mut Gateway, req: &mut Request, call: &Call) -> Result<Reply, Failure> {
-    let id = session_id(call)?;
-    let data = body(req)?;
-    if !writable(g, call, &id)? {
-        return forward(g, &id, req.method(), "/config", &data);
-    }
-    let p: Value = serde_json::from_slice(&data).map_err(|_| (400, "invalid request"))?;
-    if !controls::valid_config(&p) {
-        return Err((400, "valid key and value are required"));
-    }
-    let patch = serde_json::json!({(p["key"].as_str().unwrap()):p["value"]});
-    let updated=integer_query(g.db,b"UPDATE sessions SET wanted_config=json_patch(wanted_config,?) WHERE id=? AND node_id=(SELECT node_id FROM local_node WHERE id=1) AND archived_at=0 AND (ended_at<>0 OR conversation_state='starting') RETURNING 1",&[&text_param(&patch.to_string()),&text_param(&id)]).map_err(|_|HISTORY_ERROR)?;
-    if updated.is_none() {
+pub(super) fn config(g: &mut Gateway, mut req: Request, call: &Call) {
+    let prepared = (|| {
+        let id = session_id(call)?;
+        let data = body(&mut req)?;
+        if !writable(g, call, &id)? {
+            return Ok(Some((id, data)));
+        }
+        let p: Value = serde_json::from_slice(&data).map_err(|_| (400, "invalid request"))?;
+        if !controls::valid_config(&p) {
+            return Err((400, "valid key and value are required"));
+        }
+        let patch = serde_json::json!({(p["key"].as_str().unwrap()):p["value"]});
+        let updated=integer_query(g.db,b"UPDATE sessions SET wanted_config=json_patch(wanted_config,?) WHERE id=? AND node_id=(SELECT node_id FROM local_node WHERE id=1) AND archived_at=0 AND (ended_at<>0 OR conversation_state='starting') RETURNING 1",&[&text_param(&patch.to_string()),&text_param(&id)]).map_err(|_|HISTORY_ERROR)?;
+        if updated.is_some() {
+            return Ok(None);
+        }
         worker_conversation::authorize(g.db, &id, call.arg("node"), call, false)?;
-        return forward(g, &id, req.method(), "/config", &data);
+        Ok(Some((id, data)))
+    })();
+    match prepared {
+        Ok(Some((id, data))) => worker_conversation::forward_config(g, req, call, &id, data),
+        Ok(None) => call.finish(req, Ok(json_response("{\"accepted\":true}\n".into()))),
+        Err(failure) => call.finish(req, Err(failure)),
     }
-    Ok(json_response("{\"accepted\":true}\n".into()))
 }
-pub(super) fn control(g: &mut Gateway, req: &mut Request, call: &Call) -> Result<Reply, Failure> {
-    let id = session_id(call)?;
-    let data = body(req)?;
-    worker_conversation::authorize(g.db, &id, call.arg("node"), call, false)?;
-    let path = if call.route.worker.starts_with("/queue/") {
-        let key = call.param("queueId")?;
-        if key.is_empty()
-            || key.len() > 128
-            || !key
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
-        {
-            return Err((404, "not found"));
-        }
-        call.route.worker.replace("{queueId}", &key)
-    } else {
-        "/goal".to_string()
-    };
-    let (status, body) = forward_raw(g, &id, req.method(), &path, &data)?;
-    // A worker that lost the goal (for example one predating row restore) answers "no goal is set"
-    // while the row still shows it: clear the row and tell a native-goal agent to stop it too.
-    if req.method() == &Method::Delete
-        && path == "/goal"
-        && status == 404
-        && std::str::from_utf8(&body).is_ok_and(|s| s.trim() == "no goal is set")
-    {
-        if let Some(goal) = saved_sessions::lookup(g.db, &id, false, "")?
-            .and_then(|session| session.goal)
-            .filter(|goal| goal.state != "cleared")
-        {
-            if goal.engine == "native" {
-                let (code, _) = forward_raw(
-                    g,
-                    &id,
-                    &Method::Post,
-                    "/prompt",
-                    br#"{"text":"/goal clear"}"#,
-                )?;
-                if code != 200 {
-                    return Err(FORWARD);
-                }
+pub(super) fn control(g: &mut Gateway, mut req: Request, call: &Call) {
+    let prepared = (|| {
+        let id = session_id(call)?;
+        let data = body(&mut req)?;
+        worker_conversation::authorize(g.db, &id, call.arg("node"), call, false)?;
+        let path = if call.route.worker.starts_with("/queue/") {
+            let key = call.param("queueId")?;
+            if key.is_empty()
+                || key.len() > 128
+                || !key
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+            {
+                return Err((404, "not found"));
             }
-            transaction(g.db, true, |db| {
-                exec(
-                    db,
-                    &[
-                        b"UPDATE sessions SET goal='' WHERE id=? AND archived_at=0 AND node_id=(SELECT node_id FROM local_node WHERE id=1)",
-                        &text_param(&id),
-                    ],
-                )
-            })?;
-            return Ok(json_response("{\"accepted\":true}\n".into()));
+            call.route.worker.replace("{queueId}", &key)
+        } else {
+            "/goal".to_string()
+        };
+        Ok((id, data, path))
+    })();
+    let (id, data, path) = match prepared {
+        Ok(prepared) => prepared,
+        Err(failure) => return call.finish(req, Err(failure)),
+    };
+    let method = req.method().clone();
+    call.background(g, req, move |home, _| {
+        let (status, body) = forward_raw(home, &id, &method, &path, &data)?;
+        // A worker that lost the goal (for example one predating row restore) answers "no goal is set"
+        // while the row still shows it: clear the row and tell a native-goal agent to stop it too.
+        if method == Method::Delete
+            && path == "/goal"
+            && status == 404
+            && std::str::from_utf8(&body).is_ok_and(|s| s.trim() == "no goal is set")
+        {
+            let mut db = sessions::connection().map_err(|_| HISTORY_ERROR)?;
+            if let Some(goal) = saved_sessions::lookup(&mut db, &id, false, "")?
+                .and_then(|session| session.goal)
+                .filter(|goal| goal.state != "cleared")
+            {
+                if goal.engine == "native" {
+                    let (code, _) = forward_raw(
+                        home,
+                        &id,
+                        &Method::Post,
+                        "/prompt",
+                        br#"{"text":"/goal clear"}"#,
+                    )?;
+                    if code != 200 {
+                        return Err(FORWARD);
+                    }
+                }
+                transaction(&mut db, true, |db| {
+                    exec(
+                        db,
+                        &[
+                            b"UPDATE sessions SET goal='' WHERE id=? AND archived_at=0 AND node_id=(SELECT node_id FROM local_node WHERE id=1)",
+                            &text_param(&id),
+                        ],
+                    )
+                })?;
+                return Ok(json_response("{\"accepted\":true}\n".into()));
+            }
         }
-    }
-    Ok(forward_reply(status, body))
+        Ok(forward_reply(status, body))
+    });
 }
 fn forward_raw(
-    g: &Gateway,
+    home: &Path,
     id: &str,
     method: &Method,
     path: &str,
     data: &[u8],
 ) -> Result<(u16, Vec<u8>), Failure> {
-    let worker = WorkerRecord::load(g.archive.home, id)?;
+    let worker = WorkerRecord::load(home, id)?;
     let url = format!("http://{}/conversation{path}", worker.address);
     let token = format!("Bearer {}", worker.secret);
     let client = lifecycle::local_client(Duration::from_secs(30));
@@ -887,16 +905,15 @@ fn forward_reply(status: u16, body: Vec<u8>) -> Reply {
     )
 }
 fn forward(
-    g: &Gateway,
+    home: &Path,
     id: &str,
     method: &Method,
     path: &str,
     data: &[u8],
 ) -> Result<Reply, Failure> {
-    let (status, body) = forward_raw(g, id, method, path, data)?;
+    let (status, body) = forward_raw(home, id, method, path, data)?;
     Ok(forward_reply(status, body))
 }
-
 #[cfg(unix)]
 fn linked_file(root: &Path, rel: &Path) -> io::Result<std::fs::File> {
     use nix::{
@@ -1216,7 +1233,7 @@ impl Message {
             })
             .collect()
     }
-    fn queue(&self, g: &mut Gateway, id: &str, images: Vec<Vec<u8>>) -> Result<Reply, Failure> {
+    fn queue(&self, delivery: &MessageDelivery, db: &mut Handle, id: &str, images: Vec<Vec<u8>>) -> Result<Reply, Failure> {
         use serde_json::json;
         let mut from = json!({"task":self.task,"kind":self.kind,"session":self.from_session});
         for (key, value) in [
@@ -1234,21 +1251,26 @@ impl Message {
         let mut data = json!({"text":self.envelope(),"steer":self.kind=="ask"&&self.send_now});
         let mut path = "prompt";
         if !images.is_empty() {
-            let dir = session_dir(g.archive.home, id)?;
+            let dir = session_dir(&delivery.home, id)?;
             let mut refs = vec![];
             for (image, bytes) in self.images.iter().zip(images) {
-                let saved = blobs::save(g.db, &dir, &bytes)?;
+                let saved = blobs::save(db, &dir, &bytes)?;
                 refs.push(json!({"sha":saved["sha"],"name":image.name}));
             }
             data["images"] = json!(refs);
             path = "prompt/images";
         }
-        if let Some(_lock) = handoff(g, id)? {
-            let mut item = prompts::parse(&data, path.ends_with("images"), &self.operation)?;
-            item["from"] = from;
-            return append_starting(g, id, &self.operation, Some(item));
-        }
-        let record = WorkerRecord::load(g.archive.home, id)?;
+        let record = match WorkerRecord::load(&delivery.home, id) {
+            Ok(record) => record,
+            Err(_) => {
+                let mut item = prompts::parse(&data, path.ends_with("images"), &self.operation)?;
+                item["from"] = from.clone();
+                if let Some(reply) = delivery.starting(id, &self.operation, Some(item))? {
+                    return Ok(reply);
+                }
+                WorkerRecord::load(&delivery.home, id)?
+            }
+        };
         let mut response = lifecycle::local_client(Duration::from_secs(30))
             .post(format!("http://{}/conversation/{path}", record.address))
             .header("Authorization", format!("Bearer {}", record.secret))
@@ -1271,146 +1293,199 @@ impl Message {
     }
 }
 
-pub(super) fn message(g: &mut Gateway, req: &mut Request, call: &Call) -> Result<Reply, Failure> {
-    const ERROR: Failure = (500, "task unavailable");
-    const MISSING_TASK: Failure = (410, "task not found");
-    const LIMIT: u64 = 12 << 20;
-    let mut body = Vec::new();
-    req.as_reader()
-        .take(LIMIT + 1)
-        .read_to_end(&mut body)
-        .map_err(|_| (400, "invalid request"))?;
-    if body.len() as u64 > LIMIT {
-        return Err((413, "message too large"));
-    }
-    let mut msg: Message = serde_json::from_slice(&body).map_err(|_| (400, "invalid request"))?;
-    msg.text = msg.text.trim().into();
-    let images = msg.validate()?;
-    let id = session_id(call)?;
-    let unavailable = writable(g, call, &id)?;
-    let session = text_param(&id);
-    let stopped = unavailable
-        && integer_query(
-            g.db,
-            b"SELECT ended_at<>0 FROM sessions WHERE id=?",
-            &[&session],
-        )
-        .map_err(|_| ERROR)?
-            == Some(1);
-    let task = text_param(&msg.task);
-    let source = text_param(&msg.from_session);
-    let text = text_param(&msg.text);
-    let operation = text_param(&msg.operation);
-    let now = integer(now_ms()? * 1_000_000);
-    let accepted = || Ok(json_response("{\"accepted\":true}".into()));
-    match msg.kind.as_str() {
-        "status" => {
-            execute(g.db,DB_EXEC,&[b"UPDATE agent_tasks SET state='working',result=coalesce(nullif(?,''),result),updated_at=? WHERE id=? AND role='out' AND from_session=? AND to_session=? AND state IN ('submitted','working')",&text,&now,&task,&session,&source]).map_err(|_|ERROR)?;
+#[derive(Clone)]
+struct MessageDelivery {
+    home: PathBuf,
+    sender: mesh::Sender,
+    events: events::Hub,
+}
+
+pub(super) fn message(g: &mut Gateway, mut req: Request, call: &Call) {
+    let prepared = (|| {
+        const LIMIT: u64 = 12 << 20;
+        let mut body = Vec::new();
+        req.as_reader()
+            .take(LIMIT + 1)
+            .read_to_end(&mut body)
+            .map_err(|_| (400, "invalid request"))?;
+        if body.len() as u64 > LIMIT {
+            return Err((413, "message too large"));
         }
-        "ask" => {
-            let since = integer_query(
-                g.db,
-                b"SELECT last_seq FROM sessions WHERE id=?",
+        let mut msg: Message = serde_json::from_slice(&body).map_err(|_| (400, "invalid request"))?;
+        msg.text = msg.text.trim().into();
+        let images = msg.validate()?;
+        let id = session_id(call)?;
+        writable(g, call, &id)?;
+        Ok((id, msg, images))
+    })();
+    let (id, msg, images) = match prepared {
+        Ok(prepared) => prepared,
+        Err(failure) => return call.finish(req, Err(failure)),
+    };
+    let delivery = MessageDelivery {
+        home: g.archive.home.to_owned(),
+        sender: g.mesh.sender.clone(),
+        events: g.events.clone(),
+    };
+    call.background(g, req, move |_, _| delivery.deliver(id, msg, images));
+}
+
+impl MessageDelivery {
+    fn starting(&self, id: &str, key: &str, item: Option<Value>) -> Result<Option<Reply>, Failure> {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let (id, key) = (id.to_owned(), key.to_owned());
+        self.sender.post(Box::new(move |g, _| {
+            let result = (|| {
+                let Some(_lock) = handoff(g, &id)? else { return Ok(None) };
+                append_starting(g, &id, &key, item).map(Some)
+            })();
+            let _ = tx.send(result);
+        }));
+        rx.recv_timeout(Duration::from_secs(30)).map_err(|_| FORWARD)?
+    }
+
+    fn deliver(&self, id: String, msg: Message, images: Vec<Vec<u8>>) -> Result<Reply, Failure> {
+        use std::{hash::{DefaultHasher, Hash, Hasher}, sync::Mutex};
+        const ERROR: Failure = (500, "task unavailable");
+        const MISSING_TASK: Failure = (410, "task not found");
+        // Serialize the state transitions of a task while its message reaches the worker.
+        static TASK_LOCKS: [Mutex<()>; 64] = [const { Mutex::new(()) }; 64];
+        let mut hash = DefaultHasher::new();
+        msg.task.hash(&mut hash);
+        let _task = TASK_LOCKS[hash.finish() as usize % TASK_LOCKS.len()].lock().map_err(|_| ERROR)?;
+        let db = &mut sessions::connection().map_err(|_| ERROR)?;
+        let session = text_param(&id);
+        let stopped = integer_query(
+                db,
+                b"SELECT ended_at<>0 FROM sessions WHERE id=?",
                 &[&session],
             )
             .map_err(|_| ERROR)?
-            .ok_or(MISSING)?;
-            let exists=integer_query(g.db,b"SELECT CASE WHEN operation=? THEN 1 WHEN state='input_required' THEN 0 ELSE -1 END FROM agent_tasks WHERE id=? AND role='in'",&[&operation,&task]).map_err(|_|ERROR)?;
-            match exists {
-                Some(-1) => return Err((409, "task is not waiting for an answer")),
-                Some(1) => return accepted(),
-                _ => {}
+                == Some(1);
+        let task = text_param(&msg.task);
+        let source = text_param(&msg.from_session);
+        let text = text_param(&msg.text);
+        let operation = text_param(&msg.operation);
+        let now = integer(now_ms()? * 1_000_000);
+        let accepted = || Ok(json_response("{\"accepted\":true}".into()));
+        match msg.kind.as_str() {
+            "status" => {
+                execute(db,DB_EXEC,&[b"UPDATE agent_tasks SET state='working',result=coalesce(nullif(?,''),result),updated_at=? WHERE id=? AND role='out' AND from_session=? AND to_session=? AND state IN ('submitted','working')",&text,&now,&task,&session,&source]).map_err(|_|ERROR)?;
             }
-            let answer = msg.queue(g, &id, images)?;
-            if answer.status_code().0 != 200 {
-                return Ok(answer);
+            "ask" => {
+                let since = integer_query(
+                    db,
+                    b"SELECT last_seq FROM sessions WHERE id=?",
+                    &[&session],
+                )
+                .map_err(|_| ERROR)?
+                .ok_or(MISSING)?;
+                let exists=integer_query(db,b"SELECT CASE WHEN operation=? THEN 1 WHEN state='input_required' THEN 0 ELSE -1 END FROM agent_tasks WHERE id=? AND role='in'",&[&operation,&task]).map_err(|_|ERROR)?;
+                match exists {
+                    Some(-1) => return Err((409, "task is not waiting for an answer")),
+                    Some(1) => return accepted(),
+                    _ => {}
+                }
+                let uncertain = match msg.queue(self, db, &id, images) {
+                    Ok(answer) if answer.status_code().0 == 200 => false,
+                    Ok(answer) => return Ok(answer),
+                    // The worker can still take the request after a local timeout. Keep
+                    // both task rows so that a late turn and reply can be matched.
+                    Err(FORWARD) => true,
+                    Err(failure) => return Err(failure),
+                };
+                let context = if msg.context.is_empty() {
+                    &msg.task
+                } else {
+                    &msg.context
+                };
+                execute(db,DB_EXEC,&[br#"INSERT INTO agent_tasks(id,role,context_id,from_session,from_node,to_session,state,request,hops,since_seq,operation,delivered,created_at,updated_at)
+     VALUES (?,'in',?,?,?,?,'submitted',?,?,?,?,1,?,?) ON CONFLICT(id,role) DO UPDATE SET state=excluded.state,request=excluded.request,result='',result_images=NULL,
+     since_seq=excluded.since_seq,operation=excluded.operation,delivered=1,updated_at=excluded.updated_at"#,&task,&text_param(context),&source,&text_param(&msg.from_node),&session,&text,&integer(msg.hops),&integer(since),&operation,&now,&now]).map_err(|_|ERROR)?;
+                if uncertain {
+                    self.events.emit(events::Message::topic("agent-tasks"));
+                    return Ok(json_response(r#"{"accepted":true,"delivery":"unconfirmed"}"#.into()).with_status_code(202));
+                }
             }
-            let context = if msg.context.is_empty() {
-                &msg.task
-            } else {
-                &msg.context
-            };
-            execute(g.db,DB_EXEC,&[br#"INSERT INTO agent_tasks(id,role,context_id,from_session,from_node,to_session,state,request,hops,since_seq,operation,delivered,created_at,updated_at)
- VALUES (?,'in',?,?,?,?,'submitted',?,?,?,?,1,?,?) ON CONFLICT(id,role) DO UPDATE SET state=excluded.state,request=excluded.request,result='',result_images=NULL,
- since_seq=excluded.since_seq,operation=excluded.operation,delivered=1,updated_at=excluded.updated_at"#,&task,&text_param(context),&source,&text_param(&msg.from_node),&session,&text,&integer(msg.hops),&integer(since),&operation,&now,&now]).map_err(|_|ERROR)?;
-        }
-        "reply" => {
-            let canceled=integer_query(g.db,b"SELECT state='canceled' FROM agent_tasks WHERE id=? AND role='out' AND from_session=? AND to_session=?",&[&task,&session,&source]).map_err(|_|ERROR)?.ok_or(MISSING_TASK)?;
-            if canceled == 1 {
-                return accepted();
-            }
-            // While the asking agent waits for this task, its reply is stored and queued after the wait.
-            let held = !stopped && {
-                let (sender, chat, message, images) = (g.mesh.sender.clone(), id.clone(), msg.clone(), images.clone());
-                mcp::tasks::hold(&msg.task, Box::new(move |taken| {
-                    sender.post(Box::new(move |g, _| {
-                        let (mut message, mut images) = (message, images);
+            "reply" => {
+                let canceled=integer_query(db,b"SELECT state='canceled' FROM agent_tasks WHERE id=? AND role='out' AND from_session=? AND to_session=?",&[&task,&session,&source]).map_err(|_|ERROR)?.ok_or(MISSING_TASK)?;
+                if canceled == 1 {
+                    return accepted();
+                }
+                // While the asking agent waits for this task, its reply is stored and queued after the wait.
+                let held = !stopped && {
+                    let (delivery, chat, mut message, mut images) = (self.clone(), id.clone(), msg.clone(), images.clone());
+                    mcp::tasks::hold(&msg.task, Box::new(move |taken| {
                         if taken {
                             message.text = mcp::tasks::TAKEN_REPLY.into();
                             message.images.clear();
                             images.clear();
                         }
-                        if !message.queue(g, &chat, images).is_ok_and(|a| a.status_code().0 == 200) {
-                            g.logs.hook.fail_msg("queue a reply no wait took");
+                        let delivered = sessions::connection().ok().and_then(|mut db| {
+                            message.queue(&delivery, &mut db, &chat, images).ok()
+                        }).is_some_and(|reply| reply.status_code().0 == 200);
+                        if !delivered {
+                            delivery.sender.post(Box::new(|g, _| g.logs.hook.fail_msg("queue a reply no wait took")));
                         }
                     }))
-                }))
-            };
-            if !stopped && !held {
-                let answer = msg.queue(g, &id, images)?;
-                if answer.status_code().0 != 200 {
-                    return Ok(answer);
-                }
-            }
-            execute(g.db,DB_EXEC,&[b"UPDATE agent_tasks SET state=?,result=?,updated_at=? WHERE id=? AND role='out'",&text_param(&msg.state),&text,&now,&task]).map_err(|_|ERROR)?;
-            if stopped {
-                g.events.emit(events::Message::topic("agent-tasks"));
-                return Err((409, "the asking chat is stopped"));
-            }
-        }
-        _ => {
-            let mut pending = None;
-            bound_rows(g.db,DB_PREPARE,b"SELECT state,since_seq,operation FROM agent_tasks WHERE id=? AND role='in' AND to_session=? AND from_session=?",&[&task,&session,&source],3,|r|{pending=Some((db_string(r)?,take_integer(r)?,db_string(r)?));Ok(())}).map_err(|_|ERROR)?;
-            let (state, since, key) = pending.ok_or(MISSING_TASK)?;
-            if !matches!(state.as_str(), "submitted" | "working" | "input_required") {
-                return Err((409, "task already ended"));
-            }
-            execute(g.db, DB_EXEC, &[
-                b"UPDATE agent_tasks SET state='canceled',delivered=1,updated_at=? WHERE id=? AND role='in'", &now,&task
-            ]).map_err(|_|ERROR)?;
-            // An intervening prompt or turn end means this task no longer owns the turn.
-            let active=integer_query(g.db,br#"SELECT seq=(SELECT max(seq) FROM conversation_events
-                WHERE session_id=?1 AND kind IN ('prompt','turn_end')) FROM conversation_events
-                WHERE session_id=?1 AND seq>?2 AND kind='prompt' AND json_extract(body,'$.payload.from.task')=?3
-                ORDER BY seq DESC LIMIT 1"#,&[&session,&integer(since),&task]).map_err(|_|ERROR)?;
-            if !stopped && sessions::valid_operation_id(&key) {
-                let response = match active {
-                    Some(1) => Some(forward(g, &id, &Method::Post, "/cancel", b"{}")?),
-                    Some(_) => None,
-                    None => {
-                        if let Some(_lock) = handoff(g, &id)? {
-                            Some(append_starting(g, &id, &key, None)?)
-                        } else {
-                            Some(forward(
-                                g,
-                                &id,
-                                &Method::Delete,
-                                &format!("/queue/{key}"),
-                                b"",
-                            )?)
-                        }
-                    }
                 };
-                if let Some(response) =
-                    response.filter(|r| !matches!(r.status_code().0, 200 | 404 | 409))
-                {
-                    return Ok(response);
+                if !stopped && !held {
+                    let answer = msg.queue(self, db, &id, images)?;
+                    if answer.status_code().0 != 200 {
+                        return Ok(answer);
+                    }
+                }
+                execute(db,DB_EXEC,&[b"UPDATE agent_tasks SET state=?,result=?,updated_at=? WHERE id=? AND role='out' AND state<>'canceled'",&text_param(&msg.state),&text,&now,&task]).map_err(|_|ERROR)?;
+                if stopped {
+                    self.events.emit(events::Message::topic("agent-tasks"));
+                    return Err((409, "the asking chat is stopped"));
+                }
+            }
+            _ => {
+                let mut pending = None;
+                bound_rows(db,DB_PREPARE,b"SELECT state,since_seq,operation FROM agent_tasks WHERE id=? AND role='in' AND to_session=? AND from_session=?",&[&task,&session,&source],3,|r|{pending=Some((db_string(r)?,take_integer(r)?,db_string(r)?));Ok(())}).map_err(|_|ERROR)?;
+                let (state, since, key) = pending.ok_or(MISSING_TASK)?;
+                if !matches!(state.as_str(), "submitted" | "working" | "input_required") {
+                    return Err((409, "task already ended"));
+                }
+                execute(db, DB_EXEC, &[
+                    b"UPDATE agent_tasks SET state='canceled',delivered=1,updated_at=? WHERE id=? AND role='in'", &now,&task
+                ]).map_err(|_|ERROR)?;
+                // An intervening prompt or turn end means this task no longer owns the turn.
+                let active=integer_query(db,br#"SELECT seq=(SELECT max(seq) FROM conversation_events
+                    WHERE session_id=?1 AND kind IN ('prompt','turn_end')) FROM conversation_events
+                    WHERE session_id=?1 AND seq>?2 AND kind='prompt' AND json_extract(body,'$.payload.from.task')=?3
+                    ORDER BY seq DESC LIMIT 1"#,&[&session,&integer(since),&task]).map_err(|_|ERROR)?;
+                if !stopped && sessions::valid_operation_id(&key) {
+                    let response = match active {
+                        Some(1) => Some(forward(
+                            &self.home, &id, &Method::Post, "/cancel",
+                            serde_json::json!({"operation_id":key}).to_string().as_bytes(),
+                        )?),
+                        Some(_) => None,
+                        None => {
+                            let waiting = if WorkerRecord::load(&self.home, &id).is_err() {
+                                self.starting(&id, &key, None)?
+                            } else {
+                                None
+                            };
+                            Some(match waiting {
+                                Some(reply) => reply,
+                                None => forward(&self.home, &id, &Method::Delete, &format!("/queue/{key}"), b"")?,
+                            })
+                        }
+                    };
+                    if let Some(response) =
+                        response.filter(|r| !matches!(r.status_code().0, 200 | 404 | 409))
+                    {
+                        return Ok(response);
+                    }
                 }
             }
         }
+        self.events.emit(events::Message::topic("agent-tasks"));
+        accepted()
     }
-    g.events.emit(events::Message::topic("agent-tasks"));
-    accepted()
 }
 
 // Header values must be ASCII: a reply from an agent named "codex → review" was a 502.

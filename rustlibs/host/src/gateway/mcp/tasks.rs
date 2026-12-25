@@ -322,13 +322,16 @@ fn deliver(
     id: &str,
     message: &Value,
     wait: Duration,
-) -> Result<(), (u16, String)> {
+) -> Result<bool, (u16, String)> {
     match post_while_starting(ctx, node, id, "/conversation/message", message, wait) {
         Err((404, m)) if !node.is_empty() && m.contains("404 page not found") => Err((
             404,
             "that machine's agentpack cannot receive agent messages yet; update it".into(),
         )),
-        result => result.map(|_| ()),
+        result => result.map(|body| {
+            !serde_json::from_slice::<Value>(&body)
+                .is_ok_and(|value| value["delivery"] == "unconfirmed")
+        }),
     }
 }
 
@@ -481,14 +484,20 @@ pub(super) fn ask(
         ("send_now", send_now.into()),
         ("operation", format!("{task}-a-{now}").into()),
     ]);
-    if let Err((_, e)) = deliver(ctx, &node, to, &body, WAIT_MAX) {
-        let _ = ctx.exec(
-            "DELETE FROM agent_tasks WHERE id=? AND role='out'",
-            vec![t(&task)],
-        );
-        return Err(e);
+    match deliver(ctx, &node, to, &body, WAIT_MAX) {
+        Ok(true) => Ok(json!({"task_id":task,"context_id":context,"state":"submitted"})),
+        Ok(false) | Err((502 | 503 | 504, _)) => {
+            // A timed-out request can still be queued. Keep its identity for a late reply.
+            Ok(json!({"task_id":task,"context_id":context,"state":"submitted","delivery":"unconfirmed"}))
+        }
+        Err((_, e)) => {
+            let _ = ctx.exec(
+                "DELETE FROM agent_tasks WHERE id=? AND role='out'",
+                vec![t(&task)],
+            );
+            Err(e)
+        }
     }
-    Ok(json!({"task_id": task, "context_id": context, "state": "submitted"}))
 }
 
 fn out_task(
@@ -598,7 +607,7 @@ pub(super) fn cancel(ctx: &Ctx, task: &str) -> Result<Value, String> {
         ("from_node", local.into()),
     ]);
     match deliver(ctx, &node, &to, &body, Duration::ZERO) {
-        Ok(()) | Err((409 | 410, _)) => (), // the other side already forgot or finished it
+        Ok(_) | Err((409 | 410, _)) => (), // the other side already forgot or finished it
         Err((_, e)) => return Err(e),
     }
     ctx.exec(
@@ -895,7 +904,7 @@ fn send_from_answerer(
             .collect::<Vec<_>>(),
     );
     match deliver(&as_answerer, &node, to, &body, Duration::ZERO) {
-        Ok(()) => Ok(()),
+        Ok(_) => Ok(()),
         Err(_) if now_ns() - updated > DELIVERY_WINDOW_NS => Ok(()),
         Err((410, _)) if !reply => Ok(()), // a status for a task its asker does not have
         Err((409 | 410, _)) if reply => Err(ASKER_STOPPED.into()),

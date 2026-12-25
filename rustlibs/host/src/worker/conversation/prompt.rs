@@ -176,7 +176,7 @@ impl Chat<'_> {
         if self.fixture == "1" {
             return Err(REJECTED);
         }
-        if self.idle()
+        if !self.idle_agent.sleeping && self.idle()
             && (self
                 .endpoint
                 .dir
@@ -188,7 +188,7 @@ impl Chat<'_> {
                     false
                 }))
         {
-            self.connect()
+            self.connect(None)
                 .map_err(|_| (409, "could not restart session"))?;
         }
         self.due = None;
@@ -206,6 +206,7 @@ impl Chat<'_> {
             item.as_object_mut().unwrap().remove("steer");
         }
         if self.current.is_none()
+            && !self.idle_agent.sleeping
             && !self.log.fold.state.needs_you
             && self.log.queue.is_empty()
             && key.is_empty()
@@ -467,6 +468,7 @@ impl Chat<'_> {
             || self.steer.is_some()
             || self.log.fold.state.needs_you
             || self.fixture == "1"
+            || self.idle_agent.sleeping
         {
             return Ok(());
         }
@@ -568,7 +570,7 @@ Use "met" only when the audit shows the goal is fully achieved, "blocked" only w
                 self.log.append("notice",json!({"sessionUpdate":"notice","severity":"warning","title":"The agent stopped unexpectedly","description":"Restarting it on the same conversation."}))?;
             }
             publish_private(&self.endpoint.dir.join("restart_pending"), b"")?;
-            self.connect()
+            self.connect(None)
                 .inspect_err(|_| failure("worker.replace_lost_agent", 500, ""))?;
             if oversized && self.agent.as_ref().is_some_and(|a| a.repaired) {
                 self.log.append("queued_prompt",json!({"queueId":token()?,"text":{"text":"Codex reloaded after an oversized tool call blocked the last turn. Continue where you left off. Check the original tool result before retrying changes, and use smaller chunks or files."}}))?;
