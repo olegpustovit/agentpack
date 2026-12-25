@@ -583,12 +583,10 @@ fn project_server(
     }
     if !login.is_empty() {
         // A manifest may name the login by its label.
-        login = super::scalar(
-            db,
-            b"SELECT id FROM mcp_credentials WHERE account=? AND (id=? OR label=?)",
-            &[&text_param(email), &text_param(&login), &text_param(&login)],
-        )?
-        .unwrap_or_default();
+        let choices = super::super::credentials::mcp::credential_choices(db, email)?;
+        login = choices.iter().find(|c| c.id == login)
+            .or_else(|| choices.iter().find(|c| c.label == login))
+            .map(|choice| choice.id.clone()).unwrap_or_default();
     }
     fields.retain(|key, field| {
         let empty = field.is_null()

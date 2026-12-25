@@ -378,6 +378,39 @@ fn recorded_integration_credentials_mcp() {
 }
 
 #[test]
+fn mcp_oauth_reconnect_preserves_binding_and_prefers_connected() {
+    let Some((test, mut db)) = Gateway::new("mcp-reconnect-node") else { return };
+    let (_oauth, origin) = oauth_server();
+    let url = format!("{origin}/mcp");
+    sql(&mut db, &format!(r#"INSERT INTO mcp_credentials(id,match,kind,label,account,state,created_at)
+        VALUES ('old-binding','{url}','oauth','Fixture','owner@example.com','{{"status":"expired","generation":5}}',1),
+               ('recent-connection','{url}','oauth','Fixture','owner@example.com','{{"status":"connected","generation":1}}',2);
+        INSERT INTO mcp_credential_approvals(credential_id,module,created_at) VALUES('old-binding','fixture/module',1);"#));
+    let (_server, address, secret) = test.serve(&[]);
+    let index = || -> Value {
+        serde_json::from_slice(&fs::read(test.replay.home.join("mcp-credentials.json")).unwrap()).unwrap()
+    };
+    assert_eq!(index()["credentials"][0]["id"], "recent-connection");
+
+    let started = api(address, &secret, "", "POST", "/api/mcp/logins",
+        &json!({"url":url,"label":"fixture"}).to_string());
+    assert_eq!(started.status, 200);
+    let started: Value = serde_json::from_slice(&started.body).unwrap();
+    let authorize = url::Url::parse(started["authorize_url"].as_str().unwrap()).unwrap();
+    let state = authorize.query_pairs().find(|(key, _)| key == "state").unwrap().1;
+    let callback = api(address, "", "", "GET", &format!("/mcp-oauth/callback?state={state}&code=fixture-code"), "");
+    assert_eq!(callback.status, 200);
+    let login = api(address, &secret, "", "GET", &format!("/api/mcp/logins/{}", started["login"].as_str().unwrap()), "");
+    let login: Value = serde_json::from_slice(&login.body).unwrap();
+    assert_eq!(login["credential_id"], "old-binding");
+    assert_eq!(db_value(&mut db, "SELECT json_array(json_extract(state,'$.status'),json_extract(state,'$.generation'),created_at) FROM mcp_credentials WHERE id='old-binding'"), json!(["connected",6,1]));
+    let index = index();
+    assert_eq!(index["credentials"].as_array().unwrap().len(), 2);
+    assert_eq!(index["credentials"][0]["id"], "old-binding");
+    assert_eq!(index["credentials"][0]["plugins"], json!(["fixture/module"]));
+}
+
+#[test]
 fn recorded_integration_credentials_bridge() {
     let Some((test, db)) = Gateway::new("mcp-node") else {
         return;

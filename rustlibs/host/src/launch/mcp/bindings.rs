@@ -100,7 +100,8 @@ pub(crate) fn apply(
             index
                 .credentials
                 .iter()
-                .find(|row| row.id == id || row.label.eq_ignore_ascii_case(id))
+                .find(|row| row.id == id)
+                .or_else(|| index.credentials.iter().find(|row| row.label.eq_ignore_ascii_case(id)))
         } else if let Some(url) = canonical.as_ref() {
             let mut matching = index
                 .credentials

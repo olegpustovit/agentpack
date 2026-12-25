@@ -50,7 +50,7 @@ pub(super) fn for_started_plugins(
     }
     let after = settings::project_entries(home, workspace, definition)?;
     let (_, existing) = read::<PluginLogin>(&checkout::state_dir(home, definition).join("mcp-plugin-logins.json"))?;
-    let credentials = mcp::list_mcp_infos(db, account)?;
+    let credentials = mcp::credential_choices(db, account)?;
     for (name, entry) in after {
         let (Some(module), Some(url)) = (entry.module.as_ref(), settings::plugin_login_url(&entry)) else {
             continue;
@@ -60,12 +60,13 @@ pub(super) fn for_started_plugins(
         {
             continue;
         }
-        // Staging uses the oldest login for a URL unless the project has made a selection.
+        // Use the same default as staging unless the project has selected a login.
         if let Some(login) = credentials.iter()
             .find(|login| login.kind != "env" && login.match_url == url)
-            .filter(|login| !login.plugins.contains(module))
         {
-            logins.insert(name, PluginLogin { module: module.clone(), url, credential: login.id.clone() });
+            if !mcp::load_mcp_approvals(db, &login.id)?.contains(module) {
+                logins.insert(name, PluginLogin { module: module.clone(), url, credential: login.id.clone() });
+            }
         }
     }
     Ok(logins)

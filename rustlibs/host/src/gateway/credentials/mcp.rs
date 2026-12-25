@@ -476,22 +476,33 @@ fn account_rows(db: &mut Handle, account: &str) -> Result<Vec<McpCredentialRow>,
     Ok(rows)
 }
 
+pub(in crate::gateway) struct McpChoice {
+    pub id: String,
+    pub match_url: String,
+    pub kind: String,
+    pub label: String,
+}
+
+pub(in crate::gateway) fn credential_choices(db: &mut Handle, account: &str) -> Result<Vec<McpChoice>, Failure> {
+    let mut choices = Vec::new();
+    bound_rows(db, DB_PREPARE, b"SELECT id,match,kind,label FROM mcp_credentials WHERE account=?
+        ORDER BY CASE (CASE WHEN json_valid(state) THEN json_extract(state,'$.status') END)
+            WHEN 'connected' THEN 0 WHEN 'expired' THEN 2 ELSE 1 END, created_at, id",
+        &[&text_param(account)], 4, |row| {
+            choices.push(McpChoice { id: db_string(row)?, match_url: db_string(row)?, kind: db_string(row)?, label: db_string(row)? });
+            Ok(())
+        }).map_err(|_| gateway::UNAVAILABLE)?;
+    Ok(choices)
+}
+
 pub(in crate::gateway) fn write_index(db: &mut Handle, home: &Path) -> Result<(), Failure> {
     // Every state change that reaches this machine passes here, replicated ones included.
     crate::gateway::projects::global::write_file(db, home);
     let mut credentials = Vec::new();
     if let Some(account) = gateway::lifecycle::local_account(db)? {
-        bound_rows(db, DB_PREPARE,
-            b"SELECT id, match, kind, label FROM mcp_credentials WHERE account=? ORDER BY created_at, id",
-            &[&text_param(&account.email)], 4,
-            |row| {
-                credentials.push(json!({"id":db_string(row)?, "match":db_string(row)?, "kind":db_string(row)?, "label":db_string(row)?}));
-                Ok(())
-            },
-        ).map_err(|_| gateway::UNAVAILABLE)?;
-        for row in &mut credentials {
-            let id = row["id"].as_str().ok_or(gateway::UNAVAILABLE)?;
-            row["plugins"] = json!(load_mcp_approvals(db, id)?);
+        for choice in credential_choices(db, &account.email)? {
+            credentials.push(json!({"id":choice.id, "match":choice.match_url, "kind":choice.kind,
+                "label":choice.label, "plugins":load_mcp_approvals(db, &choice.id)?}));
         }
     }
     let path = home.join("mcp-credentials.json");
@@ -841,6 +852,7 @@ pub(in crate::gateway) fn serve_revoke_all_mcp_credentials(
             }
         }
     }
+    write_index(g.db, g.archive.home)?;
     Ok(gateway::json_response(format!(
         "{}\n",
         json!({"revoked": count})
@@ -1397,16 +1409,9 @@ pub(crate) fn refresh_one_mcp_credential(
             if let Ok((c_raw, s_raw)) =
                 encode_mcp_storage(home, codec, &row.account, &row.id, seal_rev, &rec, seal)
             {
-                let _ = execute(
-                    db,
-                    DB_EXEC,
-                    &[
-                        b"UPDATE mcp_credentials SET client=?, state=? WHERE id=?",
-                        &text_param(&c_raw),
-                        &text_param(&s_raw),
-                        &text_param(&row.id),
-                    ],
-                );
+                if save_refreshed_mcp(db, row, &c_raw, &s_raw)? {
+                    write_index(db, home).map_err(|error| error.1)?;
+                }
             }
         }
         return Err(format!("MCP OAuth refresh answered {code}"));
@@ -1446,6 +1451,7 @@ pub(crate) fn refresh_one_mcp_credential(
         issued_at: now.to_rfc3339(),
         expiry,
     });
+    let was_disconnected = rec.state.status != MCP_STATUS_CONNECTED;
     rec.state.generation += 1;
     rec.state.status = MCP_STATUS_CONNECTED.into();
     rec.state.renewer = self_node.clone();
@@ -1454,17 +1460,18 @@ pub(crate) fn refresh_one_mcp_credential(
     let seal = is_sealed_cell(&row.state_raw) || vault_authority_staged(db).unwrap_or(false);
     let (c_raw, s_raw) =
         encode_mcp_storage(home, codec, &row.account, &row.id, seal_rev, &rec, seal)?;
-    execute(
-        db,
-        DB_EXEC,
-        &[
-            b"UPDATE mcp_credentials SET client=?, state=? WHERE id=?",
-            &text_param(&c_raw),
-            &text_param(&s_raw),
-            &text_param(&row.id),
-        ],
-    )?;
-    Ok(true)
+    let saved = save_refreshed_mcp(db, row, &c_raw, &s_raw)?;
+    if saved && was_disconnected {
+        write_index(db, home).map_err(|error| error.1)?;
+    }
+    Ok(saved)
+}
+
+fn save_refreshed_mcp(db: &mut Handle, row: &McpCredentialRow, client: &str, state: &str) -> Result<bool, String> {
+    // A browser sign-in may replace the grant while a request to refresh the old one is in flight.
+    gateway::integer_query(db, b"UPDATE mcp_credentials SET client=?,state=? WHERE id=? AND state=? RETURNING 1",
+        &[&text_param(client), &text_param(state), &text_param(&row.id), &text_param(&row.state_raw)])
+        .map(|saved| saved.is_some())
 }
 
 /// Agentpack's OAuth client for servers that take a published document instead of registering each app. The document lists
@@ -1724,9 +1731,8 @@ fn finish_mcp_oauth_login(
                 Ok(())
             },
         );
-        let id = format!("mcpc-{}", random_hex(12)?);
         let created_at = crate::state::now_ms()?;
-        let rec = McpRecord {
+        let mut rec = McpRecord {
             client: client_cfg,
             state: McpCredentialState {
                 generation: 1,
@@ -1740,25 +1746,36 @@ fn finish_mcp_oauth_login(
             },
         };
         let mut codec = SecretsCodec::load_pinned().ok();
-        let (c_raw, s_raw) =
-            encode_mcp_storage(&home, &mut codec, &account, &id, None, &rec, staged)?;
         execute(&mut db, DB_EXEC, &[b"BEGIN IMMEDIATE"])?;
-        let save = (|| -> Result<(), String> {
-            execute(
-                &mut db,
-                DB_EXEC,
-                &[
-                    b"INSERT INTO mcp_credentials(id, match, kind, label, account, client, state, created_node, created_at) VALUES (?, ?, 'oauth', ?, ?, ?, ?, ?, ?)",
-                    &text_param(&id),
-                    &text_param(&match_url),
-                    &text_param(&label),
-                    &text_param(&account),
-                    &text_param(&c_raw),
-                    &text_param(&s_raw),
-                    &text_param(&node),
-                    &integer(created_at),
-                ],
-            )?;
+        let save = (|| -> Result<String, String> {
+            // An existing ID is referenced by project bindings and staged bridges.
+            let mut existing = None;
+            bound_rows(&mut db, DB_PREPARE, b"SELECT id FROM mcp_credentials
+                WHERE account=? AND match=? AND kind='oauth' AND label=? COLLATE NOCASE
+                ORDER BY created_at,id LIMIT 1",
+                &[&text_param(&account), &text_param(&match_url), &text_param(&label)], 1, |row| {
+                    existing = Some(db_string(row)?);
+                    Ok(())
+                })?;
+            let renewing = existing.is_some();
+            let (id, seal_revision) = if let Some(id) = existing {
+                let row = load_mcp_row(&mut db, &id).map_err(|error| error.1)?.ok_or("MCP connection disappeared")?;
+                let (previous, seal_revision) = open_mcp_record(&home, &mut codec, &row)?;
+                rec.state.generation = previous.state.generation.checked_add(1).ok_or("MCP credential generation overflow")?;
+                (id, seal_revision)
+            } else {
+                (format!("mcpc-{}", random_hex(12)?), None)
+            };
+            let (c_raw, s_raw) = encode_mcp_storage(&home, &mut codec, &account, &id, seal_revision,
+                &rec, staged || seal_revision.is_some())?;
+            if renewing {
+                execute(&mut db, DB_EXEC, &[b"UPDATE mcp_credentials SET client=?,state=? WHERE id=?",
+                    &text_param(&c_raw), &text_param(&s_raw), &text_param(&id)])?;
+            } else {
+                execute(&mut db, DB_EXEC, &[b"INSERT INTO mcp_credentials(id, match, kind, label, account, client, state, created_node, created_at) VALUES (?, ?, 'oauth', ?, ?, ?, ?, ?, ?)",
+                    &text_param(&id), &text_param(&match_url), &text_param(&label), &text_param(&account),
+                    &text_param(&c_raw), &text_param(&s_raw), &text_param(&node), &integer(created_at)])?;
+            }
             for m in &modules {
                 execute(
                     &mut db,
@@ -1771,10 +1788,10 @@ fn finish_mcp_oauth_login(
                     ],
                 )?;
             }
-            Ok(())
+            Ok(id)
         })();
         match save {
-            Ok(()) => {
+            Ok(id) => {
                 execute(&mut db, DB_EXEC, &[b"COMMIT"])?;
                 write_index(&mut db, &home).map_err(|error| error.1)?;
                 Ok(id)
