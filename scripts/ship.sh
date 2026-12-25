@@ -38,7 +38,9 @@ push() {
         exit 1
     fi
     # shellcheck disable=SC2086 # refs is a list of refspecs
-    if ! git push --atomic origin $refs "refs/tags/$tag"; then
+    # A detached push must never wait on a keychain or password prompt nobody can see.
+    if ! GIT_TERMINAL_PROMPT=0 git -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
+        push --atomic origin $refs "refs/tags/$tag"; then
         [ -z "$created" ] || git tag -d "$tag" >/dev/null
         echo "ship: push failed, so $tag was not published" >&2
         exit 1
