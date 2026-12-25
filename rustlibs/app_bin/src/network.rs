@@ -1375,10 +1375,10 @@ mod tests {
                 ("/api/identity", "200 OK", r#"{"node":{"id":"desk","version":"1"}}"#),
                 ("/api/library/replication/peers", "200 OK", r#"{"peers":[{"node":"peer","mesh":true}]}"#),
                 ("/api/settings", "200 OK", r#"{"can_manage":true,"sharing_enabled":true}"#),
-                ("/api/library/replication/removed-peers", "200 OK", r#"[{"id":"removed"}]"#),
+                ("/api/library/replication/removed-peers", "200 OK", r#"[{"id":"removed"},{"id":"offline-removed"}]"#),
                 ("/api/nodes", "200 OK", r#"[{"id":"peer","online":true},{"id":"removed","online":true}]"#),
                 ("/api/version/latest", "404 Not Found", "{}"),
-                ("/api/nodes?discover=1", "404 Not Found", "{}"),
+                ("/api/nodes?discover=1", "200 OK", r#"[{"id":"removed","online":true},{"id":"new","online":true}]"#),
             ] {
                 answer(incoming(&server, path).0, status, body);
             }
@@ -1399,11 +1399,11 @@ mod tests {
         assert!(rows[1].can_manage && rows[1].enrolled && !rows[1].can_add);
         let data = collect(&mut client, &Page::Machines).unwrap();
         let [Data::Machines(rows)] = data.as_slice() else { panic!("missing machine rows") };
-        let [local, peer, removed] = rows.as_slice() else { panic!("machine row duplicated") };
+        let [local, peer, discovered] = rows.as_slice() else { panic!("unexpected machine rows") };
         assert!(!local.needs_update && !local.can_add);
         assert!(peer.enrolled && !peer.can_add);
-        assert_eq!(removed.gateway.id.as_ref(), "removed");
-        assert!(!removed.member && removed.can_add);
+        assert_eq!(discovered.gateway.id.as_ref(), "new");
+        assert!(!discovered.member && discovered.can_add);
         worker.join().unwrap();
     }
 

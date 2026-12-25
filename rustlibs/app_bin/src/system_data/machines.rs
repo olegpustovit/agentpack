@@ -82,16 +82,14 @@ pub(super) fn machines(client: &mut Client, detail: Option<&str>) -> Result<Vec<
     let can_manage = settings.as_ref().is_none_or(|settings| settings.can_manage);
     let sharing = settings.as_ref().is_none_or(|settings| settings.sharing_enabled);
     let removed = optional(client.removed_peers(), &mut local_needs_update)?.unwrap_or_default();
-    // A removed peer's own row knows whether it is online, so it goes before the removed list's.
-    let (gone, mut nodes): (Vec<_>, Vec<_>) = client.nodes()?.into_iter().filter(|row| row.id != local.id)
-        .partition(|row| removed.iter().any(|gone| gone.id == row.id));
+    let visible = |row: &Gateway| row.id != local.id && !removed.iter().any(|gone| gone.id == row.id);
+    let mut nodes: Vec<_> = client.nodes()?.into_iter().filter(visible).collect();
     let members = nodes.len();
     let release = optional_quietly(client.latest_version())?;
     if detail.is_none() {
         let found = optional_quietly(client.discover_nodes())?.unwrap_or_default();
-        nodes.extend(found.into_iter().filter(|row| row.id != local.id));
+        nodes.extend(found.into_iter().filter(visible));
     }
-    nodes.extend(gone.into_iter().chain(removed));
     let mut seen = std::collections::HashSet::new();
     let latest = release.as_deref().into_iter().chain(local.version.as_deref())
         .chain(nodes[..members].iter().filter_map(|row| row.version.as_deref()))

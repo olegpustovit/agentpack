@@ -29,7 +29,7 @@ The tag's workflow in `.github/workflows/release.yml` is the fallback for when t
 1. Commit, then `make ship-patch` (or `ship-dev`) for the version tag; a GitHub release is optional and never blocks the rollout.
 2. `make dev-deploy` updates this machine and the public gateway on oracle-vm.
 3. `make local-release HOSTS="olegs-mac-mini olegs-macbook-air"` cross-builds Rust archives for all four targets locally (Linux amd64 and arm64, macOS arm64, Windows amd64). It replaces `ap` on each SSH host and restarts its gateway. Windows hosts are updated through PowerShell over OpenSSH.
-4. Confirm in System → Machines that no peer is named as offline or behind and none shows a `schema` mismatch (the list is silent when healthy). For a scripted check, `GET /api/library/replication/peers` shows each contact with a `schema_version` and no error. Pairing is implicit: allowed tailnet gateways pair within 30 seconds of discovery or on first contact. Only a peer removed in Machines needs **Add**; the scripted equivalent is `POST /api/library/replication/peers {"peer": NODE_ID}` with the local gateway secret from `network/node.json`.
+4. Confirm in System → Machines that no peer is named as offline or behind and none shows a `schema` mismatch (the list is silent when healthy). For a scripted check, `GET /api/library/replication/peers` shows each contact with a `schema_version` and no error. Pairing is implicit: allowed tailnet gateways pair within 30 seconds of discovery or on first contact. To re-enroll a peer removed in Machines, use `POST /api/library/replication/peers {"peer": NODE_ID}` with the local gateway secret from `network/node.json`.
 
 ### Hotfix lane
 

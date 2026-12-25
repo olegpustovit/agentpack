@@ -82,8 +82,10 @@ packages, and the public catalogs. MCP credentials stay in private local binding
 Gateways pair automatically: every gateway on the tailnet sharing allow list joins
 the mesh as soon as discovery reaches it, and an unclaimed one takes the peer's
 accounts. Mesh members receive accounts, chat history, limits and registry records,
-so keep the allow list to machines you trust. To add a removed machine again,
-turn on tailnet sharing and choose **Add** in System → Machines.
+so keep the allow list to machines you trust. Removing a peer hides it in
+System → Machines and blocks automatic pairing. To enroll it again, turn on
+tailnet sharing and send `POST /api/library/replication/peers` with
+`{"peer":"NODE_ID"}` using the local gateway secret from `network/node.json`.
 Open a machine by name and choose **Worktree settings** from the Worktrees
 **⋯** menu to set its worktree folder and idle clean-up schedule.
 
