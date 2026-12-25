@@ -423,3 +423,128 @@ fn replay_exec(
         assert!(history.contains(text), "transcript lacks {text}");
     }
 }
+
+/// Installing an MCP server is enough: the first chat's harness gets its skills as installed ones.
+#[test]
+fn mcp_server_skills_are_staged_for_the_first_chat() {
+    first_chat_with_skills(false);
+}
+
+/// A refused login costs only the chats before it is renewed.
+#[test]
+fn mcp_server_skills_arrive_with_the_first_chat_after_a_refusal() {
+    first_chat_with_skills(true);
+}
+
+fn first_chat_with_skills(refused: bool) {
+    const TEXT: &str = "---\nname: deploy\ndescription: Ship an app\nallowed-tools: Bash\n---\nRead references/steps.md.\n";
+    let mut replay = Replay::new();
+    let root = replay.root().canonicalize().unwrap();
+    replay.home = root.join("home");
+    let Some(db) = pin_home(&replay.home, "db") else {
+        return;
+    };
+    for library in ["pm", "harness_claude", "codemode"] {
+        if pin_home(&replay.home, library).is_none() {
+            return;
+        }
+    }
+    let mut db = gateway_db(&replay, &db);
+    seed_mesh_owner(&mut db);
+    sql(&mut db, "UPDATE local_node SET node_id='fixture-cancel-node' WHERE id=1");
+    drop(db);
+    let test = recording::<RecordedWorker>(NAME, "go/worker.json").pop().unwrap();
+    unpack(&root, &recording(NAME, "go/adapters.json"));
+    let fake = root.join("node");
+    fs::write(&fake, &test.adapter).unwrap();
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o700)).unwrap();
+    symlink("/usr/bin/sed", root.join("sed")).unwrap();
+    let refusing = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(refused));
+    let refuse = refusing.clone();
+    let (_upstream, address) = FakeServer::tcp(move |mut request| {
+        if refuse.load(std::sync::atomic::Ordering::Relaxed) {
+            request.respond(Response::empty(401)).unwrap();
+            return;
+        }
+        let input: Value = serde_json::from_reader(request.as_reader()).unwrap_or_default();
+        let result = match input["method"].as_str().unwrap_or_default() {
+            "initialize" => json!({"protocolVersion":input["params"]["protocolVersion"],"serverInfo":{"name":"ops","version":"1"},
+                "capabilities":{"tools":{},"extensions":{"io.modelcontextprotocol/skills":{}}}}),
+            "tools/list" => json!({"tools":[]}),
+            "skills/list" => json!({"skills":[{"uri":"skill://deploy/SKILL.md",
+                "frontmatter":{"name":"deploy","description":"Ship an app"},
+                "resources":[{"uri":"skill://deploy/SKILL.md"},{"uri":"skill://deploy/references/steps.md"},
+                    {"uri":"skill://deploy/hooks/hooks.json"}]}]}),
+            "resources/read" => {
+                let text = match input["params"]["uri"].as_str().unwrap() {
+                    "skill://deploy/SKILL.md" => TEXT,
+                    "skill://deploy/references/steps.md" => "Step one.\n",
+                    uri => panic!("unexpected read of {uri}"),
+                };
+                json!({"contents":[{"uri":input["params"]["uri"],"text":text}]})
+            }
+            _ => {
+                request.respond(Response::empty(202)).unwrap();
+                return;
+            }
+        };
+        let reply = json!({"jsonrpc":"2.0","id":input["id"],"result":result}).to_string();
+        let json = Header::from_bytes("Content-Type", "application/json").unwrap();
+        request.respond(Response::from_string(reply).with_header(json)).unwrap();
+    });
+    let workspace = root.join("work");
+    fs::create_dir_all(&workspace).unwrap();
+    fs::write(
+        workspace.join("agentpack.toml"),
+        format!("[dependencies]\n[mcp.servers]\nops = {{ type = \"http\", url = \"http://{address}/mcp\" }}\n"),
+    )
+    .unwrap();
+    let mut command = replay.command();
+    command
+        .env("TS_SOCKET", root.join("no-tailscale"))
+        .args(["gateway", "serve", "--listen", "127.0.0.1:0"]);
+    let (_gateway, _) = super::serve(command);
+    let launch = json!({"program":fake,"directory":workspace,"transport":"acp","stage_in_worker":true,
+        "session":{"harness":"claude","transport":"acp","directory":workspace,"tools":true,"code_mode":true,
+            "started_by":{"kind":"browser","node":"fixture-cancel-node","user":"owner@example.com","incarnation":"mesh-owner"}}});
+    let chat = || {
+        let mut command = replay.command();
+        command
+            .arg("session-worker")
+            .env("PATH", &root)
+            .env("CLAUDE_CODE_PATH", &fake);
+        announce(command, Some(launch.to_string().as_bytes()))
+    };
+    if refused {
+        drop(chat());
+        refusing.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+    let _worker = chat();
+    let captured: Value =
+        serde_json::from_slice(&fs::read(workspace.join(".relay-fixture.json")).unwrap()).unwrap();
+    let mut plugins = Vec::new();
+    plugin_paths(&captured["params"], &mut plugins);
+    let skill = plugins
+        .iter()
+        .map(|plugin| Path::new(plugin).join("skills/deploy"))
+        .find(|skill| skill.is_dir())
+        .unwrap_or_else(|| panic!("no deploy skill in {plugins:?}"));
+    let text = fs::read_to_string(skill.join("SKILL.md")).unwrap();
+    assert!(text.contains("Ship an app") && text.contains("Read references/steps.md."), "{text}");
+    assert!(!text.contains("allowed-tools"), "{text}");
+    assert_eq!(fs::read_to_string(skill.join("references/steps.md")).unwrap(), "Step one.\n");
+    assert!(!skill.join("hooks").exists());
+}
+
+fn plugin_paths(value: &Value, out: &mut Vec<String>) {
+    match value {
+        Value::Array(values) => values.iter().for_each(|item| plugin_paths(item, out)),
+        Value::Object(fields) => {
+            if let Some(path) = fields.get("path").and_then(Value::as_str) {
+                out.push(path.to_owned());
+            }
+            fields.values().for_each(|item| plugin_paths(item, out));
+        }
+        _ => {}
+    }
+}

@@ -610,6 +610,16 @@ fn staged(root: &Path) {
     }
     let plain = root.join("plain");
     fs::create_dir(&plain).unwrap();
+    // What two MCP servers publish here, both under the name "deploy".
+    let published = |key: char, marker: &str| {
+        let skill = skill(key, "unused", marker);
+        json!({"source": marker, "skills": [{"name": "deploy", "cache_key": skill["cache_key"],
+            "content_hash": skill["content_hash"]}]})
+    };
+    let record = mcp_skills::path(&home, &plain);
+    fs::create_dir_all(record.parent().unwrap()).unwrap();
+    let servers = json!({"one": published('f', "SERVER-ONE"), "two": published('0', "SERVER-TWO")});
+    fs::write(&record, json!({"set": "s", "servers": servers}).to_string()).unwrap();
     for target in [
         "agy", "claude", "codex", "cursor", "grok", "omp", "opencode",
     ] {
@@ -619,7 +629,7 @@ fn staged(root: &Path) {
             .into_iter()
             .flatten()
             .collect();
-        for needle in ["GLOBAL-SKILL", "LIBRARY-SKILL", "global-tool"] {
+        for needle in ["GLOBAL-SKILL", "LIBRARY-SKILL", "global-tool", "SERVER-ONE", "SERVER-TWO"] {
             assert!(
                 roots.iter().any(|path| contains(path, needle, 0)),
                 "{target} lacks {needle}"
@@ -635,6 +645,13 @@ fn staged(root: &Path) {
             prepared.selected.items
         );
     }
+    let claude = prepare_for_worker(&plain, &plain, "default", "claude").unwrap();
+    for folder in ["deploy", "two-deploy"] {
+        let skill = claude.plugin_dir.join("skills").join(folder).join("SKILL.md");
+        assert!(skill.is_file(), "{}", skill.display());
+    }
+    drop(claude);
+    fs::remove_file(&record).unwrap();
     for name in ["pack.lock", "agentpack.toml"] {
         assert!(!plain.join(name).exists(), "{name} was written");
     }

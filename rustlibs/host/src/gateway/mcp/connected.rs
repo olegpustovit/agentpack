@@ -1,4 +1,5 @@
 mod bindings;
+pub(super) mod skills;
 mod transport;
 
 use super::*;
@@ -52,6 +53,7 @@ struct Client {
     sent: Vec<Zeroizing<String>>,
     next_id: u64,
     generation: i64,
+    publishes_skills: bool,
 }
 
 fn qualify(name: &str) -> String {
@@ -446,14 +448,17 @@ impl Client {
             sent,
             next_id: 0,
             generation: secret.map_or(0, |s| s.generation),
+            publishes_skills: false,
         };
         let response = c.request(ctx, binding, "initialize", json!({
-            "protocolVersion": VERSIONS[0], "capabilities": {}, "clientInfo": {"name":"agentpack","version":"1"},
+            "protocolVersion": VERSIONS[0], "capabilities": {"extensions": {skills::EXTENSION: {}}}, "clientInfo": {"name":"agentpack","version":"1"},
         }), deadline)?;
         let version = response["result"]["protocolVersion"]
             .as_str()
             .filter(|v| VERSIONS.contains(v))
             .ok_or(UNAVAILABLE_MCP)?;
+        c.publishes_skills =
+            response["result"]["capabilities"]["extensions"][skills::EXTENSION].is_object();
         c.wire.initialized(version, deadline)?;
         let mut collisions = BTreeSet::new();
         let mut visited = BTreeSet::new();

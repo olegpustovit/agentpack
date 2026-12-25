@@ -290,6 +290,11 @@ fn answer(sender: &Link, actor: &Actor, flavour: &str, method: &str, params: &Va
                 serde_json::json!({"capabilities": {"logging": {}, "tools": {"listChanged": true}}, "instructions": server["instructions"], "protocolVersion": negotiated, "serverInfo": {"name": "agentpack", "version": "1"}}),
             )
         }
+        // The chat's worker asks before it starts the agent.
+        "agentpack/skills" => match connected::skills::sync(&Ctx { sender, actor }) {
+            Ok(()) => result(serde_json::json!({})),
+            Err(message) => error(-32603, &message),
+        },
         "prompts/get" => error(-32602, &format!("unknown prompt {:?}", params["name"].as_str().unwrap_or_default())),
         "resources/read" => serde_json::json!({"error":{"code":-32602,"message":"Resource not found","data":{"uri":params["uri"].as_str().unwrap_or_default()}}}),
         "resources/subscribe" => error(-32601, "method not found: server does not support resource subscriptions"),

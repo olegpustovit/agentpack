@@ -516,23 +516,91 @@ impl Chat<'_> {
         let env = prepare_agent(self.launch, self.endpoint, self.home, &self.fixture)?;
         self.start(env, true)
     }
+    /// Stages the skills this chat's MCP servers publish. The first chat with a set of servers waits
+    /// for them; later ones start with what is recorded and refresh it for the next.
+    /// True when the agent was staged again.
+    fn mcp_skills(&self, env: &mut PreparedAgent) -> Result<bool> {
+        use crate::launch::global::mcp_skills;
+        let workspace = &self.launch.directory;
+        let servers = match fs::read(self.endpoint.dir.join("mcp-code-servers.json")) {
+            Ok(data) => data,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
+            Err(e) => return Err(e.into()),
+        };
+        let set = mcp_skills::server_set(&servers);
+        let known = mcp_skills::record(self.home, workspace).map(|record| record.set);
+        if set.is_empty() && known.as_ref().is_none_or(String::is_empty) {
+            return Ok(false);
+        }
+        let token = zeroize::Zeroizing::new(fs::read_to_string(self.endpoint.dir.join("tools.token"))?);
+        let (_, addr) = load_node(&self.home.join("network"))?;
+        let ask = move |wait| -> Result<()> {
+            let reply = local_client(wait)
+                .post(format!("http://{addr}/mcp"))
+                .header("Authorization", format!("Bearer {}", &*token))
+                .header("Content-Type", "application/json")
+                .header("Accept", "application/json, text/event-stream")
+                .send(r#"{"jsonrpc":"2.0","id":1,"method":"agentpack/skills"}"#)?
+                .body_mut()
+                .read_to_string()?;
+            match serde_json::from_str::<Value>(&reply)?["error"].is_null() {
+                true => Ok(()),
+                false => Err("MCP skills refused".into()),
+            }
+        };
+        if known.as_deref() == Some(set.as_str()) {
+            thread::spawn(move || {
+                if ask(Duration::from_secs(60)).is_err() {
+                    failure("worker.mcp_skills", 502, "");
+                }
+            });
+            return Ok(false);
+        }
+        ask(Duration::from_secs(5))?;
+        if !mcp_skills::reload(self.home, workspace) {
+            return Ok(false);
+        }
+        let (definition, workspace, mode, target) = launch_inputs(self.launch)?;
+        let prepared = crate::launch::prepare_for_worker(&definition, workspace, mode, target)?;
+        for (key, value) in &prepared.environment {
+            let (key, value) = (
+                key.to_str().ok_or("invalid environment key")?,
+                value.to_str().ok_or("invalid environment value")?,
+            );
+            // A value that is not the staged one was set by the person and stays.
+            let staged = env.prepared.environment.get(OsStr::new(key));
+            if env.env.get(key).map(OsStr::new) == staged.map(|value| value.as_os_str()) {
+                env.env.insert(key.into(), value.into());
+            }
+        }
+        env.prepared = prepared;
+        Ok(true)
+    }
     fn start(&mut self, env: Option<PreparedAgent>, reloading: bool) -> Result<()> {
         let mut caps = Value::Null;
-        if let Some(env) = env {
+        if let Some(mut env) = env {
             let native = if self.session.is_empty() {
                 &self.launch.fork_session_id
             } else {
                 &self.session
             };
             native_owner(self.log.db, &self.launch.session, native, false)?;
-            options::snapshot_code_servers(
-                &self.endpoint.dir,
-                &env.prepared.staged,
-                field(&self.launch.session, "harness"),
-                self.launch.session["tools"] == true
-                    && self.launch.session["code_mode"] == true
-                    && self.tools_relay.is_some(),
-            )?;
+            let code = self.launch.session["tools"] == true
+                && self.launch.session["code_mode"] == true
+                && self.tools_relay.is_some();
+            let target = field(&self.launch.session, "harness");
+            let dir = &self.endpoint.dir;
+            options::snapshot_code_servers(dir, &env.prepared.staged, target, code)?;
+            if code {
+                match self.mcp_skills(&mut env) {
+                    Ok(true) => {
+                        options::snapshot_code_servers(dir, &env.prepared.staged, target, code)?;
+                    }
+                    Ok(false) => (),
+                    // Skills never hold back a chat: without them it starts as staged.
+                    Err(_) => failure("worker.mcp_skills", 502, ""),
+                }
+            }
             let mut agent = Agent::spawn(
                 self.launch,
                 self.home,

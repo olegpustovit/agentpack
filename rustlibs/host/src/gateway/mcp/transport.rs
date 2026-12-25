@@ -154,6 +154,7 @@ pub(super) fn transport(
             | "completion/complete"
             | "tools/list"
             | "tools/call"
+            | "agentpack/skills"
             | "subscriptions/listen" => false,
             _ => {
                 let error = format!("JSON RPC not handled: {method:?} unsupported");

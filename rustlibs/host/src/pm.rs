@@ -82,7 +82,7 @@ fn valid_digest_with_prefix(value: &str, prefix: &str) -> bool {
     })
 }
 
-fn digest(pm: &mut Handle, path: &[u8]) -> Result<String, String> {
+pub(crate) fn digest(pm: &mut Handle, path: &[u8]) -> Result<String, String> {
     let (status, [data]) = pm.invoke(OP_PM_DIGEST, &[path], DIGEST_LENGTH)?;
     if status != ERR_OK {
         return Err(format!("native PM status {status}"));

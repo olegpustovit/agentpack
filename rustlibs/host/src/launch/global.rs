@@ -20,6 +20,8 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+pub(crate) mod mcp_skills;
+
 pub(crate) const FILE: &str = "global-packages.json";
 const SKIPS: &str = "global-skips";
 /// How long a failed item stays out before it is tried again.
@@ -112,6 +114,7 @@ pub(crate) fn load(home: &Path, workspace: &Path) -> Set {
     let mut items = keep(session_worker().then_some(&STARTED), || {
         read(home, workspace)
     });
+    items.extend(mcp_skills::load(home, workspace));
     items.retain(|item| {
         if let Some(reason) = skip_reason(home, &item.key, session_worker()) {
             warn(&item.label, &reason);
