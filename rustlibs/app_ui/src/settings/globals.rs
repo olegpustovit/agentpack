@@ -44,7 +44,7 @@ impl Globals {
 
     /// The next request to send.
     pub fn take_request(&mut self) -> Option<Request> {
-        if let Some(request) = self.request.take().or_else(|| self.search.take()) {
+        if let Some(request) = self.request.take().or_else(|| self.state.take().map(Request::Change)) {
             return Some(request);
         }
         if let Some((_, login)) = self.logins.poll() {
@@ -53,7 +53,7 @@ impl Globals {
                 login: login.into(),
             });
         }
-        self.state.take().map(Request::Change)
+        self.search.take()
     }
 
     pub(super) fn ready(&self) -> bool {
