@@ -81,6 +81,6 @@
     ],
     "login": "#!/bin/sh\nprintf 'loginctl %s\\n' \"$*\" \u003e\u003e \"$FAKE_SERVICE_CALLS\"\n",
     "manager": "#!/bin/sh\nprintf '%s\\n' \"$*\" \u003e\u003e \"$FAKE_SERVICE_CALLS\" || exit 1\ncase \"$*\" in\n    '--user show-environment'|'--user daemon-reload'|'--user enable agentpack-gateway.service') ;;\n    'show -p MainPID --value '*) printf '%s\\n' \"$FAKE_SERVICE_PID\" ;;\n    '--user restart agentpack-gateway.service') /bin/cp \"$FAKE_SERVICE_RECORD\" \"$AGENTPACK_HOME/network/node.json\" ;;\n    '--user disable --now agentpack-gateway.service') [ \"$FAKE_SERVICE_FAIL_DISABLE\" != 1 ] ;;\n    *) exit 2 ;;\nesac\n",
-    "unit": "[Unit]\nDescription=Agentpack gateway\nAfter=network.target\n\n[Service]\nType=simple\n$EXEC\nEnvironment=\"AGENTPACK_HOME=$HOME\"\nRestart=on-failure\nRestartSec=3\nKillMode=process\nTimeoutStopSec=10\n\n[Install]\nWantedBy=default.target\n"
+    "unit": "[Unit]\nDescription=Agentpack gateway\nAfter=network.target\n\n[Service]\nType=simple\n$EXEC\nEnvironment=\"AGENTPACK_HOME=$HOME\"\nRestart=on-failure\nRestartSec=3\nKillMode=process\nOOMPolicy=continue\nTimeoutStopSec=10\n\n[Install]\nWantedBy=default.target\n"
   }
 ]
