@@ -271,8 +271,11 @@ pub(super) fn sheet_head(ui: &mut Ui, title: &str, sentence: &str) {
 
 /// A sheet's refusal, with its trace. `what` failed.
 pub(super) fn refusal(ui: &mut Ui, what: &str, error: &app_core::client::Error) {
-    long(ui, format_args!("{what} {} {}", reason(error), error.trace.as_deref().unwrap_or("")), META.color(DANGER).grow().wrap());
+    note_refused(ui, format_args!("{what} {} {}", reason(error), error.trace.as_deref().unwrap_or("")));
 }
+
+/// A refusal in its own words.
+pub(super) fn note_refused(ui: &mut Ui, text: fmt::Arguments<'_>) { long(ui, text, META.color(DANGER).grow().wrap()); }
 
 /// A sheet's footer: Cancel, the primary action, grey while its request runs, and Retry after a refusal, before it or `retry_last`. Returns whether to close and whether to send.
 pub(super) fn sheet_foot(ui: &mut Ui, open: &super::Open, cancel: &str, primary: &str, ready: bool, retry_last: bool) -> (bool, bool) {

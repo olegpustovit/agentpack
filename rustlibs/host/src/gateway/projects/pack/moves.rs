@@ -67,7 +67,7 @@ pub(in crate::gateway) fn serve(
         receipt.complete(g.db)?;
     }
     g.events.emit(events::Message::topic("projects"));
-    super::super::package_edit::reload(g, pack.definition_root.clone(), false)?;
+    super::super::package_edit::reload(g, pack.definition_root.clone())?;
     super::super::json(serde_json::json!({"pack": pack}))
 }
 

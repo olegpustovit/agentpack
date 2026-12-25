@@ -30,8 +30,8 @@ impl Globals {
             Reply::Read(result) => self.state.loaded(result),
             Reply::Changed(result) => self.state.finish(result),
             Reply::Catalog(result) => self.search.merge(result),
-            Reply::Login(Ok((server, login))) => self.logins.begin(server, login),
-            Reply::Login(Err(_)) => self.logins.refuse(),
+            Reply::Login(server, Ok(login)) => self.logins.begin(server, login),
+            Reply::Login(server, Err(refused)) => self.logins.refuse(&server.name, &refused),
             Reply::LoginChecked(id, Ok(result)) => {
                 self.logins.finish(result.status);
                 if let Some(login) = result.credential_id.filter(|_| {

@@ -347,7 +347,7 @@ fn reconcile_projects(db: &mut Handle, home: &Path, sender: &mesh::Sender, logs:
         sender.post(Box::new(move |g, _| {
             g.events.emit(super::events::Message::topic("projects"));
             for definition in changed {
-                if let Err((_, message)) = super::projects::package_edit::reload(g, Some(definition), true) {
+                if let Err((_, message)) = super::projects::package_edit::reload(g, Some(definition)) {
                     failure(&g.logs.hook.logs(), "gateway.package_reload", message);
                 }
             }

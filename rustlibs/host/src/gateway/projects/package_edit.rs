@@ -87,7 +87,7 @@ fn installed(g: &mut Gateway, change: Change, library: bool, restart: bool) -> R
         change => change?,
     };
     if restart {
-        reload(g, change, true)?;
+        reload(g, change)?;
     }
     super::json(serde_json::json!({"installed": true}))
 }
@@ -111,8 +111,7 @@ pub(in crate::gateway) fn remove(
         return Err((400, "choose a direct package dependency"));
     }
     let change = edit(g.db, g.archive.home, &g.events, &input.directory, "remove", &[input.module], "", None)?;
-    reload(g, change, false)
-        .map_err(|_| (502, "Package removed, but a session could not reload."))?;
+    reload(g, change)?;
     Ok(Response::from_data(Vec::new()).with_status_code(204))
 }
 
@@ -163,8 +162,7 @@ pub(in crate::gateway) fn settings(g: &mut Gateway, mut request: Request, call: 
             edit(db, home, events, &input.directory, "add", &input.add, "", settings)
         },
         |g, change| {
-            reload(g, change?, false)
-                .map_err(|_| (502, "A session could not reload. Save again to retry."))?;
+            reload(g, change?)?;
             Ok(Response::from_data(Vec::new()).with_status_code(204))
         },
     );
@@ -396,11 +394,9 @@ fn check_saved_install(db: &mut Handle, home: &Path, workspace: &Path, definitio
     Ok(())
 }
 
-pub(in crate::gateway) fn reload(
-    g: &mut Gateway,
-    definition: Option<PathBuf>,
-    background: bool,
-) -> Result<(), Failure> {
+/// Restarts the idle chats that use a changed definition, beside the gateway's main loop: the change is saved already, and a chat
+/// this misses reloads at its next message.
+pub(in crate::gateway) fn reload(g: &mut Gateway, definition: Option<PathBuf>) -> Result<(), Failure> {
     let Some(definition) = definition else {
         return Ok(());
     };
@@ -516,12 +512,11 @@ pub(in crate::gateway) fn reload(
                 Ok(true) => pending.push((id, worker)),
                 Ok(false) => (),
                 Err(error) => {
+                    staged.remove(&(workspace, mode));
                     report(&id, &format!("Could not stage a worker's project before reloading: {error}"));
-                    return Err(FAILED);
                 }
             }
         }
-        let mut failed = false;
         for (id, worker) in pending {
             let mut random = [0; 16];
             if getrandom::fill(&mut random).is_ok() {
@@ -530,7 +525,8 @@ pub(in crate::gateway) fn reload(
                     .control(
                         "restart?when=idle",
                         Some(&operation),
-                        std::time::Duration::from_secs(5),
+                        // A worker answers once its agent is up again.
+                        std::time::Duration::from_secs(60),
                     )
                     .is_ok()
                 {
@@ -538,23 +534,13 @@ pub(in crate::gateway) fn reload(
                 }
             }
             report(&id, "Could not reload a worker after its project changed");
-            failed = true;
-        }
-        if failed {
-            Err(FAILED)
-        } else {
-            Ok(())
         }
     };
-    if background {
-        std::thread::Builder::new()
-            .name("package-reload".into())
-            .spawn(restart)
-            .map_err(|_| FAILED)?;
-        Ok(())
-    } else {
-        restart()
-    }
+    std::thread::Builder::new()
+        .name("package-reload".into())
+        .spawn(restart)
+        .map_err(|_| FAILED)?;
+    Ok(())
 }
 
 #[derive(Default, Deserialize)]

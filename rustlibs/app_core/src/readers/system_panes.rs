@@ -754,24 +754,19 @@ impl Client {
     }
 
     pub fn start_mcp_login(&mut self, address: &str, label: &str, return_to: &str) -> Result<McpLogin, Error> {
-        self.start_mcp_app_login(address, label, return_to, "", "", &[])
+        self.start_mcp_app_login(address, label, return_to, "", "", &[]).map_err(|refused| refused.error)
     }
 
     /// The same with the person's own OAuth app, for the packages that install the server.
-    pub fn start_mcp_app_login(&mut self, address: &str, label: &str, return_to: &str, client_id: &str, client_secret: &str, modules: &[Box<str>]) -> Result<McpLogin, Error> {
+    pub fn start_mcp_app_login(&mut self, address: &str, label: &str, return_to: &str, client_id: &str, client_secret: &str, modules: &[Box<str>]) -> Result<McpLogin, super::global_packages::Refused> {
         let mut body = json!({"url":address,"label":label,"return_to":return_to});
         if !client_id.is_empty() {
             body["client_id"] = json!(client_id);
             body["client_secret"] = json!(client_secret);
         }
         if !modules.is_empty() { body["modules"] = json!(modules); }
-        let body = body.to_string();
-        let response: McpLogin = decode(self.request(
-            Method::POST,
-            "/api/mcp/logins",
-            Some(body.as_bytes()),
-            Options { timeout: Some(Duration::from_secs(30)), ..Options::default() },
-        )?)?;
+        let response = self.refusable(None, Method::POST, "/api/mcp/logins", Some(body))?;
+        let response: McpLogin = serde_json::from_slice(&response).map_err(|_| ErrorKind::InvalidResponse)?;
         if !super::system_actions::browser_address(&response.authorize_url)
             || response.authorize_url.parse::<Uri>().ok().and_then(|uri| uri.authority().cloned()).is_some_and(|authority| authority.as_str().contains('@'))
         {

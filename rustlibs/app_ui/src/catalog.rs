@@ -5,7 +5,7 @@ use crate::shell::project::line;
 use app_core::client::{Error, ErrorKind};
 use app_core::readers::{
     global_packages::{module_of, Action, GlobalsState, Refused},
-    project::packages::{Catalog, CatalogItem, Server, ServerSpec},
+    project::packages::{server_name, Catalog, CatalogItem, Server, ServerSpec},
     system_panes::{self, McpLogin, McpLoginState},
 };
 use pxui::geom::Edges;
@@ -186,6 +186,7 @@ impl Search {
                 // Read ahead of the first letter, so typing only filters.
                 if !self.asked && (search.focused || !self.find.is_empty()) {
                     self.asked = true;
+                    self.ask(Action::Own);
                     self.ask(Action::Search("".into()));
                     self.ask(Action::Mesh);
                 }
@@ -236,7 +237,9 @@ impl Search {
             if let Some(text) = field.changed { self.name = Some(text); ui.request_frame(); }
         }
         let mut install = |ui: &mut Ui, name: &str, note: &str, found: Found| {
-            ui.id(key_of(2, name), |ui| {
+            // Two results can share a name.
+            let row = match found { Found::Catalog(i) => 3 + i as i64, _ => 2 };
+            ui.id(key_of(row, name), |ui| {
                 line(
                     ui,
                     name,
@@ -361,8 +364,11 @@ pub(crate) struct Logins {
     /// The row whose list of logins is open, and the word it hangs from.
     menu: Option<(usize, Rect)>,
     pending: Option<(Server, McpLogin, Instant)>,
-    failed: bool,
+    /// Why the last sign-in did not work.
+    failed: Option<Box<str>>,
 }
+
+const INCOMPLETE: &str = "Sign-in didn’t complete. Try again.";
 
 pub(crate) enum LoginPress {
     SignIn(usize),
@@ -372,7 +378,7 @@ pub(crate) enum LoginPress {
 
 impl Logins {
     pub fn begin(&mut self, server: Server, login: McpLogin) {
-        self.failed = false;
+        self.failed = None;
         self.pending = Some((server, login, Instant::now() + Duration::from_secs(1)));
     }
 
@@ -380,18 +386,20 @@ impl Logins {
         if status != McpLoginState::Pending {
             self.pending = None;
         }
-        self.failed = status == McpLoginState::Failed;
+        self.failed = (status == McpLoginState::Failed).then(|| INCOMPLETE.into());
     }
 
-    /// The request that would start or check a sign-in failed.
+    /// The request that checks a sign-in failed.
     pub fn fail(&mut self) {
         if self.pending.take().is_some() {
-            self.failed = true;
+            self.failed = Some(INCOMPLETE.into());
         }
     }
 
-    pub fn refuse(&mut self) {
-        (self.pending, self.failed) = (None, true);
+    /// The sign-in could not start.
+    pub fn refuse(&mut self, name: &str, refused: &Refused) {
+        self.pending = None;
+        self.failed = Some(format!("Couldn't sign in to {name}. {} {}", reason(refused), refused.error.trace.as_deref().unwrap_or("")).trim_end().into());
     }
 
     pub fn busy(&self) -> bool {
@@ -522,11 +530,8 @@ impl Logins {
         if cancel {
             self.pending = None;
         }
-        if self.failed {
-            ui.label(
-                "Sign-in didn’t complete. Try again.",
-                META.color(kit::DANGER),
-            );
+        if let Some(why) = &self.failed {
+            ui.label(why, META.color(kit::DANGER).grow().wrap());
         }
         cancel
     }
@@ -597,30 +602,8 @@ pub(crate) fn pasted_server(input: &str) -> Option<ServerSpec> {
         .next()?
         .trim_start_matches("www.")
         .trim_start_matches("mcp.");
-    let name: String = site
-        .split('.')
-        .next()?
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                c
-            } else {
-                '-'
-            }
-        })
-        .collect();
-    let path = url.split(['?', '#']).next()?.trim_end_matches('/');
-    let transport = if path.ends_with("/sse") {
-        "sse"
-    } else {
-        "http"
-    };
-    (!name.is_empty()).then(|| ServerSpec {
-        name: name.into(),
-        url: Some(url.into()),
-        transport: Some(transport.into()),
-        ..Default::default()
-    })
+    let name = server_name(site.split('.').next()?);
+    (!name.is_empty()).then(|| ServerSpec::remote(name, url.into()))
 }
 
 pub(crate) fn source_path(input: &str) -> Option<&str> {
@@ -705,22 +688,9 @@ fn pasted_command(input: &str) -> Option<ServerSpec> {
         .iter()
         .find(|arg| !arg.starts_with('-') && !matches!(&***arg, "run" | "dlx" | "x" | "exec"))?;
     let last = package.trim_end_matches('/').rsplit('/').next()?;
-    let name: String = last
-        .split(['@', ':'])
-        .next()?
-        .trim_end_matches(".js")
-        .trim_end_matches(".py")
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                c
-            } else {
-                '-'
-            }
-        })
-        .collect();
+    let name = server_name(last.split(['@', ':']).next()?.trim_end_matches(".js").trim_end_matches(".py"));
     (!name.is_empty()).then(|| ServerSpec {
-        name: name.into(),
+        name,
         command: Some(command),
         args: Some(args),
         ..Default::default()

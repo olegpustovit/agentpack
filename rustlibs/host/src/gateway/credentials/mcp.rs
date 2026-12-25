@@ -1467,11 +1467,12 @@ pub(crate) fn refresh_one_mcp_credential(
     Ok(true)
 }
 
-pub(in crate::gateway) fn serve_start_mcp_login(
-    g: &mut Gateway,
-    request: &mut Request,
-    call: &Call,
-) -> Result<Reply, Failure> {
+/// Agentpack's OAuth client for servers that take a published document instead of registering each app. The document lists
+/// loopback callbacks only.
+const CLIENT_DOCUMENT: &str = "https://cdn.jsdelivr.net/gh/olegpustovit/agentpack@dev/docs/app/mcp-client.json";
+
+/// Answers off the main loop: finding out how a server signs people in asks that server.
+pub(in crate::gateway) fn serve_start_mcp_login(g: &mut Gateway, mut request: Request, call: &Call) {
     #[derive(Deserialize)]
     struct Input {
         url: String,
@@ -1488,115 +1489,122 @@ pub(in crate::gateway) fn serve_start_mcp_login(
         #[serde(default)]
         modules: Vec<String>,
     }
-    let account = super::require_enabled_account(g.db, call)?;
-    let input: Input = super::read_json(request)?;
-    let match_url = canonical_mcp_url(&input.url).map_err(|_| (400, "invalid MCP server URL"))?;
-    let label = if input.label.trim().is_empty() {
-        match_url.clone()
-    } else {
-        input.label.trim().to_owned()
+    let read = super::require_enabled_account(g.db, call).and_then(|account| {
+        let input: Input = super::read_json(&mut request)?;
+        let match_url = canonical_mcp_url(&input.url).map_err(|_| (400, "That isn't a server address."))?;
+        Ok((account.email, input, match_url))
+    });
+    let (account, input, match_url) = match read {
+        Ok(read) => read,
+        Err(failure) => return call.finish(request, Err(failure)),
     };
     let redirect_uri = format!(
         "{}/mcp-oauth/callback",
-        gateway::mcp::oauth::base_url(g, request)
+        gateway::mcp::oauth::base_url(g, &request)
     );
-    let (auth_url, token_url, issuer, revocation_url, reg_endpoint) =
-        discover_mcp_oauth(&match_url).map_err(|e| {
-            g.logs.hook.fail_msg(&e);
-            (502, "MCP OAuth discovery failed")
-        })?;
-    let mut client_id = input.client_id;
-    let mut client_secret = input.client_secret;
-    if client_id.is_empty() {
-        if let Some(reg) = reg_endpoint {
-            let (cid, csec) = register_mcp_oauth_client(&reg, &redirect_uri).map_err(|e| {
-                g.logs.hook.fail_msg(&e);
-                (502, "MCP OAuth dynamic client registration failed")
-            })?;
-            client_id = cid;
-            client_secret = csec;
-        } else {
-            return Err((400, "MCP server requires a client_id"));
-        }
-    }
-    let login_id = random_hex(12).map_err(|_| gateway::UNAVAILABLE)?;
-    let state_nonce = random_hex(16).map_err(|_| gateway::UNAVAILABLE)?;
-    let verifier = random_hex(32).map_err(|_| gateway::UNAVAILABLE)?;
-    let challenge = base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .encode(Sha256::digest(verifier.as_bytes()));
-    let mut authorize =
-        url::Url::parse(&auth_url).map_err(|_| (502, "invalid authorization URL"))?;
-    {
-        let mut q = authorize.query_pairs_mut();
-        q.append_pair("response_type", "code")
-            .append_pair("client_id", &client_id)
-            .append_pair("redirect_uri", &redirect_uri)
-            .append_pair("state", &state_nonce)
-            .append_pair("code_challenge", &challenge)
-            .append_pair("code_challenge_method", "S256");
-        if !input.scopes.is_empty() {
-            q.append_pair("scope", &input.scopes.join(" "));
-        }
-    }
-    let authorize_url = authorize.to_string();
-    let pending = PendingMcpLogin {
-        id: login_id.clone(),
-        account: account.email.clone(),
-        state_nonce: state_nonce.clone(),
-        match_url: match_url.clone(),
-        label: label.clone(),
-        return_to: input.return_to,
-        status: "pending".into(),
-        error: String::new(),
-        credential_id: String::new(),
-        code: None,
-        callback_error: None,
-    };
-    g.credentials
-        .mcp
-        .logins
-        .lock()
-        .unwrap()
-        .insert(login_id.clone(), pending);
-
+    let loopback = !request.secure;
     let staged = vault_authority_staged(g.db).unwrap_or(false);
     let logins = Arc::clone(&g.credentials.mcp.logins);
     let cond = Arc::clone(&g.credentials.mcp.login_cond);
-    let home = g.archive.home.to_path_buf();
     let logs = g.logs.hook.logs();
-    let login_id_t = login_id.clone();
-    let client_cfg = McpOAuthClient {
-        client_id,
-        client_secret,
-        auth_url,
-        token_url,
-        auth_style: 1,
-        scopes: input.scopes,
-        redirect_url: redirect_uri,
-        issuer,
-        revocation_url,
-    };
-    let modules = input.modules;
-    std::thread::spawn(move || {
-        finish_mcp_oauth_login(
-            logins,
-            cond,
-            home,
-            login_id_t,
-            account.email,
-            match_url,
-            label,
-            verifier,
-            client_cfg,
-            modules,
-            staged,
-            logs,
-        );
+    call.background(g, request, move |home, event| {
+        let label = if input.label.trim().is_empty() {
+            match_url.clone()
+        } else {
+            input.label.trim().to_owned()
+        };
+        let server = discover_mcp_oauth(&match_url).map_err(|e| {
+            event.lock().unwrap().fail(&e);
+            (502, "The server didn't say how to sign in.")
+        })?;
+        let mut scopes = input.scopes;
+        let (client_id, client_secret) = if !input.client_id.is_empty() {
+            (input.client_id, input.client_secret)
+        } else if let Some(endpoint) = &server.registration {
+            register_mcp_oauth_client(endpoint, &redirect_uri).map_err(|e| {
+                event.lock().unwrap().fail(&e);
+                (502, "The server refused to register Agentpack for sign-in.")
+            })?
+        } else if server.client_documents && loopback {
+            if scopes.is_empty() {
+                scopes = server.scopes;
+            }
+            (CLIENT_DOCUMENT.to_owned(), String::new())
+        } else {
+            return Err((400, "This server only signs in apps it already knows. Add its client ID in Settings, under Connections and secrets."));
+        };
+        let login_id = random_hex(12).map_err(|_| gateway::UNAVAILABLE)?;
+        let state_nonce = random_hex(16).map_err(|_| gateway::UNAVAILABLE)?;
+        let verifier = random_hex(32).map_err(|_| gateway::UNAVAILABLE)?;
+        let challenge = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(Sha256::digest(verifier.as_bytes()));
+        let mut authorize =
+            url::Url::parse(&server.auth_url).map_err(|_| (502, "The server didn't say how to sign in."))?;
+        {
+            let mut q = authorize.query_pairs_mut();
+            q.append_pair("response_type", "code")
+                .append_pair("client_id", &client_id)
+                .append_pair("redirect_uri", &redirect_uri)
+                .append_pair("state", &state_nonce)
+                .append_pair("code_challenge", &challenge)
+                .append_pair("code_challenge_method", "S256");
+            if !scopes.is_empty() {
+                q.append_pair("scope", &scopes.join(" "));
+            }
+            if client_id == CLIENT_DOCUMENT {
+                q.append_pair("resource", &match_url);
+            }
+        }
+        let authorize_url = authorize.to_string();
+        let pending = PendingMcpLogin {
+            id: login_id.clone(),
+            account: account.clone(),
+            state_nonce: state_nonce.clone(),
+            match_url: match_url.clone(),
+            label: label.clone(),
+            return_to: input.return_to,
+            status: "pending".into(),
+            error: String::new(),
+            credential_id: String::new(),
+            code: None,
+            callback_error: None,
+        };
+        logins.lock().unwrap().insert(login_id.clone(), pending);
+        let home = home.to_path_buf();
+        let login_id_t = login_id.clone();
+        let client_cfg = McpOAuthClient {
+            client_id,
+            client_secret,
+            auth_url: server.auth_url,
+            token_url: server.token_url,
+            auth_style: 1,
+            scopes,
+            redirect_url: redirect_uri,
+            issuer: server.issuer,
+            revocation_url: server.revocation_url,
+        };
+        let modules = input.modules;
+        std::thread::spawn(move || {
+            finish_mcp_oauth_login(
+                logins,
+                cond,
+                home,
+                login_id_t,
+                account,
+                match_url,
+                label,
+                verifier,
+                client_cfg,
+                modules,
+                staged,
+                logs,
+            );
+        });
+        Ok(gateway::json_response(format!(
+            "{}\n",
+            json!({"login": login_id, "authorize_url": authorize_url})
+        )))
     });
-    Ok(gateway::json_response(format!(
-        "{}\n",
-        json!({"login": login_id, "authorize_url": authorize_url})
-    )))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1655,6 +1663,9 @@ fn finish_mcp_oauth_login(
             .append_pair("redirect_uri", &client_cfg.redirect_url)
             .append_pair("client_id", &client_cfg.client_id)
             .append_pair("code_verifier", &verifier);
+        if client_cfg.client_id == CLIENT_DOCUMENT {
+            ser.append_pair("resource", &match_url);
+        }
         if !client_cfg.client_secret.is_empty() {
             ser.append_pair("client_secret", &client_cfg.client_secret);
         }
@@ -1794,9 +1805,19 @@ fn finish_mcp_oauth_login(
     cond.notify_all();
 }
 
-fn discover_mcp_oauth(
-    server_url: &str,
-) -> Result<(String, String, String, String, Option<String>), String> {
+/// How a server signs people in.
+struct McpOAuthServer {
+    auth_url: String,
+    token_url: String,
+    issuer: String,
+    revocation_url: String,
+    registration: Option<String>,
+    /// Takes an https client ID that names the client's published document.
+    client_documents: bool,
+    scopes: Vec<String>,
+}
+
+fn discover_mcp_oauth(server_url: &str) -> Result<McpOAuthServer, String> {
     let parsed = url::Url::parse(server_url).map_err(|e| e.to_string())?;
     let origin = format!(
         "{}://{}{}",
@@ -1811,6 +1832,7 @@ fn discover_mcp_oauth(
             .build(),
     );
     let mut auth_origin = origin.clone();
+    let mut scopes = Vec::new();
     if let Ok(mut res) = agent
         .get(&format!("{origin}/.well-known/oauth-protected-resource"))
         .call()
@@ -1826,6 +1848,7 @@ fn discover_mcp_oauth(
                     {
                         auth_origin = first.trim_end_matches('/').to_owned();
                     }
+                    scopes.extend(v["scopes_supported"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned));
                 }
             }
         }
@@ -1864,7 +1887,15 @@ fn discover_mcp_oauth(
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
-    Ok((auth_url, token_url, issuer, revocation, reg))
+    Ok(McpOAuthServer {
+        auth_url,
+        token_url,
+        issuer,
+        revocation_url: revocation,
+        registration: reg,
+        client_documents: meta["client_id_metadata_document_supported"] == true,
+        scopes,
+    })
 }
 
 fn register_mcp_oauth_client(
@@ -2449,6 +2480,36 @@ pub(crate) fn spawn_mcp_credentials_loop(
             }
         }
     });
+}
+
+#[test]
+fn a_server_that_registers_no_app_takes_the_published_client_document() {
+    let document: Value = serde_json::from_str(include_str!("../../../../../docs/app/mcp-client.json")).unwrap();
+    assert_eq!(document["client_id"], CLIENT_DOCUMENT);
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let served = origin.clone();
+    let net = std::thread::spawn(move || {
+        use std::io::{BufRead, BufReader, Write};
+        for body in [
+            json!({"authorization_servers": [served], "scopes_supported": ["voices"]}),
+            json!({"authorization_endpoint": "https://a.invalid/authorize", "token_endpoint": "https://a.invalid/token",
+                "client_id_metadata_document_supported": true}),
+        ] {
+            let mut socket = listener.accept().unwrap().0;
+            for line in BufReader::new(&socket).lines() {
+                if line.unwrap().is_empty() {
+                    break;
+                }
+            }
+            let body = body.to_string();
+            write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        }
+    });
+    let server = discover_mcp_oauth(&format!("{origin}/v1/mcp")).unwrap();
+    net.join().unwrap();
+    assert!(server.client_documents && server.registration.is_none());
+    assert_eq!(server.scopes, ["voices"]);
 }
 
 #[test]

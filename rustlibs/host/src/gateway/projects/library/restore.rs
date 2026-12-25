@@ -130,7 +130,7 @@ pub(in crate::gateway) fn restore(
         )?;
     }
     if input.restart.unwrap_or(true) {
-        crate::gateway::projects::package_edit::reload(g, Some(definition), false)?;
+        crate::gateway::projects::package_edit::reload(g, Some(definition))?;
     }
     g.events.emit(events::Message::topic("projects"));
     super::super::json(json!({"restored": true}))

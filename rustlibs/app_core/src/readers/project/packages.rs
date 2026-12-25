@@ -45,9 +45,23 @@ pub struct ServerSpec {
     pub args: Option<Vec<Box<str>>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cwd: Option<Box<str>>,
+    /// The stored sign-in it was picked by, which an install gives the project.
+    #[serde(skip)]
+    pub login: Option<Box<str>>,
+}
+
+/// The name every agent takes for a server that is called `text`.
+pub fn server_name(text: &str) -> Box<str> {
+    text.trim().chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' }).collect::<String>().into()
 }
 
 impl ServerSpec {
+    /// The remote server at `url`.
+    pub fn remote(name: Box<str>, url: Box<str>) -> Self {
+        let sse = url.split(['?', '#']).next().is_some_and(|path| path.trim_end_matches('/').ends_with("/sse"));
+        Self { name, url: Some(url), transport: Some(if sse { "sse" } else { "http" }.into()), ..Self::default() }
+    }
+
     pub fn args_json(&self) -> String {
         serde_json::to_string(self.args.as_deref().unwrap_or_default()).expect("serialize string array")
     }
@@ -95,7 +109,7 @@ pub enum PackageReply {
     ServerDefinition(ServerSpec),
     ServerEdited(Option<Project>),
     Draft(super::drafts::Reply),
-    Login(Server, super::super::system_panes::McpLogin),
+    Login(Server, Result<super::super::system_panes::McpLogin, Refused>),
     LoginChecked(super::super::system_panes::McpLoginState),
     LoginBound(Option<Project>, Vec<super::super::system_panes::Connection>),
 }
@@ -118,7 +132,8 @@ impl Client {
                 json!({"directory":directory,"module":module}),
             ),
             PackageAction::InstallServer(server) => {
-                let body = json!({"directory":directory,"servers":[server]});
+                let mut body = json!({"directory":directory,"servers":[server]});
+                if let (Some(url), Some(login)) = (&server.url, &server.login) { body["logins"] = json!({(&**url):login}); }
                 return self.install(place, Method::PUT, "/api/projects/settings", body);
             }
             PackageAction::EnableServer(name, on) => (
@@ -141,8 +156,10 @@ impl Client {
             }
             PackageAction::Draft(action) => return self.project_drafts(place, action).map(PackageReply::Draft),
             PackageAction::Connect(server) => {
-                let login = self.connect_server(&server)?;
-                return Ok(PackageReply::Login(server, login));
+                return match self.connect_server(&server) {
+                    Err(refused) if refused.error.kind == ErrorKind::SignedOut => Err(refused.error),
+                    login => Ok(PackageReply::Login(server, login)),
+                };
             }
             PackageAction::CheckLogin(server, login) => {
                 use super::super::system_panes::McpLoginState;
@@ -181,18 +198,18 @@ impl Client {
         match self.refusable(Some(&place.machine), method, path, Some(body)) {
             Err(refused) if refused.error.kind == ErrorKind::SignedOut => Err(refused.error),
             // It is installed even when the page cannot be read again now.
-            result => Ok(PackageReply::Installed(result.map(|()| self.project(place).ok().flatten()))),
+            result => Ok(PackageReply::Installed(result.map(|_| self.project(place).ok().flatten()))),
         }
     }
 }
 
 impl Client {
-    pub(crate) fn connect_server(&mut self, server: &Server) -> Result<super::super::system_panes::McpLogin, Error> {
+    pub(crate) fn connect_server(&mut self, server: &Server) -> Result<super::super::system_panes::McpLogin, Refused> {
         let address = server.url.as_deref().ok_or(ErrorKind::InvalidResponse)?;
         if !super::super::system_actions::browser_address(address) {
             return Err(ErrorKind::InvalidResponse.into());
         }
-        self.start_mcp_login(address, &server.name, "/settings/connections")
+        self.start_mcp_app_login(address, &server.name, "/settings/connections", "", "", &[])
     }
 
     pub(crate) fn project_command(&mut self, node: Option<&str>, directory: &str, name: &str) -> Result<ServerSpec, Error> {
@@ -212,38 +229,45 @@ impl Client {
         Ok(Catalog { items: public.items, partial: public.sources.iter().any(|source| source.error.is_some()) })
     }
 
-    pub(crate) fn mesh_catalog(&mut self) -> Result<Catalog, Error> {
-        use std::collections::BTreeSet;
+    /// What this gateway answers at once: the owner's sign-ins under the names given in Settings, and every pinned package, which
+    /// each machine holds.
+    pub(crate) fn own_catalog(&mut self) -> Result<Catalog, Error> {
         #[derive(Deserialize)]
         struct Pin {
             module: Box<str>, commit: Box<str>, url: Box<str>,
             #[serde(default)] name: Box<str>,
         }
+        let connections = self.connections();
+        let pins = self.read("/api/library/packages", None, Timeout::Minute).and_then(decode::<Vec<Pin>>);
+        for error in [connections.as_ref().err(), pins.as_ref().err()].into_iter().flatten() {
+            if error.kind == ErrorKind::SignedOut { return Err(error.clone()); }
+        }
+        let partial = connections.is_err() || pins.is_err();
+        let mut items: Vec<CatalogItem> = connections.ok().and_then(|rows| rows.credentials).into_iter().flatten().filter_map(|login| {
+            let url = login.server.filter(|url| super::super::system_actions::browser_address(url))?;
+            Some(CatalogItem {
+                description: Some(format!("Your sign-in · {url}").into()), spec: None,
+                server: Some(ServerSpec { login: Some(login.id), ..ServerSpec::remote(server_name(&login.label), url) }), name: login.label,
+            })
+        }).collect();
+        items.extend(pins.unwrap_or_default().into_iter()
+            .filter(|pin| !pin.url.starts_with("file:") && pin.url.as_ref() != "<local>" && !pin.module.is_empty() && !pin.commit.is_empty())
+            .map(|pin| CatalogItem {
+                description: Some(format!("Pinned · {}", pin.commit.get(..7).unwrap_or(&pin.commit)).into()),
+                spec: Some(format!("{}@{}", pin.module, pin.commit).into()), server: None,
+                name: if pin.name.is_empty() { pin.module } else { pin.name },
+            }));
+        Ok(Catalog { items, partial })
+    }
+
+    pub(crate) fn mesh_catalog(&mut self) -> Result<Catalog, Error> {
+        use std::collections::BTreeSet;
         let mut partial = false;
-        let mut seen: BTreeSet<Box<str>> = BTreeSet::new();
         // Checkouts of one project share their servers: a command is read once per name.
         let mut commands: BTreeSet<Box<str>> = BTreeSet::new();
         let mut items: Vec<CatalogItem> = Vec::new();
         let nodes = self.nodes()?;
         for (node, name) in std::iter::once((None, "this gateway")).chain(nodes.iter().filter(|node| node.online).map(|node| (Some(node.id.as_ref()), node.name.as_ref()))) {
-            let pins: Result<Vec<Pin>, Error> = self.read("/api/library/packages", node, Timeout::Minute).and_then(decode);
-            let pins = match pins {
-                Ok(pins) => pins,
-                Err(error) if error.kind == ErrorKind::SignedOut => return Err(error),
-                Err(_) => { partial = true; Vec::new() }
-            };
-            for pin in pins {
-                if pin.url.starts_with("file:") || pin.url.as_ref() == "<local>" || pin.module.is_empty() || pin.commit.is_empty() {
-                    continue;
-                }
-                let spec: Box<str> = format!("{}@{}", pin.module, pin.commit).into();
-                if !seen.insert(spec.clone()) { continue; }
-                let suffix = pin.commit.get(..7).unwrap_or(&pin.commit);
-                items.push(CatalogItem {
-                    name: if pin.name.is_empty() { pin.module } else { pin.name },
-                    description: Some(format!("Pinned on {name} · {suffix}").into()), spec: Some(spec), server: None,
-                });
-            }
             let projects = match self.read("/api/projects", node, Timeout::Minute).and_then(decode::<Option<Vec<Project>>>) {
                 Ok(projects) => projects.unwrap_or_default(),
                 Err(error) if error.kind == ErrorKind::SignedOut => return Err(error),
@@ -309,10 +333,10 @@ fn project_catalog_reads_the_remote_manifest_and_writes_the_selected_checkout() 
     let net = std::thread::spawn(move || {
         for (request, reply) in [
             ("GET /api/library/catalog?q=fixture", r#"{"items":[],"sources":[{"name":"MCP Registry","count":0,"error":"down"}]}"#),
+            ("GET /api/mcp/credentials", r#"{"credentials":[{"id":"login-1","label":"My Aquifer","kind":"oauth","match":"https://backup.example.invalid/mcp","status":"connected"},{"id":"key","label":"A key","kind":"env","match":"","status":"connected"}],"callback_url":""}"#),
+            ("GET /api/library/packages", r#"[{"module":"github.com/owner/tool","commit":"0123456789","url":"https://github.com/owner/tool"}]"#),
             ("GET /api/nodes", r#"[{"id":"source","name":"Source","online":true},{"id":"offline","online":false}]"#),
-            ("GET /api/library/packages", "[]"),
             ("GET /api/projects", "[]"),
-            ("GET /api/library/packages?node=source", "[]"),
             ("GET /api/projects?node=source", r#"[{"directory":"/source space","available":true,"mcp":[{"name":"fixture","source":"manifest"},{"name":"fixture-plugin","source":"plugin"}]}]"#),
             ("GET /api/projects/mcp-command?name=fixture&directory=%2Fsource%20space&node=source", r#"{"name":"fixture","command":"fixture-launcher","args":["one value"],"cwd":"./tools","env":{"PRIVATE":"source only"}}"#),
             ("PUT /api/projects/settings?node=destination", "{}"),
@@ -346,6 +370,10 @@ fn project_catalog_reads_the_remote_manifest_and_writes_the_selected_checkout() 
     let place = Target { machine: "destination".into(), directory: "/selected".into() };
     let public = client.public_catalog("fixture").unwrap();
     assert!(public.partial && public.items.is_empty(), "a source that failed is not hidden");
+    let own = client.own_catalog().unwrap().items;
+    assert_eq!(own.iter().map(|item| &*item.name).collect::<Vec<_>>(), ["My Aquifer", "github.com/owner/tool"]);
+    let server = own[0].server.as_ref().unwrap();
+    assert_eq!((&*server.name, server.login.as_deref()), ("My-Aquifer", Some("login-1")), "found by the name given in Settings, and keeps that sign-in");
     let mut catalog = client.mesh_catalog().unwrap();
     assert!(!catalog.partial);
     assert_eq!(catalog.items.len(), 1);

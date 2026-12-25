@@ -358,7 +358,7 @@ impl Globals {
 }
 
 /// A change the gateway did not take, with its own words for why when it gave them.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Refused {
     pub error: Error,
     pub message: Box<str>,
@@ -370,6 +370,12 @@ impl From<Error> for Refused {
             error,
             message: "".into(),
         }
+    }
+}
+
+impl From<ErrorKind> for Refused {
+    fn from(kind: ErrorKind) -> Self {
+        Error::from(kind).into()
     }
 }
 
@@ -545,11 +551,11 @@ impl Client {
             ),
             Change::Remove { item: row } => (Method::DELETE, item(&row.id)?, None),
         };
-        self.refusable(node, method, &path, body)
+        self.refusable(node, method, &path, body).map(drop)
     }
 
     /// Sends a change and keeps the gateway's own words when it refuses.
-    pub(super) fn refusable(&mut self, node: Option<&str>, method: Method, path: &str, body: Option<Value>) -> Result<(), Refused> {
+    pub(super) fn refusable(&mut self, node: Option<&str>, method: Method, path: &str, body: Option<Value>) -> Result<Vec<u8>, Refused> {
         let body = body.map(|body| body.to_string());
         // Adding resolves and downloads the package.
         let options = Options {
@@ -561,7 +567,7 @@ impl Client {
         let mut response = self.open(method, path, body.as_deref().map(str::as_bytes), options)?;
         let status = response.status();
         if status.is_success() {
-            return Ok(());
+            return response.body_mut().read_to_vec().map_err(|_| ErrorKind::InvalidResponse.into());
         }
         let error = Error {
             kind: ErrorKind::Status(status.as_u16()),
@@ -599,9 +605,11 @@ impl Client {
                     .map(|()| self.global_packages(node, directory).ok()),
             ),
             Action::Search(query) => Reply::Catalog(self.public_catalog(&query)),
+            Action::Own => Reply::Catalog(self.own_catalog()),
             Action::Mesh => Reply::Catalog(self.mesh_catalog()),
             Action::Connect(server) => {
-                Reply::Login(self.connect_server(&server).map(|login| (server, login)))
+                let login = self.connect_server(&server);
+                Reply::Login(server, login)
             }
             Action::CheckLogin { id, login } => {
                 Reply::LoginChecked(id, self.mcp_login_result(&login))
@@ -615,7 +623,9 @@ pub enum Action {
     Change(Change),
     /// The public catalogs, for a typed query or all they list first.
     Search(Box<str>),
-    /// What the owner's machines already use.
+    /// The owner's sign-ins and the packages their Library pins.
+    Own,
+    /// The servers the owner's machines already use.
     Mesh,
     /// Starts the browser sign-in to a server.
     Connect(Server),
@@ -631,9 +641,9 @@ impl Action {
     pub fn failed(&self, kind: ErrorKind) -> Reply {
         match self {
             Self::Read => Reply::Read(Err(kind.into())),
-            Self::Change(_) => Reply::Changed(Err(Error::from(kind).into())),
-            Self::Search(_) | Self::Mesh => Reply::Catalog(Err(kind.into())),
-            Self::Connect(_) => Reply::Login(Err(kind.into())),
+            Self::Change(_) => Reply::Changed(Err(kind.into())),
+            Self::Search(_) | Self::Own | Self::Mesh => Reply::Catalog(Err(kind.into())),
+            Self::Connect(server) => Reply::Login(server.clone(), Err(kind.into())),
             Self::CheckLogin { id, .. } => Reply::LoginChecked(id.clone(), Err(kind.into())),
         }
     }
@@ -643,7 +653,7 @@ pub enum Reply {
     Read(Result<Globals, Error>),
     Changed(Result<Option<Globals>, Refused>),
     Catalog(Result<Catalog, Error>),
-    Login(Result<(Server, McpLogin), Error>),
+    Login(Server, Result<McpLogin, Refused>),
     LoginChecked(Box<str>, Result<McpLoginResult, Error>),
 }
 
@@ -654,7 +664,7 @@ impl Reply {
             Self::Read(result) => result.as_ref().err(),
             Self::Changed(result) => result.as_ref().err().map(|refused| &refused.error),
             Self::Catalog(result) => result.as_ref().err(),
-            Self::Login(result) => result.as_ref().err(),
+            Self::Login(_, result) => result.as_ref().err().map(|refused| &refused.error),
             Self::LoginChecked(_, result) => result.as_ref().err(),
         };
         error.is_some_and(|error| error.kind == ErrorKind::SignedOut)

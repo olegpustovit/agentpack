@@ -563,7 +563,7 @@ fn complete(g: &mut Gateway, record: &mut Record) -> Result<(), Failure> {
         record.returning,
     )?
     .discard()?;
-    super::super::package_edit::reload(g, Some(directory.root.clone()), false)?;
+    super::super::package_edit::reload(g, Some(directory.root.clone()))?;
     record.phase = "done".into();
     record.write(home)
 }

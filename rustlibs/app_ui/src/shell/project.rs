@@ -348,7 +348,8 @@ impl ProjectPage {
                     self.packages.finish_edit();
                     if let Some(details) = &mut self.details { details.row = row; }
                 }
-                Reply::Package(PackageReply::Login(server, login)) => self.packages.begin_login(server, login),
+                Reply::Package(PackageReply::Login(server, Ok(login))) => self.packages.begin_login(server, login),
+                Reply::Package(PackageReply::Login(server, Err(refused))) => self.packages.refuse_login(&server, &refused),
                 Reply::Package(PackageReply::LoginChecked(state)) => self.packages.finish_login(state),
                 Reply::Package(PackageReply::LoginBound(row, vault)) => {
                     self.packages.finish_login(app_core::readers::system_panes::McpLoginState::Connected);

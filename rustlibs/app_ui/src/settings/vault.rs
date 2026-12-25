@@ -547,7 +547,7 @@ pub enum ConnectState {
     Opening,
     Waiting,
     Connected,
-    Failed(Error),
+    Failed(app_core::readers::global_packages::Refused),
 }
 
 #[cfg(feature = "fixtures")]

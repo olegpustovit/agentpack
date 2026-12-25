@@ -202,6 +202,10 @@ fn clean_path(path: &str) -> Option<String> {
 }
 
 fn registry(search: &str) -> Result<Vec<Value>, String> {
+    // The registry refuses a shorter search.
+    if (1..3).contains(&search.chars().count()) {
+        return Ok(Vec::new());
+    }
     static CACHE: LazyLock<Mutex<BTreeMap<String, (Instant, Vec<Value>)>>> =
         LazyLock::new(|| Mutex::new(BTreeMap::new()));
     let cached = CACHE.lock().unwrap().get(search).cloned();

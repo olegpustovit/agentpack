@@ -241,7 +241,8 @@ impl Panes {
         let (connect, state) = self.attempt.as_ref()?;
         let (text, act) = match state {
             ConnectState::Failed(error) => {
-                ledger::refusal(ui, "Couldn't complete the connection.", error);
+                let why = if error.message.is_empty() { ledger::reason(&error.error) } else { &error.message };
+                ledger::note_refused(ui, format_args!("Couldn't complete the connection. {why} {}", error.error.trace.as_deref().unwrap_or("")));
                 ("", "Try again")
             }
             ConnectState::Waiting => ("Finish signing in in your browser", "Stop waiting"),
@@ -275,7 +276,7 @@ impl Panes {
             (Some("canceled"), _) => ("Sign-in canceled.", None),
             _ if id.is_none_or(|id| !app_core::conversation::valid_id(id)) => return false,
             (_, Some(ConnectState::Connected)) => ("Connection signed in", None),
-            (_, Some(ConnectState::Failed(error))) => (if error.kind == ErrorKind::NeedsUpdate { "Needs update" } else { "Sign-in didn't complete." }, error.trace.as_deref()),
+            (_, Some(ConnectState::Failed(error))) => (if error.error.kind == ErrorKind::NeedsUpdate { "Needs update" } else { "Sign-in didn't complete." }, error.error.trace.as_deref()),
             _ => {
                 ui.row(FIT.gap(S[2]).align(Align::Center), |ui| { kit::working_line(ui); ui.label("Checking sign-in", *META); });
                 return false;

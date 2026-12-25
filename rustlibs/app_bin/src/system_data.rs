@@ -99,7 +99,7 @@ pub(super) enum Data {
     Public(ui::PublicAction, Result<system_actions::PublicReport, Error>),
     Problems(problems::Query, Result<system::problems::Response, Error>),
     ProblemChanged(Box<str>, Result<system::problems::Problem, Error>),
-    ConnectionStarted(Result<system_panes::McpLogin, Error>),
+    ConnectionStarted(Result<system_panes::McpLogin, app_core::readers::global_packages::Refused>),
     ConnectionStatus(Box<str>, Result<system_panes::McpLoginState, Error>),
     SecretSaved(Option<Error>),
     CrewSaved(Option<Box<str>>, crew::Agent),

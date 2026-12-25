@@ -258,7 +258,7 @@ static ROUTES: &[Route] = &[
     route!("GET /api/mcp/credentials/{id}/secret", Serve(credentials::mcp::serve_mcp_credential_secret), timeout: Timeout::Minute),
     route!("POST /api/mcp/credentials/{id}/refresh", Serve(credentials::mcp::serve_refresh_mcp_credential), peer: Read, timeout: Timeout::Minute),
     route!("PUT /api/projects/mcp-login", Serve(credentials::mcp::serve_project_mcp_login), peer: Write, timeout: Timeout::Minute),
-    route!("POST /api/mcp/logins", Serve(credentials::mcp::serve_start_mcp_login), timeout: Timeout::Minute),
+    route!("POST /api/mcp/logins", Stream(credentials::mcp::serve_start_mcp_login), timeout: Timeout::Minute),
     route!("GET /api/mcp/logins/{login}", Serve(credentials::mcp::serve_get_mcp_login), timeout: Timeout::Minute),
     route!("POST /api/mcp/credentials/{id}/finish-rotation", Serve(credentials::vault_fence::serve_finish_committed_mcp_rotation), timeout: Timeout::Minute),
     route!("POST /api/mcp/logins/{login}/finish", Serve(credentials::vault_fence::serve_finish_committed_mcp_login), timeout: Timeout::Minute),

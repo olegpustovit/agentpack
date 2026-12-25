@@ -1,6 +1,6 @@
 use app_core::readers::{
     launch::Start,
-    start_packages::Item,
+    start_packages::{signed_in, Item},
     system_panes::{Connection, McpLogin, McpLoginState},
 };
 use pxui::{ui::int_key, PickRow, SearchField, Ui};
@@ -38,7 +38,7 @@ impl Packages {
     pub fn apply(&mut self, result: Data) {
         match result {
             Data::Catalog(rows, connections) => {
-                self.result = rows;
+                self.result = signed_in(&connections, &self.query).chain(rows).collect();
                 self.connections = connections;
                 self.loaded = true;
             }

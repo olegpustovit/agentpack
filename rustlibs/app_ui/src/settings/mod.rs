@@ -248,7 +248,7 @@ impl Settings {
     /// How a sign-in to an MCP server goes. An open sheet shows its own refusal.
     pub fn connection_state(&mut self, state: ConnectState) {
         let kept = match &state {
-            ConnectState::Failed(error) => self.finish_sheet(Err(error.clone())),
+            ConnectState::Failed(refused) => self.finish_sheet(Err(refused.error.clone())),
             ConnectState::Waiting => { self.finish_sheet(Ok(())); false }
             _ => false,
         };

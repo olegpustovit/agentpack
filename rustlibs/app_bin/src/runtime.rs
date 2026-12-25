@@ -1438,7 +1438,7 @@ impl Runtime {
             SystemData::Project(target, result, failure) if matches!(&shell.route, Route::Project { machine, folder, .. } if target.matches(machine, folder)) => {
                 match result {
                     Ok(app_ui::shell::project::Reply::Package(
-                        app_core::readers::project::packages::PackageReply::Login(server, login),
+                        app_core::readers::project::packages::PackageReply::Login(server, Ok(login)),
                     )) => {
                         if platform.open_url(&login.authorize_url).is_err() {
                             shell.project.failed(&target, ErrorKind::Unreachable);
@@ -1447,7 +1447,7 @@ impl Runtime {
                                 "Couldn't open the sign-in link",
                             );
                         } else {
-                            shell.project.replace(&target, app_ui::shell::project::Reply::Package(app_core::readers::project::packages::PackageReply::Login(server, login)));
+                            shell.project.replace(&target, app_ui::shell::project::Reply::Package(app_core::readers::project::packages::PackageReply::Login(server, Ok(login))));
                         }
                     }
                     Ok(reply) => shell.project.replace(&target, reply),
@@ -1524,9 +1524,9 @@ impl Runtime {
             SystemData::Globals(reply) => {
                 use app_core::readers::global_packages::Reply;
                 let reply = match reply {
-                    Reply::Login(Ok((_, login))) if platform.open_url(&login.authorize_url).is_err() => {
+                    Reply::Login(server, Ok(login)) if platform.open_url(&login.authorize_url).is_err() => {
                         self.show_error(ErrorKind::Unreachable.into(), "Couldn't open the sign-in link");
-                        Reply::Login(Err(ErrorKind::Unreachable.into()))
+                        Reply::Login(server, Err(ErrorKind::Unreachable.into()))
                     }
                     reply => reply,
                 };
@@ -1663,7 +1663,8 @@ impl Runtime {
                 if error.kind == ErrorKind::SignedOut => self.sign_out(store, shell),
             SystemData::Problems(query, result) => shell.system.problems.load(query, result),
             SystemData::ProblemChanged(id, result) => shell.system.problems.finish(&id, result),
-            SystemData::ConnectionStarted(Err(error)) | SystemData::ConnectionStatus(_, Err(error))
+            SystemData::ConnectionStarted(Err(refused)) if refused.error.kind == ErrorKind::SignedOut => self.sign_out(store, shell),
+            SystemData::ConnectionStatus(_, Err(error))
                 if error.kind == ErrorKind::SignedOut => self.sign_out(store, shell),
             SystemData::ConnectionStarted(result) => {
                 let state = match result {
@@ -1697,7 +1698,7 @@ impl Runtime {
                             settings::ConnectState::Connected
                         }
                         Ok(McpLoginState::Failed) => settings::ConnectState::Failed(ErrorKind::Status(410).into()),
-                        Err(error) => settings::ConnectState::Failed(error),
+                        Err(error) => settings::ConnectState::Failed(error.into()),
                     };
                     self.connection_login = None;
                     shell.system.settings.panes.finish_connection_return(&id, state.clone());

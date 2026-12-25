@@ -102,6 +102,8 @@ impl ServerEditor {
 impl Packages {
     pub fn begin_login(&mut self, server: Server, login: McpLogin) { self.logins.begin(server, login); }
 
+    pub fn refuse_login(&mut self, server: &Server, refused: &Refused) { self.logins.refuse(&server.name, refused); }
+
     pub fn finish_login(&mut self, status: McpLoginState) { self.logins.finish(status); }
 
     pub fn failed(&mut self) {
@@ -710,6 +712,17 @@ fn project_packages_tracks_browser_sign_in_for_the_selected_server() {
     assert!(matches!(packages.take(&row, &[]), Some(PackageAction::CheckLogin(server, id)) if server.name.as_ref() == "Fixture MCP" && id.as_ref() == "login-1"));
     packages.finish_login(McpLoginState::Connected);
     assert!(packages.take(&row, &[]).is_none());
+}
+
+#[test]
+fn a_sign_in_the_gateway_refuses_says_why_on_the_page() {
+    use pxui::{Role, doc, testing};
+    let server = Server { name: "voices".into(), url: Some("https://fixture.invalid/mcp".into()), ..Default::default() };
+    let row = Project { available: true, mcp: Some(vec![server.clone()]), ..Default::default() };
+    let mut packages = Packages::default();
+    packages.refuse_login(&server, &Refused { error: app_core::client::ErrorKind::Status(400).into(), message: "Add its client ID.".into() });
+    let ui = doc::frames(2, &mut |ui| { packages.draw(ui, &row, &[], true); });
+    assert!(testing::find(&ui, Role::Label, "Couldn't sign in to voices. Add its client ID.").is_some());
 }
 
 #[test]

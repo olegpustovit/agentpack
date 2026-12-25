@@ -43,6 +43,23 @@ impl Item {
     }
 }
 
+/// The owner's sign-ins whose name or address holds `query`, under the names given in Settings.
+pub fn signed_in<'a>(connections: &'a [super::system_panes::Connection], query: &str) -> impl Iterator<Item = Item> + use<'a> {
+    let query = query.trim().to_lowercase();
+    connections.iter().filter_map(move |login| {
+        let url = login.server.as_deref().filter(|url| super::system_actions::browser_address(url))?;
+        (login.label.to_lowercase().contains(&query) || url.contains(&query)).then(|| {
+            let server = super::project::packages::ServerSpec::remote(super::project::packages::server_name(&login.label), url.into());
+            Item {
+                name: login.label.clone(),
+                source: "Your sign-in".into(),
+                server: Some(Server { name: server.name, url: server.url, transport: server.transport, ..Server::default() }),
+                ..Item::default()
+            }
+        })
+    })
+}
+
 impl Client {
     pub fn start_catalog(&mut self, query: &str) -> Result<Vec<Item>, Error> {
         #[derive(Deserialize)]

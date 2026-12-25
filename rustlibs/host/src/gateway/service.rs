@@ -48,7 +48,7 @@ pub(super) fn register(home: &Path, required: bool) -> Result<Option<String>, St
         entrypoint::check_bootstrap(&home)?;
     }
     let definition = format!(
-        "[Unit]\nDescription=Agentpack gateway\nAfter=network.target\n\n[Service]\nType=simple\nExecStart=:{executable} service run\n{environment}\nRestart=on-failure\nRestartSec=3\nKillMode=process\nTimeoutStopSec=10\n\n[Install]\nWantedBy=default.target\n"
+        "[Unit]\nDescription=Agentpack gateway\nAfter=network.target\n\n[Service]\nType=simple\nExecStart=:{executable} service run\n{environment}\nRestart=on-failure\nRestartSec=3\nKillMode=process\nOOMPolicy=continue\nTimeoutStopSec=10\n\n[Install]\nWantedBy=default.target\n"
     );
     fs::DirBuilder::new()
         .recursive(true)
