@@ -126,7 +126,8 @@ pub(in crate::gateway) fn claim_in(
             DB_PREPARE,
             b"SELECT fingerprint FROM session_start_requests WHERE session_id=?1
               AND NOT EXISTS (SELECT 1 FROM conversation_events WHERE session_id=?1 AND kind='notice'
-                  AND json_extract(body,'$.payload.code')='harness_changed' AND json_type(body,'$.payload.sessionUpdate') IS NULL)",
+                  AND (json_extract(body,'$.payload.code')='moved'
+                  OR json_extract(body,'$.payload.code')='harness_changed' AND json_type(body,'$.payload.sessionUpdate') IS NULL))",
             &[&text_param(id)],
             1,
             |cells| {

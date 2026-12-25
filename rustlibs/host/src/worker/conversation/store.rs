@@ -8,6 +8,7 @@ const BYTES: usize = 4 << 20;
 fn pending_handoff(current: Option<i64>, kind: &str, payload: &Value, seq: i64) -> Option<i64> {
     match kind {
         "notice" if payload["code"] == "harness_changed" && payload["sessionUpdate"].is_null() => Some(seq),
+        "notice" if payload["code"] == "moved" => Some(seq), // the agent's own session stayed on the old machine
         "turn_end" if payload["_subagent"].is_null() && !matches!(field(payload, "stopReason"), "" | "error" | "cancelled") => None,
         _ => current,
     }
@@ -23,7 +24,7 @@ fn handoff_text(mut newest: Vec<(String, String)>) -> Option<String> {
         budget -= bytes + 16;
         !message.is_empty()
     });
-    let mut text = String::from("Recent excerpts from this chat before the agent switch. Use them as background for the next message.\n");
+    let mut text = String::from("Recent excerpts from this chat before it switched agents or moved to this machine. Use them as background for the next message. Work may have been cut off, and after a move files outside the checkout are still on the old machine.\n");
     for (kind, message) in newest.into_iter().rev() {
         text.push_str(if kind == "prompt" { "\nUser: " } else { "\nAssistant: " });
         text.push_str(&message);
@@ -55,6 +56,8 @@ fn switched_agent_gets_only_the_earlier_visible_chat_until_a_turn_finishes() {
         execute(&mut db, DB_EXEC, &[b"INSERT INTO conversation_events(session_id,seq,body) VALUES ('chat',?,?)", &integer(seq), &text_param(&body.to_string())]).unwrap();
     }
     let mut log = Log::open(&mut db, "chat", "claude").unwrap();
+    assert_eq!(pending_handoff(None, "notice", &json!({"code":"moved","sessionUpdate":"notice"}), 5), Some(5));
+    assert_eq!(pending_handoff(None, "notice", &json!({"code":"moving","sessionUpdate":"notice"}), 5), None);
     let context = log.handoff_context().unwrap().unwrap();
     assert!(context.ends_with("\nUser: Build the proposal\nAssistant: I inspected the deployment"));
     for text in ["Helper-only text", "Private tool result", "Continue"] { assert!(!context.contains(text)); }
