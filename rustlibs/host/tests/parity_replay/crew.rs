@@ -226,6 +226,10 @@ fn replay_crew(name: &str, steps: Option<std::ops::Range<usize>>) {
             continue;
         }
         let reply = observation.request(address);
+        if observation.method == "POST" && observation.path.ends_with("/agents") {
+            // Agents are listed by creation millisecond; two in one would list in random order.
+            std::thread::sleep(Duration::from_millis(2));
+        }
         if observation.denied {
             assert!(
                 reply.status >= 400 && reply.header("ETag").is_empty(),

@@ -12,12 +12,13 @@ ROOT = GATE.resolve().parent.parent
 
 
 class AppDependencyGate(unittest.TestCase):
-    def test_full_ci_runs_the_native_suites_and_pxui_gate(self):
+    def test_full_ci_runs_the_native_suites(self):
         plan = subprocess.check_output(["make", "--dry-run", "ci-full-run"], cwd=ROOT, text=True)
         self.assertIn("for crate in ap_thread app_core app_ui app_bin", plan)
         self.assertIn("cargo t -p $crate", plan)
-        self.assertIn("cargo run --locked -p gate -- all", plan)
-        self.assertLess(plan.index("cargo run --locked -p gate -- all"), plan.index("gate.sh stamp"))
+        # pxui is gated in its own repository, not on every Agentpack release.
+        self.assertNotIn("-p gate", plan)
+        self.assertLess(plan.index("cargo t -p $crate"), plan.index("gate.sh stamp"))
 
     def test_rejects_pxui_in_core_and_filesystem_or_network_in_ui(self):
         with tempfile.TemporaryDirectory() as directory:
