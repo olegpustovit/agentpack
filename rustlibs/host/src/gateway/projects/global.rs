@@ -469,18 +469,20 @@ fn check_library(g: &mut Gateway, call: &Call, spec: &str) -> Result<(), Failure
     Ok(())
 }
 
+fn valid_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
 /// Checks a `[mcp.servers.NAME]` definition with its name and refuses literal secrets.
 pub(crate) fn server(mut server: Map<String, Value>) -> Result<(String, Value), String> {
     let name = server.remove("name");
     let name = name
         .as_ref()
         .and_then(Value::as_str)
-        .filter(|name| {
-            !name.is_empty()
-                && name
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
-        })
+        .filter(|name| valid_name(name))
         .ok_or(BAD_SERVER)?;
     let reference =
         regex_lite::Regex::new(r"^(?:(?:Bearer|Basic|Token) )?\$\{[A-Za-z_][A-Za-z0-9_]*\}$")
@@ -817,6 +819,8 @@ fn prepare_update(g: &mut Gateway, request: &mut Request, call: &Call) -> Result
     #[serde(deny_unknown_fields)]
     struct Input {
         login: Option<String>,
+        /// A server's new name; a package is named by its source.
+        name: Option<String>,
         removed: Option<bool>,
         #[serde(default)]
         update: bool,
@@ -841,6 +845,9 @@ fn prepare_update(g: &mut Gateway, request: &mut Request, call: &Call) -> Result
             return Err((404, "MCP credential not found"));
         }
     }
+    if input.name.as_deref().is_some_and(|name| item.kind != "mcp" || !valid_name(name)) {
+        return Err((400, "a server name takes letters, numbers, hyphens or underscores"));
+    }
     let mut pinned = item;
     if input.update && pinned.spec.starts_with(LIBRARY) {
         // An update follows the current saved revision, also past a commit the spec named.
@@ -862,11 +869,21 @@ fn prepare_update(g: &mut Gateway, request: &mut Request, call: &Call) -> Result
             if let Some(login) = input.login {
                 item.login = login;
             }
-            if input.removed == Some(false) && item.removed_at > 0 {
+            let restored = input.removed == Some(false) && item.removed_at > 0;
+            if restored {
                 item.removed_at = 0;
-                if load(db, &email)?.iter().any(|other| item.duplicates(other)) {
-                    return Err(DUPLICATE);
+            }
+            if let Some(name) = &input.name {
+                item.name.clone_from(name);
+                // Its pin is found by name.
+                for record in item.lock["mcp_servers"].as_array_mut().into_iter().flatten() {
+                    record["name"] = name.as_str().into();
                 }
+            }
+            if (restored || input.name.is_some())
+                && load(db, &email)?.iter().any(|other| item.duplicates(other))
+            {
+                return Err(DUPLICATE);
             }
             save(db, &email, &item)?;
             purge(db, &email)?;

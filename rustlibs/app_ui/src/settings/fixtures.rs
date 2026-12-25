@@ -345,6 +345,24 @@ mod tests {
             if &*id == "fixture-secret" && values == [("BUILD_TOKEN".to_owned(), "synthetic-only".to_owned())]));
     }
 
+    #[test]
+    fn settings_rename_keeps_the_connection_and_refuses_a_taken_name() {
+        let mut page = page();
+        let rename = |text: &str| Sheet::Rename { id: "fixture-secret".into(), was: "Fixture secret".into(), text: text.into() };
+        page.settings.open.sheet(rename(" Deploy "));
+        page.frame();
+        page.frame();
+        page.press(Role::Button, "Save");
+        assert!(matches!(page.settings.take_action(), Some(Action::Pane(PaneAction::RenameConnection(id, name))) if &*id == "fixture-secret" && &*name == "Deploy"));
+        let other = page.settings.panes.connections.iter().flatten().flatten().find(|row| &*row.id != "fixture-secret").unwrap().label.to_uppercase();
+        (page.settings.open.busy, page.settings.open.error) = (false, None);
+        page.settings.open.sheet(rename(&other));
+        page.frame();
+        page.frame();
+        page.press(Role::Button, "Save");
+        assert!(page.settings.take_action().is_none());
+    }
+
     impl Settings {
         fn type_secret(&mut self, value: &str) {
             if let Some(Sheet::Secret(form)) = &mut self.open.sheet { form.fill(value); }

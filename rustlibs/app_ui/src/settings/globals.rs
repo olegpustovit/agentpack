@@ -18,6 +18,8 @@ pub struct Globals {
     signing: Box<str>,
     /// The item whose list of scopes is open, and the word it hangs from.
     scopes: Option<(Box<str>, Rect)>,
+    /// The server being renamed, and the name typed so far.
+    rename: Option<(Box<str>, String)>,
     /// A request that is not a change: a read, or a sign-in.
     request: Option<Request>,
 }
@@ -131,6 +133,10 @@ impl Globals {
                                 sign_in = Some(i);
                             }
                         }
+                        if item.server.is_some() && rare(ui, "rename-global", "Rename", &text!("Rename {name}"), hot) {
+                            self.rename = Some((item.id.clone(), name.into()));
+                            ui.request_frame();
+                        }
                         if rare(ui, "remove-global", "Remove", &text!("Remove {name}"), hot) {
                             change = Some(Change::Remove {
                                 item: Box::new(item.clone()),
@@ -139,6 +145,25 @@ impl Globals {
                     },
                 )
             });
+        }
+        if let Some((id, text)) = self.rename.as_mut().filter(|_| write) {
+            let (name, mut done) = (text.trim().to_owned(), globals.item(id).is_none());
+            let taken = globals.packages.iter().any(|item| item.id != *id && item.same_server(&name));
+            let refused = if !catalog::valid_name(&name) { Some(catalog::BAD_NAME) }
+                else { taken.then_some("A server with this name exists. Choose another name.") };
+            let field = kit::labelled_field(ui, "global-name", text, &kit::Field { name: "Server name", literal: true, ..Default::default() }, refused);
+            let mut save = field.focused && ui.key_pressed(pxui::KeyCode::Enter, pxui::Mods::NONE);
+            done |= field.focused && ui.key_pressed(pxui::KeyCode::Escape, pxui::Mods::NONE);
+            ui.row(Node::row().gap(S[3]), |ui| {
+                save |= kit::word(ui, "save-global-name", "Save").clicked;
+                done |= kit::word(ui, "cancel-global-name", "Cancel").clicked;
+            });
+            if save && refused.is_none() {
+                change = Some(Change::Rename { id: id.clone(), name: name.into() });
+                done = true;
+            }
+            if let Some(typed) = field.changed { *text = typed; ui.request_frame(); }
+            if done { self.rename = None; ui.request_frame(); }
         }
         if let Some(item) = self.state.removed.as_ref().filter(|_| write) {
             ui.row(
@@ -281,7 +306,7 @@ impl Globals {
                 (catalog::spec_name(&spec).into(), Some(spec), None)
             }
             Pick::Server(mut server) => {
-                // The gateway takes letters, digits, _ and -; a second server from one host needs its own name.
+                // The gateway takes letters, digits, _ and -.
                 server.name = server
                     .name
                     .chars()
@@ -294,17 +319,6 @@ impl Globals {
                     })
                     .collect::<String>()
                     .into();
-                let base = server.name.clone();
-                let mut n = 2;
-                while self.state.shown().is_some_and(|globals| {
-                    globals.packages.iter().any(|item| {
-                        item.same_server(&server.name)
-                            && !same_address(item.server.as_ref(), &server)
-                    })
-                }) {
-                    server.name = format!("{base}-{n}").into();
-                    n += 1;
-                }
                 (server.name.clone(), None, Some(server))
             }
         };
@@ -316,12 +330,6 @@ impl Globals {
             scope: EVERYWHERE.into(),
         });
     }
-}
-
-fn same_address(current: Option<&ServerSpec>, new: &ServerSpec) -> bool {
-    current.is_some_and(|current| {
-        current.url == new.url && current.command == new.command && current.args == new.args
-    })
 }
 
 fn catalog_owner(owner: &app_core::readers::global_packages::Owner) -> &str {
@@ -565,6 +573,33 @@ mod tests {
         )
         .is_some());
         assert!(find(&ui, Role::Button, "Retry").is_some());
+    }
+
+    #[test]
+    fn a_pasted_server_takes_a_free_name_and_a_saved_one_can_be_renamed() {
+        let mut globals = loaded(set());
+        globals.search.seed("https://artifacts.other.invalid/mcp", false);
+        let mut ui = frames(&mut globals, &[]);
+        // The host's name is taken: nothing is installed over it.
+        assert!(find(&ui, Role::TextField, "Server name").is_some());
+        assert!(find(&ui, Role::Button, "Install artifacts everywhere").is_none());
+        globals.search.rename_for_test("voice");
+        frame(&mut ui, &mut globals, &[]);
+        press(&mut ui, &mut globals, Role::Button, "Install voice everywhere");
+        assert!(matches!(globals.take_request(), Some(Request::Change(Change::Add { server: Some(server), .. }))
+            if &*server.name == "voice" && server.url.as_deref() == Some("https://artifacts.other.invalid/mcp")));
+
+        let mut globals = loaded(set());
+        let mut ui = frames(&mut globals, &[]);
+        press(&mut ui, &mut globals, Role::Button, "Rename artifacts");
+        globals.rename.as_mut().unwrap().1 = "bad name".into();
+        press(&mut ui, &mut globals, Role::Button, "Save");
+        assert!(globals.take_request().is_none());
+        globals.rename.as_mut().unwrap().1 = "files".into();
+        frame(&mut ui, &mut globals, &[]);
+        press(&mut ui, &mut globals, Role::Button, "Save");
+        assert!(find(&ui, Role::Label, "files").is_some());
+        assert!(matches!(globals.take_request(), Some(Request::Change(Change::Rename { id, name })) if &*id == "g1" && &*name == "files"));
     }
 
     #[test]

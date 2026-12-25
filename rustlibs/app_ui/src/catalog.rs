@@ -21,6 +21,8 @@ const SETTLE: Duration = Duration::from_millis(300);
 #[derive(Default)]
 pub(crate) struct Search {
     pub find: String,
+    /// The pasted server's name, once edited.
+    name: Option<String>,
     focus: bool,
     /// When the registry is asked for the typed text.
     at: Option<Instant>,
@@ -57,9 +59,13 @@ impl Search {
     fn set(&mut self, text: &str) {
         self.find.clear();
         self.find.push_str(text);
+        self.name = None;
         self.at = (!text.trim().is_empty()).then(|| Instant::now() + SETTLE);
         self.shown = self.matching(0);
     }
+
+    #[cfg(test)]
+    pub fn rename_for_test(&mut self, name: &str) { self.name = Some(name.into()); }
 
     pub fn clear(&mut self) {
         self.set("");
@@ -119,10 +125,17 @@ impl Search {
         found
     }
 
+    /// The pasted server, under the name typed for it.
+    fn pasted(&self) -> Option<ServerSpec> {
+        let mut server = pasted_server(&self.find)?;
+        if let Some(name) = &self.name { server.name = name.trim().into(); }
+        Some(server)
+    }
+
     pub fn pick(&self, found: Found) -> Option<Pick> {
         match found {
             Found::Source => Some(Pick::Spec(source_spec(source_path(&self.find)?))),
-            Found::Pasted => pasted_server(&self.find).map(Pick::Server),
+            Found::Pasted => self.pasted().map(Pick::Server),
             Found::Catalog(at) => {
                 let (_, item) = self.items.get(at)?;
                 item.server
@@ -181,7 +194,7 @@ impl Search {
         let source = source_path(&self.find).map(source_spec);
         let pasted = source
             .is_none()
-            .then(|| pasted_server(&self.find))
+            .then(|| self.pasted())
             .flatten();
         if let Some(at) = self.at {
             let wait = at.saturating_duration_since(Instant::now());
@@ -213,6 +226,15 @@ impl Search {
         pasted: Option<&ServerSpec>,
         pressed: &mut Option<Found>,
     ) {
+        let mut refused = None;
+        if let Some(server) = pasted.filter(|_| write) {
+            refused = if !valid_name(&server.name) { Some(BAD_NAME) }
+                else { taken(&CatalogItem { server: Some(server.clone()), ..Default::default() }).then_some("A server with this name exists. Choose another name.") };
+            let shown = self.name.as_deref().unwrap_or(&server.name);
+            let field = kit::labelled_field(ui, "pasted-name", shown, &kit::Field { name: "Server name", literal: true, ..Default::default() }, refused);
+            if field.focused && refused.is_none() && ui.key_pressed(KeyCode::Enter, Mods::NONE) { *pressed = Some(Found::Pasted); }
+            if let Some(text) = field.changed { self.name = Some(text); ui.request_frame(); }
+        }
         let mut install = |ui: &mut Ui, name: &str, note: &str, found: Found| {
             ui.id(key_of(2, name), |ui| {
                 line(
@@ -242,7 +264,7 @@ impl Search {
                 None => install(ui, path, "Plugin · GitHub", Found::Source),
             }
         }
-        if let Some(server) = pasted {
+        if let Some(server) = pasted.filter(|_| refused.is_none()) {
             let note = if server.url.is_some() {
                 "MCP server · Pasted address"
             } else {
@@ -287,6 +309,13 @@ impl Search {
             ui.label("Nothing matches. Paste a GitHub source like owner/repo, or a server's URL or command.", META.grow().wrap());
         }
     }
+}
+
+pub(crate) const BAD_NAME: &str = "Use letters, numbers, hyphens or underscores.";
+
+/// The names every agent takes for a server.
+pub(crate) fn valid_name(name: &str) -> bool {
+    !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
 }
 
 /// What a package is called before it is read: its folder, or its repository.

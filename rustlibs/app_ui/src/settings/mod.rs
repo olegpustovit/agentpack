@@ -140,6 +140,7 @@ enum Sheet {
     Import(git::ImportForm),
     Connection(vault::ConnectionForm),
     Secret(vault::SecretForm),
+    Rename { id: Box<str>, was: Box<str>, text: String },
     Value(omp::ValueForm),
     Model(omp::ModelPicker),
 }
@@ -442,6 +443,7 @@ impl Settings {
             Sheet::Import(_) => ("Import from machines", 640.0),
             Sheet::Connection(_) => ("Add connection", 520.0),
             Sheet::Secret(_) => ("Secret", 520.0),
+            Sheet::Rename { .. } => ("Rename", 520.0),
             Sheet::Value(_) => ("Oh My Pi setting", 480.0),
             Sheet::Model(_) => ("Oh My Pi model", 760.0),
         };
@@ -457,6 +459,7 @@ impl Settings {
                 Sheet::Import(form) => self.import_sheet(ui, form),
                 Sheet::Connection(form) => self.connection_sheet(ui, form),
                 Sheet::Secret(form) => self.secret_sheet(ui, form),
+                Sheet::Rename { id, was, text } => self.rename_sheet(ui, id, was, text),
                 Sheet::Value(form) => self.value_sheet(ui, form),
                 Sheet::Model(form) => self.model_sheet(ui, form),
             };

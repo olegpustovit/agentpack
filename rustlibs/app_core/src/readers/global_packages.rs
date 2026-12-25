@@ -79,6 +79,11 @@ pub enum Change {
         id: Box<str>,
         login: Box<str>,
     },
+    /// A server's new name.
+    Rename {
+        id: Box<str>,
+        name: Box<str>,
+    },
     Remove {
         item: Box<Item>,
     },
@@ -91,7 +96,7 @@ impl Change {
     pub fn name<'a>(&'a self, globals: &'a Globals) -> &'a str {
         match self {
             Self::Add { name, .. } => name,
-            Self::Scopes { id, .. } | Self::Login { id, .. } => {
+            Self::Scopes { id, .. } | Self::Login { id, .. } | Self::Rename { id, .. } => {
                 globals.item(id).map_or("this package", |item| &item.name)
             }
             Self::Remove { item } | Self::Restore { item } => &item.name,
@@ -142,6 +147,11 @@ impl Change {
             Self::Login { id, login } => {
                 if let Some(item) = globals.packages.iter_mut().find(|item| item.id == *id) {
                     item.login = login.clone();
+                }
+            }
+            Self::Rename { id, name } => {
+                if let Some(item) = globals.packages.iter_mut().find(|item| item.id == *id) {
+                    item.name = name.clone();
                 }
             }
             Self::Remove { item } => globals.packages.retain(|row| row.id != item.id),
@@ -527,6 +537,7 @@ impl Client {
                 )
             }
             Change::Login { id, login } => (Method::PATCH, item(id)?, Some(json!({"login":login}))),
+            Change::Rename { id, name } => (Method::PATCH, item(id)?, Some(json!({"name":name}))),
             Change::Restore { item: row } => (
                 Method::PATCH,
                 item(&row.id)?,
@@ -860,6 +871,7 @@ mod tests {
                 "PATCH /api/packages/global/g1",
                 Some(json!({"login":"vault-1"})),
             ),
+            none("PATCH /api/packages/global/g1", Some(json!({"name":"voice"}))),
             none("DELETE /api/packages/global/g1", None),
             none(
                 "PATCH /api/packages/global/g1",
@@ -898,6 +910,10 @@ mod tests {
             Change::Login {
                 id: "g1".into(),
                 login: "vault-1".into(),
+            },
+            Change::Rename {
+                id: "g1".into(),
+                name: "voice".into(),
             },
             Change::Remove { item: item.clone() },
             Change::Restore { item },

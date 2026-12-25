@@ -83,7 +83,7 @@ impl fmt::Display for Connection {
 }
 
 #[derive(Clone)]
-enum Item { SignInAgain, SignOut, Reconnect, Replace, Give, Revoke(Box<str>), Separator, Remove }
+enum Item { SignInAgain, SignOut, Reconnect, Rename, Replace, Give, Revoke(Box<str>), Separator, Remove }
 
 fn space(ui: &mut Ui, h: f32) { if h > 0.0 { ui.row(Node::row().h_px(h), |_| {}); } }
 
@@ -241,6 +241,7 @@ impl Settings {
                 let Some(row) = self.panes.connection(id) else { return false };
                 let mut items = Vec::new();
                 if row.kind == ConnectionKind::Oauth { items.push((Item::Reconnect, "Reconnect…".to_owned())); }
+                items.push((Item::Rename, "Rename…".into()));
                 if row.kind == ConnectionKind::Env {
                     items.push((Item::Replace, "Replace values…".into()));
                     if !row.shared() { items.push((Item::Give, "Give to agents…".into())); }
@@ -281,6 +282,7 @@ impl Settings {
         let ask = |title: String, body: String, action, danger, then| Some(Ask { title, body, action, danger, remove_key: None, then });
         match item {
             Item::Reconnect => if let Some(address) = &row.address { self.action = Some(Action::Pane(connect(address, label, &[]))); },
+            Item::Rename => { let was = label.clone(); self.open.sheet(Sheet::Rename { id, text: was.to_string(), was }); }
             Item::Replace => { let form = SecretForm::replace(row); self.open.sheet(Sheet::Secret(form)); }
             Item::Give => self.open.ask = ask(format!("Give {label} to agents?"),
                 format!("Agent chats you start on any machine get {} in their environment. Running chats get it after a restart. Terminals never get it.", Joined(&row.names, "")), "Give to agents", false, approval(AGENT_APPROVAL, true)),
@@ -377,6 +379,19 @@ impl Settings {
                 self.send(action);
             }
         }
+        cancel
+    }
+
+    pub(super) fn rename_sheet(&mut self, ui: &mut Ui, id: &str, was: &str, text: &mut String) -> bool {
+        ledger::sheet_head(ui, &format!("Rename “{was}”"), "A project whose agentpack.toml names it with credential = needs the new name too.");
+        let enter = ledger::form_field(ui, "connection-name", text, &Field { name: "Name", grab: self.open.fresh, select: true, ..Field::default() });
+        let name = text.trim();
+        let taken = self.panes.connections.iter().flatten().flatten().any(|row| *row.id != *id && row.label.eq_ignore_ascii_case(name));
+        if taken { ledger::problem(ui, &format!("Something named {name} exists. Choose another name.")); }
+        if let Some(error) = &self.open.error { ledger::refusal(ui, "Couldn't rename it:", error); }
+        let ready = !name.is_empty() && !taken;
+        let (cancel, save) = ledger::sheet_foot(ui, &self.open, "Cancel", "Save", ready, true);
+        if (save || enter) && ready && !self.open.busy { self.send(PaneAction::RenameConnection(id.into(), name.into())); }
         cancel
     }
 

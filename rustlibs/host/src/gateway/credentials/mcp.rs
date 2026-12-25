@@ -649,12 +649,18 @@ pub(in crate::gateway) fn serve_replace_mcp_values(
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Input {
+        #[serde(default)]
         values: BTreeMap<String, String>,
+        label: Option<String>,
     }
     let account = super::require_enabled_account(g.db, call)?;
     let id = call.param("id")?;
     let input: Input = super::read_json(request)?;
-    if input.values.is_empty() || input.values.values().any(String::is_empty) {
+    let label = input.label.as_deref().map(str::trim);
+    if label == Some("") {
+        return Err((400, "a connection needs a name"));
+    }
+    if label.is_none() && input.values.is_empty() || input.values.values().any(String::is_empty) {
         return Err((400, "at least one secret value is required and values cannot be empty"));
     }
     let node = super::node_id(g.db)?;
@@ -664,6 +670,20 @@ pub(in crate::gateway) fn serve_replace_mcp_values(
         let mut row = load_mcp_row(db, &id)?
             .filter(|row| row.account == account.email)
             .ok_or((404, "MCP credential not found"))?;
+        if let Some(label) = label {
+            // Projects find a connection by its name, whatever its case.
+            if account_rows(db, &account.email)?.iter().any(|other| other.id != id && other.label.eq_ignore_ascii_case(label)) {
+                return Err((409, "Another connection has this name."));
+            }
+            execute(db, DB_EXEC, &[
+                b"UPDATE mcp_credentials SET label=? WHERE id=? AND account=?",
+                &text_param(label), &text_param(&id), &text_param(&account.email),
+            ]).map_err(|_| gateway::UNAVAILABLE)?;
+            row.label = label.to_owned();
+            if input.values.is_empty() {
+                return info_from_row(db, &row);
+            }
+        }
         let (mut record, seal_revision) = open_mcp_record(home, &mut codec, &row).map_err(|error| {
             g.logs.hook.fail_msg(&error);
             gateway::UNAVAILABLE
@@ -707,6 +727,7 @@ pub(in crate::gateway) fn serve_replace_mcp_values(
         ]).map_err(|_| gateway::UNAVAILABLE)?;
         info_from_row(db, &row)
     })?;
+    write_index(g.db, home)?;
     Ok(gateway::json_response(format!("{}\n", serde_json::to_string(&info).map_err(|_| gateway::UNAVAILABLE)?)))
 }
 

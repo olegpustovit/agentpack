@@ -456,6 +456,10 @@ fn global_packages_pin_specs_and_npm_servers() {
     assert_eq!(pinned["summary"], "bunx");
     assert_eq!(pinned["lock"]["mcp_servers"][0]["version"], "1.2.3");
     assert_eq!(pinned["lock"]["packages"], json!([]));
+    let item = format!("{path}/{}", pinned["id"].as_str().unwrap());
+    let renamed = test.ok("PATCH", &item, json!({"name":"voice"}));
+    assert_eq!((&renamed["name"], &renamed["lock"]["mcp_servers"][0]["name"]), (&json!("voice"), &json!("voice")));
+    assert_eq!(test.call("owner", "PATCH", &item, json!({"name":"bad name"})).0, 400);
     // The fake registry is gone now: the server is saved without a record.
     let unpinned = test.ok(
         "POST",
@@ -463,6 +467,7 @@ fn global_packages_pin_specs_and_npm_servers() {
         json!({"server":{"name":"later","command":"bunx","args":["later-mcp@latest"]}}),
     );
     assert_eq!(unpinned["lock"], Value::Null);
+    assert_eq!(test.call("owner", "PATCH", &item, json!({"name":"Later"})).0, 409);
 
     let spec = format!("acme/market@{}", "a".repeat(40));
     let added = test.ok(

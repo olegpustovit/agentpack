@@ -2275,12 +2275,12 @@ impl Runtime {
     }
 
     fn show_error(&mut self, error: Error, text: &'static str) {
-        let text = if error.kind == ErrorKind::NeedsUpdate { "Needs update" } else { error.kind.outbox_reason().unwrap_or(text) };
+        let text = error.kind.outbox_reason().unwrap_or(text);
         self.failure = Some((error, text, None));
     }
 
     fn show_send_error(&mut self, error: Error, text: &'static str, tag: u64) {
-        let text = if error.kind == ErrorKind::NeedsUpdate { "Needs update" } else { error.kind.outbox_reason().unwrap_or(text) };
+        let text = error.kind.outbox_reason().unwrap_or(text);
         self.failure = Some((error, text, Some(FailureRetry::Send(tag))));
     }
 
@@ -2582,9 +2582,15 @@ impl Runtime {
                         }
                     }
                 }
-                Message::Intent { tag, id, result } => {
+                Message::Intent { tag, id, mut result } => {
                     if let Some(i) = self.sends.iter().position(|send| send.tag == tag) {
                         let send = &mut self.sends[i];
+                        // The message left the queue by itself before "send now" arrived: it is sent.
+                        if matches!(send.operation(), Some(Operation::Queue { send_now: true, .. }))
+                            && matches!(&result, Err(error) if error.kind == ErrorKind::NeedsUpdate)
+                        {
+                            result = Ok(());
+                        }
                         let follow_up = send.finish(id, result);
                         if let Err(error) = follow_up {
                             let text = send

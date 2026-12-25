@@ -89,6 +89,7 @@ pub enum PaneAction {
     ImportGit { rows: Vec<GitImportCandidate>, default: Option<Box<str>> },
     Connect(Connect),
     StopConnectionWait,
+    RenameConnection(Box<str>, Box<str>),
     RemoveConnection(Box<str>),
     RevokeLogins,
     SaveSecret {

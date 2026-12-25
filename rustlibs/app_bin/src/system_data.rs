@@ -768,6 +768,7 @@ impl Request {
                         client.change_connection_approval(&credential, &module, grant)?;
                         vec![settings::connections(client)?]
                     }
+                    ui::PaneAction::RenameConnection(id, label) => sheet(client.rename_connection(&id, &label).and_then(|_| Ok(vec![settings::connections(client)?])), failure),
                     ui::PaneAction::RemoveConnection(id) => {
                         client.remove_connection(&id)?;
                         vec![settings::connections(client)?]

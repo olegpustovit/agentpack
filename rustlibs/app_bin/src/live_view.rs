@@ -138,9 +138,7 @@ fn draw_sends(ui: &mut Ui, store: &Store, live: &Runtime) -> Option<Action> {
             if send.error.is_none() && !retry { return; }
             ui.row(Node::row().w(Size::Grow).gap(6.0).align(pxui::ui::Align::Center), |ui| {
                 if let Some(error) = &send.error {
-                    let words = if outdated { "Needs update" } else {
-                        error.kind.outbox_reason().unwrap_or_else(|| send.operation().map_or("Couldn't send a message", crate::runtime::failure_text))
-                    };
+                    let words = error.kind.outbox_reason().unwrap_or_else(|| send.operation().map_or("Couldn't send a message", crate::runtime::failure_text));
                     ui.label(words, kit::META.color(kit::DANGER));
                     app_ui::shell::copy_trace(ui, error.trace.as_deref());
                 }

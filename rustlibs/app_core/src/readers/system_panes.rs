@@ -710,6 +710,13 @@ impl Client {
         Ok(row)
     }
 
+    pub fn rename_connection(&mut self, id: &str, label: &str) -> Result<(), Error> {
+        let id = id_component(id)?;
+        let body = json!({"label": label}).to_string();
+        self.request(Method::PATCH, &format!("/api/mcp/credentials/{id}"), Some(body.as_bytes()), write_options())?;
+        Ok(())
+    }
+
     pub fn change_connection_approval(&mut self, id: &str, module: &str, grant: bool) -> Result<(), Error> {
         let id = id_component(id)?;
         let module = module.trim();

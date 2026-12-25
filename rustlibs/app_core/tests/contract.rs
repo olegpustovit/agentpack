@@ -1234,9 +1234,14 @@ fn native_vault_replacement_preserves_id_and_approvals() {
     assert_eq!(changed.label, created.label);
     assert_eq!(changed.names.unwrap(), [Box::<str>::from("NEW_BUILD_TOKEN")]);
     assert_eq!(changed.plugins.unwrap(), [Box::<str>::from(AGENT_APPROVAL)]);
+    let other = client.save_secret(None, SecretKind::Variable, "", "Other", &[("OTHER".into(), "x".into())]).unwrap();
+    assert!(matches!(client.rename_connection(&other.id, "build FIXTURE"), Err(error) if error.kind == ErrorKind::Status(409)));
+    client.rename_connection(&created.id, " Renamed ").unwrap();
     let rows = client.connections().unwrap().credentials.unwrap();
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].id, created.id);
+    assert_eq!(rows.len(), 2);
+    let row = rows.iter().find(|row| row.id == created.id).unwrap();
+    assert_eq!((&*row.label, row.names.as_deref().unwrap()), ("Renamed", &["NEW_BUILD_TOKEN".into()][..]));
+    assert_eq!(row.plugins.as_deref().unwrap(), [Box::<str>::from(AGENT_APPROVAL)]);
 }
 
 #[test]
