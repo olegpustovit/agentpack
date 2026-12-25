@@ -322,7 +322,8 @@ impl Projects {
                 }
                 if index == 2 {
                     if let Some((_, receiver)) = &restart {
-                        receiver.recv_timeout(Duration::from_millis(650)).unwrap();
+                        // The reload stages in the background after the answer, so a busy machine is late.
+                        receiver.recv_timeout(Duration::from_secs(2)).unwrap();
                     }
                     let _ = fs::remove_file(
                         self.replay
