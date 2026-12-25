@@ -149,8 +149,12 @@ local_lane() {
 }
 
 rollout_lane() {
-    [ $# -eq 0 ] || hosts=$*
     git diff-index --quiet HEAD -- || die "commit the fix first"
+    if [ $# -gt 0 ]; then
+        hosts=$*
+    elif released=$(git describe --tags --exact-match --match 'v[0-9]*' HEAD 2>/dev/null); then
+        die "HEAD is $released already, so there is no fix to ship: pull it first (make ship-fix FROM=host:path), or name the HOST:TARGETs to repeat"
+    fi
     tag=$(sh scripts/ship.sh next patch)
     version=${tag#v}
     wanted=$native
