@@ -2,8 +2,8 @@
 # Run a long command outside the calling shell, so an agent's command time limit cannot kill it,
 # and block on its result instead of polling a log.
 #   scripts/detach.sh start NAME COMMAND [ARG...]   start it (launchd on macOS, setsid elsewhere)
-#   scripts/detach.sh wait NAME [SECONDS]           block until it ends (default 540 s); prints the
-#                                                   log and exits with its status, or 124 on timeout
+#   scripts/detach.sh wait NAME [SECONDS]           block until it ends (default 540 s); prints the end
+#                                                   of the log and exits with its status, or 124 on timeout
 set -eu
 jobs=$HOME/.cache/agentpack/jobs
 mkdir -p "$jobs"
@@ -37,7 +37,7 @@ wait)
         fi
         sleep 2
     done
-    cat "$jobs/$name.log"
+    tail -40 "$jobs/$name.log"
     exit "$(cat "$jobs/$name.exit")"
     ;;
 *)

@@ -54,7 +54,8 @@ panic = "abort"
 # change rebuilds in about a minute. The next regular release replaces these binaries.
 [profile.hotfix]
 inherits = "release"
-lto = false
+# "off", because `false` still runs thin LTO over all of ap-host: 36 s for a one-function fix instead of 5 s.
+lto = "off"
 incremental = true
 codegen-units = 256
 
