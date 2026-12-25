@@ -246,7 +246,7 @@ restores credentials after a failed execution, and persists logout and isolated 
 The Codex harness ABI warm-call test passed serially with zero allocations across its
 advertised operations. Seven Rust-only Codex replays passed, covering launcher, native
 probe, and ACP behavior. All three Linux ARM64 setup medians met the startup budgets
-for this candidate. See the [startup measurements](startup-performance.md#codex-rust-launcher-on-the-linux-arm64-reference-host).
+for this candidate. See the [startup measurements](startup-performance.md#linux-arm64-reference-2026-12-17).
 The merged host at `1ed1816e` also passed the focused macOS ARM64 launcher, preflight,
 and stage inventory comparisons in isolated homes.
 Full sync records its selected generation and gives reclamation a bounded window.

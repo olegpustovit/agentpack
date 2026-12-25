@@ -221,7 +221,7 @@ delivery peaked at 17.04 ms before and 18.76 ms after. Both paths met the
 30 ms budget. The probe used a synthetic chat and required no hosted model.
 
 The change is confined to the gateway read query and its regression test.
-The [ARM64 setup measurements](startup-performance.md#agentpack-v2-combined-launch-check-2026-12-02)
+The [ARM64 setup measurements](startup-performance.md#linux-arm64-reference-2026-12-17)
 cover the existing launch code. A local amd64 check compared five alternating
 100-iteration runs on tmpfs with the 32 MiB history fixture, a minimal
 `PATH` and two pinned CPUs. Median materialization, cold and warm times

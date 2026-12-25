@@ -13,7 +13,7 @@ version = "0.0.1"
 
 ## Module IDs encode the path inside a repo
 
-A dependency key is a **module ID** — a Go-style path. The in-repo location of the package is part of the ID, not a separate field:
+A dependency key is a **module ID** — a `github.com/owner/repo/path` name. The in-repo location of the package is part of the ID, not a separate field:
 
 ```toml
 [dependencies]

@@ -31,7 +31,7 @@ github.com/<owner>/<repo>
 github.com/<owner>/<repo>/<p1>/<p2>/...
 ```
 
-Module IDs are lowercase Go-style paths. The host is always `github.com` for remote packages. A subdirectory inside a repo is part of the **key** — there is no field for it.
+Module IDs are lowercase `github.com/owner/repo/path` names. The host is always `github.com` for remote packages. A subdirectory inside a repo is part of the **key** — there is no field for it.
 
 ### Value: short string
 

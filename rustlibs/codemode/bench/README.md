@@ -30,8 +30,7 @@ python3 -B rustlibs/codemode/bench/cell-cap.py .build/mcp.test "$lib"
 
 Run the Rust test executable printed by Cargo once with `--show-output` and
 again with `--ignored --exact tests::allocations::warm_allocations --test-threads=1 --show-output`
-for isolated process-wide allocation counts. The [Mac results](../../../docs/research/code-mode-runtime.md)
-include measurement boundaries and the signing requirements for release.
+for isolated process-wide allocation counts.
 
 ## Selectable gateway engine
 

@@ -11,8 +11,7 @@ runs the locked AOT producer for the target before compiling the runtime.
 Only the embedded output of that local producer is trusted. The runtime has
 no compiler. On macOS, the loader executes the immutable image directly in
 the signed Mach-O `__TEXT` segment so Hardened Runtime can validate its pages.
-The host owns tool dispatch and cancellation. The [paired measurements](../../docs/research/code-mode-runtime.md)
-cover memory limits, pre-touching and engine selection.
+The host owns tool dispatch and cancellation.
 
 ## Wasmtime AOT dependency exception
 

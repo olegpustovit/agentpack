@@ -254,7 +254,7 @@ agentpack mcp approve stripe agentpack:agents
 
 ## The gateway's own tools
 
-The gateway serves its own MCP server at `/mcp` (see [Deploy the public gateway](../guides/gateway-deployment.md#connect-an-mcp-client) for sign-in). Every tool publishes an `outputSchema` and returns `structuredContent`, so typed clients such as codemode generate typed results. Closed sets are enums taken from the Go constants: `agent` (`claude`, `agent` for Cursor, `codex`, `opencode`, `grok`, `agy`, `omp`), session `state` (`starting`, `working`, `needs_you`, `idle`, `stopped`), permission `decision` (`allow_once`, `allow_always`, `reject_once`, `reject_always`), `wait`'s `until` (`needs_you`, `idle`, `any`) and task `state` (`submitted`, `working`, `input_required`, `completed`, `failed`, `canceled`, `rejected`). Lists page with `cursor` / `next_cursor`, and the gateway refuses any result over 1 MB.
+The gateway serves its own MCP server at `/mcp` (see [Deploy the public gateway](../guides/gateway-deployment.md#connect-an-mcp-client) for sign-in). Every tool publishes an `outputSchema` and returns `structuredContent`, so typed clients such as codemode generate typed results. Closed sets are enums taken from the server's own lists: `agent` (`claude`, `agent` for Cursor, `codex`, `opencode`, `grok`, `agy`, `omp`), session `state` (`starting`, `working`, `needs_you`, `idle`, `stopped`), permission `decision` (`allow_once`, `allow_always`, `reject_once`, `reject_always`), `wait`'s `until` (`needs_you`, `idle`, `any`) and task `state` (`submitted`, `working`, `input_required`, `completed`, `failed`, `canceled`, `rejected`). Lists page with `cursor` / `next_cursor`, and the gateway refuses any result over 1 MB.
 
 | Tool | Does |
 | --- | --- |

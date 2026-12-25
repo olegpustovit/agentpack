@@ -39,7 +39,7 @@ Each key is a **module ID**; each value is either a short string or a table.
 
 ## Module ID format
 
-Module IDs are lowercase Go-style paths. The in-repo location of the package is encoded directly in the ID:
+Module IDs are lowercase `github.com/owner/repo/path` names. The in-repo location of the package is encoded directly in the ID:
 
 ```text
 github.com/<owner>/<repo>                 # repository root

@@ -23,7 +23,7 @@ version = "0.0.1"
 
 ## 2. Add a dependency
 
-`add` takes a package spec. The most explicit form is a Go-style module ID, but `owner/repo/path` shorthand and GitHub tree/blob URLs work too:
+`add` takes a package spec. The most explicit form is a full module ID, but `owner/repo/path` shorthand and GitHub tree/blob URLs work too:
 
 ```sh
 agentpack add anthropics/skills/skills/canvas-design

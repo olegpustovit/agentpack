@@ -603,6 +603,4 @@ test process and cannot assign all faults to the first allocation.
 
 The checkpoint changed the virtual reservation from 64 MiB to 4 GiB in the
 shared Wasmtime configuration. The 64 MiB per-Store limiter and guest bytes
-stay fixed. See the [Apple silicon follow-up](../../../docs/research/code-mode-runtime.md)
-for the linked native library, independent cap and host-wait fixtures, and
-the paired comparison against both wazero images.
+stay fixed.
