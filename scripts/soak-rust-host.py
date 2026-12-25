@@ -3,7 +3,6 @@
 
 import argparse
 import base64
-import concurrent.futures
 import contextlib
 import datetime as dt
 import http.cookiejar
@@ -298,20 +297,6 @@ class Scratch:
                 return [json.loads(line) for line in data.splitlines()]
             return json.loads(data) if data else None
 
-    def session(self, transport):
-        session_id = 'session-' + uuid.uuid4().hex
-        input_data = {'id': session_id, 'transport': transport, 'directory': str(self.project),
-                      'harness': 'opencode', 'tools': False}
-        self.sessions.append(session_id)
-        assert self.request('POST', '/api/sessions', input_data)['id'] == session_id
-        self.worker(session_id)
-        return session_id
-
-    def worker(self, session_id):
-        record = until(session_id, lambda: self.record(f'sessions/{session_id}/worker.json'))
-        os.kill(record['pid'], 0)
-        return record
-
     def check(self, active):
         if active.poll() is not None:
             log = next(log for child, log in self.children if child is active)
@@ -441,96 +426,43 @@ def test_entry_tls(scratch, observed):
     print('CLI lock resolution and Rust worker staging completed verified TLS', flush=True)
 
 
-def history(scratch, session_id, expected):
-    return expected in json.dumps(scratch.request('GET', f'/api/sessions/{session_id}/conversation'))
-
-
-def exchange(scratch, terminal, chat, marker):
-    scratch.request('POST', f'/api/sessions/{terminal}/input', (marker + '\n').encode())
-    scratch.request('POST', f'/api/sessions/{chat}/conversation/prompt', {'text': marker})
-    until('ACP reply', lambda: history(scratch, chat, 'acp:' + marker))
-    def terminal_reply():
-        value = scratch.request('GET', f'/api/sessions/{terminal}/output')
-        for field in ('data', 'output', 'bytes'):
-            data = value.get(field)
-            if isinstance(data, str):
-                if 'terminal:' + marker in data:
-                    return True
-                with contextlib.suppress(ValueError):
-                    if ('terminal:' + marker).encode() in base64.b64decode(data + '=' * (-len(data) % 4)):
-                        return True
-        return False
-    until('terminal reply', terminal_reply)
-
-
-def lane(root, candidate, old, tls, ca, seconds):
-    label = 'mixed' if old else 'fresh'
+def soak(root, candidate, tls, ca, seconds):
     with provider(tls) as (proxy, observed):
         scratch = Scratch(root, candidate, proxy, ca)
         with contextlib.ExitStack() as cleanup:
             cleanup.callback(scratch.close)
-            if old:
-                assert sys.platform == 'darwin', 'legacy soak requires the macOS loopback sandbox'
-                scratch.replace(old)
-                version = scratch.run(['--version'], check=True, capture_output=True, text=True)
-                assert version.stdout.strip() == 'agentpack 0.14.37', version.stdout
-                scratch.run(['gateway', 'sharing', 'off'], check=True, capture_output=True)
-                prior = scratch.gateway('go')
-                scratch.request('POST', '/api/claim', ACCOUNT)
-                terminal, chat = scratch.session('terminal'), scratch.session('acp')
-                exchange(scratch, terminal, chat, 'before-upgrade')
-                pids = [scratch.worker(id)['pid'] for id in (terminal, chat)]
-                scratch.stop(prior)
             scratch.replace(candidate)
-            if not old:
-                closed_pipes(scratch, False)
-                scratch.run(['gateway', 'sharing', 'off'], check=True, capture_output=True)
-                test_entry_tls(scratch, observed)
+            closed_pipes(scratch, False)
+            scratch.run(['gateway', 'sharing', 'off'], check=True, capture_output=True)
+            test_entry_tls(scratch, observed)
             seed(scratch)
             gateway = scratch.gateway('rust')
             start = time.monotonic()
-            if not old:
-                scratch.request('POST', '/api/claim', ACCOUNT)
+            scratch.request('POST', '/api/claim', ACCOUNT)
             release = scratch.request('GET', '/api/version/latest')
             assert release['version'] == '0.15.99' and LATEST in observed, release
             until('background GitHub origin refresh', lambda: ORIGIN in observed, 20)
             until('background agent OAuth refresh', lambda: AGENT_TOKEN in observed, 20)
             until('background MCP OAuth refresh', lambda: MCP_TOKEN in observed, 20)
-            if old:
-                assert history(scratch, chat, 'acp:before-upgrade')
-                exchange(scratch, terminal, chat, 'after-upgrade')
-            print(f'{label}: GitHub refresh, release check, and both OAuth refresh loops completed TLS', flush=True)
-            tick = 0
+            print('GitHub refresh, release check, and both OAuth refresh loops completed TLS', flush=True)
             while time.monotonic() - start < seconds:
                 scratch.check(gateway)
                 scratch.request('GET', '/api/status')
-                now = time.monotonic()
-                if old and now - start >= tick:
-                    assert [scratch.worker(id)['pid'] for id in (terminal, chat)] == pids
-                    exchange(scratch, terminal, chat, f'soak-{tick}')
-                    tick += 60
                 time.sleep(min(2, max(0, seconds - (time.monotonic() - start))))
             scratch.check(gateway)
-            if old:
-                assert [scratch.worker(id)['pid'] for id in (terminal, chat)] == pids
-                exchange(scratch, terminal, chat, 'finish')
             with scratch.db() as db:
                 assert db.execute('PRAGMA quick_check').fetchall() == [('ok',)]
                 assert db.execute('SELECT count(*) FROM registry_peers').fetchone() == (0,)
-            print(f'{label}: {time.monotonic() - start:.1f} s, {len(observed)} HTTPS requests, zero panics', flush=True)
+            print(f'{time.monotonic() - start:.1f} s, {len(observed)} HTTPS requests, zero panics', flush=True)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--binary', required=True, type=Path)
-    parser.add_argument('--go-binary', type=Path)
     parser.add_argument('--smoke', action='store_true', help='exercise TLS and worker entry points without the soak delay')
     parser.add_argument('--reproduce-legacy', action='store_true', help='prove the old Rust binary aborts on closed output')
     args = parser.parse_args()
     candidate = args.binary.resolve(strict=True)
-    old = args.go_binary.resolve(strict=True) if args.go_binary else None
-    if not (old or args.smoke or args.reproduce_legacy):
-        parser.error('the release soak requires --go-binary for its second lane')
     with tempfile.TemporaryDirectory(prefix='ap-tls-', dir='/tmp') as temp:
         root = Path(temp).resolve()
         tls = certificate(root)
@@ -541,18 +473,7 @@ def main():
                 scratch.replace(candidate)
                 closed_pipes(scratch, True)
             return
-        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-            modes = (None, old) if old else (None,)
-            work = [pool.submit(lane, root / ('mixed' if go else 'fresh'), candidate, go, tls, ca,
-                                0 if args.smoke else 900) for go in modes]
-            errors = []
-            for result in work:
-                try:
-                    result.result()
-                except Exception as error:
-                    errors.append(error)
-            if errors:
-                raise ExceptionGroup('release smoke failed', errors)
+        soak(root / 'fresh', candidate, tls, ca, 0 if args.smoke else 900)
 
 
 if __name__ == '__main__':

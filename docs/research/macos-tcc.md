@@ -112,7 +112,7 @@ There were no matching sandbox or kernel deny lines for `ap` on either host. The
 
 ## Access policy
 
-Home discovery used to descend into visible children of the home directory. The folder picker also statted each child's manifest and Git marker and resolved symlink targets to decide which entries were folders. The browser's project, worktree, and Library views could stat recents, read their definitions or run Git. A subscribed browser started a 10-second projects watcher that checked folder identity and statted every recent `pack.lock`. Staging cleanup similarly statted former project paths to find orphaned directories. These are automatic access paths established in source. The TCC logs identify the binary and service without Go call stacks.
+Home discovery used to descend into visible children of the home directory. The folder picker also statted each child's manifest and Git marker and resolved symlink targets to decide which entries were folders. The browser's project, worktree, and Library views could stat recents, read their definitions or run Git. A subscribed browser started a 10-second projects watcher that checked folder identity and statted every recent `pack.lock`. Staging cleanup similarly statted former project paths to find orphaned directories. These are automatic access paths established in source. The TCC logs identify the binary and service.
 
 On macOS the shared path check stops before inspecting a protected component, including a link target, a case variant, or a path through the APFS Data volume. The rule covers Desktop, Documents, Downloads, Pictures, Movies, Music, iCloud and File Provider storage, protected app data under Library, and mounts under `/Volumes` and `/Network`. It also covers media library bundles outside their usual folders. The parent folder picker can display protected child names. A request for a specific folder can read that folder. Project and recent lists keep saved rows selectable and defer live details. The projects watcher always uses this rule, so a saved recent or a selection made before a gateway restart cannot cause a lockfile probe. Choosing a project, opening Project Settings, or asking for Git details does a scoped read. Session starts still validate the folder identity.
 
@@ -120,22 +120,4 @@ The worktree checks also cover Git's `.git` and `commondir` pointers. Protected 
 
 Cursor's Application Support links and Claude, Codex, and Grok's native state are part of an explicitly requested launch. Gateway usage totals come from stored events. The launch fingerprint already reads configuration and authored resources, so it did not need a new scan or a new input. The path check covers Agentpack's automatic reads of the listed roots. Third-party programs run with their own behavior, including commands, extensions and configuration the person selected.
 
-I left process responsibility unchanged. The macOS SDK exposes the responsibility symbol in its libraries but omits it from public `spawn.h`. Go's Darwin `os/exec` path uses fork and exec, and its `SysProcAttr` has no place to supply a spawn attribute. Replacing worker startup with a private spawn API would risk process-group and terminal behavior and would still leave native tool access itself in place. macOS may attribute a deliberate child action to `ap`. [Apple's public spawn attributes](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man3/posix_spawnattr_init.3.html)
-
-## Verification
-
-The native build used the Mac mini's Go 1.27.3 toolchain, Apple SDK and pinned Darwin arm64 cr-sqlite archive, with the staged UI embedded. It produced an ad-hoc-signed arm64 binary. An isolated launchd gateway used a fresh data directory, disabled sharing, a distinct loopback port, and synthetic recents under the real Documents, Desktop, Music, iCloud and volume roots. The test kept SSE open across seven rounds of discovery and API reads and changed a safe lockfile to verify that the projects watcher was active. The production gateways and TCC settings were untouched.
-
-The final run lasted 183 seconds, from 12:41:51 to 12:44:54 CET on November 24. The event stream had two project events, including the safe lockfile change. The APIs deferred protected recents, the symlink into Documents, a worktree with Git metadata under Documents, and passive session Git status. A stub native agent recorded no invocations. `log show --info --debug` for `com.apple.TCC`, filtered on the isolated executable path and PID 89704 over that interval, returned the header and zero records. The isolated launchd job and test data were removed.
-
-`make ci`, native Darwin `go vet ./...` and the focused Darwin tests passed. So did the UI build, lint, 360 unit tests and 45 Chromium tests for sessions, project settings, machines and limits.
-
-Linux x86-64 startup checks ran five interleaved baseline and branch samples, with `GOMAXPROCS=4`, a separate temporary directory and the existing 32 MiB fixture. Run `go test ./internal/sync -run '^$' -bench '^(BenchmarkMaterializationHome|BenchmarkCodexSetup)$' -benchmem -count=5 -benchtime=250ms` on each revision.
-
-| Benchmark | 76fc0751 median | Branch median |
-| --- | ---: | ---: |
-| MaterializationHome | 0.484 ms | 0.479 ms |
-| CodexSetup/cold | 12.476 ms | 10.330 ms |
-| CodexSetup/warm | 0.166 ms | 0.165 ms |
-
-The cold timings varied between samples. These are development-host measurements. A 33-second loopback CPU profile of the Linux baseline with an SSE subscriber collected 10 ms of samples in SQLite. A 35-second profile during the final Mac mini run collected 240 ms of CPU samples, or 0.68% of one core, while the API checks were active.
+I left process responsibility unchanged. The macOS SDK exposes the responsibility symbol in its libraries but omits it from public `spawn.h`. Replacing worker startup with a private spawn API would risk process-group and terminal behavior and would still leave native tool access itself in place. macOS may attribute a deliberate child action to `ap`. [Apple's public spawn attributes](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man3/posix_spawnattr_init.3.html)

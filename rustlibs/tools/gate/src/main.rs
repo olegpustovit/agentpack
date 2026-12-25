@@ -64,7 +64,6 @@ fn dependency_table(name: &str) -> bool {
 }
 
 // The only crypto exception is the pinned, zeroizing AEAD in the secrets runtime.
-// See secrets/README.md for the measured cost and compile ceiling.
 const SECRETS_AEAD: &str =
     r#"{ version = "=0.11.0", default-features = false, features = ["zeroize"] }"#;
 

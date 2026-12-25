@@ -167,4 +167,4 @@ A pasted `http://localhost…` address is a callback the browser could not reach
 
 The Rust worker uses the pinned harness libraries for native ACP launch plans. Claude and Codex pin npm ACP adapters under `$AGENTPACK_HOME/adapters/` (Node required for chat). Claude ACP forwards staged plugin directories and the staged `agentpack-settings.json` as session metadata, without redirecting `CLAUDE_CONFIG_DIR`; `CLAUDE_CODE_EXECUTABLE` is honored, with `CLAUDE_CODE_PATH` as its fallback. Adapter specs and verified trees are cached; intact warm caches need no registry lookup, while changed trees are re-fetched against their pinned integrity. Grok may require prior login; do not launch Grok solely to discover auth state (its sign-in state comes from its auth file).
 
-See `rustlibs/host/README.md` for the gateway HTTP contract and `CHANGELOG.md` for release notes.
+See `CHANGELOG.md` for release notes.

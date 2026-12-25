@@ -136,10 +136,7 @@ checks the library's SHA-256 and ABI before pinning it in
 with the current host binary to preserve all pins in that file.
 
 After `ap lib upgrade codemode VERSION`, restart the gateway to use the verified
-native QuickJS-NG guest. Set `AGENTPACK_CODEMODE=off` before starting the gateway
-to force wazero. An absent pin selects wazero automatically. Verification,
-loading and guest initialization failures also select wazero and emit a
-`gateway.code_cell` diagnostic for `load_native`.
+native QuickJS-NG guest.
 
 ## Independent native library releases
 

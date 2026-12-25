@@ -10,7 +10,7 @@ The script builds the native database library, replays the shared `testdata/acp/
 
 ## Archived live probe results
 
-The historical Go probe is available at `cd114a0b`. A live probe uses the selected agent’s sign-in and may incur provider usage. Committed transcripts under `testdata/acp/<harness>.jsonl` retain only staged test commands.
+A live probe uses the selected agent’s sign-in and may incur provider usage. Committed transcripts under `testdata/acp/<harness>.jsonl` retain only staged test commands.
 
 Image prompt (a solid red 32×32 PNG, "What single colour fills this image?"): claude, codex, cursor, agy, omp and grok all answered "Red".
 

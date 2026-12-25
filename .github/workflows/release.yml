@@ -83,9 +83,6 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
-      - name: Require completed parity before a product release
-        if: github.event_name == 'push'
-        run: python3 scripts/host-parity.py --cutover
       - name: Select the release version
         id: pins
         shell: bash

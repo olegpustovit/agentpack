@@ -45,7 +45,7 @@ bridge runs those hooks from `before_agent_start` and aborts denied submissions.
 OMP's explicit final exit otherwise overwrote the refusal status, so the bridge
 preserves that status through native cleanup and exit.
 
-The full Go suite and targeted native fixtures pass. The CI `OMP native runtime`
+The CI `OMP native runtime`
 job pins both runtimes and repeats the native fixtures without account credentials
 or external inference. Release configuration validation checks the pinned installer
 commands and release assets; the release workflow validates supported packages.

@@ -52,7 +52,7 @@ Product GitHub releases (tags `v*`), when published, must begin with copyable, v
 
 The pinned DB library bundles SQLite. The Rust host and native libraries build with Cargo. Linux release builds use the glibc 2.17 target through cargo-zigbuild. Publishing checks WAL and a real state exchange on macOS and both Linux targets first; Windows runs only in the release workflow, because no Windows machine is left in the mesh.
 
-Before a Rust host release, run `python3 -u scripts/soak-rust-host.py --binary /path/to/candidate/ap --go-binary /path/to/go-0.14.37/ap` on the Mac mini. Use a candidate extracted with its published library pins. The script runs fresh and live-Go-worker gateways for 15 minutes each in separate loopback-only homes and checks the first HTTPS requests against a fixture CA. The hosted release runs the short TLS gate against the packaged macOS ARM64 host.
+Before a Rust host release, run `python3 -u scripts/soak-rust-host.py --binary /path/to/candidate/ap` on the Mac mini. Use a candidate extracted with its published library pins. The script runs a gateway for 15 minutes in a loopback-only home and checks the first HTTPS requests against a fixture CA. The hosted release runs the short TLS gate against the packaged macOS ARM64 host.
 
 Installer scripts must default to the user-owned `$HOME/.local/bin` directory on every platform. They may create that directory and replace the `agentpack` executable inside it, but must never edit shell startup files, change the current process environment, or persistently modify the user's `PATH`. `AGENTPACK_INSTALL_DIR` is the only supported destination override.
 

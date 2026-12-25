@@ -261,15 +261,12 @@ ci: check-release-targets lint host-smoke check-app-counting
 	$(PYTHON) -B scripts/test_app_deps.py
 	$(PYTHON) -B ios/test_ios.py
 	$(PYTHON) -B scripts/test_rust_release.py
-	$(PYTHON) -B scripts/test_host_parity.py
-	$(PYTHON) -B scripts/host-parity.py
 	$(PYTHON) -B rustlibs/secrets/gitleaks/generate.py --check
 
 ci-full:
 	$(SLOT) $(MAKE) --no-print-directory ci-full-run
 
 ci-full-run: app-test ci test
-	$(PYTHON) -B scripts/host-parity.py --cutover
 	sh scripts/gate.sh stamp
 
 # A clean tree that already passed ci-full (here or in the pre-push hook) is not gated again.

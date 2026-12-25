@@ -85,7 +85,7 @@ is the median of three timestamp touches to the runtime source.
 
 The candidate clears the warm-check budget and exceeds the cold-build budget
 by 9.7×. The complete independent release also needs its compiler-producing
-step. The prior [combined versus split release measurement](aot.md#runtime-only-library-measurement)
+step. The prior combined versus split release measurement
 found 113.77 s versus 94.27 s cold, 6.54 s versus 6.59 s source-only rebuild,
 and 1.6 GiB versus 1.1 GiB target directories. Keep the approved threshold
 explicit before any production policy change.
@@ -106,27 +106,3 @@ on both Linux builds. The locally built shipping stub had neither Wasmtime
 nor compiler symbols. Repeat binary checks on the final Windows and signed
 macOS assets. This evidence covers the inspected whole libraries, with graph
 and feature exclusion as the primary compiler exclusion check.
-
-## Runtime result and decision
-
-Five alternating local Linux AMD64 pairs used the candidate branch MCP fixture
-and the qualified split AMD64 library identified above. Both arms used the
-same gateway broker with synthetic tools. Cold measured a first cell with an
-empty cache. Warm ran after direct Wasm cap and QuickJS cap/OOM checks. These
-comparisons use the branch's shipping-engine selection, including its existing
-reuse settings.
-
-| Exact gateway cell | Shipping wazero median | Split native median |
-|---|---:|---:|
-| First return, empty cache | 500.196 ms | 3.979 ms |
-| Warm return | 5.341 ms | 1.575 ms |
-| Warm tool catalog and two echoes | 5.725 ms | 1.995 ms |
-
-Both engines passed the 64 MiB direct and QuickJS cap checks. The split Rust
-fixture also enforced 64 MiB on a Wasm memory with no declared maximum and
-verified cancellation while blocked in a WASI host wait. The startup win and
-cap parity are evidence for review. A cap win beyond parity has not been
-quantified. The plan's zero-allocation requirement for warm library ops still
-needs dedicated instrumentation, and these Go benchmark allocation counters
-cover the whole cell. The cold compile budget and final target/production ABI
-qualification still need resolution before admission.

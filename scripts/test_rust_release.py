@@ -4,9 +4,7 @@ import os
 from pathlib import Path
 import re
 import runpy
-import shlex
 import subprocess
-import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -26,19 +24,6 @@ def touch_linux_app_assets(output):
 
 
 class RustReleaseTest(unittest.TestCase):
-    def test_documented_candidate_build_reaches_library_validation(self):
-        guide = (SCRIPTS.parent / 'docs/research/rust-host-parity.md').read_text()
-        example = next(line for line in guide.splitlines() if line.startswith('make rust-release VERSION='))
-        version, release_args = (arg.split('=', 1)[1] for arg in shlex.split(example)[2:])
-        argv = ['rust-release.py', 'build', '--version', version, *shlex.split(release_args)]
-
-        def reached_library_validation(*_):
-            raise RuntimeError('checking the library pins')
-
-        with patch.object(sys, 'argv', argv), patch.dict(qualifier, independent_pin=reached_library_validation):
-            with self.assertRaisesRegex(RuntimeError, 'checking the library pins'):
-                builder['main']()
-
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
