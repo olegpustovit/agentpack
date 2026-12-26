@@ -18,8 +18,6 @@ use crate::{Route, SessionQuery};
 /// Room under the last row.
 const TRAIL: f32 = 16.0;
 
-fn answer_action_label() -> Label { META.weight(700).color(TEXT) }
-
 pub enum MessageAction {
     Quote(Box<str>),
     Fork,
@@ -421,10 +419,6 @@ impl LiveRows {
             self.draw_empty(ui, &source, &mut around);
             return None;
         }
-        if self.list.is_none() && !phone() && !self.thread {
-            // A growing reply can reach a stationary pointer long after the first frame.
-            let _ = ui.text_service().measure("Copy", answer_action_label(), None);
-        }
         let mut entries = std::mem::take(&mut self.entries);
         let count = entries.len();
         let news = motion::news(ui);
@@ -790,7 +784,7 @@ impl LiveRows {
         let show = hovered || self.focused == Some(row.id);
         let mut chosen = None;
         let mut focused = false;
-        let style = answer_action_label();
+        let style = META.weight(700).color(TEXT);
         ui.row(Node::row().w(Size::Grow).h_px(20.0).gap(20.0).align(Align::Center), |ui| {
             // Out of sight they keep their names for the keyboard and a screen reader.
             if markdown::copy_button(ui, "Copy", style, 0.0, show) { chosen = Some(0); }
@@ -1548,27 +1542,6 @@ fn rows_that_are_all_hidden_leave_nothing_to_show() {
     assert!(view.is_empty());
     view.prepare(&[], &[hidden, Row { id: 2, kind: Kind::User, text: "Hello".into(), ..Row::default() }], "");
     assert!(!view.is_empty());
-}
-
-#[test]
-fn hovering_a_reply_does_not_shape_the_copy_label() {
-    use pxui::{Event, Role, testing};
-    let rows = [Row { id: 1, kind: Kind::Agent, text: "A reply".into(), ..Row::default() }];
-    let mut view = LiveRows::default();
-    let (images, store) = (Images::default(), Store::default());
-    view.prepare(&[], &rows, "");
-    let mut draw = |ui: &mut Ui| {
-        ui.column(Node::column().h(Size::Grow), |ui| { view.draw(ui, &[], &rows, &images, &store, None); });
-    };
-    let mut ui = crate::doc::frames(3, &mut draw);
-    let reply = testing::find(&ui, Role::Label, "A reply").unwrap();
-    assert!(testing::find(&ui, Role::Label, "Copy").is_none());
-    let layouts = ui.text_layout_count();
-    let hover = Event::pointer(Event::POINTER_MOVED, 0, f64::from(reply.x + 2.0), f64::from(reply.y + 2.0));
-    testing::frame(&mut ui, &[hover], &mut draw);
-    testing::frame(&mut ui, &[], &mut draw);
-    assert!(testing::find(&ui, Role::Label, "Copy").is_some());
-    assert_eq!(ui.text_layout_count(), layouts);
 }
 
 #[test]
