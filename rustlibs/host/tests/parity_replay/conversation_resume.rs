@@ -39,8 +39,8 @@ const readline = require('node:readline');
 // Claude also reconnects while idle, with requests that take a few hundred milliseconds.
 const reconnect = (url, headers) => {
     const body = JSON.stringify({jsonrpc: '2.0', id: 'tools', method: 'tools/list', params: {}});
-    const request = require('node:http').request(url, {method: 'POST',
-        headers: {...headers, 'Content-Length': body.length}}, response => {
+    // No Content-Length: the relay's server holds back a short declared body until it is whole.
+    const request = require('node:http').request(url, {method: 'POST', headers}, response => {
         response.on('end', () => reconnect(url, headers)).resume();
     }).on('error', () => {});
     request.write(body.slice(0, 1));
