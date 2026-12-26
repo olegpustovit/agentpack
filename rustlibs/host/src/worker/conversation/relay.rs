@@ -1,5 +1,6 @@
 //! The ACP agent keeps one loopback MCP URL across gateway restarts.
 use super::*;
+use crate::gateway::worker_conversation::DispatchSlot;
 use ring::hmac;
 use std::net::{SocketAddr, TcpStream};
 use std::sync::atomic::AtomicUsize;
@@ -19,6 +20,7 @@ struct State {
     attempt: Mutex<String>,
     stop: AtomicBool,
     active: Arc<AtomicUsize>,
+    calls: Arc<AtomicUsize>,
 }
 
 pub(super) struct Relay {
@@ -36,7 +38,7 @@ pub(super) fn attempt(id: &str) -> bool {
 
 impl Relay {
     pub(super) fn running(&self) -> bool {
-        self.state.active.load(Ordering::Acquire) != 0
+        self.state.calls.load(Ordering::Acquire) != 0
     }
 
     pub(super) fn open(home: &Path, endpoint: &Endpoint, crew: bool) -> Result<Self> {
@@ -57,6 +59,7 @@ impl Relay {
             attempt: Mutex::default(),
             stop: AtomicBool::new(false),
             active: Arc::default(),
+            calls: Arc::default(),
         });
         let mut relay = Self {
             state,
@@ -79,7 +82,7 @@ impl Relay {
                                 break;
                             }
                         };
-                        let Some(slot) = crate::gateway::worker_conversation::DispatchSlot::take(
+                        let Some(slot) = DispatchSlot::take(
                             &state.active,
                             32,
                         ) else {
@@ -249,7 +252,10 @@ impl State {
         };
         // A gateway restart must reach the agent as a JSON-RPC error it can retry; plain text
         // makes MCP clients drop the agentpack tools for the rest of the chat.
-        let rpc_id = serde_json::from_slice::<Value>(&data).ok().and_then(|v| v.get("id").cloned()).unwrap_or(Value::Null);
+        let rpc = serde_json::from_slice::<Value>(&data).unwrap_or_default();
+        let rpc_id = rpc["id"].clone();
+        // An idle Claude reconnects every few minutes and holds a subscription open: only a tool call is work.
+        let _call = (rpc["method"] == "tools/call").then(|| DispatchSlot::take(&self.calls, usize::MAX));
         let unavailable = |req: Request, id: &Value| {
             let body = if id.is_null() {
                 json!({"error":"agentpack gateway is restarting; retry"})
@@ -480,6 +486,47 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_a_tool_call_is_running_work() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join("network");
+        fs::create_dir(&dir).unwrap();
+        // Accepts every request and never answers.
+        let gateway = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let node = json!({"address":gateway.local_addr().unwrap().to_string(),"secret":"0".repeat(64)});
+        fs::write(dir.join("node.json"), node.to_string()).unwrap();
+        let endpoint = Endpoint {
+            _claim: None,
+            dir,
+            secret: "secret".into(),
+            server: Server::http("127.0.0.1:0").unwrap(),
+            id: "chat".into(),
+            stop: Arc::default(),
+        };
+        let relay = Relay::open(home.path(), &endpoint, false).unwrap();
+        let call = |method: &str| {
+            let body = json!({"jsonrpc":"2.0","id":1,"method":method}).to_string();
+            let mut stream = TcpStream::connect(relay.address).unwrap();
+            write!(
+                stream,
+                "POST /mcp HTTP/1.1\r\nHost: relay\r\nAuthorization: Bearer {}\r\nContent-Length: {}\r\n\r\n{body}",
+                &*relay.state.token,
+                body.len()
+            )
+            .unwrap();
+            // The relay first probes the port, then forwards the request.
+            let mut forwarded = Vec::new();
+            for _ in 0..2 {
+                forwarded.push(gateway.accept().unwrap().0);
+            }
+            (stream, forwarded)
+        };
+        let _connected = ["server/discover", "tools/list", "subscriptions/listen"].map(call);
+        assert!(!relay.running());
+        let _working = call("tools/call");
+        assert!(relay.running());
+    }
+
+    #[test]
     fn crew_origin_is_bound_to_attempt_and_stripped() {
         let state = State {
             home: PathBuf::new(),
@@ -489,6 +536,7 @@ mod tests {
             attempt: Mutex::new("crew-first".into()),
             stop: AtomicBool::new(false),
             active: Arc::default(),
+            calls: Arc::default(),
         };
         let request = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
             "name":"crew_update", "arguments":{"status":"done"},

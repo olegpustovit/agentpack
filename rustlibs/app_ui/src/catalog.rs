@@ -970,7 +970,7 @@ fn short_queries_filter_in_memory_without_live_requests_and_long_queries_append_
     // 1 and 2 letters filter locally and never schedule a live registry request.
     search.seed("li", false);
     assert!(search.at.is_none());
-    let ui = doc::frames(2, &mut |ui| {
+    let ui = doc::frames(1, &mut |ui| {
         search.draw(ui, true, "", |_| false);
     });
     assert!(testing::find(&ui, Role::Button, "Install linear").is_some());
@@ -980,7 +980,7 @@ fn short_queries_filter_in_memory_without_live_requests_and_long_queries_append_
     // 3+ letters show local matches immediately with a loading line below, then ask the live registry.
     search.seed("lin", false);
     assert!(search.at.is_some());
-    let ui = doc::frames(2, &mut |ui| {
+    let ui = doc::frames(1, &mut |ui| {
         search.draw(ui, true, "", |_| false);
     });
     assert!(testing::find(&ui, Role::Button, "Install linear").is_some());

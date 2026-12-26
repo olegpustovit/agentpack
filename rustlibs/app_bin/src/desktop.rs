@@ -102,8 +102,6 @@ impl App {
         let mut ui = Ui::new(&Theme::ui_desc()).map_err(|error| error.to_string())?;
         theme.apply(&mut ui).map_err(|e| e)?;
         // Emoji and the scripts the bundled faces lack.
-        // shortcut: not on iOS, whose emoji images are in Apple's own `emjc` format and would draw as blanks; enable once pxui reads it.
-        #[cfg(not(target_os = "ios"))]
         let _ = ui.text_service().enable_system_fonts();
         #[cfg(target_os = "macos")]
         let mut graphics = Graphics::open_direct(window, &mut ui).map_err(|error| error.to_string())?;

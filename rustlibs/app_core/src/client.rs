@@ -160,11 +160,12 @@ impl Client {
         self.token.as_ref() == Some(token)
     }
 
-    /// Release completed request connections at the end of a worker batch.
+    /// Release completed request connections and oversized response scratch at the end of a worker batch.
     pub fn close_idle_connections(&mut self) {
         if std::mem::take(&mut self.used_connection) {
             self.agent = self.agent.config().clone().new_agent();
         }
+        self.release_large_response();
     }
 
     pub fn for_worker(&self) -> Self {
@@ -217,8 +218,8 @@ impl Client {
             .map(|body| body.bytes)
     }
 
-    pub(crate) fn release_large_response(&mut self, keep_capacity: usize) {
-        if self.buffer.capacity() > keep_capacity {
+    pub(crate) fn release_large_response(&mut self) {
+        if self.buffer.capacity() > 256 * 1024 {
             self.buffer = Vec::new();
         }
     }
@@ -449,11 +450,11 @@ mod tests {
             },
         )
         .unwrap();
+        client.buffer = vec![0; 256 * 1024];
+        client.close_idle_connections();
+        assert_eq!(client.buffer.capacity(), 256 * 1024);
         client.buffer = vec![0; 512 * 1024];
-        let capacity = client.buffer.capacity();
-        client.release_large_response(capacity);
-        assert_eq!(client.buffer.capacity(), capacity);
-        client.release_large_response(256 * 1024);
+        client.close_idle_connections();
         assert_eq!(client.buffer.capacity(), 0);
     }
 
