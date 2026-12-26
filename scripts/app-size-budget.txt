@@ -1,4 +1,4 @@
 macos-arm64 7604400
-linux-arm64 5347248
-linux-amd64 6246378
+linux-arm64 5390000
+linux-amd64 6440000
 ios-arm64 15013368
