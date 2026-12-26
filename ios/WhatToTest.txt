@@ -1,1 +1,1 @@
-The app opens upright. Tap anywhere on the message line to open the keyboard; the message line and the sign-in form stay above it.
+Emoji, flags and Japanese, Chinese and Korean text show in chats instead of boxes, also in bold and while a reply streams. Scroll through a chat with many emoji: it should stay smooth.

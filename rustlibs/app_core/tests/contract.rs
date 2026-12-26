@@ -789,11 +789,9 @@ fn events_contract_session_creation_refetches_only_sessions() {
             break queries;
         }
     };
-    // The same diagnostic can arrive here too.
-    let dirty = dirty.without(Queries::ISSUES);
-    assert_eq!(dirty, Queries::SESSIONS);
+    assert_eq!(dirty.union(Queries::ISSUES), Queries::SESSIONS.union(Queries::ISSUES));
     let mut reads = 0;
-    refetch(&mut client, dirty, &mut |update| {
+    refetch(&mut client, Queries::SESSIONS, &mut |update| {
         reads += 1;
         let Update::Sessions(rows) = update else {
             panic!("refetched another reader")
