@@ -724,15 +724,18 @@ pub(super) fn prompt(g: &mut Gateway, mut req: Request, call: &Call) {
     let images = call.route.pattern.ends_with("/images");
     let result = (|| -> Result<Option<Reply>, Failure> {
         let id = session_id(call)?;
-        let starting = integer_query(
+        // A sleeping chat's worker may be exiting: handoff waits that out.
+        let maybe_no_worker = integer_query(
             g.db,
-            b"SELECT conversation_state='starting' OR ended_at<>0 FROM sessions WHERE id=?",
+            b"SELECT conversation_state='starting' OR ended_at<>0 OR CASE WHEN json_valid(state)
+                THEN json_extract(state,'$.agent_sleeping') IS 1 ELSE 0 END FROM sessions WHERE id=?",
             &[&text_param(&id)],
         )
         .map_err(|_| HISTORY_ERROR)?;
-        if starting != Some(1) || !writable(g, call, &id)? {
+        if maybe_no_worker != Some(1) {
             return Ok(None);
         }
+        writable(g, call, &id)?;
         let Some(_lock) = handoff(g, &id)? else {
             return Ok(None);
         };
