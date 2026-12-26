@@ -225,7 +225,12 @@ impl Client {
             #[serde(default)] items: Vec<CatalogItem>,
             #[serde(default)] sources: Vec<Source>,
         }
-        let public: Public = decode(self.read(&format!("/api/library/catalog?q={}", encode(query)), None, Timeout::Minute)?)?;
+        let path = if query.is_empty() {
+            "/api/library/catalog?q=".to_owned()
+        } else {
+            format!("/api/library/catalog?q={}&live=1", encode(query))
+        };
+        let public: Public = decode(self.read(&path, None, Timeout::Minute)?)?;
         Ok(Catalog { items: public.items, partial: public.sources.iter().any(|source| source.error.is_some()) })
     }
 
@@ -337,7 +342,8 @@ fn project_catalog_reads_the_remote_manifest_and_writes_the_selected_checkout() 
     let gateway = Gateway::new(&format!("http://{}", server.local_addr().unwrap()), "", "test").unwrap();
     let net = std::thread::spawn(move || {
         for (request, reply) in [
-            ("GET /api/library/catalog?q=fixture", r#"{"items":[],"sources":[{"name":"MCP Registry","count":0,"error":"down"}]}"#),
+            ("GET /api/library/catalog?q=", r#"{"items":[],"sources":[{"name":"MCP Registry","count":0}]}"#),
+            ("GET /api/library/catalog?q=fixture&live=1", r#"{"items":[],"sources":[{"name":"MCP Registry","count":0,"error":"down"}]}"#),
             ("GET /api/mcp/credentials", r#"{"credentials":[{"id":"login-1","label":"My Aquifer","kind":"oauth","match":"https://backup.example.invalid/mcp","status":"connected"},{"id":"key","label":"A key","kind":"env","match":"","status":"connected"}],"callback_url":""}"#),
             ("GET /api/library/packages", r#"[{"module":"github.com/owner/tool","commit":"0123456789","url":"https://github.com/owner/tool"}]"#),
             ("GET /api/nodes", r#"[{"id":"source","name":"Source","online":true},{"id":"offline","online":false}]"#),
@@ -373,6 +379,8 @@ fn project_catalog_reads_the_remote_manifest_and_writes_the_selected_checkout() 
         save: |_, _| Ok(()), load: |_| Ok(Some(format!("app-{}", "a".repeat(64)))),
     }).unwrap();
     let place = Target { machine: "destination".into(), directory: "/selected".into() };
+    let cached = client.public_catalog("").unwrap();
+    assert!(!cached.partial && cached.items.is_empty());
     let public = client.public_catalog("fixture").unwrap();
     assert!(public.partial && public.items.is_empty(), "a source that failed is not hidden");
     let own = client.own_catalog().unwrap().items;

@@ -604,7 +604,11 @@ impl Client {
                 self.change_global_package(node, &change)
                     .map(|()| self.global_packages(node, directory).ok()),
             ),
-            Action::Search(query) => Reply::Catalog(self.public_catalog(&query)),
+            Action::Catalog => Reply::Catalog(self.public_catalog("")),
+            Action::Search { id, query } => Reply::Search {
+                id,
+                result: self.public_catalog(&query),
+            },
             Action::Own => Reply::Catalog(self.own_catalog()),
             Action::Mesh => Reply::Catalog(self.mesh_catalog()),
             Action::Connect(server) => {
@@ -621,8 +625,13 @@ impl Client {
 pub enum Action {
     Read,
     Change(Change),
-    /// The public catalogs, for a typed query or all they list first.
-    Search(Box<str>),
+    /// The machine's saved public catalog.
+    Catalog,
+    /// A live registry search for a typed query of three or more letters.
+    Search {
+        id: u64,
+        query: Box<str>,
+    },
     /// The owner's sign-ins and the packages their Library pins.
     Own,
     /// The servers the owner's machines already use.
@@ -642,7 +651,11 @@ impl Action {
         match self {
             Self::Read => Reply::Read(Err(kind.into())),
             Self::Change(_) => Reply::Changed(Err(kind.into())),
-            Self::Search(_) | Self::Own | Self::Mesh => Reply::Catalog(Err(kind.into())),
+            Self::Catalog | Self::Own | Self::Mesh => Reply::Catalog(Err(kind.into())),
+            Self::Search { id, .. } => Reply::Search {
+                id: *id,
+                result: Err(kind.into()),
+            },
             Self::Connect(server) => Reply::Login(server.clone(), Err(kind.into())),
             Self::CheckLogin { id, .. } => Reply::LoginChecked(id.clone(), Err(kind.into())),
         }
@@ -653,6 +666,10 @@ pub enum Reply {
     Read(Result<Globals, Error>),
     Changed(Result<Option<Globals>, Refused>),
     Catalog(Result<Catalog, Error>),
+    Search {
+        id: u64,
+        result: Result<Catalog, Error>,
+    },
     Login(Server, Result<McpLogin, Refused>),
     LoginChecked(Box<str>, Result<McpLoginResult, Error>),
 }
@@ -663,7 +680,7 @@ impl Reply {
         let error = match self {
             Self::Read(result) => result.as_ref().err(),
             Self::Changed(result) => result.as_ref().err().map(|refused| &refused.error),
-            Self::Catalog(result) => result.as_ref().err(),
+            Self::Catalog(result) | Self::Search { result, .. } => result.as_ref().err(),
             Self::Login(_, result) => result.as_ref().err().map(|refused| &refused.error),
             Self::LoginChecked(_, result) => result.as_ref().err(),
         };

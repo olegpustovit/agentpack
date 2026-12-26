@@ -162,6 +162,7 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
         diagnostics: Some(Box::new(logs.hook.clone())),
         logs,
         project_omp: Default::default(),
+        package_catalog: Default::default(),
         host: &host,
         origin: &origin,
         lifecycle: lifecycle.as_ref(),
@@ -247,6 +248,7 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
             gateway.replication.caught_up(false),
         );
     }
+    let _catalog_refresh = projects::spawn_catalog_refresh(&gateway);
     mcp::tasks::spawn(&mut gateway);
     let stopping = || {
         lifecycle
@@ -283,6 +285,7 @@ struct Gateway<'a> {
     diagnostics: Option<Box<dyn http::Diagnostics>>,
     logs: diagnostics::Logs,
     project_omp: projects::Settings,
+    package_catalog: Arc<projects::PackageCatalog>,
     host: &'a str,
     origin: &'a str,
     lifecycle: Option<&'a lifecycle::Lifecycle>,

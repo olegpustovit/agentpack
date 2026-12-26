@@ -13,7 +13,19 @@ use app_ui::{
 
 pub(super) fn read(client: &mut Client, node: &str, request: &Read) -> Result<Data, Error> {
     match request {
-        Read::Recent => client.projects(Some(node)).map(Data::Recent),
+        Read::Recent => {
+            // The sheet is of no use without these, and a gateway that restarts is back within seconds.
+            let mut waits = [250, 1000, 2500].into_iter();
+            let projects = loop {
+                match client.projects(Some(node)) {
+                    Err(Error { kind: ErrorKind::Unreachable | ErrorKind::Status(502..=504), .. }) if let Some(wait) = waits.next() => {
+                        std::thread::sleep(std::time::Duration::from_millis(wait));
+                    }
+                    projects => break projects?,
+                }
+            };
+            Ok(Data::Recent(projects))
+        }
         Read::Browse(path) => client.browse_folders(node, path).map(Data::Browse),
         Read::CreateFolder { parent, name } => client.create_start_folder(node, parent, name).map(Data::CreatedFolder),
         Read::Found => client.found_folders(node).map(Data::Found),

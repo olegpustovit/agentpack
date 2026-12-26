@@ -221,7 +221,7 @@ impl Packages {
         redraw |= self.draw_installs(ui);
         redraw |= self.draw_servers(ui, row, vault, write);
         redraw |= self.draw_share(ui, row);
-        if enabled && !self.drafts_asked && !self.logins.busy() && self.intent.is_none() && self.search.find.is_empty() {
+        if enabled && !self.drafts_asked && !self.logins.busy() && self.intent.is_none() && self.search.is_empty() {
             (self.drafts_asked, self.intent) = (true, Some(Intent::ListDrafts));
         }
         let mut discard = None;
