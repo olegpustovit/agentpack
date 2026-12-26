@@ -19,6 +19,7 @@ mod crew_tool_auth;
 pub(crate) mod entrypoint;
 pub(crate) mod lifecycle;
 mod saved_sessions;
+pub(crate) mod storage;
 #[cfg(target_os = "linux")]
 pub(crate) mod service;
 #[cfg(target_os = "macos")]

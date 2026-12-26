@@ -52,6 +52,8 @@ ap extra sync-claude
 ap extra sync-claude --dry-run
 ap gateway
 ap gateway claim
+ap gateway compact
+ap gateway compact --confirm
 ap gateway desktop-enable (hidden)
 ap gateway desktop-url (hidden)
 ap gateway install
@@ -78,6 +80,7 @@ ap gateway start
 ap gateway status
 ap gateway stop
 ap gateway stop-agents
+ap gateway storage
 ap gateway uninstall
 ap gateway user
 ap gateway user add

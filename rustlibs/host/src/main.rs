@@ -7,7 +7,7 @@ const VERSION: &str = match option_env!("AGENTPACK_VERSION") {
 };
 
 #[cfg(any(unix, windows))]
-const USAGE: &str = "usage: ap [--help|--version] | gateway <start|stop|serve|status|restart|sharing|join|claim|push|user|passwd|whoami|reset-owner|install|uninstall> | state <init|inspect> | lib upgrade <library> <version> | pm <digest|verify|frozen-sync|stage-inventory|stage-materialization|stage-launch-state|publish-claude> | verify-installed [root]
+const USAGE: &str = "usage: ap [--help|--version] | gateway <start|stop|serve|status|storage|compact|restart|sharing|join|claim|push|user|passwd|whoami|reset-owner|install|uninstall> | state <init|inspect> | lib upgrade <library> <version> | pm <digest|verify|frozen-sync|stage-inventory|stage-materialization|stage-launch-state|publish-claude> | verify-installed [root]
 diagnostics: ap <dylib-directory> | verify-upgrade <home> | serve-browser [loopback-address] | state-selfcheck | state-cutover-status | claude-acp <claude-executable> <staged-plugins> [--code-mode] [--replace-subagents]";
 
 #[cfg(any(unix, windows))]
@@ -66,6 +66,9 @@ fn legacy(args: &[std::ffi::OsString]) -> ExitCode {
         [command, action] if command == "gateway" && action == "start" => {
             gateway::entrypoint::start()
         }
+        [command, action] if command == "gateway" && action == "storage" => gateway::storage::report(),
+        [command, action] if command == "gateway" && action == "compact" => gateway::storage::compact(false),
+        [command, action, flag] if command == "gateway" && action == "compact" && flag == "--confirm" => gateway::storage::compact(true),
         [command, action] if command == "gateway" && action == "serve" => gateway::serve_gateway(None),
         [command, action, flag, address] if command == "gateway" && action == "serve" && flag == "--listen" => address.to_str().ok_or_else(|| "invalid listen address".to_owned()).and_then(|address| gateway::serve_gateway(Some(address))),
         [command, action, flag] if command == "gateway" && action == "serve" => flag.to_str().and_then(|flag| flag.strip_prefix("--listen=")).ok_or_else(|| "expected gateway serve [--listen ADDRESS]".to_owned()).and_then(|address| gateway::serve_gateway(Some(address))),

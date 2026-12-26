@@ -17,7 +17,32 @@ pub(crate) fn init() -> Result<(), String> {
     Ok(())
 }
 
+/// `ap gateway compact` holds this exclusively while it replaces state.db.
+pub(crate) fn swap_lock(home: &Path) -> Result<std::fs::File, String> {
+    std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(home.join("state.db.lock"))
+        .map_err(|error| format!("open the database lock: {error}"))
+}
+
 pub(crate) fn open(home: &Path, library: &VerifiedLibrary) -> Result<Handle, String> {
+    // A home without a database has nothing to replace, and may not exist yet.
+    let swap = match home.join("state.db").is_file() {
+        true => Some(swap_lock(home)?),
+        false => None,
+    };
+    if let Some(lock) = &swap {
+        lock.lock_shared()
+            .map_err(|error| format!("wait for the database: {error}"))?;
+    }
+    open_locked(home, library)
+}
+
+/// `open` for the holder of `swap_lock`.
+pub(crate) fn open_locked(home: &Path, library: &VerifiedLibrary) -> Result<Handle, String> {
     let required = CAP_OPEN_MODES | CAP_TYPED_READS;
     if library.info.caps & required != required {
         return Err("installed libap_db lacks writable typed state capabilities".into());

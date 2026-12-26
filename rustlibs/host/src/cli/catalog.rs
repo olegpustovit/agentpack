@@ -163,6 +163,9 @@ pub(super) static COMMANDS: &[Command] = &[
     ]),
     command!("gateway", "gateway", "Manage shared agent terminals and browser access", run = true),
     command!("gateway claim", "claim EMAIL", "Claim an unclaimed gateway", run = true),
+    command!("gateway compact", "compact", "Rewrite the state database to free disk space", run = true, flags = flags![
+        ("confirm", "", Bool, "false", "delete the file kept from the last compaction", false),
+    ]),
     command!("gateway desktop-enable", "desktop-enable", "Connect Agentpack for macOS to its gateway", hidden = true, run = true),
     command!("gateway desktop-url", "desktop-url", "Connect Agentpack for macOS to its gateway", hidden = true, run = true),
     command!("gateway install", "install", "Install and start the gateway as a login service", run = true),
@@ -191,6 +194,7 @@ pub(super) static COMMANDS: &[Command] = &[
     command!("gateway status", "status", "Gateway status", run = true),
     command!("gateway stop", "stop", "Gateway stop", run = true),
     command!("gateway stop-agents", "stop-agents", "Gateway stop-agents", run = true),
+    command!("gateway storage", "storage", "Show what takes disk space and how fast it grows", run = true),
     command!("gateway uninstall", "uninstall", "Stop and remove the gateway login service", run = true),
     command!("gateway user", "user", "Manage gateway accounts offline", run = true),
     command!("gateway user add", "add EMAIL", "Gateway user add EMAIL", run = true),

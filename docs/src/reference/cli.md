@@ -290,6 +290,20 @@ requires its current password, which claiming preserves.
 These account commands work with the gateway stopped. Passwords are never accepted
 in flags. See [Gateway deployment](../guides/gateway-deployment.md).
 
+## Gateway storage
+
+| Command | Action |
+|---|---|
+| `ap gateway storage` | Show file sizes, the largest tables and how fast the state database grows |
+| `ap gateway compact` | Stop the gateway, write and verify a smaller copy of `state.db`, swap it in and restart |
+| `ap gateway compact --confirm` | Delete `state.db.before-compact`, the file kept from the last compaction |
+
+Compaction needs free disk space of about one and a quarter times the data, and no
+other process with the database open: stop chats and terminals first
+(`ap gateway stop-agents`). A failure at any step leaves the original in use. To go
+back before confirming, stop the gateway and rename `state.db.before-compact` to
+`state.db`; anything written since the compaction is lost.
+
 ## Main gateway
 
 | Command | Action |

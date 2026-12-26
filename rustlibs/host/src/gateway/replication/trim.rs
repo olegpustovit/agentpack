@@ -174,6 +174,16 @@ pub(super) fn step(db: &mut Handle, now: i64) -> Result<bool, String> {
 
 /// The background pass: a short burst of chunks, so no writer waits long. True while more is waiting.
 pub(super) fn run(db: &mut Handle, now: i64) -> Result<bool, String> {
+    execute(
+        db,
+        DB_EXEC,
+        &[
+            b"INSERT OR IGNORE INTO storage_samples(day,bytes)
+              SELECT ?1/86400000,(page_count-freelist_count)*page_size
+              FROM pragma_page_count(),pragma_freelist_count(),pragma_page_size()",
+            &integer(now),
+        ],
+    )?;
     let started = std::time::Instant::now();
     while step(db, now)? {
         if started.elapsed().as_millis() >= 100 {
