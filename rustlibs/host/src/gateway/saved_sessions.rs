@@ -1,6 +1,8 @@
 use super::*;
-use crate::state::take_cell;
+use crate::state::{obs::Event, take_cell};
 use serde::{Deserialize, Serialize};
+use std::sync::{atomic::AtomicUsize, mpsc, Mutex};
+use worker_conversation::{DispatchSlot, WorkerRecord};
 
 const UNAVAILABLE: Failure = (500, "replicated state unavailable");
 const NOT_FOUND: Failure = (404, "session not found");
@@ -22,12 +24,40 @@ const VISIBLE: &str = concat!(
 pub(super) fn list(g: &mut Gateway, request: Request, call: &Call) {
     let sessions = g.sessions.clone();
     let replication = g.replication.clone();
-    call.read_state(g, request, move |db, home, call| {
-        if call.arg("history") == Some("1") || call.params.get("id").is_some() {
-            return read(db, &sessions, &replication, call).map(json_response);
-        }
-        list_recent(db, home, &sessions, &replication, call)
-    });
+    if call.arg("history") == Some("1") || call.params.get("id").is_some() {
+        return call.read_state(g, request, move |db, _, call| {
+            read(db, &sessions, &replication, call).map(json_response)
+        });
+    }
+    let active = sessions.session_lists.clone();
+    let event = Arc::clone(&g.logs.hook.current.borrow());
+    let respond = call.responder();
+    call.read_state_then(
+        g,
+        request,
+        move |db, home, call| list_recent(db, home, &sessions, &replication, call),
+        move |request, listing| {
+            let RecentList { mut rows, crew, workers } = match listing {
+                Ok(listing) => listing,
+                Err(failure) => return respond(request, Err(failure)),
+            };
+            if workers.is_empty() {
+                return respond(request, render_list(&rows, crew.as_deref()));
+            }
+            probe_list(&active, &event, move |probe| {
+                if probe {
+                    refresh_terminals(&mut rows, workers);
+                }
+                respond(request, render_list(&rows, crew.as_deref()));
+            });
+        },
+    );
+}
+
+struct RecentList {
+    rows: Vec<SessionRow>,
+    crew: Option<Vec<SessionRow>>,
+    workers: Vec<(usize, WorkerRecord)>,
 }
 
 fn list_recent(
@@ -36,7 +66,7 @@ fn list_recent(
     sessions: &sessions::Sessions,
     replication: &replication::Replication,
     call: &Call,
-) -> Result<Reply, Failure> {
+) -> Result<RecentList, Failure> {
     let (mut rows, crew, local) = transaction(db, false, |db| {
         let viewer = account(db, call)?;
         let local = mesh::node_id(db)?;
@@ -80,10 +110,35 @@ fn list_recent(
             }
         }
     }
-    if !workers.is_empty() {
-        refresh_terminals(&mut rows, workers);
-    }
-    render_list(&rows, crew.as_deref())
+    Ok(RecentList { rows, crew, workers })
+}
+
+pub(super) fn probe_list<F>(active: &Arc<AtomicUsize>, event: &Mutex<Event>, work: F)
+where
+    F: FnOnce(bool) + Send + 'static,
+{
+    let Some(slot) = DispatchSlot::take(active, 4) else {
+        return work(false);
+    };
+    // Hand off the reply only after the thread starts so startup failure can still answer.
+    let (send, receive) = mpsc::sync_channel::<F>(1);
+    let started = std::thread::Builder::new()
+        .name("session-list".into())
+        .spawn(move || {
+            let _slot = slot;
+            if let Ok(work) = receive.recv() {
+                work(true);
+            }
+        });
+    let work = match started {
+        Ok(_) => match send.send(work) {
+            Ok(()) => return,
+            Err(failure) => failure.0,
+        },
+        Err(_) => work,
+    };
+    event.lock().unwrap().fail("could not start session listing");
+    work(false);
 }
 
 fn render_list(rows: &[SessionRow], crew: Option<&[SessionRow]>) -> Result<Reply, Failure> {
@@ -256,10 +311,7 @@ fn in_directory(row: &SessionRow, directory: &str) -> bool {
     })
 }
 
-fn refresh_terminals(
-    rows: &mut [SessionRow],
-    workers: Vec<(usize, worker_conversation::WorkerRecord)>,
-) {
+fn refresh_terminals(rows: &mut [SessionRow], workers: Vec<(usize, WorkerRecord)>) {
     std::thread::scope(|scope| {
         let requests: Vec<_> = workers
             .into_iter()
@@ -738,7 +790,8 @@ fn combined_session_list_only_exposes_the_viewers_crew_chats() {
     let sessions = sessions::Sessions::default();
     let replication = replication::Replication::default();
     let read = |db: &mut Handle, call: &Call| -> Value {
-        let reply = list_recent(db, home.path(), &sessions, &replication, call).unwrap();
+        let listing = list_recent(db, home.path(), &sessions, &replication, call).unwrap();
+        let reply = render_list(&listing.rows, listing.crew.as_deref()).unwrap();
         serde_json::from_reader(reply.into_reader()).unwrap()
     };
     let plain = read(&mut db, &call);

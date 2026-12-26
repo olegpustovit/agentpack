@@ -63,7 +63,6 @@ impl Tool {
             + self.edits.iter().map(|edit| edit.path.len() + edit.old.len() + edit.new.len()).sum::<usize>()
     }
 
-
     // ACP updates are partial: each field keeps its last value.
     pub(super) fn update(&mut self, payload: &Value, ts: i64) {
         for (target, value) in [

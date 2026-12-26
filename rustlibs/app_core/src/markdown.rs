@@ -80,7 +80,6 @@ impl Markdown {
         size_of::<Self>() + 2 * size_of::<usize>() + self.text.capacity() + blocks(&self.blocks)
     }
 
-
     pub fn parse(source: &str, streaming: bool, files: bool) -> Self {
         let repaired;
         let tail = source.rsplit("\n\n").next().unwrap_or_default();

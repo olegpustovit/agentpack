@@ -350,11 +350,20 @@ impl Call<'_> {
         work: impl FnOnce(&mut Handle, &std::path::Path, &Call) -> Result<Reply, Failure>
             + Send + 'static,
     ) {
+        self.read_state_then(g, request, work, self.responder());
+    }
+
+    pub(super) fn read_state_then<T>(
+        &self,
+        g: &Gateway,
+        request: Request,
+        work: impl FnOnce(&mut Handle, &std::path::Path, &Call) -> Result<T, Failure> + Send + 'static,
+        respond: impl FnOnce(Request, Result<T, Failure>) + Send + 'static,
+    ) {
         let route = self.route;
         let query = self.query.clone();
         let (caller, peer, hash, actor) = (self.caller, self.peer.clone(), self.hash, self.actor.clone());
         let home = g.archive.home.to_owned();
-        let respond = self.responder();
         let job = Box::new(move |db: Result<&mut Handle, Failure>| {
             let result = db.and_then(|db| {
                 let path = route_path(request.url()).map_err(|_| (400, "bad request"))?;
@@ -721,9 +730,8 @@ mod tests {
 }
 
 #[cfg(test)]
-#[test]
-fn a_delayed_state_read_leaves_another_reader_available() {
-    use std::{path::Path, sync::mpsc};
+fn test_state_readers() -> (tempfile::TempDir, StateReaders) {
+    use std::path::Path;
 
     let lib = std::env::var_os("AGENTPACK_RUST_DB").expect("run with cargo t");
     let library = libraries::open_test_lib(Path::new(&lib), "libap_db").unwrap();
@@ -734,6 +742,15 @@ fn a_delayed_state_read_leaves_another_reader_available() {
         let library = libraries::open_test_lib(Path::new(&lib), "libap_db")?;
         state::open_plain_read_only(&library, &path)
     }).unwrap();
+    (home, readers)
+}
+
+#[cfg(test)]
+#[test]
+fn a_delayed_state_read_leaves_another_reader_available() {
+    use std::sync::mpsc;
+
+    let (_home, readers) = test_state_readers();
     let (started, waiting) = mpsc::channel();
     let (release, gated) = mpsc::channel();
     let (done, finished) = mpsc::channel();
@@ -753,4 +770,51 @@ fn a_delayed_state_read_leaves_another_reader_available() {
     release.send(()).unwrap();
     assert_eq!(finished.recv_timeout(timeout).unwrap(), Some(0));
     assert_eq!(result.unwrap(), Some(0));
+}
+
+#[cfg(test)]
+#[test]
+fn terminal_probes_leave_state_readers_available() {
+    use std::sync::{atomic::AtomicUsize, mpsc, Mutex};
+
+    let (_home, readers) = test_state_readers();
+    let active = Arc::new(AtomicUsize::new(0));
+    let (release, gate) = mpsc::channel::<()>();
+    let gate = Arc::new(Mutex::new(gate));
+    let (started, starts) = mpsc::channel();
+    let (done, finished) = mpsc::channel();
+    let timeout = Duration::from_secs(1);
+    let list = || {
+        let (active, gate, started, done) = (active.clone(), gate.clone(), started.clone(), done.clone());
+        readers.0.try_send(Box::new(move |db| {
+            db.unwrap();
+            saved_sessions::probe_list(&active, &Mutex::default(), move |probe| {
+                if probe {
+                    let _ = started.send(());
+                    let _ = gate.lock().unwrap().recv();
+                }
+                let _ = done.send(probe);
+            });
+        })).ok().unwrap();
+    };
+    for _ in 0..3 {
+        list();
+    }
+    for _ in 0..3 {
+        starts.recv_timeout(timeout).unwrap();
+    }
+    let (reply, other) = mpsc::channel();
+    readers.0.try_send(Box::new(move |db| {
+        let _ = reply.send(integer_query(db.unwrap(), b"SELECT count(*) FROM crew_threads", &[]).unwrap());
+    })).ok().unwrap();
+    assert_eq!(other.recv_timeout(timeout).expect("state read while all three terminal probes are gated"), Some(0));
+
+    list();
+    starts.recv_timeout(timeout).unwrap();
+    list();
+    assert!(!finished.recv_timeout(timeout).expect("unprobed reply while all four terminal slots are busy"));
+    drop(release);
+    for _ in 0..4 {
+        assert!(finished.recv_timeout(timeout).unwrap());
+    }
 }
