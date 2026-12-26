@@ -87,6 +87,11 @@ impl Chat<'_> {
             if self.restarts.iter().any(|op| op == key) {
                 return reply(req, json!({"restarted":true}));
             }
+            // A package reload: waking stages the project afresh, so there is nothing to restart.
+            if query(req.url(), "when").as_deref() == Some("idle") {
+                self.remember_restart(key.to_owned());
+                return reply(req, json!({"restarted":true}));
+            }
             // The gateway may have changed the Git identity before it sent this request.
             self.idle_agent.refresh_environment = self.idle_agent.environment.is_some();
         }
@@ -253,8 +258,17 @@ impl Chat<'_> {
         // A sender may have read the endpoint just before it went.
         // shortcut: one slower than this to connect gets an error; hold prompt.lock across
         // every send if that ever shows up in the logs.
-        let grace = after.min(Duration::from_millis(200));
-        if let Some(request) = self.endpoint.server.recv_timeout(grace)? {
+        let end = Instant::now() + after.min(Duration::from_millis(200));
+        while let Some(request) = self
+            .endpoint
+            .server
+            .recv_timeout(end.saturating_duration_since(Instant::now()))?
+        {
+            // The gateway's health checks and page reads want an answer, not a worker that stays.
+            if *request.method() == tiny_http::Method::Get && !request.url().contains("stream=1") {
+                self.http(request);
+                continue;
+            }
             self.endpoint.publish()?;
             drop(lock);
             self.idle_agent.since = Some(Instant::now());

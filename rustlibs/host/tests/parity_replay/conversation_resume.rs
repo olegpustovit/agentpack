@@ -235,7 +235,7 @@ impl Retiring {
     }
 
     // state, ended, closed, asleep, exit code, turns
-    fn await_row(&mut self, row: Value) {
+    fn row(&mut self) -> Value {
         let query = format!(
             "SELECT json_array(conversation_state,ended_at<>0,closed_at,coalesce(json_extract(state,'$.agent_sleeping'),0),json_extract(state,'$.exit_code'),(SELECT count(*) FROM conversation_events WHERE session_id=sessions.id AND kind='turn_end')) FROM sessions WHERE id='{IDLE_CHAT}'"
         );
@@ -267,21 +267,41 @@ fn idle_worker_stays_for_a_viewer_and_for_a_late_sender() {
         // A sender that read the endpoint just before it went still reaches the worker.
         chat.await_row(json!(["idle", 0, 0, 1, -1, 2]));
         let (worker, secret) = chat.endpoint();
-        wait_for("worker leaving", || !chat.record.exists());
-        let state = HttpObservation {
-            method: "GET".into(),
-            path: "/state".into(),
-            request: [("Authorization".into(), secret)].into(),
+        // A package reload leaves a sleeping agent asleep: its next wake stages afresh.
+        let reload = HttpObservation {
+            method: "POST".into(),
+            path: "/restart?when=idle".into(),
+            request: [
+                ("Authorization".into(), secret.clone()),
+                ("Idempotency-Key".into(), "fixture-idle-reload".into()),
+            ]
+            .into(),
             ..Default::default()
         };
-        assert_eq!(state.request(worker).status, 200);
+        assert_eq!(reload.request(worker).status, 200);
+        assert_eq!(chat.agent_starts(), 2);
+        wait_for("worker leaving", || !chat.record.exists());
+        let late = HttpObservation {
+            method: "POST".into(),
+            path: "/conversation/prompt".into(),
+            input: json!({"text":"third"}).to_string(),
+            request: [
+                ("Authorization".into(), secret),
+                ("Idempotency-Key".into(), "fixture-late-sender".into()),
+            ]
+            .into(),
+            ..Default::default()
+        };
+        assert_eq!(late.request(worker).status, 200);
         wait_for("worker staying", || chat.record.exists());
+        chat.await_row(json!(["idle", 0, 0, 1, -1, 3]));
     });
 }
 
 #[test]
 fn idle_worker_exits_and_the_next_message_resumes() {
     use serde_json::json;
+    use std::io::{Read as _, Write as _};
 
     Retiring::run(|mut chat| {
         chat.prompt("first");
@@ -289,7 +309,16 @@ fn idle_worker_exits_and_the_next_message_resumes() {
         // A sender that finds no endpoint waits for the exit, then starts a new worker.
         wait_for("worker leaving", || !chat.record.exists());
         chat.prompt("second");
-        chat.await_row(json!(["idle", 1, 0, 1, 0, 2]));
+        chat.await_row(json!(["idle", 0, 0, 1, -1, 2]));
+        // The gateway reads /state of every quiet chat, and that keeps no worker.
+        let (worker, secret) = chat.endpoint();
+        wait_for("exit under health checks", || {
+            if let Ok(mut check) = std::net::TcpStream::connect(worker) {
+                let _ = write!(check, "GET /state HTTP/1.1\r\nHost: worker\r\nAuthorization: {secret}\r\n\r\n");
+                let _ = check.read(&mut [0]);
+            }
+            chat.row() == json!(["idle", 1, 0, 1, 0, 2])
+        });
         assert!(!chat.record.exists());
 
         // Several reaper passes leave the sleeping chat alone, and its history needs no worker.
