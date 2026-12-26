@@ -166,7 +166,7 @@ impl Change {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Replication {
     log: Option<mpsc::SyncSender<log::Job>>,
     pub(super) moves: moves::Moves,
@@ -272,6 +272,8 @@ fn background(
     let mut projects_at = cache_at;
     // Peers check in first, and a release rolled back right after start finds its log whole.
     let mut trim_at = cache_at + Duration::from_secs(900);
+    let mut expire_at = cache_at + Duration::from_secs(300);
+    let mut expiry = None::<std::thread::JoinHandle<()>>;
     let mut workers = HashMap::<String, (mpsc::SyncSender<()>, std::thread::JoinHandle<()>)>::new();
     let effects = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let mut requested: Option<String> = None;
@@ -342,6 +344,20 @@ fn background(
             if more.is_err() {
                 failure(&logs, "gateway.sync_trim", "trim pass failed")
             }
+        }
+        // On its own thread: the first pass over an old database is long.
+        if expire_at <= Instant::now() && expiry.as_ref().is_none_or(|thread| thread.is_finished()) {
+            expire_at = Instant::now() + Duration::from_secs(3600);
+            let (home, pass_logs) = (home.to_owned(), logs.clone());
+            expiry = std::thread::Builder::new().name("gateway.expire_output".into()).spawn(move || {
+                let now = state::now_ms().unwrap_or_default().saturating_mul(1_000_000);
+                let passed = connection().and_then(|mut db| {
+                    crate::gateway::worker::conversation::blobs::expire(&mut db, &home, now).map_err(|error| error.to_string())
+                });
+                if passed.is_err() {
+                    failure(&pass_logs, "gateway.expire_output", "delete old tool output");
+                }
+            }).map_err(|_| failure(&logs, "gateway.expire_output", "start the pass")).ok();
         }
         match rx.recv_timeout(Duration::from_secs(5)) {
             Ok(Wake::Peer(id)) => requested = Some(id),

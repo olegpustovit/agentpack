@@ -22,7 +22,9 @@ pub(super) fn allowed(route: &Route, method: &Method, path: &str) -> bool {
                 && last.bytes().all(|c| c.is_ascii_hexdigit())
                 && last.trim_matches('0') != ""
         }
-        "GET /api/sessions/{id}/blobs/{sha}" | "GET /api/sessions/{id}/blobs/{sha}/held" => {
+        "GET /api/sessions/{id}/blobs/{sha}"
+        | "GET /api/sessions/{id}/blobs/{sha}/held"
+        | "GET /api/sessions/{id}/outputs/{sha}" => {
             let hash = path
                 .trim_end_matches("/held")
                 .rsplit('/')
@@ -74,6 +76,7 @@ pub(in crate::gateway) fn route(
             if detail
                 || call.route.pattern == "PATCH /api/sessions/{id}"
                 || path.contains("/blobs/")
+                || path.contains("/outputs/")
                 || (path.ends_with("/conversation") && (!stream || row.archived_at.is_some()))
                 || row.node_id == node_id(g.db)?
             {

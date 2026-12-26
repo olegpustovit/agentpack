@@ -40,7 +40,8 @@ impl NewMenu {
             key: row.key.as_deref().or(row.project_origin.as_deref()).unwrap_or(&row.name),
             name: if row.name.is_empty() { &row.directory } else { &row.name },
             machine: own, node: LOCAL, folder: &row.directory, used: &row.last_used,
-            worktree: row.checkouts.iter().flatten().any(|checkout| checkout.directory == row.directory && super::new_session::worktree_checkout(checkout)),
+            worktree: row.worktree_base || row.checkouts.iter().flatten()
+                .any(|checkout| checkout.directory == row.directory && super::new_session::worktree_checkout(checkout)),
         });
         let peers = store.sessions.iter().filter(|row| row.reachable && row.archived_at.is_none() && row.transport.as_ref() != "shell").filter_map(|row| {
             let peer = store.gateways.iter().find(|peer| peer.id == row.node_id && peer.online)?;

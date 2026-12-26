@@ -13,7 +13,7 @@ use std::fmt::Write;
 use std::time::Duration;
 use ureq::http::Method;
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(serde::Deserialize, serde::Serialize, Clone, Debug, Eq, PartialEq)]
 pub struct Target {
     pub machine: Box<str>,
     pub directory: Box<str>,
@@ -30,7 +30,7 @@ impl Target {
     }
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Clone, serde::Serialize, Default, Deserialize)]
 #[serde(default)]
 pub struct Apps {
     pub source: Box<str>,
@@ -44,7 +44,7 @@ impl Apps {
     }
 }
 
-#[derive(Clone, Default, Deserialize)]
+#[derive(serde::Serialize, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct Variable {
     pub name: Box<str>,
@@ -92,7 +92,7 @@ pub(crate) fn encode(value: &str) -> String {
 impl Client {
     pub fn project(&mut self, target: &Target) -> Result<Option<Project>, Error> {
         let rows: Option<Vec<Project>> = decode(self.read(
-            &target.path("/api/projects"),
+            &format!("{}&view=selected", target.path("/api/projects")),
             Some(&target.machine),
             Timeout::Minute,
         )?)?;

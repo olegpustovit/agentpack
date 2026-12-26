@@ -86,7 +86,7 @@ fn encode_image<S: serde::Serializer>(bytes: &std::sync::Arc<Vec<u8>>, s: S) -> 
     s.serialize_str(&STANDARD.encode(bytes.as_slice()))
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Deserialize, serde::Serialize, Clone, Debug, PartialEq, Eq)]
 pub struct StartOptions {
     pub directory: Box<str>,
     pub harness: Box<str>,
@@ -206,8 +206,14 @@ impl Client {
     }
 
     pub fn browse_folders(&mut self, node: &str, path: &str) -> Result<FolderPage, Error> {
-        let path = format!("/api/folders?path={}", super::query_value(path));
+        let path = format!("/api/folders?path={}&view=summary", super::query_value(path));
         decode(self.read(&path, Some(node), Timeout::Minute)?)
+    }
+
+    pub fn start_project(&mut self, node: &str, directory: &str) -> Result<Option<Project>, Error> {
+        let path = format!("/api/folders?path={}&view=project", super::query_value(directory));
+        let page: FolderPage = decode(self.read(&path, Some(node), Timeout::Minute)?)?;
+        Ok(page.row)
     }
 
     pub fn create_start_folder(
@@ -236,7 +242,7 @@ impl Client {
 
     pub fn found_folders(&mut self, node: &str) -> Result<Vec<Project>, Error> {
         Ok(decode::<Option<Vec<Project>>>(self.read(
-            "/api/folders/found",
+            "/api/folders/found?view=summary",
             Some(node),
             Timeout::Minute,
         )?)?

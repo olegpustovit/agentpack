@@ -1,3 +1,4 @@
+use super::tools::Full;
 use super::{attachment, field, update_row, Row, ScriptCell};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -18,6 +19,31 @@ struct Response {
     output: Box<str>,
     result: Box<str>,
     error: Box<str>,
+    full: Option<Full>,
+}
+
+/// What a script call answered, as text.
+pub(super) struct Answer {
+    cell: Box<str>,
+    running: bool,
+    pub output: Box<str>,
+    pub result: Box<str>,
+    pub error: Box<str>,
+}
+
+/// The cell response in a payload, under whichever key the agent put it.
+pub(super) fn response(payload: &Value) -> Option<Answer> {
+    let result = ["rawOutput", "content", "output"].iter().find_map(|key| result(&payload[key], 0))?;
+    Some(Answer {
+        cell: field(&result, "cell_id").into(),
+        running: result["running"] == true,
+        output: format!("{}{}", field(&result, "output"), field(&result, "cut")).into(),
+        result: match &result["result"] { Value::Null => "".into(), value => serde_json::to_string_pretty(value).unwrap_or_default().into() },
+        error: match (result["error"].as_str(), result["line"].as_i64()) {
+            (Some(error), Some(line)) => format!("Line {line}: {error}").into(),
+            (error, _) => error.unwrap_or_default().into(),
+        },
+    })
 }
 
 struct Projection<'a> {
@@ -101,28 +127,20 @@ impl Cells {
             call.owner = field(args, "cell_id").into();
         }
         if call.tool != Tool::Child {
-            if let Some(result) = ["rawOutput", "content", "output"]
-                .iter()
-                .find_map(|key| result(&payload[key], 0))
-                .filter(|result| {
-                    call.id
-                        .strip_prefix(PREFIX)
-                        .is_none_or(|id| result["cell_id"] == id)
-                })
-            {
+            if let Some(answer) = response(payload).filter(|answer| {
+                call.id.strip_prefix(PREFIX).is_none_or(|id| answer.cell.as_ref() == id)
+            }) {
                 if call.id.strip_prefix(PREFIX).is_none() {
                     call.responses.clear();
                 }
                 call.responses.push(Response {
                     seq,
-                    cell: field(&result, "cell_id").into(),
-                    running: result["running"] == true,
-                    output: format!("{}{}", field(&result, "output"), field(&result, "cut")).into(),
-                    result: match &result["result"] { Value::Null => "".into(), value => serde_json::to_string_pretty(value).unwrap_or_default().into() },
-                    error: match (result["error"].as_str(), result["line"].as_i64()) {
-                        (Some(error), Some(line)) => format!("Line {line}: {error}").into(),
-                        (error, _) => error.unwrap_or_default().into(),
-                    },
+                    cell: answer.cell,
+                    running: answer.running,
+                    output: answer.output,
+                    result: answer.result,
+                    error: answer.error,
+                    full: Full::of(payload),
                 });
             }
         }
@@ -282,6 +300,12 @@ impl Cells {
                 let last = responses.last();
                 cell.running = last.is_none_or(|entry| entry.error.is_empty()) && (last.is_some_and(|entry| entry.running) || row.status == "in_progress");
                 cell.output = if last.is_some() { responses.iter().map(|entry| entry.output.as_ref()).collect::<String>().into() } else { row.text.as_str().into() };
+                let mut at = 0;
+                cell.full = responses.iter().filter_map(|entry| {
+                    let start = at;
+                    at += entry.output.len();
+                    Some((entry.full.clone()?, start, at))
+                }).collect();
                 if let Some(last) = last { (cell.result, cell.error) = (last.result.clone(), last.error.clone()); }
             }
             if rows.get(*index) != Some(&row) {

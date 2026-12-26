@@ -74,7 +74,7 @@ goes while a seen peer runs another wire schema. Kept: one row per current value
 record, all `node_id` history and archive clocks. A kept event row drops its body and reads it
 from `conversation_events` when served, so a new or long-absent machine replays what is left
 through the ordinary pages. `sync_trim` is the local cursor per origin. A binary older than
-schema 77 must not serve a trimmed log; the schema check stops it opening the database.
+schema 78 must not serve a trimmed log; the schema check stops it opening the database.
 
 `push_keys` and `push_subscriptions` replicate the APNs signing key and device tokens,
 including secrets. Main sends to every device. Without Main, each gateway sends

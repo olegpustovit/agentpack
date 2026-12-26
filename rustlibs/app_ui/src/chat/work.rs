@@ -1,6 +1,6 @@
 //! A turn's work: one line that opens into its thoughts and steps, as ActivityGroup, ToolRow and ThoughtBlock on the web.
 use app_core::conversation::body::{self, Diff, Output, Table};
-use app_core::conversation::tools::{self, Tool};
+use app_core::conversation::tools::{self, Full, Loaded, Tool};
 use app_core::conversation::{Kind, Row};
 use app_core::markdown::Markdown;
 use app_core::store::Store;
@@ -52,6 +52,49 @@ pub(super) struct Folds {
     /// The newest row of the transcript as first shown. A diff or terminal that arrives later starts open.
     pub settled: u64,
     pub redraw: bool,
+    outputs: Outputs,
+}
+
+/// The full outputs open steps asked for, by hash.
+#[derive(Default)]
+struct Outputs {
+    held: Vec<(Box<str>, Fetched)>,
+    wanted: Vec<Full>,
+    /// Counts answers, so open steps are built again.
+    answered: u64,
+}
+
+enum Fetched { Asked, Missing, Here(Loaded) }
+
+// shortcut: nothing is evicted until the chat changes, so later outputs stay previews past this; evict if people hit it.
+const HELD_BYTES: usize = 4 << 20;
+
+impl Outputs {
+    fn get(&self, sha: &str) -> Option<&Fetched> { self.held.iter().find(|(held, _)| held.as_ref() == sha).map(|(_, fetched)| fetched) }
+
+    fn loaded(&self, full: &Full) -> Option<&Loaded> {
+        match self.get(&full.sha) { Some(Fetched::Here(loaded)) => Some(loaded), _ => None }
+    }
+
+    /// What to say under a preview that stands for `fulls`.
+    fn note<'a>(&self, fulls: impl Iterator<Item = &'a Full>) -> &'static str {
+        let mut note = "";
+        for full in fulls {
+            match self.get(&full.sha) {
+                _ if full.sha.is_empty() => note = "Preview. The full output was deleted.",
+                Some(Fetched::Here(_)) => {}
+                Some(Fetched::Missing) => note = "Preview. The full output isn't available.",
+                _ => return "Preview. Loading the full output…",
+            }
+        }
+        note
+    }
+}
+
+/// The outputs a step shows as previews.
+fn previews(row: &Row) -> impl Iterator<Item = &Full> {
+    let tool = row.tool().filter(|_| row.cell.is_none()).and_then(|tool| tool.full.as_deref());
+    row.cell.iter().flat_map(|cell| cell.full.iter().map(|(full, _, _)| full)).chain(tool)
 }
 
 /// A step as drawn, kept while its line is open.
@@ -71,6 +114,7 @@ struct View {
     code: bool,
     call: bool,
     body: Body,
+    note: &'static str,
 }
 
 #[derive(Default)]
@@ -123,7 +167,7 @@ fn took(ms: i64) -> String {
 }
 
 impl View {
-    fn new(row: &Row, store: &Store, turned: bool, fresh: bool, stamp: u64) -> Self {
+    fn new(row: &Row, store: &Store, turned: bool, fresh: bool, stamp: u64, outputs: &Outputs) -> Self {
         let mut view = Self { id: row.id, stamp, open: turned, ..Self::default() };
         if row.kind == Kind::Thought {
             let steps = tools::thought_steps(&row.text);
@@ -142,11 +186,20 @@ impl View {
             if !cell.error.is_empty() { view.reason = "failed".into(); }
             if turned {
                 let quiet = cell.calls().next().is_some();
-                let result = if cell.error.is_empty() { &cell.result } else { &cell.error };
+                let mut output = Cow::Borrowed(cell.output.as_ref());
+                let mut result = if cell.error.is_empty() { &cell.result } else { &cell.error };
+                // From the end, so the earlier spans still fit.
+                for (full, start, end) in cell.full.iter().rev() {
+                    let Some(loaded) = outputs.loaded(full) else { continue };
+                    let answer = if cell.error.is_empty() { &loaded.result } else { &loaded.error };
+                    if *end == cell.output.len() && !result.is_empty() && !answer.is_empty() { result = answer; }
+                    output.to_mut().replace_range(*start..*end, &loaded.output);
+                }
                 view.body = Body::Script {
                     source: (!cell.source.is_empty()).then(|| body::source(&cell.source, "typescript")),
-                    results: [&cell.output, result].into_iter().filter(|text| !quiet && !text.is_empty()).map(|text| Output::new(text, None)).collect(),
+                    results: [output.as_ref(), result.as_ref()].into_iter().filter(|text| !quiet && !text.is_empty()).map(|text| Output::new(text, None)).collect(),
                 };
+                if !quiet { view.note = outputs.note(previews(row)); }
             }
             return view;
         }
@@ -155,7 +208,8 @@ impl View {
         let mcp = tool.mcp(&row.title);
         let shell = mcp.is_none() && tool.shell();
         let command = if shell { tool.command() } else { "" };
-        let output = row.text.trim_end();
+        let loaded = tool.full.as_deref().and_then(|full| outputs.loaded(full));
+        let output = loaded.map_or(row.text.as_str(), |loaded| &loaded.output).trim_end();
         let app = mcp.as_ref().is_some_and(|call| call.server == "agentpack" && call.tool == "start_app");
         match &mcp {
             Some(call) => {
@@ -179,6 +233,7 @@ impl View {
         let terminal = if !shell { "" } else if !output.is_empty() { output } else if tool.kind.as_ref() == "terminal" { command } else { "" };
         view.open = turned ^ (fresh && (changes || !terminal.is_empty()));
         if !view.open { return view; }
+        view.note = outputs.note(previews(row));
         view.body = if changes {
             Body::Diffs(tool.edits.iter().filter(|edit| !edit.old.is_empty() || !edit.new.is_empty()).map(Diff::new).collect())
         } else if !terminal.is_empty() {
@@ -247,8 +302,23 @@ fn fold_row(ui: &mut Ui, key: &'static str, name: &str, open: bool, held: bool, 
 fn unrolled(ui: &mut Ui, by_hand: bool, f: impl FnMut(&mut Ui)) { crate::motion::live(ui, "body", crate::motion::Move::Unfold, by_hand, f); }
 
 impl Folds {
+    pub fn want_output(&mut self) -> Option<Full> { self.outputs.wanted.pop() }
+
+    /// The request could not be sent yet.
+    pub fn keep_wanting(&mut self, full: Full) { self.outputs.wanted.push(full); }
+
+    pub fn output(&mut self, sha: &str, loaded: Option<Loaded>) {
+        let held: usize = self.outputs.held.iter().filter_map(|(_, fetched)| if let Fetched::Here(loaded) = fetched { Some(loaded.output.len()) } else { None }).sum();
+        let Some((_, fetched)) = self.outputs.held.iter_mut().find(|(wanted, _)| wanted.as_ref() == sha) else { return };
+        *fetched = loaded.filter(|loaded| held + loaded.output.len() <= HELD_BYTES).map_or(Fetched::Missing, Fetched::Here);
+        self.outputs.answered += 1;
+        self.redraw = true;
+    }
+
     pub fn turn(&mut self, key: (u64, Part)) {
         self.redraw = true;
+        // Opening something again asks again for what could not be read.
+        self.outputs.held.retain(|(_, fetched)| !matches!(fetched, Fetched::Missing));
         self.by_hand = Some(key);
         match self.turned.iter().position(|turned| *turned == key) {
             Some(i) => { self.turned.swap_remove(i); }
@@ -313,10 +383,18 @@ impl Folds {
 
     fn view(&mut self, row: &Row, scope: &Scope<'_>) -> usize {
         let turned = self.turned(row.id, Part::Step);
-        let now = stamp(row).wrapping_add(u64::from(turned) << 1).wrapping_add((scope.store.sessions.len() + scope.store.gateways.len()) as u64);
+        let now = stamp(row).wrapping_add(self.outputs.answered << 16).wrapping_add(u64::from(turned) << 1).wrapping_add((scope.store.sessions.len() + scope.store.gateways.len()) as u64);
         let old = self.views.iter().position(|view| view.id == row.id && view.entry == scope.entry);
         if let Some(i) = old.filter(|&i| self.views[i].stamp == now) { return i; }
-        let view = View { entry: scope.entry, ..View::new(row, scope.store, turned, row.id > self.settled, now) };
+        let view = View { entry: scope.entry, ..View::new(row, scope.store, turned, row.id > self.settled, now, &self.outputs) };
+        if view.open {
+            for full in previews(row) {
+                if !full.sha.is_empty() && self.outputs.get(&full.sha).is_none() {
+                    self.outputs.held.push((full.sha.clone(), Fetched::Asked));
+                    self.outputs.wanted.push(full.clone());
+                }
+            }
+        }
         match old {
             Some(i) => { self.views[i] = view; i }
             None => { self.views.push(view); self.views.len() - 1 }
@@ -384,7 +462,7 @@ impl Folds {
         let mut more = false;
         let place = &|text: &str| offset.replace(offset.get() + text.len() + 1);
         let by_hand = self.by_hand.take_if(|key| *key == (row.id, Part::Step)).is_some();
-        unrolled(ui, by_hand, |ui| match &view.body {
+        unrolled(ui, by_hand, |ui| { match &view.body {
             Body::Closed | Body::Thought { .. } => {}
             Body::Script { source, results } => {
                 ui.column(Node::column().w(Size::Grow).padding(Edges::ZERO.l(12.0).b(4.0)), |ui| {
@@ -406,6 +484,8 @@ impl Folds {
                     if let Some(output) = output { more = frame(ui, "output", None, output, all, place, &mut links.copy); }
                 });
             }
+        }
+        if !view.note.is_empty() { ui.row(FIT.padding(Edges::ZERO.l(20.0)), |ui| { ui.label(view.note, *META); }); }
         });
         if more { self.turn((row.id, Part::Lines)); }
     }

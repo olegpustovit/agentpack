@@ -66,6 +66,33 @@ fn switched_agent_gets_only_the_earlier_visible_chat_until_a_turn_finishes() {
     assert!(Log::open(&mut db, "chat", "claude").unwrap().handoff_context().unwrap().is_none());
 }
 
+#[test]
+fn a_thousand_tool_events_keep_the_database_small() {
+    let Some(library) = std::env::var_os("AGENTPACK_RUST_DB") else {
+        return;
+    };
+    let home = tempfile::tempdir().unwrap();
+    let lib = libraries::open_test_lib(Path::new(&library), "libap_db").unwrap();
+    let mut db = state::bootstrap::open(home.path(), &lib).unwrap();
+    execute(&mut db, DB_EXEC, &[b"INSERT INTO sessions(id,directory,harness,node_id) SELECT 'chat','/test','claude',node_id FROM local_node"]).unwrap();
+    let size = |db: &mut Handle| {
+        crate::gateway::integer_query(db, b"SELECT page_count*page_size FROM pragma_page_count,pragma_page_size", &[]).unwrap().unwrap()
+    };
+    let before = size(&mut db);
+    let mut log = Log::open(&mut db, "chat", "claude").unwrap();
+    log.dir = Some(home.path().into());
+    let output = "x".repeat(8000);
+    for n in 0..1000 {
+        log.append("tool_call_update", json!({"toolCallId":format!("t{n}"),"status":"completed","rawOutput":output})).unwrap();
+    }
+    drop(log);
+    // Whole outputs would be 16 MB: one copy in the events and one in the sync log.
+    let grown = size(&mut db) - before;
+    assert!(grown < 7 << 20, "{grown}");
+    let counters = crate::gateway::integer_query(&mut db, b"SELECT count(*) FROM sync_log WHERE \"table\"='sessions' AND \"column\" IN ('last_seq','last_event_at')", &[]).unwrap().unwrap();
+    assert!(counters <= 6, "{counters}");
+}
+
 #[derive(Default)]
 struct Tail {
     lines: VecDeque<(i64, Arc<str>)>,
@@ -137,6 +164,9 @@ pub(super) struct Log<'a> {
     tools: ToolInputs,
     title: String,
     feed: Arc<Feed>,
+    /// Where full tool output goes, and this machine's id for readers elsewhere.
+    pub dir: Option<PathBuf>,
+    node: String,
 }
 impl Drop for Log<'_> {
     fn drop(&mut self) {
@@ -167,7 +197,13 @@ impl<'a> Log<'a> {
             tools: ToolInputs::default(),
             title: String::new(),
             feed: Arc::default(),
+            dir: None,
+            node: String::new(),
         };
+        bound_rows(log.db, DB_PREPARE, b"SELECT node_id FROM local_node WHERE id=1", &[], 1, |row| {
+            log.node = db_string(row)?;
+            Ok(())
+        })?;
         let key = text_param(id);
         let mut tail = log.feed.tail.lock().unwrap();
         bound_rows(log.db,DB_PREPARE,b"SELECT last_seq,conversation_truncated,goal FROM sessions WHERE id=? AND node_id=(SELECT node_id FROM local_node WHERE id=1) AND archived_at=0",&[&key],3,|row|{
@@ -273,6 +309,20 @@ impl<'a> Log<'a> {
             self.feed.tail.lock().unwrap().evicted,
             &mut payload,
         );
+        if let Some(dir) = &self.dir {
+            // The file is written before the event that names it commits.
+            if let Some((mut short, full)) = blobs::shorten(kind, &payload) {
+                match blobs::store_output(dir, &full) {
+                    Ok(sha) => {
+                        short["fullOutput"]["sha"] = json!(sha);
+                        short["fullOutput"]["node"] = json!(self.node);
+                        payload = short;
+                    }
+                    // Nothing is lost: the event keeps the whole output.
+                    Err(_) => failure("worker.output", 500, ""),
+                }
+            }
+        }
         let e = json!({"seq":seq,"ts":ts,"kind":kind,"payload":payload});
         let line = e.to_string();
         if line.len() >= BYTES {

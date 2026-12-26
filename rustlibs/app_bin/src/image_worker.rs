@@ -2,6 +2,7 @@ use crate::network::ChatKey;
 use app_core::auth::TokenStorage;
 use app_core::client::{Client, Error, ErrorKind};
 use app_core::conversation::Wake;
+use app_core::conversation::tools::{Full, Loaded};
 use app_core::gateway::Gateway;
 use app_core::images::{Attachment, ImageWorker, Preview, ATTACHMENT_LIMIT};
 use pxui::images::{Request, REQUEST_CAPACITY};
@@ -41,7 +42,11 @@ enum Work {
         slots: usize,
         remaining: u64,
     },
+    Output { chat: ChatKey, full: Full },
 }
+
+/// A full output by its hash; None if it could not be read.
+type Fetched = (Box<str>, Option<Loaded>);
 
 pub(super) struct Images {
     gateway: Gateway,
@@ -58,6 +63,7 @@ struct Channels {
     inbox: mpsc::SyncSender<Work>,
     attachments: mpsc::Receiver<Prepared>,
     results: mpsc::Receiver<Batch>,
+    outputs: mpsc::Receiver<Fetched>,
 }
 
 impl Images {
@@ -78,6 +84,7 @@ impl Images {
         let (inbox, recv) = mpsc::sync_channel::<Work>(1);
         let (send, results) = mpsc::sync_channel(1);
         let (prepared, attachments) = mpsc::sync_channel(1);
+        let (fetched, outputs) = mpsc::sync_channel(1);
         std::thread::Builder::new()
             .name("gateway-images".into())
             .spawn(move || {
@@ -86,6 +93,15 @@ impl Images {
                 while let Ok(work) = recv.recv() {
                     let job = match work {
                         Work::Preview(job) => job,
+                        Work::Output { chat, full } => {
+                            let loaded = client.get_or_insert_with(|| Client::new(gateway.clone(), storage)).as_mut().ok()
+                                .and_then(|client| app_core::conversation::full_output(client, &chat.node, &chat.session, &full));
+                            if fetched.send((full.sha, loaded)).is_err() {
+                                break;
+                            }
+                            wake();
+                            continue;
+                        }
                         Work::Attach {
                             target,
                             media,
@@ -157,6 +173,7 @@ impl Images {
             inbox,
             attachments,
             results,
+            outputs,
         })
     }
 
@@ -176,6 +193,14 @@ impl Images {
         remaining: u64,
     ) -> bool {
         self.send(Work::Attach { target, media, slots, remaining }).unwrap_or(false)
+    }
+
+    pub fn output(&mut self, chat: &ChatKey, full: Full) -> bool {
+        self.send(Work::Output { chat: chat.clone(), full }).unwrap_or(false)
+    }
+
+    pub fn take_output(&self) -> Option<Fetched> {
+        self.channels.as_ref()?.outputs.try_recv().ok()
     }
 
     pub fn take_attachments(&self) -> Option<Prepared> {

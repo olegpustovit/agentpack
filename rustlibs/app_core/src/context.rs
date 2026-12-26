@@ -16,7 +16,7 @@ pub(crate) fn parts(events: &[Value], used: u64) -> [u64; 3] {
         .map_or(0, |index| index + 1);
     let mut messages = 0;
     let mut tools = 0;
-    let mut tool_inputs = std::collections::BTreeMap::<(&str, Option<&str>), Vec<&str>>::new();
+    let mut tool_inputs = std::collections::BTreeMap::<(&str, Option<&str>), (Vec<&str>, u64)>::new();
     let mut after_prompt = false;
     for event in &events[start..] {
         let kind = event["kind"].as_str().unwrap_or_default();
@@ -39,28 +39,34 @@ pub(crate) fn parts(events: &[Value], used: u64) -> [u64; 3] {
             }
             "tool_call" | "tool_call_update" => {
                 let mut carried = Vec::new();
-                for field in ["rawInput", "rawOutput", "output"] {
-                    collect_strings(&payload[field], &mut carried);
-                }
-                for block in payload["content"].as_array().into_iter().flatten() {
-                    if block["type"] != "diff" {
-                        collect_strings(block, &mut carried);
+                collect_strings(&payload["rawInput"], &mut carried);
+                // A previewed output still cost the agent its whole size.
+                let whole = payload["fullOutput"]["size"].as_u64().unwrap_or_default();
+                if whole == 0 {
+                    for field in ["rawOutput", "output"] {
+                        collect_strings(&payload[field], &mut carried);
+                    }
+                    for block in payload["content"].as_array().into_iter().flatten() {
+                        if block["type"] != "diff" {
+                            collect_strings(block, &mut carried);
+                        }
                     }
                 }
                 if let Some(id) = payload["toolCallId"].as_str() {
-                    tool_inputs
+                    let (inputs, output) = tool_inputs
                         .entry((id, payload["_subagent"].as_str()))
-                        .or_default()
-                        .append(&mut carried);
+                        .or_default();
+                    inputs.append(&mut carried);
+                    *output = (*output).max(whole);
                 } else {
-                    tools += tool_tokens(&mut carried);
+                    tools += tool_tokens(&mut carried) + tokens(whole as usize);
                 }
             }
             _ => {}
         }
     }
-    for strings in tool_inputs.values_mut() {
-        tools += tool_tokens(strings);
+    for (strings, output) in tool_inputs.values_mut() {
+        tools += tool_tokens(strings) + tokens(*output as usize);
     }
     if messages + tools > used {
         let scale = used as f64 / (messages + tools) as f64;

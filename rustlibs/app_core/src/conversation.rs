@@ -151,6 +151,8 @@ pub struct ScriptCell {
     pub error: Box<str>,
     pub running: bool,
     pub calls: Vec<(Box<str>, Row)>,
+    /// Responses shown as previews, with the part of `output` each one is.
+    pub full: Vec<(tools::Full, usize, usize)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -168,6 +170,42 @@ fn has_markdown(text: &str) -> bool {
 }
 
 impl Row {
+    pub(crate) fn heap_bytes(&self) -> usize {
+        let strings = self.title.capacity() + self.text.capacity() + self.status.capacity()
+            + self.subagent.capacity() + self.target.capacity();
+        let diffs = self.diffs.capacity() * size_of::<Box<str>>()
+            + self.diffs.iter().map(|diff| diff.len()).sum::<usize>();
+        let attachments = self.attachments.capacity() * size_of::<Attachment>()
+            + self.attachments.iter().chain(self.image.iter())
+                .map(|file| file.sha.len() + file.name.len()).sum::<usize>();
+        let markdown = self.markdown.as_ref().map_or(0, |md| md.heap_bytes());
+        let cell = self.cell.as_ref().map_or(0, |cell| {
+            size_of::<ScriptCell>() + cell.source.len() + cell.output.len() + cell.result.len() + cell.error.len()
+                + cell.calls.capacity() * size_of::<(Box<str>, Row)>()
+                + cell.calls.iter().map(|(key, row)| key.len() + row.heap_bytes()).sum::<usize>()
+        });
+        let extra = self.extra.as_ref().map_or(0, |extra| size_of::<Extra>() + match extra.as_ref() {
+            Extra::Tool(tool) => tool.heap_bytes(),
+            Extra::Helper(helper) => helper.title.len() + helper.harness.len() + helper.stop.len() + helper.last_tool.len(),
+            Extra::Sender(sender) => sender.label.len() + sender.node.len() + sender.session.len(),
+            Extra::Notice(notice) => notice.code.len() + notice.trace.len(),
+            Extra::Turn(_) => 0,
+            Extra::Table(table) => {
+                fn cells(values: &Vec<Box<str>>) -> usize {
+                    values.capacity() * size_of::<Box<str>>() + values.iter().map(|cell| cell.len()).sum::<usize>()
+                }
+                cells(&table.columns) + table.rows.capacity() * size_of::<Vec<Box<str>>>()
+                    + table.rows.iter().map(cells).sum::<usize>()
+            }
+            Extra::Retry(retry) => retry.title.len() + retry.details.len(),
+            Extra::Goal(goal) => goal.objective.len() + goal.checks.len() + goal.state.len() + goal.last_reason.len(),
+        });
+        strings + diffs + attachments + markdown + cell + extra
+            + self.queue_key.as_ref().map_or(0, |key| key.len())
+            + self.prepared_turn.as_ref().map_or(0, |key| key.len())
+            + self.recorded_files.as_ref().map_or(0, |files| files.heap_bytes())
+    }
+
     pub fn prepare_markdown(&mut self, streaming: bool) {
         if self.kind == Kind::User { self.markdown = crate::markdown::tagged(&self.text).map(Arc::new); }
         let reply = matches!(self.extra.as_deref(), Some(Extra::Sender(sender)) if sender.reply);
@@ -1492,6 +1530,16 @@ pub(crate) fn offered_commands(commands: &[Value]) -> Vec<Command> {
     }).collect()
 }
 
+/// Loads the whole of a previewed output; the gateway asks the machine that ran the tool.
+pub fn full_output(client: &mut Client, node: &str, session: &str, full: &tools::Full) -> Option<tools::Loaded> {
+    let tools::Full { sha, node: ran } = full;
+    if !valid_id(session) || !valid_id(sha) || !(ran.is_empty() || valid_id(ran)) { return None; }
+    let path = format!("/api/sessions/{session}/outputs/{sha}?on={ran}");
+    let loaded = client.read(&path, Some(node), Timeout::Long).ok().and_then(|body| tools::Loaded::parse(body.bytes));
+    client.release_large_response(256 << 10);
+    loaded
+}
+
 pub fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 128
@@ -1610,6 +1658,11 @@ fn update_row(row: &mut Row, payload: &Value, text: &str, ts: i64) {
             if payload["content"].as_array().is_some_and(|content| content.iter().any(|block| block["type"] == "session" && !field(block, "sessionId").is_empty())) { row.hidden = true; }
             words = tools::output(payload);
             if !words.is_empty() { text = &words; }
+            // An update that replaces the text also says whether that text is whole.
+            let full = tools::Full::of(payload);
+            if full.is_some() || !words.is_empty() {
+                if let Some(Extra::Tool(tool)) = row.extra.as_deref_mut() { tool.full = full.map(Box::new); }
+            }
         }
         Kind::Notice if !field(payload, "compactionId").is_empty() => {
             // A compaction shows only when it fails; its status names what the agent is doing.

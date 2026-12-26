@@ -107,6 +107,11 @@ pub struct RecordedFiles {
 }
 
 impl RecordedFiles {
+    pub(crate) fn heap_bytes(&self) -> usize {
+        size_of::<Self>() + self.body.len() + self.names.capacity() * size_of::<Box<str>>()
+            + self.names.iter().map(|name| name.len()).sum::<usize>()
+    }
+
     pub(crate) fn from_prompt(payload: &Value) -> Option<Self> {
         let input = retry_input(payload, true)?;
         if input.attachments.is_empty() && input.resource_link.is_none() { return None; }

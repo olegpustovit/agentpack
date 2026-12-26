@@ -2,7 +2,7 @@ use crate::desktop::{App, open_startup_window, reveal_startup};
 use crate::startup::{Probe, Setup};
 use app_core::auth::TokenStorage;
 use app_core::gateway::Gateway;
-use app_core::snapshot::Cache;
+use app_core::snapshot::{Cache, Views};
 use app_core::store::{SessionRow, Store};
 use pxui_host::MetalWarmup;
 use std::io::{BufRead, BufReader, BufWriter, Write};
@@ -32,7 +32,7 @@ fn measure(scratch: &std::path::Path, snapshot_first: bool) -> Result<(), String
         })
         .collect();
     snapshot
-        .write(Instant::now(), &sessions, &[])
+        .write(Instant::now(), &sessions, &[], &Views::default())
         .map_err(|error| error.to_string())?;
 
     let server = TcpListener::bind("127.0.0.1:0").map_err(|error| error.to_string())?;

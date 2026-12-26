@@ -135,6 +135,7 @@ pub(super) fn run(
             crate::gateway::lifecycle::open_lock(&endpoint.dir.join("prompt.lock"), true)?;
         handoff.lock()?;
         let mut log = Log::open(db, &endpoint.id, field(&launch.session, "harness"))?;
+        log.dir = Some(endpoint.dir.clone());
         let replay = if matches!(fixture.as_str(), "1" | "2") {
             replay_fixture()?
         } else {
@@ -883,9 +884,6 @@ impl Chat<'_> {
                 }
             } else if u.get("_subagent").is_none() && kind == "tool_call" {
                 self.used_tools = true;
-            }
-            if self.log.harness == "claude" {
-                self.idle_agent.observe_claude_tool(&kind, &u);
             }
             let native = if u.get("_subagent").is_none() {
                 match kind.as_str() {
