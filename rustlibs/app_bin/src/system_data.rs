@@ -15,7 +15,8 @@ use app_core::readers::project::{Target, snapshots::{SnapshotAction, SnapshotRep
 use app_core::readers::global_packages::Action as GlobalAction;
 use app_core::readers::system_actions::MutationKind;
 use app_ui::Route;
-use app_ui::shell::project::{Action as ProjectAction, Details, Reply as ProjectReply};
+use app_core::snapshot::{ProjectData, ProjectPart};
+use app_ui::shell::project::{Action as ProjectAction, Reply as ProjectReply};
 use app_ui::{crew, settings as ui, system};
 use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -114,6 +115,8 @@ pub(super) enum Data {
     ThreadDeleted(Box<str>, Result<(), Error>),
     CrewHarness(Box<str>, &'static str, Result<threads::Thread, Error>),
     Project(Target, Result<ProjectReply, Error>, &'static str),
+    ProjectLoading(Target, ProjectPart),
+    ProjectPart(Target, ProjectPart, Result<ProjectData, Error>),
     SignedOut,
 }
 
@@ -451,7 +454,7 @@ impl Request {
             Self::Project(target, action) => match action {
                 ProjectAction::Env(change) => {
                     let details = client.change_project_env(&target, &change)
-                        .and_then(|_| project(client, &target)).map(|details| ProjectReply::Details(details, true));
+                        .and_then(|_| client.project_apps(&target)).map(ProjectReply::Environment);
                     vec![Data::Project(target, details, "Couldn't save project variable")]
                 }
                 ProjectAction::App(action) => {
@@ -460,10 +463,7 @@ impl Request {
                 }
                 ProjectAction::OpenApp(_) => return Err(ErrorKind::InvalidResponse.into()),
                 ProjectAction::Globals(action) => vec![project_globals(client, &target, action)],
-                ProjectAction::Reload => {
-                    let details = project(client, &target).map(|details| ProjectReply::Details(details, false));
-                    vec![Data::Project(target, details, "Couldn't load project")]
-                }
+                ProjectAction::Reload => return Err(ErrorKind::InvalidResponse.into()),
                 ProjectAction::ReadChats => {
                     let reply = match client.sessions_on(Some(&target.machine)) {
                         Err(error) if error.kind == ErrorKind::SignedOut => Err(error),
@@ -489,7 +489,7 @@ impl Request {
                 }
                 ProjectAction::Snapshot(action) => {
                     let reply = client.project_snapshots_with_receipt(&target, action, receipt);
-                    return snapshot_result(client, target, reply);
+                    return snapshot_result(target, reply);
                 }
             },
             Self::LoginStatus(target, id, github_identity) => {
@@ -811,23 +811,18 @@ impl MutationOutcome {
                 let result = result.and_then(|_| machines(client, Some(&node)));
                 Ok(vec![Data::WorktreesChanged(node, result)])
             }
-            Self::Pack(target) => snapshot_result(client, target, result.map(|_| SnapshotReply::Restored)),
+            Self::Pack(target) => snapshot_result(target, result.map(|_| SnapshotReply::Restored)),
             Self::Resolve(target, pack) => {
                 let reply = result.and_then(|_| client.project_snapshots(&target, SnapshotAction::History(pack)));
-                snapshot_result(client, target, reply)
+                snapshot_result(target, reply)
             }
             Self::SignOutEverywhere => result.map(|_| vec![Data::SignedOut]),
         }
     }
 }
 
-fn snapshot_result(client: &mut Client, target: Target, reply: Result<SnapshotReply, Error>) -> Result<Vec<Data>, Error> {
-    let restored = matches!(reply, Ok(SnapshotReply::Restored));
-    let mut data = vec![Data::Project(target.clone(), reply.map(ProjectReply::Snapshot), "Couldn't update snapshots")];
-    if restored {
-        data.extend(collect(client, &Page::Project(target))?);
-    }
-    Ok(data)
+fn snapshot_result(target: Target, reply: Result<SnapshotReply, Error>) -> Result<Vec<Data>, Error> {
+    Ok(vec![Data::Project(target, reply.map(ProjectReply::Snapshot), "Couldn't update snapshots")])
 }
 
 impl Request {
@@ -897,7 +892,7 @@ impl Request {
                         }
                         ProjectAction::Env(EnvChange::Remove(name)) => {
                             if rows.env.iter().any(|entry| entry.name == name) { return Err(ErrorKind::ReviewRequired.into()); }
-                            project(client, &target).map(|data| ProjectReply::Details(data, false))
+                            Ok(ProjectReply::Environment(rows))
                         }
                         _ => unreachable!(),
                     }
@@ -952,11 +947,7 @@ pub(super) fn refresh_open(
         }
         Page::Machines | Page::Machine(_) => Q::NODES.union(Q::AGENTS),
         Page::Problems(_) => Q::ISSUES.union(Q::AGENTS).union(Q::STATUS).union(Q::DEFAULTS),
-        Page::Project(target) => {
-            let affected = Q::PROJECTS.union(Q::CHECKOUT).union(Q::MCP);
-            if !topics.contains(affected) && topics.contains(Q::PACKAGES) { return Ok(vec![project_globals(client, target, GlobalAction::Read)]); }
-            affected
-        }
+        Page::Project(_) => return Ok(Vec::new()),
         Page::Memory => Q::MEMORY,
         Page::Settings => {
             let mut rows = Vec::new();
@@ -998,10 +989,7 @@ pub(super) fn refresh_open(
 pub(super) fn collect(client: &mut Client, page: &Page) -> Result<Vec<Data>, Error> {
     let rows = match page {
         Page::Usage => vec![usage_part(client, system::UsagePart::Tokens), usage_part(client, system::UsagePart::Limits)],
-        Page::Project(target) => vec![
-            Data::Project(target.clone(), project(client, target).map(|details| ProjectReply::Details(details, false)), "Couldn't load project"),
-            project_globals(client, target, GlobalAction::Read),
-        ],
+        Page::Project(_) => return Err(ErrorKind::InvalidResponse.into()),
         Page::Machines => vec![Data::Machines(machines(client, None)?)],
         Page::Machine(id) => vec![Data::Machines(machines(client, Some(id))?)],
         Page::Settings => settings::collect(client)?,
@@ -1070,24 +1058,17 @@ fn project_globals(client: &mut Client, target: &Target, action: GlobalAction) -
     Data::Project(target.clone(), result, "Couldn't update global packages")
 }
 
-fn project(client: &mut Client, target: &Target) -> Result<Details, Error> {
-    let row = client.project(target)?;
-    let apps = client.project_apps(target);
-    if matches!(&apps, Err(error) if error.kind == ErrorKind::SignedOut) {
-        return Err(apps.err().unwrap());
+pub(super) fn project_part(client: &mut Client, target: &Target, part: ProjectPart) -> Result<ProjectData, Error> {
+    match part {
+        ProjectPart::Row => client.project(target).map(ProjectData::Row),
+        ProjectPart::Apps => client.project_apps(target).map(ProjectData::Apps),
+        ProjectPart::Vault => client.project_connections().map(ProjectData::Vault),
+        ProjectPart::Git => client.project_git(target).map(ProjectData::Git),
+        ProjectPart::Globals => match client.global_action(Some(&target.machine), Some(&target.directory), GlobalAction::Read) {
+            app_core::readers::global_packages::Reply::Read(result) => result.map(ProjectData::Globals),
+            _ => Err(ErrorKind::InvalidResponse.into()),
+        },
     }
-    let (vault, vault_needs_update) = if apps.as_ref().is_ok_and(|apps| !apps.read_only()) && row.as_ref().is_some_and(|row| row.available) {
-        match client.project_connections() {
-            Ok(vault) => (vault, false),
-            Err(error) if error.kind == ErrorKind::SignedOut => return Err(error),
-            Err(error) => (Vec::new(), error.kind == ErrorKind::NeedsUpdate),
-        }
-    } else { (Vec::new(), false) };
-    let git = client.project_git(target);
-    if matches!(&git, Err(error) if error.kind == ErrorKind::SignedOut) {
-        return Err(git.err().unwrap());
-    }
-    Ok(Details { row, apps, vault, vault_needs_update, git })
 }
 
 fn change_memory(client: &mut Client, id: &str, change: &ui::MemoryChange) -> Result<(), Error> {

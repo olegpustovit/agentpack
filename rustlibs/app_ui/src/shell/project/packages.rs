@@ -220,7 +220,6 @@ impl Packages {
         }
         redraw |= self.draw_installs(ui);
         redraw |= self.draw_servers(ui, row, vault, write);
-        redraw |= self.draw_globals(ui, row, write);
         redraw |= self.draw_share(ui, row);
         if enabled && !self.drafts_asked && !self.logins.busy() && self.intent.is_none() && self.search.find.is_empty() {
             (self.drafts_asked, self.intent) = (true, Some(Intent::ListDrafts));
@@ -428,7 +427,7 @@ impl Packages {
     }
 
     /// The global packages this project loads, under its own: On or Off here, the name, why it is here.
-    fn draw_globals(&mut self, ui: &mut Ui, row: &Project, write: bool) -> bool {
+    pub(super) fn draw_globals(&mut self, ui: &mut Ui, row: Option<&Project>, write: bool) -> bool {
         let mut redraw = false;
         if let Some(error) = &self.globals.load_error {
             if error.kind == app_core::client::ErrorKind::NeedsUpdate {
@@ -444,8 +443,8 @@ impl Packages {
         let mut switched = None;
         if let Some((globals, place)) = self.globals.shown().and_then(|globals| Some((globals, globals.project.as_ref()?))) {
             // The project's own package or server of the same name wins.
-            let own = |item: &Item| row.mcp.iter().flatten().any(|server| server.source.as_ref() != "global" && item.same_server(&server.name))
-                || row.packages.iter().flatten().any(|pack| item.same_module(&pack.module));
+            let own = |item: &Item| row.is_some_and(|row| row.mcp.iter().flatten().any(|server| server.source.as_ref() != "global" && item.same_server(&server.name))
+                || row.packages.iter().flatten().any(|pack| item.same_module(&pack.module)));
             for (i, item) in globals.packages.iter().enumerate().filter(|(_, item)| item.offered(place) && !own(item)) {
                 let on = item.loads(place);
                 ui.id(key_of(100 + i as i64, &item.name), |ui| super::line(ui, &item.name, &item.inherited(place), !on, |ui| {
@@ -837,13 +836,13 @@ fn project_packages_inherit_global_rows_and_offer_own_rows_elsewhere() {
     let mut packages = Packages { globals: loaded(Some("github.com/acme")), drafts_asked: true, ..Default::default() };
     let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
     ui.set_a11y(true);
-    let frame = |ui: &mut Ui, packages: &mut Packages| { ui.frame(&FrameIn::new(900.0, 700.0), &mut |ui| { packages.draw(ui, &row, &[], true); }).unwrap(); };
+    let frame = |ui: &mut Ui, packages: &mut Packages| { ui.frame(&FrameIn::new(900.0, 700.0), &mut |ui| { packages.draw(ui, &row, &[], true); packages.draw_globals(ui, Some(&row), true); }).unwrap(); };
     // `testing::click` draws a small frame; this keeps the page's size.
     let press = |ui: &mut Ui, packages: &mut Packages, role: Role, name: &str| {
         let at = testing::find(ui, role, name).unwrap_or_else(|| panic!("no {name}"));
         for kind in [pxui::Event::POINTER_PRESSED, pxui::Event::POINTER_RELEASED] {
             let events = [pxui::Event { kind, x: f64::from(at.x + 5.0), y: f64::from(at.y + at.h / 2.0), ..Default::default() }];
-            ui.frame(&FrameIn::new(900.0, 700.0).events(&events), &mut |ui| { packages.draw(ui, &row, &[], true); }).unwrap();
+            ui.frame(&FrameIn::new(900.0, 700.0).events(&events), &mut |ui| { packages.draw(ui, &row, &[], true); packages.draw_globals(ui, Some(&row), true); }).unwrap();
         }
         frame(ui, packages);
     };

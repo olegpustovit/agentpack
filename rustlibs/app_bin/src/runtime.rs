@@ -1418,6 +1418,14 @@ impl Runtime {
                 shell.alerts.hud_success(message, self.next_hud);
             }
             SystemData::MovePreview(preview) => shell.receive_session_move_preview(preview),
+            SystemData::ProjectLoading(target, part) => shell.project.begin_part(&target, part),
+            SystemData::ProjectPart(_, _, Err(error)) if error.kind == ErrorKind::SignedOut => self.sign_out(store, shell),
+            SystemData::ProjectPart(target, part, result) => {
+                if store.auth == Auth::SignedIn {
+                    if let Ok(data) = &result { store.views.remember(View::Project(target.clone(), data.clone())); }
+                    shell.project.finish_part(&target, part, result);
+                }
+            }
             SystemData::Project(_, Err(error), _) if error.kind == ErrorKind::SignedOut => {
                 self.sign_out(store, shell)
             }

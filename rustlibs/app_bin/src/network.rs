@@ -11,7 +11,8 @@ use app_core::events::{self, Backoff, EventStop, EventsWorker, Queries, StreamSt
 use app_core::gateway::Gateway;
 use app_core::intents::{Id, Kind as IntentKind, Queue, id_hex};
 use app_core::notify::{Kind, Notifications, notification_rows};
-use app_core::snapshot::{CachedChat, View, Views};
+use app_core::readers::project::Target;
+use app_core::snapshot::{CachedChat, ProjectData, ProjectPart, View, Views};
 use app_ui::shell::new_session::{Data as LaunchData, Read as LaunchRead};
 use app_core::store::SessionRow;
 use std::collections::BTreeMap;
@@ -57,6 +58,7 @@ pub(super) enum Command {
     },
     Checkpoint(CachedChat),
     RememberView(View),
+    ProjectLoaded(Target, ProjectPart, Result<ProjectData, Error>),
     System(SystemRequest),
     History(Option<Box<str>>),
     ChatDetails(u64, ChatKey, Box<str>, bool),
@@ -514,6 +516,7 @@ struct Network {
     notifications: Notifications,
     notice_at: Option<Instant>,
     system_page: Option<SystemPage>,
+    project_reads: Vec<(Target, ProjectPart, bool)>,
     moving: Option<Moving>,
     beside: Option<Beside>,
 }
@@ -541,6 +544,7 @@ impl Network {
             notifications: Notifications::default(),
             notice_at: None,
             system_page: None,
+            project_reads: Vec::new(),
             moving: None,
             beside: None,
         };
@@ -600,11 +604,33 @@ impl Network {
     }
 
     fn read_page(&mut self, page: SystemPage, topics: Option<Queries>, publish: &dyn Fn(Message)) {
+        if let SystemPage::Project(target) = page {
+            let full = topics.is_none_or(|topics| topics == Queries::ALL
+                || topics.contains(Queries::PROJECTS.union(Queries::CHECKOUT).union(Queries::MCP)));
+            let parts: &[ProjectPart] = if full { &ProjectPart::ALL }
+                else if topics.is_some_and(|topics| topics.contains(Queries::PACKAGES)) { &[ProjectPart::Globals] }
+                else { &[] };
+            for &part in parts { self.read_project_part(target.clone(), part, publish); }
+            return;
+        }
         let read = PageRead { client: self.client.for_worker(), page, topics };
         match &self.beside {
             Some(beside) => { let _ = beside.pages.send(read); }
             None => read.run(publish),
         }
+    }
+
+    fn read_project_part(&mut self, target: Target, part: ProjectPart, publish: &dyn Fn(Message)) {
+        if let Some((_, _, again)) = self.project_reads.iter_mut().find(|(pending, section, _)| *pending == target && *section == part) {
+            *again = true;
+            return;
+        }
+        self.project_reads.push((target.clone(), part, false));
+        publish(Message::System(Ok(vec![SystemData::ProjectLoading(target.clone(), part)])));
+        self.beside(publish, move |client, _| {
+            let result = system_data::project_part(client, &target, part);
+            Some(Command::ProjectLoaded(target, part, result))
+        });
     }
 
     fn bootstrap(&mut self, account: Option<Box<str>>, publish: &dyn Fn(Message)) {
@@ -786,6 +812,20 @@ impl Network {
                 self.views.remember(view);
                 self.snapshot_at.get_or_insert_with(Instant::now);
             },
+            Command::ProjectLoaded(target, part, result) => {
+                let again = self.project_reads.iter().position(|(pending, section, _)| *pending == target && *section == part)
+                    .is_some_and(|index| self.project_reads.swap_remove(index).2);
+                if self.client.auth() == Auth::SignedIn {
+                    if let Ok(data) = &result {
+                        self.views.remember(View::Project(target.clone(), data.clone()));
+                        self.snapshot_at.get_or_insert_with(Instant::now);
+                    }
+                    publish(Message::System(Ok(vec![SystemData::ProjectPart(target.clone(), part, result)])));
+                    if again && self.system_page.as_ref().is_some_and(|page| *page == SystemPage::Project(target.clone())) {
+                        self.read_project_part(target, part, publish);
+                    }
+                }
+            }
             Command::LaunchRead(generation, node, request) => self.beside(publish, move |client, publish| {
                 let result = crate::launch::read(client, &node, &request);
                 let view = match (&request, &result) {
@@ -881,6 +921,9 @@ impl Network {
             Command::System(SystemRequest::Read(page)) => {
                 self.system_page.clone_from(&page);
                 if let Some(page) = page { self.read_page(page, None, publish); }
+            }
+            Command::System(SystemRequest::Project(target, app_ui::shell::project::Action::Reload)) => {
+                self.read_page(SystemPage::Project(target), None, publish);
             }
             Command::System(SystemRequest::RetryUsage(part)) => {
                 let topic = match part {
@@ -1153,6 +1196,7 @@ impl Network {
         self.notice_at = None;
         self.notifications = Notifications::default();
         self.system_page = None;
+        self.project_reads.clear();
         self.moving = None;
     }
 

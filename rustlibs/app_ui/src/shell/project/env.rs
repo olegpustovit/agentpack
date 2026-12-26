@@ -37,14 +37,14 @@ enum Intent {
 }
 
 impl Env {
-    pub fn draw(&mut self, ui: &mut Ui, apps: &Apps, vault: &[Connection], enabled: bool) -> bool {
+    pub fn draw(&mut self, ui: &mut Ui, apps: &Apps, vault: &[Connection], enabled: bool, cached: bool) -> bool {
         let write = enabled && !apps.read_only();
         for (i, row) in apps.env.iter().enumerate() {
             let note = match (row.secret, row.optional) { (true, true) => "Secret · optional", (true, false) => "Secret", _ => "" };
             ui.id(i as u64, |ui| {
                 super::line(ui, &row.name, note, false, |_| {}, |ui, hot| {
                     if !row.secret {
-                        let text = row.value.as_deref().filter(|value| !value.is_empty()).unwrap_or("empty");
+                        let text = row.value.as_deref().filter(|value| !value.is_empty()).unwrap_or(if cached { "Saved value unavailable" } else { "empty" });
                         if !write { ui.label(text, kit::KEYS.color(kit::TEXT)); }
                         else if kit::value(ui, "edit-var", text, kit::KEYS.color(kit::TEXT), *kit::CTL).clicked { self.intent = Some(Intent::Edit(i)); }
                     } else if row.bound {
@@ -186,14 +186,14 @@ fn project_environment_snapshot_preserves_status_without_editing_controls() {
         }],
     };
     let ui = doc::frames(2, &mut |ui| {
-        env.draw(ui, &apps, &[], true);
+        env.draw(ui, &apps, &[], true, false);
     });
     assert!(testing::find(&ui, Role::Label, "Read-only").is_some());
     assert!(testing::find(&ui, Role::Label, "Not set").is_some());
     assert!(testing::find(&ui, Role::Button, "Add variable").is_none());
     apps.source = "repo".into();
     let ui = doc::frames(2, &mut |ui| {
-        env.draw(ui, &apps, &[], true);
+        env.draw(ui, &apps, &[], true, false);
     });
     assert!(testing::find(&ui, Role::Button, "Add variable").is_some());
     env.draft = Some(Draft {

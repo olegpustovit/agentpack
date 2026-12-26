@@ -86,6 +86,31 @@ pub enum ProjectData {
     Globals(Globals),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ProjectPart {
+    Row,
+    Apps,
+    Vault,
+    Git,
+    Globals,
+}
+
+impl ProjectPart {
+    pub const ALL: [Self; 5] = [Self::Row, Self::Apps, Self::Vault, Self::Git, Self::Globals];
+}
+
+impl ProjectData {
+    pub fn part(&self) -> ProjectPart {
+        match self {
+            Self::Row(_) => ProjectPart::Row,
+            Self::Apps(_) => ProjectPart::Apps,
+            Self::Vault(_) => ProjectPart::Vault,
+            Self::Git(_) => ProjectPart::Git,
+            Self::Globals(_) => ProjectPart::Globals,
+        }
+    }
+}
+
 impl Views {
     pub fn iter(&self) -> impl Iterator<Item = &View> {
         self.0.iter().map(|(view, _)| view)
@@ -102,7 +127,7 @@ impl Views {
             (Machines(_), Machines(_)) | (Choice(..), Choice(..)) => true,
             (Recent(a, _), Recent(b, _)) | (Found(a, _), Found(b, _)) | (Harnesses(a, _), Harnesses(b, _)) => a == b,
             (Options(a, target, _), Options(b, next, _)) => a == b && target == next,
-            (Project(a, part), Project(b, next)) => a == b && std::mem::discriminant(part) == std::mem::discriminant(next),
+            (Project(a, part), Project(b, next)) => a == b && part.part() == next.part(),
             _ => false,
         });
         let pinned = |view: &View| matches!(view, Machines(_) | Choice(..));
@@ -153,7 +178,8 @@ impl View {
                 ProjectData::Vault(rows) => { for row in rows { row.server = None; } }
                 ProjectData::Globals(globals) => {
                     for item in &mut globals.packages {
-                        if item.server.take().is_some() {
+                        if let Some(server) = &mut item.server {
+                            *server = Default::default();
                             item.spec = Box::default();
                             item.summary = Box::default();
                         }
