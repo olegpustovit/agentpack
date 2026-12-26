@@ -7,7 +7,6 @@ pub(super) type AgentEnv = BTreeMap<String, String>;
 pub(super) struct IdleAgent {
     delay: Option<Duration>,
     since: Option<Instant>,
-    claude_cron: bool,
     wake_on_open: bool,
     retry_at: Option<Instant>,
     environment: Option<mpsc::Receiver<Result<AgentEnv>>>,
@@ -21,13 +20,12 @@ impl IdleAgent {
         let delay = match field(session, "harness") {
             "claude" | "codex" if fixture == "idle" => Some(Duration::from_millis(250)),
             "codex" if fixture.is_empty() => Some(Duration::from_secs(300)),
-            // Claude's native inbound messages use a process-owned socket, with no gateway inbox.
+            "claude" if fixture.is_empty() => Some(Duration::from_secs(1800)),
             _ => None,
         };
         Self {
             delay,
             since: None,
-            claude_cron: false,
             wake_on_open: false,
             retry_at: None,
             environment: None,
@@ -39,7 +37,6 @@ impl IdleAgent {
 
     pub(super) fn awake(&mut self) {
         self.activity();
-        self.claude_cron = false;
         self.wake_on_open = false;
         self.retry_at = None;
         self.sleeping = false;
@@ -48,28 +45,21 @@ impl IdleAgent {
     pub(super) fn activity(&mut self) {
         self.since = None;
     }
-
-    pub(super) fn observe_claude_tool(&mut self, kind: &str, update: &Value) {
-        if matches!(kind, "tool_call" | "tool_call_update")
-            && (update["_meta"]["claudeCode"]["toolName"] == "CronCreate"
-                || update["title"] == "CronCreate")
-        {
-            // shortcut: the adapter has no active-cron listing, so keep its process after a create attempt until a new connection.
-            self.claude_cron = true;
-        }
-    }
 }
 
 #[cfg(test)]
 #[test]
-fn idle_agent_keeps_claude_online_and_gives_codex_helpers_five_minutes() {
+fn idle_agent_gives_claude_thirty_minutes_and_codex_helpers_five() {
     let helper = json!({"harness":"codex", "parent_id":"parent"});
     assert_eq!(
         IdleAgent::new(&helper, "").delay,
         Some(Duration::from_secs(300))
     );
     let claude = json!({"harness":"claude"});
-    assert_eq!(IdleAgent::new(&claude, "").delay, None);
+    assert_eq!(
+        IdleAgent::new(&claude, "").delay,
+        Some(Duration::from_secs(1800))
+    );
 }
 
 impl Chat<'_> {
@@ -177,8 +167,7 @@ impl Chat<'_> {
             && self.due.is_none()
             && (self.log.goal.is_null() || self.log.goal["state"] == "cleared")
             && !self.exec_commands.running()
-            && !self.tools_relay.as_ref().is_some_and(relay::Relay::running)
-            && !self.idle_agent.claude_cron;
+            && !self.tools_relay.as_ref().is_some_and(relay::Relay::running);
         if !eligible {
             self.idle_agent.since = None;
             return;
@@ -194,18 +183,12 @@ impl Chat<'_> {
         }
         // Codex can allocate a session ID before writing a native transcript. Wait for
         // a completed turn and keep the agent alive while durable tasks are outstanding.
+        // Claude's cron jobs and native messaging socket belong to its process. Asking the
+        // saved history, not memory, also recognises such a chat after the worker restarts.
         self.idle_agent.since = None;
-        match integer_query(
-            self.log.db,
-            b"SELECT NOT EXISTS(SELECT 1 FROM conversation_events WHERE session_id=?1
-                AND kind='turn_end' AND json_extract(body,'$.payload.stopReason')='end_turn')
-            OR EXISTS(SELECT 1 FROM agent_tasks
-            WHERE state IN ('submitted','working','input_required')
-            AND ((role='in' AND to_session=?1) OR (role='out' AND from_session=?1)))",
-            &[&text_param(&self.log.id)],
-        ) {
-            Ok(Some(0)) => (),
-            Ok(Some(1)) => return,
+        match keeps_awake(self.log.db, &self.log.id) {
+            Some(0) => (),
+            Some(1) => return,
             _ => return failure("worker.idle_agent_tasks", 500, ""),
         }
         if execute(
@@ -227,5 +210,92 @@ impl Chat<'_> {
         // interrupt the idle period or wake this worker's same native session.
         self.agent = None;
         self.idle_agent.sleeping = true;
+    }
+}
+
+// 1 while the saved history says this agent process is still needed: no completed turn yet (Codex
+// can allocate a session ID before writing a transcript), an open durable task, or Claude's cron
+// jobs and native messaging socket, which belong to the process. History survives a worker restart.
+fn keeps_awake(db: &mut Handle, id: &str) -> Option<i64> {
+    integer_query(
+        db,
+        b"SELECT NOT EXISTS(SELECT 1 FROM conversation_events WHERE session_id=?1
+            AND kind='turn_end' AND json_extract(body,'$.payload.stopReason')='end_turn')
+        OR EXISTS(SELECT 1 FROM agent_tasks
+        WHERE state IN ('submitted','working','input_required')
+        AND ((role='in' AND to_session=?1) OR (role='out' AND from_session=?1)))
+        OR EXISTS(SELECT 1 FROM conversation_events WHERE session_id=?1 AND (
+            kind IN ('tool_call','tool_call_update') AND (
+                json_extract(body,'$.payload._meta.claudeCode.toolName') IN ('CronCreate','SendMessage','ListAgents')
+                OR json_extract(body,'$.payload.title')='CronCreate')
+            OR kind='usage_update'
+                AND json_extract(body,'$.payload._meta.\"_claude/origin\".kind')='peer'
+                AND json_extract(body,'$.payload._meta.\"_claude/origin\".senderTaskId') IS NULL))",
+        &[&text_param(id)],
+    )
+    .ok()
+    .flatten()
+}
+
+#[cfg(test)]
+#[test]
+fn claude_jobs_and_native_messages_keep_the_agent_process() {
+    let Some(path) = std::env::var_os("AGENTPACK_RUST_DB") else {
+        return;
+    };
+    let home = tempfile::tempdir().unwrap();
+    let lib = libraries::open_test_lib(Path::new(&path), "libap_db").unwrap();
+    let mut db = crate::state::bootstrap::open(home.path(), &lib).unwrap();
+    let add = |db: &mut Handle, seq: i64, kind: &str, payload: Value| {
+        let body = json!({"kind":kind,"payload":payload}).to_string();
+        execute(
+            db,
+            DB_EXEC,
+            &[
+                b"INSERT INTO conversation_events(session_id,seq,body) VALUES('chat',?,?)",
+                &crate::gateway::integer(seq),
+                &text_param(&body),
+            ],
+        )
+        .unwrap();
+    };
+    assert_eq!(keeps_awake(&mut db, "chat"), Some(1));
+    add(&mut db, 1, "turn_end", json!({"stopReason":"end_turn"}));
+    // A person's message and a helper's report are not native messages.
+    add(
+        &mut db,
+        2,
+        "usage_update",
+        json!({"_meta":{"_claude/origin":{"kind":"human"}}}),
+    );
+    add(
+        &mut db,
+        3,
+        "usage_update",
+        json!({"_meta":{"_claude/origin":{"kind":"peer","senderTaskId":"a1"}}}),
+    );
+    assert_eq!(keeps_awake(&mut db, "chat"), Some(0));
+    for (kind, payload) in [
+        (
+            "tool_call",
+            json!({"_meta":{"claudeCode":{"toolName":"CronCreate"}}}),
+        ),
+        (
+            "tool_call_update",
+            json!({"_meta":{"claudeCode":{"toolName":"SendMessage"}}}),
+        ),
+        (
+            "usage_update",
+            json!({"_meta":{"_claude/origin":{"kind":"peer","from":"uds:/s"}}}),
+        ),
+    ] {
+        add(&mut db, 4, kind, payload);
+        assert_eq!(keeps_awake(&mut db, "chat"), Some(1), "{kind}");
+        execute(
+            &mut db,
+            DB_EXEC,
+            &[b"DELETE FROM conversation_events WHERE seq=4"],
+        )
+        .unwrap();
     }
 }
