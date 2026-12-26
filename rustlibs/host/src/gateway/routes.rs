@@ -40,6 +40,7 @@ impl Timeout {
 }
 
 pub(super) enum Handler {
+    ReadState(fn(&mut Handle, &std::path::Path, &Call) -> Result<Reply, Failure>),
     Serve(fn(&mut Gateway, &mut Request, &Call) -> Result<Reply, Failure>),
     // Streams and worker dispatches take ownership of the socket after authorization.
     Stream(fn(&mut Gateway, Request, &Call)),
@@ -82,7 +83,7 @@ macro_rules! route {
     };
 }
 
-use Handler::{Serve, Stream};
+use Handler::{ReadState, Serve, Stream};
 use PeerAccess::{Read, Write};
 use Policy::{Owner, Public};
 use Timeout::Long;
@@ -267,37 +268,37 @@ static ROUTES: &[Route] = &[
     route!("POST /api/sync/vault/mcp-proof", Serve(credentials::vault_fence::serve_mcp_conversion_proof), peer: Read, mesh_only: true),
     route!("GET /api/sessions/{id}/agent-env", Stream(credentials::mcp::serve_session_agent_env), policy: Policy::Cli, no_etag: true),
     route!("GET /api/sessions/{id}/git-identity", Stream(credentials::git_identities::serve_session_git_identity), policy: Owner, peer: Read, session: true),
-    route!("GET /api/crew/agents", Serve(crew_threads::agents)),
+    route!("GET /api/crew/agents", ReadState(crew_threads::read_agents)),
     route!("POST /api/crew/agents", Serve(crew_threads::agents), peer: Write),
     route!("PATCH /api/crew/agents/{id}", Serve(crew_threads::agent_detail), peer: Write),
     route!("DELETE /api/crew/agents/{id}", Serve(crew_threads::agent_detail), peer: Write),
-    route!("GET /api/crew/memories", Serve(crew_threads::memory::serve)),
+    route!("GET /api/crew/memories", ReadState(crew_threads::memory::list)),
     route!("POST /api/crew/memories", Serve(crew_threads::memory::serve), peer: Write),
     route!("PATCH /api/crew/memories/{id}", Serve(crew_threads::memory::serve), peer: Write),
-    route!("GET /api/crew/wakes", Serve(crew_threads::wakes)),
+    route!("GET /api/crew/wakes", ReadState(crew_threads::read_wakes)),
     route!("POST /api/crew/wakes", Serve(crew_threads::wakes), peer: Write),
     route!("PATCH /api/crew/wakes/{id}", Serve(crew_threads::wake_detail), peer: Write),
     route!("DELETE /api/crew/wakes/{id}", Serve(crew_threads::wake_detail), peer: Write),
     route!("POST /api/crew/wakes/{id}/run", Serve(crew_threads::wake_run), peer: Write),
-    route!("GET /api/crew/wakes/{id}/runs", Serve(crew_threads::wake_runs)),
+    route!("GET /api/crew/wakes/{id}/runs", ReadState(crew_threads::wake_runs)),
     route!("POST /api/crew/threads/{id}/blobs", Serve(crew_threads::blob), peer: Write, timeout: Long),
-    route!("GET /api/crew/threads/{id}/blobs/{sha}", Serve(crew_threads::blob), peer: Read),
-    route!("GET /api/crew/threads", Serve(crew_threads::list)),
+    route!("GET /api/crew/threads/{id}/blobs/{sha}", ReadState(crew_threads::read_blob), peer: Read),
+    route!("GET /api/crew/threads", ReadState(crew_threads::read_threads)),
     route!("POST /api/crew/threads", Serve(crew_threads::list), peer: Write),
-    route!("GET /api/crew/threads/{id}", Serve(crew_threads::thread_detail)),
+    route!("GET /api/crew/threads/{id}", ReadState(crew_threads::read_thread)),
     route!("PUT /api/crew/threads/{id}", Serve(crew_threads::thread_detail), peer: Write),
     route!("PATCH /api/crew/threads/{id}", Serve(crew_threads::thread_detail), peer: Write),
     route!("DELETE /api/crew/threads/{id}", Serve(crew_threads::thread_detail), peer: Write),
-    route!("GET /api/crew/threads/{id}/items", Serve(crew_threads::thread_items)),
-    route!("GET /api/crew/threads/{id}/progress", Serve(crew_threads::progress), peer: Write, no_etag: true),
+    route!("GET /api/crew/threads/{id}/items", ReadState(crew_threads::thread_items)),
+    route!("GET /api/crew/threads/{id}/progress", Stream(crew_threads::progress), peer: Write, no_etag: true),
     route!("POST /api/crew/threads/{id}/items", Stream(crew_threads::post_item), peer: Write),
     route!("POST /api/crew/threads/{id}/stop", Serve(crew_threads::stop), peer: Write),
     route!("POST /api/crew/threads/{id}/continue", Serve(crew_threads::resume), peer: Write),
     route!("POST /api/crew/threads/{id}/items/{seq}/answer", Stream(crew_threads::answer), peer: Write),
-    route!("GET /api/crew/threads/{id}/turns/{turn}/receipt", Serve(crew_threads::turn_receipt)),
+    route!("GET /api/crew/threads/{id}/turns/{turn}/receipt", ReadState(crew_threads::turn_receipt)),
     route!("POST /api/mesh/crew-builds", Stream(crew_threads::start_build), peer: Write, mesh_only: true, timeout: Long),
     route!("GET /api/sessions", Stream(saved_sessions::list), peer: Read),
-    route!("GET /api/sessions/{id}", Serve(sessions), peer: Read),
+    route!("GET /api/sessions/{id}", Stream(saved_sessions::list), peer: Read),
     route!("POST /api/sessions", Stream(sessions::start::start), peer: Write, timeout: Long),
     route!("POST /api/sessions/{id}/resume", Stream(sessions::resume::resume), peer: Write, session: true),
     route!("POST /api/sessions/{id}/harness", Stream(sessions::resume::harness), peer: Write, session: true),
@@ -314,7 +315,7 @@ static ROUTES: &[Route] = &[
     route!("GET /api/github/repos", Stream(sessions::github::serve), timeout: Timeout::Minute),
     route!("GET /api/github/branches", Stream(sessions::github::serve), timeout: Timeout::Minute),
     route!("GET /api/github/checkout", Stream(sessions::folders::github_checkout), peer: Read),
-    route!("GET /api/agent-snapshot", Serve(sessions::agents::snapshot)),
+    route!("GET /api/agent-snapshot", ReadState(sessions::agents::snapshot)),
     route!("GET /api/worktrees/settings", Serve(worktrees::settings), peer: Read),
     route!("GET /api/worktrees", Stream(worktrees::list), peer: Read),
     route!("POST /api/worktrees/clean", Stream(worktrees::clean::serve), policy: Owner, peer: Write, timeout: Long),

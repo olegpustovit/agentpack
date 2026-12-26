@@ -54,7 +54,6 @@ pub(super) enum Command {
         tag: u64,
         id: Id,
     },
-    Checkpoint(CachedChat),
     System(SystemRequest),
     History(Option<Box<str>>),
     ChatDetails(u64, ChatKey, Box<str>, bool),
@@ -168,6 +167,7 @@ struct ChatSelection {
     generation: u64,
     pending: Option<(ChatKey, Option<ChatText>)>,
     opened: Option<OpenedChat>,
+    checkpoint: Option<CachedChat>,
 }
 
 impl Activity {
@@ -199,7 +199,6 @@ impl NetWorker {
         let stopping = stop.clone();
         let chat_client = client.for_worker();
         let chat_wake = wake.clone();
-        let checkpoints = commands.clone();
         let worker = thread::Builder::new()
             .name("gateway-net".into())
             .spawn(move || {
@@ -249,6 +248,10 @@ impl NetWorker {
                     if window.signed_out.load(Ordering::Acquire) || stopping.load(Ordering::Acquire) {
                         continue;
                     }
+                    let checkpoint = window.chat.lock().unwrap().checkpoint.take();
+                    if let Some(chat) = checkpoint {
+                        network.save_chat(chat);
+                    }
                     network.process(&publish);
                     if network.outbox_retry.as_ref().is_some_and(|retry| retry.next <= Instant::now()) {
                         network.reopen(&publish, &callbacks, &stopping);
@@ -281,7 +284,7 @@ impl NetWorker {
                     (selection.generation, selection.pending.take())
                 };
                 if let Some((key, text)) = request {
-                    let tx = checkpoints.clone();
+                    let window = chat_window.clone();
                     let pump = pump.clone();
                     let save = key.clone();
                     let opened = if chat_client.auth() == Auth::SignedIn {
@@ -291,8 +294,18 @@ impl NetWorker {
                             &key.session,
                             chat_wake.clone(),
                             move |conversation| {
-                                let chat = CachedChat { node: save.node.clone(), session: save.session.clone(), rows: conversation.rows().to_vec() };
-                                if tx.try_send(Command::Checkpoint(chat)).is_ok() { pump.unpark(); }
+                                if let Some(chat) = CachedChat::checkpoint(&save.node, &save.session, conversation.rows()) {
+                                    let prior = {
+                                        let mut selected = window.chat.lock().unwrap();
+                                        if selected.generation == generation && !window.signed_out.load(Ordering::Acquire) {
+                                            pump.unpark();
+                                            selected.checkpoint.replace(chat)
+                                        } else {
+                                            None
+                                        }
+                                    };
+                                    drop(prior);
+                                }
                             },
                             move |request| text.as_ref()?.prepare_request(request),
                         ).map_err(|_| ErrorKind::Unreachable.into())
@@ -339,11 +352,16 @@ impl NetWorker {
     }
 
     pub fn open_chat(&self, generation: u64, key: Option<&ChatKey>, text: Option<&ChatText>) {
-        let old = std::mem::replace(&mut *self.activity.chat.lock().unwrap(), ChatSelection {
-            generation,
-            pending: key.cloned().map(|key| (key, text.cloned())),
-            opened: None,
-        });
+        let old = {
+            let mut selected = self.activity.chat.lock().unwrap();
+            let checkpoint = selected.checkpoint.take();
+            std::mem::replace(&mut *selected, ChatSelection {
+                generation,
+                pending: key.cloned().map(|key| (key, text.cloned())),
+                opened: None,
+                checkpoint,
+            })
+        };
         self.chat_worker.unpark();
         drop(old);
     }
@@ -367,6 +385,8 @@ impl NetWorker {
 
     pub fn invalidate(&self) {
         self.activity.signed_out.store(true, Ordering::Release);
+        let checkpoint = self.activity.chat.lock().unwrap().checkpoint.take();
+        drop(checkpoint);
         self.chat_worker.unpark();
         self.activity.close_events();
         self.worker.unpark();
@@ -949,15 +969,16 @@ impl Network {
                 let prompt = self.queue.as_ref().is_some_and(|queue| queue.is_prompt(id));
                 self.dispatch(tag, id, prompt, publish);
             }
-            Command::Checkpoint(chat) if self.client.auth() == Auth::SignedIn => {
-                self.chats
-                    .retain(|prior| prior.session != chat.session || prior.node != chat.node);
-                self.chats.insert(0, chat);
-                self.chats.truncate(5);
-                self.snapshot_at.get_or_insert_with(Instant::now);
-            }
-            Command::Checkpoint(_) => {}
         }
+    }
+
+    fn save_chat(&mut self, chat: CachedChat) {
+        if self.client.auth() != Auth::SignedIn { return; }
+        self.chats.retain(|prior| prior.session != chat.session || prior.node != chat.node);
+        self.chats.insert(0, chat);
+        self.chats.truncate(5);
+        CachedChat::trim(&mut self.chats, false);
+        self.snapshot_at.get_or_insert_with(Instant::now);
     }
 
     fn enqueue(&mut self, node: Option<&str>, kind: IntentKind, body: &str) -> Result<Id, Error> {
@@ -2280,7 +2301,7 @@ mod tests {
     }
 
     #[test]
-    fn chat_opens_while_the_gateway_reader_is_stalled() {
+    fn chat_draws_while_model_settings_are_pending() {
         use pxui::{FrameIn, Node, Ui, UiDesc, ui::Size};
 
         let server = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -2308,9 +2329,24 @@ mod tests {
             old.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n: ready\n\n").unwrap();
             wires.send(old).unwrap();
             let mut superseded = Vec::new();
+            // Hold the global event stream open too, so no unrelated refreshes enter this fixture.
+            loop {
+                let (wire, request, _, _) = read_incoming(&server);
+                if request.starts_with("GET /api/events ") {
+                    superseded.push(wire);
+                } else {
+                    assert!(request.starts_with("GET /api/agent-snapshot?"), "unexpected request {request}");
+                    wires.send(wire).unwrap();
+                    break;
+                }
+            }
             loop {
                 let (wire, request, _, _) = read_incoming(&server);
                 if request.is_empty() { continue; }
+                if request.starts_with("GET /api/events ") {
+                    superseded.push(wire);
+                    continue;
+                }
                 assert!(request.contains("/conversation?node=desk"), "unexpected request {request}");
                 if request.contains("/chat-9/conversation?node=desk") {
                     answer(wire, "200 OK", &page);
@@ -2330,6 +2366,13 @@ mod tests {
         worker.open_chat(10, Some(&old_key), Some(&text));
         let old_stream = requests.recv_timeout(Duration::from_secs(1)).unwrap();
         let old_chat = worker.take_chat().and_then(|(_, opened)| opened.ok());
+        answer(stalled, "200 OK", r#"{"authenticated":true,"email":"native-fixture@example.com"}"#);
+        let target = app_core::readers::launch::StartOptions {
+            directory: "/fixture".into(), harness: "claude".into(), mode: "default".into(),
+        };
+        let latest = ChatKey { node: "desk".into(), session: "chat-9".into() };
+        assert!(worker.command(Command::ChatOptions(9, latest, target)));
+        let stalled_settings = requests.recv_timeout(Duration::from_secs(1)).unwrap();
         let started = Instant::now();
         for generation in 0..10 {
             let key = ChatKey { node: "desk".into(), session: format!("chat-{generation}").into() };
@@ -2339,7 +2382,7 @@ mod tests {
         let mut chat = loop {
             if let Some((9, opened)) = worker.take_chat() { break crate::runtime::ChatInbox::live(opened.unwrap()); }
             wakes.recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                .expect("selected chat waited for unrelated status");
+                .expect("selected chat waited for model settings");
         };
         let mut rows = Vec::new();
         while rows.is_empty() {
@@ -2356,7 +2399,8 @@ mod tests {
             ui.column(Node::column().h(Size::Grow), |ui| { view.draw(ui, &[], &rows, &images, &store, None); });
         }).unwrap();
         eprintln!("chat rows ready {ready:?}, first frame {:?}", started.elapsed());
-        drop((stalled, old_stream, old_chat));
+        answer(stalled_settings, "200 OK", "null");
+        drop((old_stream, old_chat));
         server.join().unwrap();
     }
 

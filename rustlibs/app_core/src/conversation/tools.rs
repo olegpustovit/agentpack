@@ -45,6 +45,25 @@ fn bounded(value: &Value) -> Value {
 }
 
 impl Tool {
+    pub(super) fn heap_bytes(&self) -> usize {
+        fn value_bytes(value: &Value) -> usize {
+            match value {
+                Value::String(text) => text.capacity(),
+                Value::Array(values) => values.capacity() * size_of::<Value>()
+                    + values.iter().map(value_bytes).sum::<usize>(),
+                // Allow a full map node per entry as a conservative bound on its storage.
+                Value::Object(fields) => fields.iter().map(|(name, value)| {
+                    1024 + name.capacity() + value_bytes(value)
+                }).sum(),
+                _ => 0,
+            }
+        }
+        self.kind.len() + self.name.len() + self.server.len() + self.command.len()
+            + value_bytes(&self.input) + self.edits.capacity() * size_of::<Edit>()
+            + self.edits.iter().map(|edit| edit.path.len() + edit.old.len() + edit.new.len()).sum::<usize>()
+    }
+
+
     // ACP updates are partial: each field keeps its last value.
     pub(super) fn update(&mut self, payload: &Value, ts: i64) {
         for (target, value) in [
