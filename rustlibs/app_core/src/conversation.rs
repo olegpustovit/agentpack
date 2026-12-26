@@ -1536,7 +1536,7 @@ pub fn full_output(client: &mut Client, node: &str, session: &str, full: &tools:
     if !valid_id(session) || !valid_id(sha) || !(ran.is_empty() || valid_id(ran)) { return None; }
     let path = format!("/api/sessions/{session}/outputs/{sha}?on={ran}");
     let loaded = client.read(&path, Some(node), Timeout::Long).ok().and_then(|body| tools::Loaded::parse(body.bytes));
-    client.release_large_response(256 << 10);
+    client.release_large_response();
     loaded
 }
 
