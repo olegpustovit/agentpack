@@ -181,7 +181,7 @@ impl Chat<'_> {
             && self.pause.is_none()
             && self.deferred.is_none()
             && self.due.is_none()
-            && (self.log.goal.is_null() || self.log.goal["state"] == "cleared")
+            && goal_over(&self.log.goal)
             && !self.exec_commands.running()
             && !self.tools_relay.as_ref().is_some_and(relay::Relay::running);
         if !eligible {
@@ -276,6 +276,23 @@ impl Chat<'_> {
             return Ok(None);
         }
         Ok(Some(lock))
+    }
+}
+
+// Paused, blocked and limited goals still wait for the agent; a cleared or met one is finished.
+fn goal_over(goal: &Value) -> bool {
+    goal.is_null() || matches!(goal["state"].as_str(), Some("cleared" | "met"))
+}
+
+#[cfg(test)]
+#[test]
+fn only_a_finished_goal_lets_the_agent_sleep() {
+    assert!(goal_over(&Value::Null));
+    for state in ["cleared", "met"] {
+        assert!(goal_over(&json!({ "state": state })), "{state}");
+    }
+    for state in ["active", "paused", "blocked", "limited"] {
+        assert!(!goal_over(&json!({ "state": state })), "{state}");
     }
 }
 

@@ -36,6 +36,16 @@ fn idle_adapter(home: &std::path::Path, adapter: &str, version: &str) {
     let script = br#"
 const fs = require('node:fs');
 const readline = require('node:readline');
+// Claude also reconnects while idle, with requests that take a few hundred milliseconds.
+const reconnect = (url, headers) => {
+    const body = JSON.stringify({jsonrpc: '2.0', id: 'tools', method: 'tools/list', params: {}});
+    const request = require('node:http').request(url, {method: 'POST',
+        headers: {...headers, 'Content-Length': body.length}}, response => {
+        response.on('end', () => reconnect(url, headers)).resume();
+    }).on('error', () => {});
+    request.write(body.slice(0, 1));
+    setTimeout(() => request.end(body.slice(1)), 250);
+};
 // Claude opens this through the worker's tools relay and holds it while idle.
 const listen = servers => {
     const tools = servers.find(server => server.type === 'http');
@@ -43,6 +53,7 @@ const listen = servers => {
     const headers = Object.fromEntries(tools.headers.map(header => [header.name, header.value]));
     headers['Content-Type'] = 'application/json';
     headers.Accept = 'application/json, text/event-stream';
+    reconnect(tools.url, headers);
     require('node:http').request(tools.url, {method: 'POST', headers}, response => {
         response.once('data', () => fs.writeFileSync('listening', ''));
     }).on('error', () => {}).end(JSON.stringify({jsonrpc: '2.0', id: 'listen',
