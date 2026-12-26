@@ -66,6 +66,33 @@ fn switched_agent_gets_only_the_earlier_visible_chat_until_a_turn_finishes() {
     assert!(Log::open(&mut db, "chat", "claude").unwrap().handoff_context().unwrap().is_none());
 }
 
+#[test]
+fn a_thousand_tool_events_keep_the_database_small() {
+    let Some(library) = std::env::var_os("AGENTPACK_RUST_DB") else {
+        return;
+    };
+    let home = tempfile::tempdir().unwrap();
+    let lib = libraries::open_test_lib(Path::new(&library), "libap_db").unwrap();
+    let mut db = state::bootstrap::open(home.path(), &lib).unwrap();
+    execute(&mut db, DB_EXEC, &[b"INSERT INTO sessions(id,directory,harness,node_id) SELECT 'chat','/test','claude',node_id FROM local_node"]).unwrap();
+    let size = |db: &mut Handle| {
+        crate::gateway::integer_query(db, b"SELECT page_count*page_size FROM pragma_page_count,pragma_page_size", &[]).unwrap().unwrap()
+    };
+    let before = size(&mut db);
+    let mut log = Log::open(&mut db, "chat", "claude").unwrap();
+    log.dir = Some(home.path().into());
+    let output = "x".repeat(8000);
+    for n in 0..1000 {
+        log.append("tool_call_update", json!({"toolCallId":format!("t{n}"),"status":"completed","rawOutput":output})).unwrap();
+    }
+    drop(log);
+    // Whole outputs would be 16 MB: one copy in the events and one in the sync log.
+    let grown = size(&mut db) - before;
+    assert!(grown < 7 << 20, "{grown}");
+    let counters = crate::gateway::integer_query(&mut db, b"SELECT count(*) FROM sync_log WHERE \"table\"='sessions' AND \"column\" IN ('last_seq','last_event_at')", &[]).unwrap().unwrap();
+    assert!(counters <= 6, "{counters}");
+}
+
 #[derive(Default)]
 struct Tail {
     lines: VecDeque<(i64, Arc<str>)>,

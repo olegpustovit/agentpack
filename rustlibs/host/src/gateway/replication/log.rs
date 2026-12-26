@@ -473,6 +473,43 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn a_copy_derives_counters_that_are_not_logged_per_event() -> Result<(), String> {
+        let Some(library) = std::env::var_os("AGENTPACK_RUST_DB") else {
+            return Ok(());
+        };
+        let lib = libraries::open_test_lib(std::path::Path::new(&library), "libap_db")?;
+        let root = tempfile::tempdir().unwrap();
+        let open = |name: &str| state::bootstrap::open(&root.path().join(name), &lib);
+        let (mut a, mut b) = (open("a")?, open("b")?);
+        execute(&mut a, DB_EXEC, &[b"INSERT INTO sessions(id,node_id,directory,transport) SELECT 'c',node_id,'d','acp' FROM local_node"])?;
+        copy(&mut a, &mut b)?;
+        let append = |db: &mut Handle, seq: i64, ts: i64| -> Result<(), String> {
+            execute(db, DB_EXEC, &[b"BEGIN IMMEDIATE"])?;
+            execute(db, DB_EXEC, &[b"UPDATE sessions SET last_seq=?1,last_event_at=?2*1000000,conversation_state='working' WHERE id='c'", &integer(seq), &integer(ts)])?;
+            let body = format!(r#"{{"seq":{seq},"ts":{ts},"kind":"tool_call","payload":{{}}}}"#);
+            execute(db, DB_EXEC, &[b"INSERT INTO conversation_events(session_id,seq,body) VALUES ('c',?,?)", &integer(seq), &text_param(&body)])?;
+            execute(db, DB_EXEC, &[b"COMMIT"])
+        };
+        let logged = |db: &mut Handle| scalar(db, "SELECT count(*) FROM sync_log WHERE \"table\"='sessions' AND \"column\" IN ('last_seq','last_event_at') AND op='update'", &[]);
+        let counters = |db: &mut Handle| strings(db, "SELECT CAST(last_seq AS TEXT),CAST(last_event_at AS TEXT) FROM sessions WHERE id='c'", &[], 2);
+        let start = 6_000_000;
+        for seq in 1..=5 {
+            append(&mut a, seq, start + seq)?;
+        }
+        // The first event changed the state, so peers that cannot derive saw the counters then.
+        assert_eq!(logged(&mut a)?, 2);
+        copy(&mut a, &mut b)?;
+        assert_eq!(counters(&mut b)?, counters(&mut a)?);
+        append(&mut a, 6, start + 60_000)?;
+        assert_eq!(logged(&mut a)?, 4, "a new minute logs them for older peers");
+        // A row shortened later reaches the copy, and lowers nothing there.
+        execute(&mut a, DB_EXEC, &[br#"UPDATE conversation_events SET body='{"seq":2,"ts":1,"kind":"tool_call","payload":{"short":1}}' WHERE session_id='c' AND seq=2"#])?;
+        copy(&mut a, &mut b)?;
+        assert_eq!(scalar(&mut b, "SELECT count(*) FROM conversation_events WHERE json_extract(body,'$.payload.short')=1", &[])?, 1);
+        assert_eq!(counters(&mut b)?, counters(&mut a)?);
+        Ok(())
+    }
+    #[test]
     #[ignore = "fails once run (skipped silently before 2026-12-21): needs a verified db pin (libs.lock), not just AGENTPACK_RUST_DB"]
     fn move_waits_for_handover() -> Result<(), String> {
         if std::env::var_os("AGENTPACK_RUST_DB").is_none() {

@@ -445,7 +445,17 @@ struct Page<'a> {
     blocked: HashMap<String, HashSet<String>>,
     rejected: Vec<Vec<u8>>,
     changed: HashSet<String>,
+    /// Chats whose events or row changed, for `DERIVE_COUNTERS`.
+    chats: HashSet<String>,
 }
+
+// An owner does not log `last_seq` and `last_event_at` for every event, so a copy reads them off its events.
+const DERIVE_COUNTERS: &[u8] = b"UPDATE sessions SET
+    last_seq=max(last_seq,coalesce((SELECT max(seq) FROM conversation_events WHERE session_id=?1),0)),
+    last_event_at=max(last_event_at,coalesce((SELECT CASE WHEN json_valid(body) THEN
+        min(CAST(json_extract(body,'$.ts') AS INTEGER),9000000000000)*1000000 END
+        FROM conversation_events WHERE session_id=?1 ORDER BY seq DESC LIMIT 1),0))
+    WHERE id=?1 AND node_id<>(SELECT node_id FROM local_node WHERE id=1)";
 impl Page<'_> {
     fn batch(
         &mut self,
@@ -553,6 +563,9 @@ impl Page<'_> {
             match result {
                 Changed => {
                     self.changed.insert(f.change.table.clone());
+                    if matches!(f.change.table.as_str(), "sessions" | "conversation_events") {
+                        self.chats.insert(String::from_utf8_lossy(&f.keys[0][1..]).into_owned());
+                    }
                     visible.extend([
                         f.params[0].as_slice(),
                         &f.params[2],
@@ -664,6 +677,7 @@ pub(super) fn page(
             blocked: HashMap::new(),
             rejected: Vec::new(),
             changed: HashSet::new(),
+            chats: HashSet::new(),
         };
         page.replay()?;
         let mut prior = 0;
@@ -677,6 +691,9 @@ pub(super) fn page(
         }
         if page.blocked.values().any(|ids| !ids.is_empty()) {
             page.replay()?
+        }
+        for id in &page.chats {
+            execute(page.db, DB_EXEC, &[DERIVE_COUNTERS, &text_param(id)])?;
         }
         let cursor = integer(next);
         let log = integer(1);
