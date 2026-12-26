@@ -68,6 +68,14 @@ owned field requires its recorded owner. A handoff dependency or archive guard
 can defer a batch while the cursor advances. Acknowledged tombstones can shed
 their field clocks. Retain the compact delete record for peers that join later.
 
+The origin log is trimmed (`gateway/replication/trim.rs`). A row goes only after every
+enrolled peer seen in the last 14 days acknowledged it (`sync_peer_seen`, local), and nothing
+goes while a seen peer runs another wire schema. Kept: one row per current value, every delete
+record, all `node_id` history and archive clocks. A kept event row drops its body and reads it
+from `conversation_events` when served, so a new or long-absent machine replays what is left
+through the ordinary pages. `sync_trim` is the local cursor per origin. A binary older than
+schema 77 must not serve a trimmed log; the schema check stops it opening the database.
+
 `push_keys` and `push_subscriptions` replicate the APNs signing key and device tokens,
 including secrets. Main sends to every device. Without Main, each gateway sends
 to subscriptions it created. The gateway deletes retired Web Push subscriptions

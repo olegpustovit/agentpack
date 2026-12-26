@@ -270,6 +270,8 @@ fn background(
     let mut cache_at = Instant::now();
     let mut archive_at = cache_at;
     let mut projects_at = cache_at;
+    // Peers check in first, and a release rolled back right after start finds its log whole.
+    let mut trim_at = cache_at + Duration::from_secs(900);
     let mut workers = HashMap::<String, (mpsc::SyncSender<()>, std::thread::JoinHandle<()>)>::new();
     let effects = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let mut requested: Option<String> = None;
@@ -330,6 +332,15 @@ fn background(
             archive_at = Instant::now() + Duration::from_secs(3600);
             if archive::run(&mut db, home).is_err() {
                 failure(&logs, "gateway.archive", "archive pass failed")
+            }
+        }
+        if trim_at <= Instant::now() {
+            let more = state::now_ms().and_then(|now| trim::run(&mut db, now));
+            if more != Ok(true) {
+                trim_at = Instant::now() + Duration::from_secs(3600);
+            }
+            if more.is_err() {
+                failure(&logs, "gateway.sync_trim", "trim pass failed")
             }
         }
         match rx.recv_timeout(Duration::from_secs(5)) {

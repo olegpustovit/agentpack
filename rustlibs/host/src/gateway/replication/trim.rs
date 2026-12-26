@@ -54,11 +54,148 @@ const DUPLICATED: &str = concat!(
   WHERE c.pk=l.pk AND c.version=l.batch AND e.body IS l.value))"#
 );
 
+const UNSEEN: i64 = 14 * 86_400_000;
+const RESCAN: i64 = 7 * 86_400_000;
+const HOUR: i64 = 3_600_000;
+
+/// Records that a peer is still around. Peers ask every few seconds: write once an hour.
+pub(super) fn seen(db: &mut Handle, peer: &str, now: i64) -> Result<(), String> {
+    let peer = text_param(peer);
+    let fresh = "SELECT count(*) FROM sync_peer_seen WHERE peer=?1 AND at>?2";
+    if scalar(db, fresh, &[&peer, &integer(now - HOUR)])? != 0 {
+        return Ok(());
+    }
+    // A sync read never waits for a writer: skip the note, the next request tries again.
+    let wait = scalar(db, "PRAGMA busy_timeout", &[])?;
+    execute(db, DB_EXEC, &[b"PRAGMA busy_timeout(0)"])?;
+    let _ = execute(
+        db,
+        DB_EXEC,
+        &[
+            b"INSERT INTO sync_peer_seen(peer,at) VALUES (?1,?2) ON CONFLICT(peer) DO UPDATE SET at=excluded.at",
+            &peer,
+            &integer(now),
+        ],
+    );
+    execute(
+        db,
+        DB_EXEC,
+        &[format!("PRAGMA busy_timeout({wait})").as_bytes()],
+    )
+}
+
+// Peers that hold the log back: enrolled, and heard from in the last 14 days.
+macro_rules! active {
+    () => {
+        " FROM sync_peer_seen s JOIN registry_peers r ON r.node_id=s.peer AND r.mesh=1 AND r.removed=0 "
+    };
+}
+
+/// Trims one chunk of each origin that every active peer has acknowledged.
+/// Returns true while more is waiting.
+pub(super) fn step(db: &mut Handle, now: i64) -> Result<bool, String> {
+    atomic(db, |db| {
+        // A peer never heard from gets its 14 days from the first look.
+        execute(
+            db,
+            DB_EXEC,
+            &[
+                b"INSERT OR IGNORE INTO sync_peer_seen(peer,at) SELECT node_id,?1 FROM registry_peers WHERE mesh=1 AND removed=0",
+                &integer(now),
+            ],
+        )?;
+        let since = integer(now - UNSEEN);
+        let outdated = concat!(
+            "SELECT count(*)",
+            active!(),
+            "JOIN mesh_nodes m ON m.node_id=s.peer WHERE s.at>?1 AND m.schema_version<>?2"
+        );
+        if scalar(db, outdated, &[&since, &integer(SCHEMA)])? != 0 {
+            return Ok(false);
+        }
+        // A missing acknowledgement counts as nothing received. A peer never asks for its own origin.
+        let floors = concat!(
+            "SELECT p.origin,min(p.seq,coalesce((SELECT min(coalesce(a.seq,0))",
+            active!(),
+            "LEFT JOIN sync_peer_acks a ON a.peer=s.peer AND a.origin=p.origin
+             LEFT JOIN mesh_nodes m ON m.node_id=s.peer AND m.site_id=p.origin
+             WHERE s.at>?1 AND m.node_id IS NULL),p.seq)),coalesce(t.seq,0),coalesce(t.since,?2)
+             FROM peer_positions p LEFT JOIN sync_trim t ON t.origin=p.origin"
+        );
+        let mut origins = Vec::new();
+        bound_rows(
+            db,
+            DB_PREPARE,
+            floors.as_bytes(),
+            &[&since, &integer(now)],
+            4,
+            |row| {
+                let origin = blob(&take_cell::<16>(row, 4)?);
+                origins.push((
+                    origin,
+                    take_integer(row)?,
+                    take_integer(row)?,
+                    take_integer(row)?,
+                ));
+                Ok(())
+            },
+        )?;
+        let mut more = false;
+        for (origin, through, mut done, mut since) in origins {
+            // Rows that were current when first passed have since been replaced.
+            if done >= through && now - since > RESCAN {
+                (done, since) = (0, now);
+            }
+            let end = scalar(
+                db,
+                "SELECT coalesce(max(seq),?2) FROM (SELECT seq FROM sync_batches
+                 WHERE origin=?1 AND seq>?2 AND seq<=?3 ORDER BY seq LIMIT 500)",
+                &[&origin, &integer(done), &integer(through)],
+            )?;
+            if end > done {
+                compact(db, &origin, done, end)?;
+                more |= end < through;
+            }
+            execute(
+                db,
+                DB_EXEC,
+                &[
+                    b"INSERT INTO sync_trim(origin,seq,since) VALUES (?1,?2,?3) ON CONFLICT(origin)
+                      DO UPDATE SET seq=excluded.seq,since=excluded.since WHERE seq<>excluded.seq OR since<>excluded.since",
+                    &origin,
+                    &integer(end),
+                    &integer(since),
+                ],
+            )?;
+        }
+        Ok(more)
+    })
+}
+
+/// The background pass: a short burst of chunks, so no writer waits long. True while more is waiting.
+pub(super) fn run(db: &mut Handle, now: i64) -> Result<bool, String> {
+    let started = std::time::Instant::now();
+    while step(db, now)? {
+        if started.elapsed().as_millis() >= 100 {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Trims one origin's batches in (after, through]. The caller owns the transaction.
-#[cfg_attr(not(test), allow(dead_code))]
-pub(super) fn compact(db: &mut Handle, origin: &[u8], after: i64, through: i64) -> Result<(), String> {
+pub(super) fn compact(
+    db: &mut Handle,
+    origin: &[u8],
+    after: i64,
+    through: i64,
+) -> Result<(), String> {
     for sql in [SUPERSEDED, DUPLICATED] {
-        execute(db, DB_EXEC, &[sql.as_bytes(), origin, &integer(after), &integer(through)])?;
+        execute(
+            db,
+            DB_EXEC,
+            &[sql.as_bytes(), origin, &integer(after), &integer(through)],
+        )?;
     }
     Ok(())
 }

@@ -235,6 +235,10 @@ fn serve(
     let schema = arg("schema")
         .and_then(|s| s.parse::<i64>().ok())
         .ok_or((400, "invalid schema version"))?;
+    // An outdated peer counts too: it holds the log until it updates or stays away.
+    state::now_ms()
+        .and_then(|now| trim::seen(db, peer, now))
+        .map_err(|_| UNAVAILABLE)?;
     if schema != SCHEMA {
         return Ok(reply(json!({"schema":SCHEMA,"site_id":null,"next":0})).with_status_code(409));
     }
@@ -540,6 +544,7 @@ mod tests {
             let home = tempfile::tempdir().unwrap();
             let db = state::bootstrap::open(home.path(), &lib).unwrap();
             let mut machine = Self { db, home, transfers: HashMap::new() };
+            machine.run("PRAGMA synchronous=OFF");
             // Every test machine trusts its source under one name.
             machine.run("INSERT INTO registry_peers(node_id,mesh,removed) VALUES ('peer',1,0)");
             Some(machine)
@@ -755,5 +760,60 @@ mod tests {
         assert_eq!(mesh[1].rows(), expected);
         assert_eq!(mesh[2].rows(), expected);
         assert_eq!(mesh[0].count("SELECT count(*) FROM conversation_events"), 2);
+    }
+
+    #[test]
+    fn trims_only_what_every_active_machine_has() {
+        let (Some(mut a), Some(mut b)) = (Machine::new(), Machine::new()) else { return };
+        let now = state::now_ms().unwrap();
+        let bodies = r#"SELECT count(*) FROM sync_log WHERE "table"='conversation_events' AND value IS NOT NULL"#;
+        a.session("s");
+        a.event("s", 1, "one");
+        // Nothing is acknowledged by the enrolled peer yet.
+        while trim::step(&mut a.db, now).unwrap() {}
+        assert_eq!(a.count(bodies), 1);
+        // A second pull reports the first one's cursor.
+        sync(&mut a, &mut b, 100).unwrap();
+        sync(&mut a, &mut b, 100).unwrap();
+        a.event("s", 2, "two");
+        while trim::step(&mut a.db, now).unwrap() {}
+        assert_eq!(a.count(bodies), 1);
+        // A peer on an older wire schema holds back even what it acknowledged.
+        sync(&mut a, &mut b, 100).unwrap();
+        sync(&mut a, &mut b, 100).unwrap();
+        // Set outside capture: only the peer itself may replicate its own row.
+        let local = |sql: &str| format!("UPDATE sync_meta SET applying=1; {sql}; UPDATE sync_meta SET applying=0");
+        a.run(&local("INSERT INTO mesh_nodes(node_id,schema_version) VALUES ('peer',1)"));
+        while trim::step(&mut a.db, now).unwrap() {}
+        assert_eq!(a.count(bodies), 1);
+        a.run(&local("DELETE FROM mesh_nodes"));
+        a.event("s", 3, "three");
+        while trim::step(&mut a.db, now).unwrap() {}
+        assert_eq!(a.count(bodies), 1);
+        // Unseen for 14 days, it no longer counts.
+        while trim::step(&mut a.db, now + 15 * 86_400_000).unwrap() {}
+        assert_eq!(a.count(bodies), 0);
+        sync(&mut a, &mut b, 100).unwrap();
+        assert_eq!(b.rows(), a.rows());
+    }
+
+    #[test]
+    fn a_held_batch_and_a_long_log_are_trimmed_in_their_turn() {
+        let Some(mut a) = Machine::new() else { return };
+        a.run("DELETE FROM registry_peers");
+        a.session("s");
+        a.event("s", 1, "held");
+        a.run("INSERT INTO sync_deferred(peer,version,sessions,changes)
+               SELECT origin,max(seq),'[]','[]' FROM sync_batches");
+        for n in 0..600 {
+            a.run(&format!("UPDATE sessions SET title='{n}' WHERE id='s'"));
+        }
+        let now = state::now_ms().unwrap();
+        let titles = r#"SELECT count(*) FROM sync_log WHERE "column"='title'"#;
+        assert!(trim::step(&mut a.db, now).unwrap());
+        assert!(a.count(titles) > 1);
+        while trim::step(&mut a.db, now).unwrap() {}
+        assert_eq!(a.count(titles), 1);
+        assert_eq!(a.count(r#"SELECT count(*) FROM sync_log WHERE "column"='body' AND value IS NOT NULL"#), 1);
     }
 }
