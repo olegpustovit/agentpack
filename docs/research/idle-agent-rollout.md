@@ -1,6 +1,6 @@
 # Idle agent rollout on cube-fedora
 
-Codex adapters sleep after five idle minutes, including helpers, once the chat has completed a turn. A new Codex chat may have a native ID before the native transcript exists. Open AgentPack tasks, pending input, timers and tracked background work keep the agent running. Claude stays awake because its native inbound socket and scheduled jobs belong to its process. AgentPack messages use a separate gateway path. A systemd unit started outside AgentPack may keep running independently of the chat worker.
+Codex adapters sleep after five idle minutes, including helpers, once the chat has completed a turn. A new Codex chat may have a native ID before the native transcript exists. Open AgentPack tasks, pending input, timers and tracked background work keep the agent running. Claude adapters follow the same rules after 30 idle minutes. A Claude chat that ever created a scheduled job, or used or received a direct native message, stays awake, because those jobs and the inbound socket belong to its process. AgentPack messages use a separate gateway path. A systemd unit started outside AgentPack may keep running independently of the chat worker.
 
 ## Before the swap
 

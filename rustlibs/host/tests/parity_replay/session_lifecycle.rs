@@ -58,6 +58,7 @@ esac
     for i in 0..=RECENTS {
         let dir = user.join(format!("projects/repo-{i}"));
         fs::create_dir_all(dir.join(".git")).unwrap();
+        fs::write(dir.join(".git/config"), format!("[remote \"origin\"]\nurl = git@github.com:example/repo-{i}.git\n")).unwrap();
     }
     fs::create_dir(user.join("projects/notes")).unwrap();
     let used = root.join("used");
@@ -90,6 +91,20 @@ esac
         assert_eq!(reply.status, 200);
         serde_json::from_slice::<Value>(&reply.body).unwrap()
     };
+    let before = fs::read(&log).unwrap_or_default().len();
+    let summaries = get("/api/projects?view=summary");
+    assert_eq!(summaries.as_array().unwrap().len(), RECENTS);
+    assert!(summaries[0].get("checkouts").is_none());
+    let page = get(&format!("/api/folders?path={}&view=summary", user.join("projects").display()));
+    assert_eq!(page["entries"].as_array().unwrap().len(), RECENTS + 2);
+    assert!(page["row"].is_null());
+    assert!(page["entries"].as_array().unwrap().iter().all(|entry| entry.get("git").is_none()));
+    let found = get("/api/folders/found?view=summary");
+    let names: Vec<_> = found.as_array().unwrap().iter().map(|row| row["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["notes", &*format!("repo-{RECENTS}"), "used"]);
+    assert_eq!(found[1]["project_origin"], format!("github.com/example/repo-{RECENTS}"));
+    assert_eq!(fs::read(&log).unwrap_or_default().len(), before);
+
     let projects = get("/api/projects");
     assert_eq!(projects.as_array().unwrap().len(), RECENTS);
     assert_eq!(projects[0]["checkouts"][0]["dirty"], 1);

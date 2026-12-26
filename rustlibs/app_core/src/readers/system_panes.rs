@@ -146,7 +146,7 @@ pub struct Connections {
     pub callback_url: Box<str>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, serde::Serialize, Deserialize)]
 pub struct Connection {
     pub id: Box<str>,
     pub label: Box<str>,

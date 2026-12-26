@@ -374,26 +374,29 @@ fn memory_failure(failure: Failure) -> Failure {
     }
 }
 
+pub(in crate::gateway) fn list(db: &mut Handle, _: &std::path::Path, call: &Call) -> Result<Reply, Failure> {
+    memory_reply(transaction(db, false, |db| {
+        let account = super::account(db, call)?;
+        let scope = call.arg("scope").unwrap_or_default();
+        let scope_id = call.arg("scope_id").unwrap_or_default();
+        let status = call.arg("status").unwrap_or_default();
+        if !scope.is_empty() && !SCOPES.contains(&scope)
+            || !status.is_empty() && !STATUSES.contains(&status)
+        {
+            return Err(INVALID_MEMORY);
+        }
+        let all = memories(db, "account=?1 AND (?2='' OR scope=?2) AND (?3='' OR scope_id=?3) AND (?4='' OR json_extract(state,'$.status')=?4) ORDER BY recorded_at DESC,id",
+            &[&account, &text_param(scope), &text_param(scope_id), &text_param(status)])?;
+        Ok(json!({"memories": all.iter().map(Memory::response).collect::<Vec<_>>()}))
+    }))
+}
+
 pub(in crate::gateway) fn serve(
     g: &mut Gateway,
     request: &mut Request,
     call: &Call,
 ) -> Result<Reply, Failure> {
     let result = match request.method() {
-        Method::Get | Method::Head => transaction(g.db, false, |db| {
-            let account = super::account(db, call)?;
-            let scope = call.arg("scope").unwrap_or_default();
-            let scope_id = call.arg("scope_id").unwrap_or_default();
-            let status = call.arg("status").unwrap_or_default();
-            if !scope.is_empty() && !SCOPES.contains(&scope)
-                || !status.is_empty() && !STATUSES.contains(&status)
-            {
-                return Err(INVALID_MEMORY);
-            }
-            let all = memories(db, "account=?1 AND (?2='' OR scope=?2) AND (?3='' OR scope_id=?3) AND (?4='' OR json_extract(state,'$.status')=?4) ORDER BY recorded_at DESC,id",
-                &[&account, &text_param(scope), &text_param(scope_id), &text_param(status)])?;
-            Ok(json!({"memories": all.iter().map(Memory::response).collect::<Vec<_>>()}))
-        }),
         Method::Post | Method::Patch => {
             let patch = request.method() == &Method::Patch;
             let caller = transaction(g.db, false, |db| {
@@ -431,6 +434,10 @@ pub(in crate::gateway) fn serve(
         }
         _ => Err(NOT_FOUND),
     };
+    memory_reply(result)
+}
+
+fn memory_reply(result: Result<serde_json::Value, Failure>) -> Result<Reply, Failure> {
     match result {
         Ok(value) => Ok(json_response(
             render(&value).map_err(|_| UNAVAILABLE_MEMORY)?,

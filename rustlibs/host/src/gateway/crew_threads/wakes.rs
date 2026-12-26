@@ -193,18 +193,15 @@ fn reply(result: Result<Option<String>, Failure>, status: u16) -> Result<Reply, 
     ))
 }
 
-pub(in super::super) fn list(
-    g: &mut Gateway,
-    request: &mut Request,
-    call: &Call,
-) -> Result<Reply, Failure> {
-    if *request.method() == Method::Post {
-        let reply = save(g.db, request, call, None);
-        g.wakes.notify();
-        return reply;
-    }
+pub(in super::super) fn create(g: &mut Gateway, request: &mut Request, call: &Call) -> Result<Reply, Failure> {
+    let reply = save(g.db, request, call, None);
+    g.wakes.notify();
+    reply
+}
+
+pub(in super::super) fn list(db: &mut Handle, _: &std::path::Path, call: &Call) -> Result<Reply, Failure> {
     reply(
-        transaction(g.db, false, |db| {
+        transaction(db, false, |db| {
             let account = account(db, call)?;
             let wakes = rows(db, &format!("{WAKE} ORDER BY id"), &[&account], 4, scan)?;
             #[derive(Serialize)]
@@ -262,13 +259,13 @@ pub(in super::super) fn detail(
 }
 
 pub(in super::super) fn runs(
-    g: &mut Gateway,
-    _: &mut Request,
+    db: &mut Handle,
+    _: &std::path::Path,
     call: &Call,
 ) -> Result<Reply, Failure> {
     let id = call.param("id")?;
     reply(
-        transaction(g.db, false, |db| {
+        transaction(db, false, |db| {
             let account = account(db, call)?;
             let wake = wake(db, &account, &id)?;
             #[derive(Serialize)]

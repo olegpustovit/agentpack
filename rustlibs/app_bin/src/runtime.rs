@@ -16,7 +16,7 @@ use app_core::events::Update;
 use app_core::intents::Id;
 use app_core::notify::{Kind, SystemKind};
 use app_core::readers::session_actions::{ActionResult, SessionChange, SessionCommand};
-use app_core::snapshot::CachedChat;
+use app_core::snapshot::{CachedChat, View};
 use app_core::store::{ConfigSetting, Store};
 use app_ui::shell::Shell;
 use app_ui::{crew, settings, Route};
@@ -1418,6 +1418,14 @@ impl Runtime {
                 shell.alerts.hud_success(message, self.next_hud);
             }
             SystemData::MovePreview(preview) => shell.receive_session_move_preview(preview),
+            SystemData::ProjectLoading(target, part) => shell.project.begin_part(&target, part),
+            SystemData::ProjectPart(_, _, Err(error)) if error.kind == ErrorKind::SignedOut => self.sign_out(store, shell),
+            SystemData::ProjectPart(target, part, result) => {
+                if store.auth == Auth::SignedIn {
+                    if let Ok(data) = &result { store.views.remember(View::Project(target.clone(), data.clone())); }
+                    shell.project.finish_part(&target, part, result);
+                }
+            }
             SystemData::Project(_, Err(error), _) if error.kind == ErrorKind::SignedOut => {
                 self.sign_out(store, shell)
             }
@@ -1807,7 +1815,7 @@ impl Runtime {
         }
     }
 
-    pub fn select(&mut self, ui: &mut Ui, chat: Option<(&str, &str)>) -> bool {
+    pub fn select(&mut self, ui: &mut Ui, store: &mut Store, chat: Option<(&str, &str)>) -> bool {
         let current = self
             .selected
             .as_ref()
@@ -1815,6 +1823,15 @@ impl Runtime {
         if current == chat {
             return false;
         }
+        let cached = &mut store.cached_chats;
+        if let Some(old) = cached.iter_mut().find(|old| current == Some((old.node.as_ref(), old.session.as_ref()))) {
+            old.measure();
+        }
+        let incoming = cached.iter().position(|old| chat == Some((old.node.as_ref(), old.session.as_ref())));
+        if let Some(index) = incoming {
+            cached[..=index].rotate_right(1);
+        }
+        CachedChat::trim(cached, incoming.is_some());
         self.chat = None;
         self.reset_chat_reads();
         self.selected = chat.map(|(node, session)| ChatKey {
@@ -2658,15 +2675,23 @@ impl Runtime {
                         shell.alerts.hud_success(message, self.next_hud);
                     }
                 }
-                Message::LaunchRead(generation, request, result)
-                    if store.auth == Auth::SignedIn =>
-                {
+                Message::LaunchRead(generation, node, request, result) if store.auth == Auth::SignedIn => {
+                    use app_ui::shell::new_session::{Data, Read};
+                    if let (Read::Options(target), Ok(Data::Options(options, ..))) = (&request, &result) {
+                        store.views.remember(View::Options(node, target.clone(), options.clone()));
+                    }
                     shell.new_sheet.finish_read(generation, request, result);
                 }
-                Message::LaunchRead(..) => {}
-                Message::LaunchAgents(node, agents, identities) => if store.auth == Auth::SignedIn {
-                    shell.new_sheet.finish_agents(&node, agents, identities);
-                },
+                Message::LaunchList(node, read, result) if store.auth == Auth::SignedIn => {
+                    shell.new_sheet.finish_lists(&node, read, result);
+                }
+                Message::LaunchAgents(node, agents) if store.auth == Auth::SignedIn => {
+                    shell.new_sheet.finish_agents(&node, agents);
+                }
+                Message::LaunchIdentities(identities) if store.auth == Auth::SignedIn => {
+                    shell.new_sheet.finish_identities(identities);
+                }
+                Message::LaunchRead(..) | Message::LaunchList(..) | Message::LaunchAgents(..) | Message::LaunchIdentities(..) => {}
                 Message::StartRecovered(node, input) => {
                     let start = crate::launch::Starting::recover(node, input, shell, store);
                     let selected = self.selected.as_ref().is_some_and(|key| key.session.as_ref() == start.id());
@@ -2765,13 +2790,9 @@ impl Runtime {
                 None => {
                     store.cached_chats.insert(
                         0,
-                        CachedChat {
-                            node: key.node.clone(),
-                            session: key.session.clone(),
-                            rows: Vec::with_capacity(256),
-                        },
+                        CachedChat::new(key.node.clone(), key.session.clone(), Vec::with_capacity(256)),
                     );
-                    store.cached_chats.truncate(5);
+                    CachedChat::trim(&mut store.cached_chats, true);
                     &mut store.cached_chats[0].rows
                 }
             };
@@ -2832,9 +2853,24 @@ impl Runtime {
         };
         shell.session_tools.select(session);
         if self.visible && store.auth == Auth::SignedIn {
+            use app_ui::shell::new_session::Read;
+            shell.new_sheet.restore(store);
+            shell.new_sheet.save_choice(|view| self.net.command(Command::RememberView(view)));
+            if shell.new_sheet.needs_identities() && self.net.command(Command::LaunchIdentities) {
+                shell.new_sheet.requested_identities();
+            }
             while let Some(node) = shell.new_sheet.next_agents(store) {
+                redraw = true;
                 if !self.net.command(Command::LaunchAgents(node.clone())) {
-                    shell.new_sheet.finish_agents(&node, Err(ErrorKind::Unreachable.into()), Vec::new());
+                    shell.new_sheet.finish_agents(&node, Err(ErrorKind::Unreachable.into()));
+                }
+            }
+            while let Some(node) = shell.new_sheet.next_lists(store) {
+                redraw = true;
+                if !self.net.command(Command::LaunchLists(node.clone())) {
+                    for read in [Read::Recent, Read::Found] {
+                        shell.new_sheet.finish_lists(&node, read, Err(ErrorKind::Unreachable.into()));
+                    }
                 }
             }
             if let Some((generation, node, request)) = shell.new_sheet.next_read(store) {
@@ -3010,10 +3046,11 @@ fn runtime_forks_chat_text_only_when_selecting_a_chat() {
         crate::startup::Ready { client, storage, sessions: None },
         "fixture@example.test".into(),
     ).unwrap();
+    let mut store = Store::default();
     assert!(runtime.chat_text.is_none());
-    assert!(!runtime.select(&mut ui, None));
+    assert!(!runtime.select(&mut ui, &mut store, None));
     assert!(runtime.chat_text.is_none());
-    assert!(runtime.select(&mut ui, Some(("fixture", "chat"))));
+    assert!(runtime.select(&mut ui, &mut store, Some(("fixture", "chat"))));
     assert!(runtime.chat_text.is_some());
 }
 
@@ -3046,7 +3083,7 @@ fn new_chat_shows_prompt_composer_and_progress_before_the_owner_registers_it() {
     let route = app.shell().route.clone();
     let mut ui = Ui::new(&pxui::UiDesc::DEFAULT).unwrap();
     ui.set_a11y(true);
-    assert!(live.select(&mut ui, Some(("desk", &row.id))));
+    assert!(live.select(&mut ui, &mut store, Some(("desk", &row.id))));
     assert!(live.chat_open == ChatOpen::WaitingForStart);
     live.starting[0].preserve(&mut store.sessions);
     live.open_registered_chat();

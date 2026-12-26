@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 mod bootstrap;
 pub(super) mod capture;
 mod catalog;
-pub(in crate::gateway) use catalog::{catalog, latest};
+pub(in crate::gateway) use catalog::{catalog, latest, spawn_catalog_refresh, PackageCatalog};
 mod delete;
 mod details;
 mod draft_review;

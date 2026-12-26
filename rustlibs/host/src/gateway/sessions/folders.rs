@@ -1,7 +1,7 @@
 // Folder routes for the New session sheet.
 use super::*;
 use serde::Deserialize;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -86,9 +86,11 @@ const MAX_ENTRIES: usize = 1000;
 static FOLDER_READS: std::sync::LazyLock<Arc<std::sync::atomic::AtomicUsize>> =
     std::sync::LazyLock::new(Default::default);
 static FOUND: Mutex<Option<(Instant, BTreeSet<PathBuf>, Vec<Value>)>> = Mutex::new(None);
+static DISCOVERED: Mutex<Option<(Instant, Arc<[projects::rows::Recent]>)>> = Mutex::new(None);
 
 pub(in crate::gateway) fn invalidate_discovery() {
     FOUND.lock().unwrap_or_else(|poison| poison.into_inner()).take();
+    DISCOVERED.lock().unwrap_or_else(|poison| poison.into_inner()).take();
 }
 
 #[derive(serde::Serialize)]
@@ -198,6 +200,11 @@ pub(in crate::gateway) fn project_files(
 // GET /api/folders?path= lists a folder's subfolders (at most 1,000) and its project row.
 pub(in crate::gateway) fn list(g: &mut Gateway, request: Request, call: &Call) {
     let path = call.arg("path").unwrap_or_default().to_owned();
+    let view = match call.arg("view") {
+        Some("summary") => "summary",
+        Some("project") => "project",
+        _ => "legacy",
+    };
     read_off_handler(
         g,
         request,
@@ -205,7 +212,7 @@ pub(in crate::gateway) fn list(g: &mut Gateway, request: Request, call: &Call) {
         READ_TIMEOUT,
         &FOLDER_READS,
         4,
-        move |db, home, event| list_folder(db, home, &path, event),
+        move |db, home, event| list_folder(db, home, &path, view, event),
     );
 }
 
@@ -213,6 +220,7 @@ fn list_folder(
     db: &mut Handle,
     home: &Path,
     path: &str,
+    view: &str,
     event: &mut crate::state::obs::Event,
 ) -> Result<Value, Failure> {
     let path = if path == "~" || path.starts_with("~/") {
@@ -230,38 +238,17 @@ fn list_folder(
     if !meta.is_dir() {
         return Err((404, "Folder not found."));
     }
-    let mut names: Vec<std::fs::DirEntry> = std::fs::read_dir(&path)
-        .map_err(|e| folder_failure(&e))?
-        .flatten()
-        .collect();
+    let children = std::fs::read_dir(&path).map_err(|e| folder_failure(&e))?;
+    let row = if view == "summary" {
+        Value::Null
+    } else {
+        folder_project(db, home, &path, view == "legacy", event)?
+    };
+    if view == "project" {
+        return Ok(serde_json::json!({"path":path,"row":row,"entries":[]}));
+    }
+    let mut names: Vec<_> = children.flatten().collect();
     names.sort_by_key(|e| e.file_name());
-    let identity = presence::folder_id(Path::new(&path)).map_err(|e| folder_failure(&e))?;
-    let node = mesh::node_id(db)?;
-    // The browsed folder's own launches, when its identity still matches; else the folder itself.
-    let mut folders = recent_launches(db, &node, Some(&path))?;
-    folders.retain(|f| f.folder_id() == identity);
-    if folders.is_empty() {
-        folders.push(projects::rows::Recent::folder(
-            path.clone().into(),
-            identity,
-        ));
-    }
-    let forgotten = projects::rows::forgotten(db, &node)?;
-    let rows = projects::rows::rows_for(
-        db,
-        home,
-        &node,
-        &folders,
-        &forgotten,
-        Some(path.clone().into()),
-        false,
-        event,
-    )?;
-    let mut row = rows.into_iter().next().unwrap_or(Value::Null);
-    if row["error"].as_str().is_some_and(|e| !e.is_empty()) {
-        event.fail("couldn't read folder package contents");
-        row["error"] = "Folder package contents are unavailable.".into();
-    }
     let mut entries = Vec::new();
     let mut truncated = false;
     // Branch names are a hint: on a busy machine the folders arrive without them, not too late.
@@ -288,7 +275,7 @@ fn list_folder(
         };
         if !deferred {
             item.pack = marker(&child, "agentpack.toml");
-            if Instant::now() < branches && marker(&child, ".git") && worktrees::git::available() {
+            if view == "legacy" && Instant::now() < branches && marker(&child, ".git") && worktrees::git::available() {
                 item.git =
                     worktrees::git::line(&child, &["symbolic-ref", "--quiet", "--short", "HEAD"])
                         .unwrap_or_default();
@@ -304,6 +291,44 @@ fn list_folder(
     Ok(
         serde_json::json!({ "path": path, "parent": parent, "row": row, "entries": entries, "truncated": truncated }),
     )
+}
+
+fn folder_project(
+    db: &mut Handle,
+    home: &Path,
+    path: &str,
+    full_git: bool,
+    event: &mut crate::state::obs::Event,
+) -> Result<Value, Failure> {
+    let identity = presence::folder_id(Path::new(path)).map_err(|e| folder_failure(&e))?;
+    let node = mesh::node_id(db)?;
+    // The browsed folder's own launches, when its identity still matches; else the folder itself.
+    let mut folders = recent_launches(db, &node, Some(path))?;
+    folders.retain(|f| f.folder_id() == identity);
+    if folders.is_empty() {
+        folders.push(projects::rows::Recent::folder(
+            path.into(),
+            identity,
+        ));
+    }
+    let forgotten = projects::rows::forgotten(db, &node)?;
+    let rows = projects::rows::rows_for(
+        db,
+        home,
+        &node,
+        &folders,
+        &forgotten,
+        Some(path.into()),
+        false,
+        full_git,
+        event,
+    )?;
+    let mut row = rows.into_iter().next().unwrap_or(Value::Null);
+    if row["error"].as_str().is_some_and(|e| !e.is_empty()) {
+        event.fail("couldn't read folder package contents");
+        row["error"] = "Folder package contents are unavailable.".into();
+    }
+    Ok(row)
 }
 
 // backgroundFolderMarker: never stat inside a privacy-protected folder unasked.
@@ -341,6 +366,7 @@ pub(in crate::gateway) fn recent_launches(
 pub(in crate::gateway) fn found(g: &mut Gateway, request: Request, call: &Call) {
     static SLOTS: std::sync::LazyLock<Arc<std::sync::atomic::AtomicUsize>> =
         std::sync::LazyLock::new(Default::default);
+    let summary = call.arg("view") == Some("summary");
     read_off_handler(
         g,
         request,
@@ -348,10 +374,14 @@ pub(in crate::gateway) fn found(g: &mut Gateway, request: Request, call: &Call) 
         SCAN_TIMEOUT,
         &SLOTS,
         1,
-        |db, home, event| {
+        move |db, home, event| {
             let user = std::env::home_dir().ok_or(UNAVAILABLE)?;
             let node = mesh::node_id(db)?;
             let forgotten = projects::rows::forgotten(db, &node)?;
+            let recent = recent_launches(db, &node, None)?;
+            if summary {
+                return Ok(Value::Array(found_summaries(&user, home, &recent, &forgotten)));
+            }
             // Discovery is cached for ten minutes, or until a checkout is forgotten or restored.
             let mut found = FOUND.lock().unwrap_or_else(|poison| poison.into_inner());
             let rows = match &*found {
@@ -361,7 +391,7 @@ pub(in crate::gateway) fn found(g: &mut Gateway, request: Request, call: &Call) 
                 _ => {
                     let mut discovered = discover(&user, home);
                     // The project list leaves out plain folders, used ones too.
-                    for used in recent_launches(db, &node, None)? {
+                    for used in &recent {
                         let path = used.directory();
                         if projects::checkout::definition(path) == (None, None) && !discovered.iter().any(|known| known.directory() == path) {
                             discovered.push(projects::rows::Recent::plain(path.to_owned(), used.folder_id().to_owned()));
@@ -375,6 +405,7 @@ pub(in crate::gateway) fn found(g: &mut Gateway, request: Request, call: &Call) 
                         &forgotten,
                         None,
                         false,
+                        true,
                         event,
                     )?;
                     *found = Some((Instant::now(), forgotten.clone(), rows.clone()));
@@ -382,7 +413,6 @@ pub(in crate::gateway) fn found(g: &mut Gateway, request: Request, call: &Call) 
                 }
             };
             drop(found);
-            let recent = recent_launches(db, &node, None)?;
             let used_dirs: BTreeSet<_> = recent.iter().map(|folder| folder.directory()).collect();
             let used_keys = projects::rows::recent_project_keys(&recent, &node);
             let taken = |row: &Value| {
@@ -397,6 +427,59 @@ pub(in crate::gateway) fn found(g: &mut Gateway, request: Request, call: &Call) 
             Ok(Value::Array(rows))
         },
     );
+}
+
+fn cached_discovery(user: &Path, home: &Path) -> Arc<[projects::rows::Recent]> {
+    let mut cache = DISCOVERED.lock().unwrap_or_else(|poison| poison.into_inner());
+    if let Some((_, rows)) = cache.as_ref().filter(|(at, _)| at.elapsed() < DISCOVERY_TTL) {
+        return Arc::clone(rows);
+    }
+    let mut folders = discover(user, home);
+    folders.sort_unstable_by(|a, b| a.directory().cmp(b.directory()));
+    for folder in &mut folders {
+        folder.read_discovery_origin();
+    }
+    let rows: Arc<[_]> = folders.into();
+    *cache = Some((Instant::now(), Arc::clone(&rows)));
+    rows
+}
+
+fn found_summaries(
+    user: &Path,
+    home: &Path,
+    recent: &[projects::rows::Recent],
+    forgotten: &BTreeSet<PathBuf>,
+) -> Vec<Value> {
+    let discovered = cached_discovery(user, home);
+    let mut used = BTreeSet::new();
+    let mut plain = BTreeMap::new();
+    let mut keys = BTreeSet::new();
+    for folder in recent {
+        let path = folder.directory();
+        if !path.is_absolute() || forgotten.contains(path) || projects::protected::background_read_blocked(path) {
+            continue;
+        }
+        let (git, pack) = projects::checkout::definition(path);
+        if let Some(root) = git.or(pack) {
+            used.extend([path, root, folder.worktree_of()]);
+            keys.insert(folder.recorded_key());
+        } else if folder.recorded_key().is_empty() && presence::folder_id(path).is_ok_and(|id| id == folder.folder_id()) {
+            plain.entry(path).or_insert(folder);
+        }
+    }
+    let mut rows: Vec<_> = discovered.iter().filter_map(|folder| {
+        let path = folder.directory();
+        plain.remove(path);
+        let key = folder.recorded_key();
+        (!used.contains(path) && !forgotten.contains(path) && (key.is_empty() || keys.insert(key)))
+            .then(|| folder.discovered_summary())
+    }).collect();
+    rows.extend(plain.into_values().map(projects::rows::Recent::discovered_summary));
+    rows.sort_by(|a, b| {
+        (a["name"].as_str(), a["directory"].as_str())
+            .cmp(&(b["name"].as_str(), b["directory"].as_str()))
+    });
+    rows
 }
 
 // Go's GitHub checkout preview selects a matching local checkout or a free clone destination.

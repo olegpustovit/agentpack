@@ -187,10 +187,11 @@ impl Client {
         now: std::time::Instant,
         sessions: &[crate::store::SessionRow],
         chats: &[crate::snapshot::CachedChat],
+        views: &crate::snapshot::Views,
     ) -> io::Result<Option<std::time::Instant>> {
-        if self.token.is_some() {
+        if self.auth() == Auth::SignedIn {
             if let Some(snapshot) = self.snapshot.as_mut() {
-                return snapshot.write(now, sessions, chats);
+                return snapshot.write(now, sessions, chats, views);
             }
         }
         Ok(None)
@@ -472,7 +473,7 @@ mod tests {
             let mut reader = BufReader::new(&mut wire);
             let mut line = String::new();
             reader.read_line(&mut line).unwrap();
-            assert_eq!(line, "GET /api/projects?node=peer-1 HTTP/1.1\r\n");
+            assert_eq!(line, "GET /api/projects?view=summary&node=peer-1 HTTP/1.1\r\n");
             loop {
                 line.clear();
                 if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {

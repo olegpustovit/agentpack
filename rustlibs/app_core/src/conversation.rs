@@ -170,6 +170,42 @@ fn has_markdown(text: &str) -> bool {
 }
 
 impl Row {
+    pub(crate) fn heap_bytes(&self) -> usize {
+        let strings = self.title.capacity() + self.text.capacity() + self.status.capacity()
+            + self.subagent.capacity() + self.target.capacity();
+        let diffs = self.diffs.capacity() * size_of::<Box<str>>()
+            + self.diffs.iter().map(|diff| diff.len()).sum::<usize>();
+        let attachments = self.attachments.capacity() * size_of::<Attachment>()
+            + self.attachments.iter().chain(self.image.iter())
+                .map(|file| file.sha.len() + file.name.len()).sum::<usize>();
+        let markdown = self.markdown.as_ref().map_or(0, |md| md.heap_bytes());
+        let cell = self.cell.as_ref().map_or(0, |cell| {
+            size_of::<ScriptCell>() + cell.source.len() + cell.output.len() + cell.result.len() + cell.error.len()
+                + cell.calls.capacity() * size_of::<(Box<str>, Row)>()
+                + cell.calls.iter().map(|(key, row)| key.len() + row.heap_bytes()).sum::<usize>()
+        });
+        let extra = self.extra.as_ref().map_or(0, |extra| size_of::<Extra>() + match extra.as_ref() {
+            Extra::Tool(tool) => tool.heap_bytes(),
+            Extra::Helper(helper) => helper.title.len() + helper.harness.len() + helper.stop.len() + helper.last_tool.len(),
+            Extra::Sender(sender) => sender.label.len() + sender.node.len() + sender.session.len(),
+            Extra::Notice(notice) => notice.code.len() + notice.trace.len(),
+            Extra::Turn(_) => 0,
+            Extra::Table(table) => {
+                fn cells(values: &Vec<Box<str>>) -> usize {
+                    values.capacity() * size_of::<Box<str>>() + values.iter().map(|cell| cell.len()).sum::<usize>()
+                }
+                cells(&table.columns) + table.rows.capacity() * size_of::<Vec<Box<str>>>()
+                    + table.rows.iter().map(cells).sum::<usize>()
+            }
+            Extra::Retry(retry) => retry.title.len() + retry.details.len(),
+            Extra::Goal(goal) => goal.objective.len() + goal.checks.len() + goal.state.len() + goal.last_reason.len(),
+        });
+        strings + diffs + attachments + markdown + cell + extra
+            + self.queue_key.as_ref().map_or(0, |key| key.len())
+            + self.prepared_turn.as_ref().map_or(0, |key| key.len())
+            + self.recorded_files.as_ref().map_or(0, |files| files.heap_bytes())
+    }
+
     pub fn prepare_markdown(&mut self, streaming: bool) {
         if self.kind == Kind::User { self.markdown = crate::markdown::tagged(&self.text).map(Arc::new); }
         let reply = matches!(self.extra.as_deref(), Some(Extra::Sender(sender)) if sender.reply);

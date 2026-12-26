@@ -8,6 +8,7 @@ pub struct Store {
     pub limits: Vec<crate::readers::limits::Limit>,
     pub status: Option<crate::readers::status::Status>,
     pub chats: Vec<Chat>,
+    pub views: crate::snapshot::Views,
     pub cached_chats: Vec<crate::snapshot::CachedChat>,
 }
 
@@ -23,6 +24,7 @@ impl Default for Store {
             limits: Vec::new(),
             status: None,
             chats: Vec::new(),
+            views: Default::default(),
             cached_chats: Vec::new(),
         }
     }
@@ -30,7 +32,18 @@ impl Default for Store {
 
 impl Store {
     pub fn from_snapshot(snapshot: crate::snapshot::Snapshot) -> Self {
+        let gateways = snapshot.views.iter().find_map(|view| match view {
+            crate::snapshot::View::Machines(rows) => Some(rows.clone()),
+            _ => None,
+        }).unwrap_or_default();
+        let projects = snapshot.views.iter().find_map(|view| match view {
+            crate::snapshot::View::Recent(node, rows) if node.as_ref() == "local" => Some(rows.clone()),
+            _ => None,
+        }).unwrap_or_default();
         Self {
+            gateways,
+            projects,
+            views: snapshot.views,
             sessions: snapshot.sessions,
             cached_chats: snapshot.chats,
             ..Self::default()
@@ -62,6 +75,7 @@ impl Store {
                 self.history.clear();
                 self.chats.clear();
                 self.cached_chats.clear();
+                self.views = Default::default();
                 self.projects.clear();
                 self.limits.clear();
                 self.gateways.clear();
@@ -106,7 +120,7 @@ impl Store {
     }
 }
 
-#[derive(Clone, Default, serde::Deserialize, PartialEq)]
+#[derive(serde::Serialize, Clone, Default, serde::Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Gateway {
     pub id: Box<str>,
@@ -356,6 +370,7 @@ pub enum RequestFieldKind {
     Choices(Vec<RequestOption>),
 }
 
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
 pub struct ConfigSetting {
     pub name: Box<str>,
     pub id: Box<str>,
@@ -363,7 +378,7 @@ pub struct ConfigSetting {
     pub kind: ConfigKind,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Deserialize, serde::Serialize)]
 pub enum ConfigRole {
     Permissions,
     Model,
@@ -371,6 +386,7 @@ pub enum ConfigRole {
     Other,
 }
 
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
 pub enum ConfigKind {
     Toggle(bool),
     Choice {
@@ -379,6 +395,7 @@ pub enum ConfigKind {
     },
 }
 
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
 pub struct ConfigChoice {
     pub id: Box<str>,
     pub name: Box<str>,

@@ -49,9 +49,12 @@ pub struct History {
     pub next: Box<str>,
 }
 
-#[derive(Clone, Default, Deserialize, PartialEq)]
+#[derive(serde::Serialize, Clone, Default, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Project {
+    pub summary: bool,
+    pub worktree_base: bool,
+    pub details_deferred: bool,
     pub directory: Box<str>,
     pub name: Box<str>,
     pub last_used: Box<str>,
@@ -69,20 +72,20 @@ pub struct Project {
     pub modes: Option<Vec<ProjectMode>>,
 }
 
-#[derive(Clone, Default, Deserialize, PartialEq)]
+#[derive(serde::Serialize, Clone, Default, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct ProjectLaunch {
     pub harness: Box<str>,
     pub mode: Box<str>,
 }
 
-#[derive(Clone, Default, Deserialize, PartialEq)]
+#[derive(serde::Serialize, Clone, Default, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct ProjectMode {
     pub name: Box<str>,
 }
 
-#[derive(Clone, Default, Deserialize, PartialEq)]
+#[derive(serde::Serialize, Clone, Default, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Pack {
     pub location: Box<str>,
@@ -95,7 +98,7 @@ pub struct Pack {
     pub removed: u64,
 }
 
-#[derive(Clone, Default, Deserialize, PartialEq)]
+#[derive(serde::Serialize, Clone, Default, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Checkout {
     pub directory: Box<str>,
@@ -105,9 +108,26 @@ pub struct Checkout {
     pub sessions: u64,
 }
 
+#[derive(Deserialize)]
+struct SessionList {
+    sessions: Vec<Session>,
+    crew: Vec<Session>,
+}
+
 impl Client {
     pub fn sessions(&mut self) -> Result<Vec<SessionRow>, Error> {
         self.sessions_on(None)
+    }
+
+    pub fn sessions_with_crew(&mut self) -> Result<(Vec<SessionRow>, Option<Vec<SessionRow>>), Error> {
+        let rows = |sessions: Vec<Session>| sessions.into_iter().map(SessionRow::from).collect();
+        let body = self.read("/api/sessions?include_crew=1", None, Timeout::Default)?;
+        if body.bytes.iter().find(|byte| !byte.is_ascii_whitespace()) == Some(&b'{') {
+            let list: SessionList = super::decode(body)?;
+            return Ok((rows(list.sessions), Some(rows(list.crew))));
+        }
+        let sessions: Option<Vec<Session>> = super::decode(body)?;
+        Ok((rows(sessions.unwrap_or_default()), None))
     }
 
     pub fn sessions_on(&mut self, node: Option<&str>) -> Result<Vec<SessionRow>, Error> {
@@ -149,7 +169,7 @@ impl Client {
 
     pub fn projects(&mut self, node: Option<&str>) -> Result<Vec<Project>, Error> {
         Ok(super::decode::<Option<Vec<Project>>>(self.read(
-            "/api/projects",
+            "/api/projects?view=summary",
             node,
             Timeout::Default,
         )?)?

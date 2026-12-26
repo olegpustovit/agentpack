@@ -163,7 +163,7 @@ fn ssh_hostname(host: &str) -> String {
     resolved
 }
 
-fn normalize_origin(raw: &str) -> Option<String> {
+fn normalize_origin(raw: &str, resolve_ssh: bool) -> Option<String> {
     let raw = raw.trim();
     let url = url::Url::parse(raw).ok();
     let (host, path, ssh) = match url
@@ -188,7 +188,7 @@ fn normalize_origin(raw: &str) -> Option<String> {
     if path.is_empty() || host == "" || url.as_ref().is_some_and(|u| u.scheme() == "file") {
         return None;
     }
-    let host = if ssh { ssh_hostname(host) } else { host.to_owned() }.to_ascii_lowercase();
+    let host = if ssh && resolve_ssh { ssh_hostname(host) } else { host.to_owned() }.to_ascii_lowercase();
     let host = if host == "ssh.github.com" {
         "github.com"
     } else {
@@ -309,11 +309,27 @@ pub(in crate::gateway) fn refresh_origins(g: &mut Gateway, stop: Arc<std::sync::
 }
 
 pub(crate) fn origin_key(home: &Path, raw: &str) -> Option<String> {
-    normalize_origin(raw).map(|origin| canonical_origin(home, origin))
+    normalize_origin(raw, true).map(|origin| canonical_origin(home, origin))
 }
 
 pub(super) fn raw_origin(directory: &Path) -> Option<String> {
-    normalize_origin(&git(directory, &["remote", "get-url", "origin"])?)
+    normalize_origin(&git(directory, &["remote", "get-url", "origin"])?, true)
+}
+
+pub(super) fn discovery_origin(directory: &Path) -> Option<String> {
+    use gix::config::{File, Source, file::Metadata};
+    let git = directory.join(".git");
+    if !git.symlink_metadata().ok()?.is_dir() {
+        return None;
+    }
+    let path = git.join("config");
+    if sessions::paths::requires_user_access(&path) {
+        return None;
+    }
+    let bytes = metadata(&path, 1 << 20).ok()?;
+    let config = File::from_bytes_no_includes(&bytes, Metadata::from(Source::Local), Default::default()).ok()?;
+    let remote = config.string("remote.origin.url")?;
+    normalize_origin(std::str::from_utf8(&remote).ok()?, false)
 }
 
 pub(in crate::gateway) fn origin(directory: &Path) -> Option<String> {

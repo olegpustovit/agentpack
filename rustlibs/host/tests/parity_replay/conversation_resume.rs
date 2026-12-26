@@ -42,6 +42,8 @@ readline.createInterface({input: process.stdin}).on('line', async line => {
     let result = {};
     switch (method) {
     case 'initialize':
+        // Stands for a tool server such as Playwright's, started by the agent.
+        require('node:child_process').spawn('sleep', ['60'], {stdio: 'ignore'});
         result = {protocolVersion: 1, agentCapabilities: {loadSession: true}};
         break;
     case 'session/new':
@@ -212,6 +214,14 @@ fn idle_agent_load_after_sleep_and_gateway_restart(harness: &str, adapter: &str,
     );
     sql(&mut db, "DELETE FROM agent_tasks WHERE id='idle-open-task'");
     await_state(&mut db, 1, 1);
+    // The whole process group went with the agent, not only the adapter.
+    let group = fs::read_to_string(project.join("adapter-pids")).unwrap();
+    let group = nix::unistd::Pid::from_raw(group.trim().parse().unwrap());
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while nix::sys::signal::killpg(group, None).is_ok() {
+        assert!(Instant::now() < deadline, "a tool server outlived its sleeping agent");
+        std::thread::sleep(Duration::from_millis(5));
+    }
     let started = Instant::now();
     let next = post(&prompt_path, json!({"text":"during sleep"}), "idle-race");
     let node_path = replay.home.join("network/node.json");

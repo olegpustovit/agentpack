@@ -165,7 +165,7 @@ impl Change {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Replication {
     log: Option<mpsc::SyncSender<log::Job>>,
     pub(super) moves: moves::Moves,

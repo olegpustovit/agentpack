@@ -1,6 +1,8 @@
 use super::*;
-use crate::state::take_cell;
+use crate::state::{obs::Event, take_cell};
 use serde::{Deserialize, Serialize};
+use std::sync::{atomic::AtomicUsize, mpsc, Mutex};
+use worker_conversation::{DispatchSlot, WorkerRecord};
 
 const UNAVAILABLE: Failure = (500, "replicated state unavailable");
 const NOT_FOUND: Failure = (404, "session not found");
@@ -20,68 +22,146 @@ const VISIBLE: &str = concat!(
 );
 
 pub(super) fn list(g: &mut Gateway, request: Request, call: &Call) {
-    if call.arg("history") == Some("1") {
-        return call.finish(request, read(g, call).map(json_response));
+    let sessions = g.sessions.clone();
+    let replication = g.replication.clone();
+    if call.arg("history") == Some("1") || call.params.get("id").is_some() {
+        return call.read_state(g, request, move |db, _, call| {
+            read(db, &sessions, &replication, call).map(json_response)
+        });
     }
-    let listing = (|| {
-        let viewer = account(g.db, call)?;
-        let local = mesh::node_id(g.db)?;
-        let mut rows = recent(
-            g.db,
-            &local,
-            &viewer.incarnation,
-            call.arg("node").unwrap_or_default(),
-            call.arg("directory").unwrap_or_default(),
-        )?;
+    let active = sessions.session_lists.clone();
+    let event = Arc::clone(&g.logs.hook.current.borrow());
+    let respond = call.responder();
+    call.read_state_then(
+        g,
+        request,
+        move |db, home, call| list_recent(db, home, &sessions, &replication, call),
+        move |request, listing| {
+            let RecentList { mut rows, crew, workers } = match listing {
+                Ok(listing) => listing,
+                Err(failure) => return respond(request, Err(failure)),
+            };
+            if workers.is_empty() {
+                return respond(request, render_list(&rows, crew.as_deref()));
+            }
+            probe_list(&active, &event, move |probe| {
+                if probe {
+                    refresh_terminals(&mut rows, workers);
+                }
+                respond(request, render_list(&rows, crew.as_deref()));
+            });
+        },
+    );
+}
+
+struct RecentList {
+    rows: Vec<SessionRow>,
+    crew: Option<Vec<SessionRow>>,
+    workers: Vec<(usize, WorkerRecord)>,
+}
+
+fn list_recent(
+    db: &mut Handle,
+    home: &std::path::Path,
+    sessions: &sessions::Sessions,
+    replication: &replication::Replication,
+    call: &Call,
+) -> Result<RecentList, Failure> {
+    let (mut rows, crew, local) = transaction(db, false, |db| {
+        let viewer = account(db, call)?;
+        let local = mesh::node_id(db)?;
+        let directory = call.arg("directory").unwrap_or_default();
+        let node = call.arg("node").filter(|node| !node.is_empty())
+            .unwrap_or(if directory.is_empty() { "" } else { &local });
+        let mut rows = recent(db, &local, &viewer.incarnation, node, directory)?;
         for row in &mut rows {
-            decorate(&g.sessions, &g.replication, &local, row);
+            decorate(sessions, replication, &local, row);
         }
-        Ok((rows, local))
-    })();
-    let (mut rows, local) = match listing {
-        Ok(listing) => listing,
-        Err(failure) => return call.finish(request, Err(failure)),
-    };
+        let crew = if call.arg("include_crew") == Some("1") {
+            let mut crew = Vec::new();
+            if viewer.owner {
+                let sql = format!("SELECT {COLUMNS} FROM sessions WHERE (hidden=0 OR closed_at>0) AND ended_at=0 AND archived_at=0
+                    AND transport='acp' AND parent_id='' AND {ACCOUNT_VISIBLE}
+                    AND json_extract(nullif(crew_link,''),'$.turn_chat')=1
+                    AND (?2='' OR node_id=?2)
+                    AND (?3='' OR directory=?3 OR worktree_of=?3 OR (worktree_of='' AND definition_root=?3))");
+                let params: &[&[u8]] = &[&text_param(&viewer.incarnation), &text_param(node), &text_param(directory)];
+                query_rows(db, &sql, params, &local, |mut row, _| {
+                    if row.readable(&viewer) && in_directory(&row, directory) {
+                        decorate(sessions, replication, &local, &mut row);
+                        crew.push(row);
+                    }
+                })?;
+            }
+            Some(crew)
+        } else {
+            None
+        };
+        Ok((rows, crew, local))
+    })?;
     let mut workers = Vec::new();
     for (index, row) in rows.iter_mut().enumerate() {
         if row.node_id == local && row.transport != "acp" {
             row.state.running = false;
             if row.ended_at.is_none() {
-                if let Ok(Some(worker)) = sessions::worker_record(g.archive.home, &row.id) {
+                if let Ok(Some(worker)) = sessions::worker_record(home, &row.id) {
                     workers.push((index, worker));
                 }
             }
         }
     }
-    if workers.is_empty() {
-        return call.finish(request, render(&rows).map(json_response));
-    }
-    let Some(slot) = worker_conversation::DispatchSlot::take(&g.sessions.session_lists, 4) else {
-        return call.finish(request, render(&rows).map(json_response));
+    Ok(RecentList { rows, crew, workers })
+}
+
+pub(super) fn probe_list<F>(active: &Arc<AtomicUsize>, event: &Mutex<Event>, work: F)
+where
+    F: FnOnce(bool) + Send + 'static,
+{
+    let Some(slot) = DispatchSlot::take(active, 4) else {
+        return work(false);
     };
-    if std::thread::Builder::new()
+    // Hand off the reply only after the thread starts so startup failure can still answer.
+    let (send, receive) = mpsc::sync_channel::<F>(1);
+    let started = std::thread::Builder::new()
         .name("session-list".into())
         .spawn(move || {
             let _slot = slot;
-            refresh_terminals(&mut rows, workers);
-            let reply = render(&rows)
-                .map(json_response)
-                .unwrap_or_else(|(status, message)| error(status, message));
-            let reply = http::conditional(&request, reply);
-            http::respond(request, reply);
-        })
-        .is_err()
-    {
-        g.logs.hook.fail_msg("could not start session listing");
-    }
+            if let Ok(work) = receive.recv() {
+                work(true);
+            }
+        });
+    let work = match started {
+        Ok(_) => match send.send(work) {
+            Ok(()) => return,
+            Err(failure) => failure.0,
+        },
+        Err(_) => work,
+    };
+    event.lock().unwrap().fail("could not start session listing");
+    work(false);
 }
 
-pub(super) fn read(g: &mut Gateway, call: &Call) -> Result<String, Failure> {
+fn render_list(rows: &[SessionRow], crew: Option<&[SessionRow]>) -> Result<Reply, Failure> {
+    #[derive(Serialize)]
+    struct List<'a> {
+        sessions: &'a [SessionRow],
+        crew: &'a [SessionRow],
+    }
+    match crew {
+        Some(crew) => render(&List { sessions: rows, crew }),
+        None => render(&rows),
+    }.map(json_response)
+}
+
+fn read(
+    db: &mut Handle,
+    sessions: &sessions::Sessions,
+    replication: &replication::Replication,
+    call: &Call,
+) -> Result<String, Failure> {
     let argument = |key| call.arg(key).unwrap_or_default();
     let id = call.params.get("id");
-    let sessions = &g.sessions;
-    let replication = &g.replication;
-    transaction(g.db, false, |db| {
+    transaction(db, false, |db| {
         let viewer = account(db, call)?;
         let local = mesh::node_id(db)?;
         if let Some(id) = id {
@@ -183,11 +263,7 @@ fn recent(
     directory: &str,
 ) -> Result<Vec<SessionRow>, Failure> {
     let viewer = text_param(incarnation);
-    let node = text_param(if node.is_empty() && !directory.is_empty() {
-        local
-    } else {
-        node
-    });
+    let node = text_param(node);
     let folder = text_param(directory);
     let mut params = vec![viewer.as_slice(), node.as_slice()];
     let scope = format!("hidden=0 AND {VISIBLE} AND (?2='' OR node_id=?2)");
@@ -217,33 +293,25 @@ fn recent(
     };
     let mut rows = Vec::new();
     query_rows(db, &sql, &params, local, |row, _| {
-        if directory.is_empty()
-            || row.directory == directory
-            || row.worktree_of == directory
-            || legacy_worktree(&row.directory)
-        {
+        if in_directory(&row, directory) {
             rows.push(row);
         }
     })?;
     Ok(rows)
 }
 
-fn legacy_worktree(path: &str) -> bool {
-    let parts: Vec<_> = path.split(['/', '\\']).collect();
-    parts.windows(3).any(|p| {
-        p[0] == "worktrees"
-            && p[1].len() == 16
-            && !p[2].is_empty()
-            && p[1]
-                .bytes()
-                .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+fn in_directory(row: &SessionRow, directory: &str) -> bool {
+    if directory.is_empty() || row.directory == directory || row.worktree_of == directory {
+        return true;
+    }
+    let parts = || row.directory.split(['/', '\\']);
+    parts().zip(parts().skip(1)).zip(parts().skip(2)).any(|((base, id), name)| {
+        base == "worktrees" && id.len() == 16 && !name.is_empty()
+            && id.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
     })
 }
 
-fn refresh_terminals(
-    rows: &mut [SessionRow],
-    workers: Vec<(usize, worker_conversation::WorkerRecord)>,
-) {
+fn refresh_terminals(rows: &mut [SessionRow], workers: Vec<(usize, WorkerRecord)>) {
     std::thread::scope(|scope| {
         let requests: Vec<_> = workers
             .into_iter()
@@ -691,4 +759,49 @@ pub(super) struct WaitItem {
     until: i64,
     #[serde(skip_serializing_if = "String::is_empty")]
     peer: String,
+}
+
+#[cfg(test)]
+#[test]
+fn combined_session_list_only_exposes_the_viewers_crew_chats() {
+    use std::path::Path;
+
+    let Some(lib) = std::env::var_os("AGENTPACK_RUST_DB") else { return };
+    let library = libraries::open_test_lib(Path::new(&lib), "libap_db").unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let mut db = state::bootstrap::open(home.path(), &library).unwrap();
+    state::execute(&mut db, DB_EXEC, &[br#"
+        UPDATE local_node SET node_id='desk';
+        INSERT INTO sessions(id,node_id,transport,directory,started_by,crew_link) VALUES
+          ('ordinary','desk','acp','/project','',''),
+          ('own-turn','desk','acp','/project','{"kind":"browser","user":"owner@example.com","incarnation":"owner"}',
+            '{"turn_chat":true,"agent_id":"agent","thread_id":"thread"}'),
+          ('old-owner-turn','desk','acp','/project','{"kind":"browser","user":"owner@example.com","incarnation":"older"}',
+            '{"turn_chat":true,"agent_id":"agent","thread_id":"thread"}'),
+          ('other-folder-turn','desk','acp','/other','{"kind":"browser","user":"owner@example.com","incarnation":"owner"}',
+            '{"turn_chat":true,"agent_id":"agent","thread_id":"thread"}');
+    "#]).unwrap();
+    let (route, params) = routes::ROUTER.lookup("GET", "/api/sessions").unwrap();
+    let mut call = Call {
+        route, params, query: vec![("directory".into(), "/project".into())],
+        caller: Caller::Mcp, peer: None, hash: None,
+        actor: Some(mcp::Actor { owner: true, email: "owner@example.com".into(), incarnation: "owner".into(), ..Default::default() }),
+    };
+    let sessions = sessions::Sessions::default();
+    let replication = replication::Replication::default();
+    let read = |db: &mut Handle, call: &Call| -> Value {
+        let listing = list_recent(db, home.path(), &sessions, &replication, call).unwrap();
+        let reply = render_list(&listing.rows, listing.crew.as_deref()).unwrap();
+        serde_json::from_reader(reply.into_reader()).unwrap()
+    };
+    let plain = read(&mut db, &call);
+    assert_eq!(plain.as_array().unwrap().len(), 1);
+    assert_eq!(plain[0]["id"], "ordinary");
+    call.query.push(("include_crew".into(), "1".into()));
+    let combined = read(&mut db, &call);
+    assert_eq!(combined["sessions"], plain);
+    assert_eq!(combined["crew"].as_array().unwrap().len(), 1);
+    assert_eq!(combined["crew"][0]["id"], "own-turn");
+    call.actor.as_mut().unwrap().owner = false;
+    assert_eq!(read(&mut db, &call)["crew"], serde_json::json!([]));
 }

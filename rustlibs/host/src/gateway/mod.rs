@@ -38,7 +38,7 @@ pub(crate) mod push;
 mod update;
 
 use crate::state::{
-    accounts, bound_rows, current_schema, db_string, execute, integer, take, take_integer,
+    self, accounts, bound_rows, current_schema, db_string, execute, integer, take, take_integer,
     text_param, DB_EXEC, DB_PREPARE,
 };
 use crate::libraries::{self, Handle};
@@ -155,13 +155,20 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
         println!("{origin}");
     }
     let hub = events::Hub::new(&home, logs.hook.logs());
+    let state_path = home.join("state.db");
+    let readers = http::StateReaders::start(move || {
+        let library = libraries::load_pinned("db")?;
+        state::open_plain_read_only(&library, &state_path)
+    }).map_err(|error| error.to_string())?;
     let mut gateway = Gateway {
+        readers,
         replication: replication::start(&mut db, &home, managed, &logs, mesh.sender.clone(), hub.clone())?,
         db: &mut db,
         mesh,
         diagnostics: Some(Box::new(logs.hook.clone())),
         logs,
         project_omp: Default::default(),
+        package_catalog: Default::default(),
         host: &host,
         origin: &origin,
         lifecycle: lifecycle.as_ref(),
@@ -247,6 +254,7 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
             gateway.replication.caught_up(false),
         );
     }
+    let _catalog_refresh = projects::spawn_catalog_refresh(&gateway);
     mcp::tasks::spawn(&mut gateway);
     let stopping = || {
         lifecycle
@@ -277,12 +285,14 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
 }
 
 struct Gateway<'a> {
+    readers: http::StateReaders,
     replication: replication::Replication,
     mesh: mesh::Mesh,
     db: &'a mut Handle,
     diagnostics: Option<Box<dyn http::Diagnostics>>,
     logs: diagnostics::Logs,
     project_omp: projects::Settings,
+    package_catalog: Arc<projects::PackageCatalog>,
     host: &'a str,
     origin: &'a str,
     lifecycle: Option<&'a lifecycle::Lifecycle>,
@@ -375,10 +385,6 @@ fn logout(g: &mut Gateway, request: &mut Request, call: &Call) -> Result<Reply, 
         g.events.emit(events::Message::topic("auth"));
     }
     Ok(reply)
-}
-
-fn sessions(g: &mut Gateway, _: &mut Request, call: &Call) -> Result<Reply, Failure> {
-    saved_sessions::read(g, call).map(json_response)
 }
 
 fn conversation_page(g: &mut Gateway, request: Request, call: &Call) {

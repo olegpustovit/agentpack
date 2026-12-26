@@ -31,10 +31,14 @@ impl Queries {
     pub const CREW_PROGRESS: Self = Self(1 << 16);
     pub const PACKAGES: Self = Self(1 << 17);
     pub const ALL: Self = Self((Self::PACKAGES.0 << 1) - 1 - Self::SIGNED_OUT.0);
-    const SIGNED_OUT: Self = Self(32);
+    pub const SIGNED_OUT: Self = Self(32);
 
     pub const fn union(self, other: Self) -> Self {
         Self(self.0 | other.0)
+    }
+
+    pub fn without(self, queries: Self) -> Self {
+        Self(self.0 & !queries.0)
     }
 
     pub fn contains(self, kind: Self) -> bool {
@@ -198,6 +202,36 @@ impl EventStream {
             }
         }
         Ok(None)
+    }
+}
+
+#[derive(Default)]
+pub struct SessionRefresh {
+    last_change: Option<Instant>,
+    next: Option<Instant>,
+    pending: bool,
+}
+
+impl SessionRefresh {
+    pub fn poll(&mut self, now: Instant, changed: bool) -> bool {
+        const WINDOW: Duration = Duration::from_millis(250);
+        if changed {
+            if self.last_change.is_none_or(|last| now - last >= WINDOW) {
+                self.next = Some(now);
+            }
+            self.last_change = Some(now);
+            self.pending = true;
+        }
+        if self.deadline().is_some_and(|due| now >= due) {
+            self.pending = false;
+            self.next = Some(now + WINDOW);
+            return true;
+        }
+        false
+    }
+
+    pub fn deadline(&self) -> Option<Instant> {
+        self.next.filter(|_| self.pending)
     }
 }
 
@@ -412,6 +446,22 @@ pub fn refetch(client: &mut Client, queries: Queries, publish: &mut dyn FnMut(Up
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn session_burst_refreshes_at_once_and_combines_the_remaining_changes() {
+        let mut refresh = SessionRefresh::default();
+        let start = Instant::now();
+        assert!(refresh.poll(start, true));
+        let mut requests = 1;
+        for ms in 1..100 {
+            requests += usize::from(refresh.poll(start + Duration::from_millis(ms), true));
+        }
+        assert!(!refresh.poll(start + Duration::from_millis(249), false));
+        requests += usize::from(refresh.poll(start + Duration::from_millis(250), false));
+        assert_eq!(requests, 2);
+        assert_eq!(refresh.deadline(), None);
+        assert!(refresh.poll(start + Duration::from_millis(350), true));
+    }
 
     #[test]
     fn events_backoff_with_injected_time() {

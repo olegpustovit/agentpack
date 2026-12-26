@@ -101,6 +101,10 @@ impl App {
         Theme::read_fonts(|path| std::fs::read(path).ok());
         let mut ui = Ui::new(&Theme::ui_desc()).map_err(|error| error.to_string())?;
         theme.apply(&mut ui).map_err(|e| e)?;
+        // Emoji and the scripts the bundled faces lack.
+        // shortcut: not on iOS, whose emoji images are in Apple's own `emjc` format and would draw as blanks; enable once pxui reads it.
+        #[cfg(not(target_os = "ios"))]
+        let _ = ui.text_service().enable_system_fonts();
         #[cfg(target_os = "macos")]
         let mut graphics = Graphics::open_direct(window, &mut ui).map_err(|error| error.to_string())?;
         #[cfg(not(target_os = "macos"))]
@@ -344,7 +348,7 @@ impl App {
         });
         shell.project.perf_fixture(section);
         if section == app_ui::shell::project::Section::Packages {
-            shell.navigate(app_ui::parse("/sessions/project/fixture-desk/%2Ffixture%2Fagentpack?install=1").unwrap());
+            shell.navigate(app_ui::parse("/sessions/project/fixture-desk/%2Ffixture%2Fagentpack?install=1&find=fi").unwrap());
         }
     }
 
@@ -951,7 +955,7 @@ impl App {
             }
             _ => None,
         };
-        let session_changed = runtime.select(&mut self.ui, selected);
+        let session_changed = runtime.select(&mut self.ui, &mut self.store, selected);
         if session_changed {
             self.live_view.select(runtime.selected.as_ref());
             self.redraw = true;
@@ -1004,7 +1008,11 @@ impl App {
                 self.store = Store::default();
                 self.live_view.clear();
                 self.crew_view.clear();
-                self.app.shell_mut().sessions_changed();
+                let shell = self.app.shell_mut();
+                shell.new_sheet.reset();
+                shell.new_sheet.sync(&shell.route);
+                shell.project.connect();
+                shell.sessions_changed();
             }
             if let Some((setup, status, mut ready)) = ready {
                 let route = connection.destination.take().unwrap_or_else(|| self.app.shell().route.clone());

@@ -12,7 +12,7 @@ mod turns;
 mod wakes;
 mod write;
 
-pub(super) use agents::{detail as agent_detail, list as agents};
+pub(super) use agents::{create as agents, detail as agent_detail, list as read_agents};
 pub(super) use builds::serve as start_build;
 pub(super) use relay::spawn as spawn_relay;
 pub(super) use steer::post as post_item;
@@ -20,7 +20,7 @@ pub(super) use tell::mcp_tell;
 pub(super) use tools::{mcp_build, mcp_tool};
 pub(super) use turns::{progress, spawn as spawn_turns, Dispatcher};
 pub(super) use wakes::{
-    detail as wake_detail, list as wakes, run as wake_run, runs as wake_runs,
+    create as wakes, detail as wake_detail, list as read_wakes, run as wake_run, runs as wake_runs,
     spawn_scheduler as spawn_wakes, Signal as WakeSignal,
 };
 
@@ -64,10 +64,11 @@ const TURN: &str = "SELECT id,agent_id,trigger_seq,execution FROM crew_turns
 const PAGE: i64 = 200;
 
 pub(super) fn list(g: &mut Gateway, request: &mut Request, call: &Call) -> Result<Reply, Failure> {
-    if *request.method() == Method::Post {
-        return respond(write::save(g.db, request, call, None).map(Some));
-    }
-    read(g.db, call, |db, account| {
+    respond(write::save(g.db, request, call, None).map(Some))
+}
+
+pub(super) fn read_threads(db: &mut Handle, _: &std::path::Path, call: &Call) -> Result<Reply, Failure> {
+    read(db, call, |db, account| {
         #[derive(Serialize)]
         struct List {
             threads: Vec<Thread>,
@@ -100,21 +101,22 @@ pub(super) fn thread_detail(
             g.turns.notify();
             reply
         }
-        _ => read(g.db, call, |db, account| {
-            let mut thread = thread(db, account, &text_param(&id))?;
-            thread.enrich(db, account)?;
-            render(&thread)
-        }),
+        _ => Err(INVALID),
     }
 }
 
-pub(super) fn thread_items(
-    g: &mut Gateway,
-    _: &mut Request,
-    call: &Call,
-) -> Result<Reply, Failure> {
+pub(super) fn read_thread(db: &mut Handle, _: &std::path::Path, call: &Call) -> Result<Reply, Failure> {
     let id = call.param("id")?;
-    read(g.db, call, |db, account| {
+    read(db, call, |db, account| {
+        let mut thread = thread(db, account, &text_param(&id))?;
+        thread.enrich(db, account)?;
+        render(&thread)
+    })
+}
+
+pub(super) fn thread_items(db: &mut Handle, _: &std::path::Path, call: &Call) -> Result<Reply, Failure> {
+    let id = call.param("id")?;
+    read(db, call, |db, account| {
         items(db, account, &text_param(&id), &call.query)
     })
 }
@@ -187,11 +189,11 @@ pub(super) fn stop(g: &mut Gateway, request: &mut Request, call: &Call) -> Resul
 }
 
 pub(super) fn turn_receipt(
-    g: &mut Gateway,
-    _: &mut Request,
+    db: &mut Handle,
+    _: &std::path::Path,
     call: &Call,
 ) -> Result<Reply, Failure> {
-    read(g.db, call, |db, account| {
+    read(db, call, |db, account| {
         receipt(
             db,
             account,
@@ -238,26 +240,34 @@ pub(super) fn owner(g: &mut Gateway, call: &Call, request: &Request) -> Option<S
 pub(super) fn blob(g: &mut Gateway, request: &mut Request, call: &Call) -> Result<Reply, Failure> {
     use worker::conversation::blobs;
     let id = call.param("id")?;
-    let found = transaction(g.db, false, |db| {
-        let account = account(db, call)?;
-        let node = write::local_node(db)?;
-        write::local_thread(db, &account, &text_param(&id), &node).map(|_| ())
-    });
-    if let Err(failure) = found {
+    if let Err(failure) = authorize_blob(g.db, call, &id) {
         return respond(Err(failure));
     }
     let dir = blob_dir(g.archive.home, &id)?;
-    if *request.method() != Method::Post {
-        let missing = (404, "blob not found");
-        let sha = blobs::sha(&call.param("sha")?).ok_or(missing)?;
-        return blobs::load(&dir, &sha)
-            .map(blobs::response)
-            .map_err(|_| missing);
-    }
     let data = blobs::receive(request)?;
     crate::state::obs::store::private_dir(&dir).map_err(|_| (400, "could not store blob"))?;
     let saved = blobs::keep(&dir, &data)?;
     Ok(json_response(format!("{saved}\n")))
+}
+
+pub(super) fn read_blob(db: &mut Handle, home: &std::path::Path, call: &Call) -> Result<Reply, Failure> {
+    use worker::conversation::blobs;
+    let id = call.param("id")?;
+    if let Err(failure) = authorize_blob(db, call, &id) {
+        return respond(Err(failure));
+    }
+    let dir = blob_dir(home, &id)?;
+    let missing = (404, "blob not found");
+    let sha = blobs::sha(&call.param("sha")?).ok_or(missing)?;
+    blobs::load(&dir, &sha).map(blobs::response).map_err(|_| missing)
+}
+
+fn authorize_blob(db: &mut Handle, call: &Call, id: &str) -> Result<(), Failure> {
+    transaction(db, false, |db| {
+        let account = account(db, call)?;
+        let node = write::local_node(db)?;
+        write::local_thread(db, &account, &text_param(id), &node).map(|_| ())
+    })
 }
 
 fn blob_dir(home: &std::path::Path, thread: &str) -> Result<std::path::PathBuf, Failure> {

@@ -30,6 +30,7 @@ impl Globals {
             Reply::Read(result) => self.state.loaded(result),
             Reply::Changed(result) => self.state.finish(result),
             Reply::Catalog(result) => self.search.merge(result),
+            Reply::Search { id, result } => self.search.merge_live(id, result),
             Reply::Login(server, Ok(login)) => self.logins.begin(server, login),
             Reply::Login(server, Err(refused)) => self.logins.refuse(&server.name, &refused),
             Reply::LoginChecked(id, Ok(result)) => {
@@ -547,7 +548,7 @@ mod tests {
     #[test]
     fn global_packages_add_a_pasted_source_at_once_and_say_why_it_was_refused() {
         let mut globals = loaded(Vec::new());
-        globals.search.find = "owner/repo".into();
+        globals.search.seed("owner/repo", false);
         let mut ui = frames(&mut globals, &[]);
         press(
             &mut ui,
