@@ -36,9 +36,27 @@ pub(super) fn list(g: &mut Gateway, request: Request, call: &Call) {
         for row in &mut rows {
             decorate(&g.sessions, &g.replication, &local, row);
         }
-        Ok((rows, local))
+        let crew = if call.arg("include_crew") == Some("1") {
+            let mut crew = Vec::new();
+            if viewer.owner {
+                let sql = format!("SELECT {COLUMNS} FROM sessions WHERE (hidden=0 OR closed_at>0) AND ended_at=0 AND archived_at=0
+                    AND transport='acp' AND parent_id='' AND {ACCOUNT_VISIBLE}
+                    AND json_extract(nullif(crew_link,''),'$.turn_chat')=1
+                    AND (?2='' OR node_id=?2)");
+                query_rows(g.db, &sql, &[&text_param(&viewer.incarnation), &text_param(call.arg("node").unwrap_or_default())], &local, |mut row, _| {
+                    if row.readable(&viewer) {
+                        decorate(&g.sessions, &g.replication, &local, &mut row);
+                        crew.push(row);
+                    }
+                })?;
+            }
+            Some(crew)
+        } else {
+            None
+        };
+        Ok((rows, crew, local))
     })();
-    let (mut rows, local) = match listing {
+    let (mut rows, crew, local) = match listing {
         Ok(listing) => listing,
         Err(failure) => return call.finish(request, Err(failure)),
     };
@@ -54,18 +72,17 @@ pub(super) fn list(g: &mut Gateway, request: Request, call: &Call) {
         }
     }
     if workers.is_empty() {
-        return call.finish(request, render(&rows).map(json_response));
+        return call.finish(request, render_list(&rows, crew.as_deref()));
     }
     let Some(slot) = worker_conversation::DispatchSlot::take(&g.sessions.session_lists, 4) else {
-        return call.finish(request, render(&rows).map(json_response));
+        return call.finish(request, render_list(&rows, crew.as_deref()));
     };
     if std::thread::Builder::new()
         .name("session-list".into())
         .spawn(move || {
             let _slot = slot;
             refresh_terminals(&mut rows, workers);
-            let reply = render(&rows)
-                .map(json_response)
+            let reply = render_list(&rows, crew.as_deref())
                 .unwrap_or_else(|(status, message)| error(status, message));
             let reply = http::conditional(&request, reply);
             http::respond(request, reply);
@@ -74,6 +91,18 @@ pub(super) fn list(g: &mut Gateway, request: Request, call: &Call) {
     {
         g.logs.hook.fail_msg("could not start session listing");
     }
+}
+
+fn render_list(rows: &[SessionRow], crew: Option<&[SessionRow]>) -> Result<Reply, Failure> {
+    #[derive(Serialize)]
+    struct List<'a> {
+        sessions: &'a [SessionRow],
+        crew: &'a [SessionRow],
+    }
+    match crew {
+        Some(crew) => render(&List { sessions: rows, crew }),
+        None => render(&rows),
+    }.map(json_response)
 }
 
 pub(super) fn read(g: &mut Gateway, call: &Call) -> Result<String, Failure> {

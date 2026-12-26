@@ -6,11 +6,11 @@ use app_core::auth::TokenStorage;
 use app_core::chat_controls::Operation;
 use app_core::client::{Client, Error, ErrorKind};
 use app_core::conversation::{ConversationWorker, Wake};
-use app_core::events::{self, Backoff, EventStop, EventsWorker, Queries, StreamState, Update, Updates};
+use app_core::events::{self, Backoff, EventStop, EventsWorker, Queries, SessionRefresh, StreamState, Update, Updates};
 #[cfg(test)]
 use app_core::gateway::Gateway;
 use app_core::intents::{Id, Kind as IntentKind, Queue, id_hex};
-use app_core::notify::{Kind, Notifications, notification_rows};
+use app_core::notify::{Kind, Notifications, legacy_crew_rows};
 use app_core::snapshot::CachedChat;
 use app_core::store::SessionRow;
 use std::collections::BTreeMap;
@@ -257,7 +257,7 @@ impl NetWorker {
                     if window.revision.load(Ordering::Acquire) != revision {
                         continue;
                     }
-                    let due = [network.snapshot_at, network.notice_at, network.moving.as_ref().map(|moving| moving.next), network.prompt_due(), network.outbox_retry.as_ref().map(|retry| retry.next)]
+                    let due = [network.snapshot_at, network.notice_at, network.session_refresh.deadline(), network.moving.as_ref().map(|moving| moving.next), network.prompt_due(), network.outbox_retry.as_ref().map(|retry| retry.next)]
                         .into_iter()
                         .flatten()
                         .min();
@@ -503,6 +503,8 @@ struct Network {
     chats: Vec<CachedChat>,
     snapshot_at: Option<Instant>,
     notice_rows: Vec<SessionRow>,
+    session_refresh: SessionRefresh,
+    sessions_changed: bool,
     notifications: Notifications,
     notice_at: Option<Instant>,
     system_page: Option<SystemPage>,
@@ -528,6 +530,8 @@ impl Network {
             chats,
             snapshot_at: None,
             notice_rows: Vec::new(),
+            session_refresh: SessionRefresh::default(),
+            sessions_changed: false,
             notifications: Notifications::default(),
             notice_at: None,
             system_page: None,
@@ -695,6 +699,7 @@ impl Network {
         self.events = None;
         self.event_state = None;
         self.dirty.take();
+        self.session_refresh = SessionRefresh::default();
         if visible && self.client.auth() == Auth::SignedIn {
             match EventsWorker::start(&self.client, self.dirty.clone()) {
                 Ok(events) => self.events = Some(events),
@@ -734,7 +739,7 @@ impl Network {
                 let changed = result.is_ok();
                 publish(Message::Visibility(change, result));
                 if changed {
-                    self.refresh_sessions(publish);
+                    self.sessions_changed = true;
                 }
             }
             Command::Checkout(target, inspect) => {
@@ -1070,11 +1075,35 @@ impl Network {
     fn finish_session_action(&mut self, command: SessionCommand, result: Result<ActionResult, Error>, publish: &dyn Fn(Message)) {
         let changed = result.is_ok();
         publish(Message::SessionChanged(command, result));
-        if changed { self.refresh_sessions(publish); }
+        if changed { self.sessions_changed = true; }
     }
 
     fn refresh_sessions(&mut self, publish: &dyn Fn(Message)) {
-        let update = Update::Sessions(self.client.sessions());
+        let update = match self.client.sessions_with_crew() {
+            Ok((sessions, crew)) => {
+                let crew = match crew {
+                    Some(crew) => Ok(crew),
+                    None => legacy_crew_rows(&mut self.client, &sessions),
+                };
+                match crew {
+                    Ok(crew) => {
+                        self.notice_rows = crew;
+                        self.notice_at = Some(Instant::now());
+                    }
+                    Err(error) if error.kind == ErrorKind::SignedOut => {
+                        self.signed_out();
+                        return publish(Message::Refresh(Update::SignedOut));
+                    }
+                    Err(_) => {}
+                }
+                Update::Sessions(Ok(sessions))
+            }
+            Err(error) if error.kind == ErrorKind::SignedOut => {
+                self.signed_out();
+                return publish(Message::Refresh(Update::SignedOut));
+            }
+            Err(error) => Update::Sessions(Err(error)),
+        };
         if self.refresh.changed(&update) {
             self.snapshot_at.get_or_insert_with(Instant::now);
             publish(Message::Refresh(update));
@@ -1112,6 +1141,8 @@ impl Network {
         self.chats.clear();
         self.snapshot_at = None;
         self.notice_rows.clear();
+        self.session_refresh = SessionRefresh::default();
+        self.sessions_changed = false;
         self.notice_at = None;
         self.notifications = Notifications::default();
         self.system_page = None;
@@ -1127,12 +1158,18 @@ impl Network {
             }
         }
         let topics = self.dirty.take();
-        if self.visible && topics != Queries::default() {
+        let visible = self.visible;
+        let changed = std::mem::take(&mut self.sessions_changed) || visible && topics.contains(Queries::SESSIONS);
+        if self.client.auth() == Auth::SignedIn && !topics.contains(Queries::SIGNED_OUT)
+            && self.session_refresh.poll(Instant::now(), changed)
+        {
+            self.refresh_sessions(publish);
+        }
+        if visible && self.client.auth() == Auth::SignedIn && topics != Queries::default() {
             let mut signed_out = false;
-            events::refetch(&mut self.client, topics, &mut |update| {
+            events::refetch(&mut self.client, topics.without(Queries::SESSIONS), &mut |update| {
                 let changed = self.refresh.changed(&update);
                 match &update {
-                    Update::Sessions(Ok(_)) if changed => { self.snapshot_at.get_or_insert_with(Instant::now); }
                     Update::Status(Ok(status)) if status.authenticated => {
                         self.account.clone_from(&status.email)
                     }
@@ -1145,20 +1182,6 @@ impl Network {
             });
             if signed_out {
                 self.signed_out();
-            } else if topics.contains(Queries::SESSIONS) {
-                if let Some(sessions) = &self.refresh.sessions {
-                    match notification_rows(&mut self.client, sessions.clone()) {
-                        Ok(rows) => {
-                            self.notice_rows = rows;
-                            self.notice_at = Some(Instant::now());
-                        }
-                        Err(error) if error.kind == ErrorKind::SignedOut => {
-                            self.signed_out();
-                            publish(Message::Refresh(Update::SignedOut));
-                        }
-                        Err(_) => {}
-                    }
-                }
             }
             if !signed_out && topics.contains(Queries::CHECKOUT) { publish(Message::CheckoutDirty); }
             if !signed_out {
@@ -1186,7 +1209,7 @@ impl Network {
                 .as_millis() as i64;
             self.notice_at = self
                 .notifications
-                .observe(&self.notice_rows, ms, &mut |row, kind| {
+                .observe(self.refresh.sessions.iter().flatten().chain(&self.notice_rows), ms, &mut |row, kind| {
                     publish(Message::Notice(
                         ChatKey::from_row(row),
                         kind,
@@ -1813,7 +1836,8 @@ mod tests {
         let sessions =
             format!(r#"[{{"id":"chat","node_id":"desk","transport":"acp","name":"{name}"}}]"#);
         for (path, body) in [
-            ("/api/sessions", sessions.as_str()),
+            ("/api/sessions?include_crew=1", sessions.as_str()),
+            ("/api/crew/threads", r#"{"threads":[]}"#),
             ("/api/projects", "[]"),
             (
                 "/api/status",
@@ -1821,7 +1845,6 @@ mod tests {
             ),
             ("/api/nodes", "[]"),
             ("/api/limits?cached=1", r#"{"limits":[]}"#),
-            ("/api/crew/threads", r#"{"threads":[]}"#),
         ] {
             answer(incoming(server, path).0, "200 OK", body);
         }
@@ -1833,8 +1856,8 @@ mod tests {
         let gateway = Gateway::new(&format!("http://{}", server.local_addr().unwrap()), "", "test").unwrap();
         let worker = thread::spawn(move || {
             for name in ["Original", "Original", "Renamed"] {
-                let (wire, _, _) = incoming(&server, "/api/sessions");
-                answer(wire, "200 OK", &format!(r#"[{{"id":"chat","name":"{name}"}}]"#));
+                let (wire, _, _) = incoming(&server, "/api/sessions?include_crew=1");
+                answer(wire, "200 OK", &format!(r#"{{"sessions":[{{"id":"chat","name":"{name}"}}],"crew":[]}}"#));
             }
         });
         let client = Client::new(gateway, TokenStorage {
