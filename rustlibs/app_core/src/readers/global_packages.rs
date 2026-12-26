@@ -20,7 +20,7 @@ use ureq::http::Method;
 /// The target of an item that loads in every workspace.
 pub const EVERYWHERE: &str = "*";
 
-#[derive(Clone, Default, Deserialize)]
+#[derive(serde::Serialize, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct Item {
     pub id: Box<str>,
@@ -34,7 +34,7 @@ pub struct Item {
     pub scopes: BTreeMap<Box<str>, bool>,
 }
 
-#[derive(Clone, Default, Deserialize)]
+#[derive(serde::Serialize, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct Owner {
     pub key: Box<str>,
@@ -43,7 +43,7 @@ pub struct Owner {
 }
 
 /// The folder a project page reads for.
-#[derive(Clone, Default, Deserialize)]
+#[derive(serde::Serialize, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct Place {
     pub key: Box<str>,
@@ -51,7 +51,7 @@ pub struct Place {
     pub owner: Option<Box<str>>,
 }
 
-#[derive(Clone, Default, Deserialize)]
+#[derive(serde::Serialize, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct Globals {
     pub packages: Vec<Item>,

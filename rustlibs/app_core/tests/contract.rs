@@ -175,14 +175,14 @@ fn auth_contract_claim_sign_in_and_revoke() {
     assert_eq!(prior.auth(), Auth::SignedIn);
     let row = [app_core::store::SessionRow::default()];
     client
-        .write_snapshot(std::time::Instant::now(), &row, &[])
+        .write_snapshot(std::time::Instant::now(), &row, &[], &Default::default())
         .unwrap();
     assert_eq!(cache.load().unwrap().sessions.len(), 1);
     assert!(client.get("/api/sessions").is_ok());
     client.sign_out().unwrap();
     assert!(cache.load().unwrap().sessions.is_empty());
     prior
-        .write_snapshot(std::time::Instant::now(), &row, &[])
+        .write_snapshot(std::time::Instant::now(), &row, &[], &Default::default())
         .unwrap();
     assert_eq!(cache.load().unwrap().sessions.len(), 1);
     assert_eq!(
@@ -199,7 +199,7 @@ fn auth_contract_claim_sign_in_and_revoke() {
 
     client.sign_in(EMAIL, PASSWORD).unwrap();
     prior.sign_in(EMAIL, PASSWORD).unwrap();
-    client.write_snapshot(std::time::Instant::now(), &row, &[]).unwrap();
+    client.write_snapshot(std::time::Instant::now(), &row, &[], &Default::default()).unwrap();
     assert!(prior.get("/api/sessions").is_ok());
     let receipt = mutation_id().unwrap();
     let unrelated = mutation_id().unwrap();

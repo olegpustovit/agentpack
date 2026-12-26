@@ -27,7 +27,7 @@ fn str_empty(text: &str) -> bool {
     text.is_empty()
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Clone, Serialize, Default, Deserialize)]
 #[serde(default)]
 pub struct App {
     pub name: Box<str>,
@@ -37,7 +37,7 @@ pub struct App {
     pub instances: Vec<Copy>,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Clone, Serialize, Default, Deserialize)]
 #[serde(default)]
 pub struct Copy {
     pub directory: Box<str>,
@@ -47,7 +47,7 @@ pub struct Copy {
     pub instance: Instance,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Clone, Serialize, Default, Deserialize)]
 #[serde(default)]
 pub struct Instance {
     pub state: Box<str>,

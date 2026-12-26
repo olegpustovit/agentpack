@@ -187,10 +187,11 @@ impl Client {
         now: std::time::Instant,
         sessions: &[crate::store::SessionRow],
         chats: &[crate::snapshot::CachedChat],
+        views: &crate::snapshot::Views,
     ) -> io::Result<Option<std::time::Instant>> {
-        if self.token.is_some() {
+        if self.auth() == Auth::SignedIn {
             if let Some(snapshot) = self.snapshot.as_mut() {
-                return snapshot.write(now, sessions, chats);
+                return snapshot.write(now, sessions, chats, views);
             }
         }
         Ok(None)

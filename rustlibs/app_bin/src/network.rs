@@ -11,7 +11,7 @@ use app_core::events::{self, Backoff, EventStop, EventsWorker, Queries, StreamSt
 use app_core::gateway::Gateway;
 use app_core::intents::{Id, Kind as IntentKind, Queue, id_hex};
 use app_core::notify::{Kind, Notifications, notification_rows};
-use app_core::snapshot::CachedChat;
+use app_core::snapshot::{CachedChat, View, Views};
 use app_core::store::SessionRow;
 use std::collections::BTreeMap;
 use std::io;
@@ -55,6 +55,7 @@ pub(super) enum Command {
         id: Id,
     },
     Checkpoint(CachedChat),
+    RememberView(View),
     System(SystemRequest),
     History(Option<Box<str>>),
     ChatDetails(u64, ChatKey, Box<str>, bool),
@@ -502,6 +503,8 @@ struct Network {
     refresh: RefreshCache,
     chats: Vec<CachedChat>,
     snapshot_at: Option<Instant>,
+    snapshot_sessions: Vec<SessionRow>,
+    views: Views,
     notice_rows: Vec<SessionRow>,
     notifications: Notifications,
     notice_at: Option<Instant>,
@@ -512,7 +515,7 @@ struct Network {
 
 impl Network {
     fn new(client: Client, data: &std::path::Path) -> Self {
-        let chats = client.read_snapshot().unwrap_or_default().chats;
+        let snapshot = client.read_snapshot().unwrap_or_default();
         let mut network = Self {
             client,
             events: None,
@@ -525,8 +528,10 @@ impl Network {
             outbox_retry: None,
             deferred_prompts: Vec::new(),
             refresh: RefreshCache::default(),
-            chats,
+            chats: snapshot.chats,
             snapshot_at: None,
+            snapshot_sessions: snapshot.sessions,
+            views: snapshot.views,
             notice_rows: Vec::new(),
             notifications: Notifications::default(),
             notice_at: None,
@@ -772,6 +777,10 @@ impl Network {
                 }
                 publish(Message::GitChanged(target, action, result));
             }
+            Command::RememberView(view) => if self.client.auth() == Auth::SignedIn {
+                self.views.remember(view);
+                self.snapshot_at.get_or_insert_with(Instant::now);
+            },
             Command::LaunchRead(generation, node, request) => self.beside(publish, move |client, publish| {
                 let result = crate::launch::read(client, &node, &request);
                 publish(Message::LaunchRead(generation, request, result));
@@ -1110,6 +1119,8 @@ impl Network {
         self.refresh = RefreshCache::default();
         self.deferred_prompts.clear();
         self.chats.clear();
+        self.snapshot_sessions.clear();
+        self.views = Views::default();
         self.snapshot_at = None;
         self.notice_rows.clear();
         self.notice_at = None;
@@ -1132,7 +1143,18 @@ impl Network {
             events::refetch(&mut self.client, topics, &mut |update| {
                 let changed = self.refresh.changed(&update);
                 match &update {
-                    Update::Sessions(Ok(_)) if changed => { self.snapshot_at.get_or_insert_with(Instant::now); }
+                    Update::Sessions(Ok(_)) if changed => {
+                        self.snapshot_sessions = Vec::new();
+                        self.snapshot_at.get_or_insert_with(Instant::now);
+                    }
+                    Update::Nodes(Ok(rows)) if changed => {
+                        self.views.remember(View::Machines(rows.clone()));
+                        self.snapshot_at.get_or_insert_with(Instant::now);
+                    }
+                    Update::Projects(Ok(rows)) if changed => {
+                        self.views.remember(View::Recent("local".into(), rows.clone()));
+                        self.snapshot_at.get_or_insert_with(Instant::now);
+                    }
                     Update::Status(Ok(status)) if status.authenticated => {
                         self.account.clone_from(&status.email)
                     }
@@ -1172,11 +1194,10 @@ impl Network {
         self.check_move(now, publish);
         if self.snapshot_at.is_some_and(|due| due <= now) {
             self.snapshot_at = None;
-            if let Some(sessions) = &self.refresh.sessions {
-                match self.client.write_snapshot(now, sessions, &self.chats) {
-                    Ok(next) => self.snapshot_at = next,
-                    Err(_) => publish(Message::Error(ErrorKind::Storage.into())),
-                }
+            let sessions = self.refresh.sessions.as_deref().unwrap_or(&self.snapshot_sessions);
+            match self.client.write_snapshot(now, sessions, &self.chats, &self.views) {
+                Ok(next) => self.snapshot_at = next,
+                Err(_) => publish(Message::Error(ErrorKind::Storage.into())),
             }
         }
         if self.notice_at.is_some_and(|due| due <= now) {

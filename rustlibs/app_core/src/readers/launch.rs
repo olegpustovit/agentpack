@@ -86,7 +86,7 @@ fn encode_image<S: serde::Serializer>(bytes: &std::sync::Arc<Vec<u8>>, s: S) -> 
     s.serialize_str(&STANDARD.encode(bytes.as_slice()))
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Deserialize, serde::Serialize, Clone, Debug, PartialEq, Eq)]
 pub struct StartOptions {
     pub directory: Box<str>,
     pub harness: Box<str>,

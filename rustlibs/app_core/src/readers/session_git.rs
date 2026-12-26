@@ -31,7 +31,7 @@ pub struct GitStatus {
 }
 
 /// Who a chat's commits are by, and who a restart can make them by.
-#[derive(Default, Deserialize)]
+#[derive(Clone, Serialize, Default, Deserialize)]
 #[serde(default)]
 pub struct CommitsAs {
     /// Empty for the machine's own git settings.
