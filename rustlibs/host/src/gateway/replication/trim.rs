@@ -57,6 +57,7 @@ pub(super) const DUPLICATED: &str = concat!(
 const UNSEEN: i64 = 14 * 86_400_000;
 const RESCAN: i64 = 7 * 86_400_000;
 const HOUR: i64 = 3_600_000;
+pub(super) const BATCHES: usize = 200;
 
 /// Records that a peer is still around. Peers ask every few seconds: write once an hour.
 pub(super) fn seen(db: &mut Handle, peer: &str, now: i64) -> Result<(), String> {
@@ -103,7 +104,7 @@ pub(super) const FLOORS: &str = concat!(
 
 /// Trims one chunk of one origin, of what every active peer has acknowledged.
 /// Returns true when it did, so call again.
-pub(super) fn step(db: &mut Handle, now: i64) -> Result<bool, String> {
+pub(super) fn step(db: &mut Handle, now: i64, batches: usize) -> Result<bool, String> {
     atomic(db, |db| {
         // A peer never heard from gets its 14 days from the first look.
         execute(
@@ -151,8 +152,8 @@ pub(super) fn step(db: &mut Handle, now: i64) -> Result<bool, String> {
             let end = scalar(
                 db,
                 "SELECT coalesce(max(seq),?2) FROM (SELECT seq FROM sync_batches
-                 WHERE origin=?1 AND seq>?2 AND seq<=?3 ORDER BY seq LIMIT 200)",
-                &[&origin, &integer(done), &integer(through)],
+                 WHERE origin=?1 AND seq>?2 AND seq<=?3 ORDER BY seq LIMIT ?4)",
+                &[&origin, &integer(done), &integer(through), &integer(batches as i64)],
             )?;
             let trimmed = end > done;
             if trimmed {
@@ -178,8 +179,8 @@ pub(super) fn step(db: &mut Handle, now: i64) -> Result<bool, String> {
     })
 }
 
-/// The background pass: a short burst of chunks, so no writer waits long. True while more is waiting.
-pub(super) fn run(db: &mut Handle, now: i64) -> Result<bool, String> {
+/// The background pass, on its own thread: one chunk a transaction until nothing is left.
+pub(super) fn run(db: &mut Handle, now: i64) -> Result<(), String> {
     execute(
         db,
         DB_EXEC,
@@ -190,14 +191,14 @@ pub(super) fn run(db: &mut Handle, now: i64) -> Result<bool, String> {
             &integer(now),
         ],
     )?;
-    let started = std::time::Instant::now();
-    while step(db, now)? {
-        // Back to back, the chunks can starve a waiting writer for the whole burst.
-        if started.elapsed().as_millis() >= 40 {
-            return Ok(true);
+    let mut batches = BATCHES;
+    loop {
+        let started = std::time::Instant::now();
+        if !step(db, now, batches)? {
+            return Ok(());
         }
+        crate::state::give_way(db, started.elapsed(), &mut batches, 10..=BATCHES)?;
     }
-    Ok(false)
 }
 
 /// Trims one origin's batches in (after, through]. The caller owns the transaction.

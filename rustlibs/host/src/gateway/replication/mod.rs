@@ -273,6 +273,7 @@ fn background(
     // Peers check in first, and a release rolled back right after start finds its log whole.
     let mut trim_at = cache_at + Duration::from_secs(900);
     let mut expire_at = cache_at + Duration::from_secs(300);
+    let mut trimming = None::<std::thread::JoinHandle<()>>;
     let mut expiry = None::<std::thread::JoinHandle<()>>;
     let mut workers = HashMap::<String, (mpsc::SyncSender<()>, std::thread::JoinHandle<()>)>::new();
     let effects = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -336,28 +337,17 @@ fn background(
                 failure(&logs, "gateway.archive", "archive pass failed")
             }
         }
-        if trim_at <= Instant::now() {
-            let more = state::now_ms().and_then(|now| trim::run(&mut db, now));
-            if more != Ok(true) {
-                trim_at = Instant::now() + Duration::from_secs(3600);
-            }
-            if more.is_err() {
-                failure(&logs, "gateway.sync_trim", "trim pass failed")
-            }
+        if trim_at <= Instant::now() && trimming.as_ref().is_none_or(|thread| thread.is_finished()) {
+            trim_at = Instant::now() + Duration::from_secs(3600);
+            trimming = pass(&logs, "gateway.sync_trim", "trim pass failed", |db| trim::run(db, state::now_ms()?));
         }
-        // On its own thread: the first pass over an old database is long.
         if expire_at <= Instant::now() && expiry.as_ref().is_none_or(|thread| thread.is_finished()) {
             expire_at = Instant::now() + Duration::from_secs(3600);
-            let (home, pass_logs) = (home.to_owned(), logs.clone());
-            expiry = std::thread::Builder::new().name("gateway.expire_output".into()).spawn(move || {
+            let home = home.to_owned();
+            expiry = pass(&logs, "gateway.expire_output", "delete old tool output", move |db| {
                 let now = state::now_ms().unwrap_or_default().saturating_mul(1_000_000);
-                let passed = connection().and_then(|mut db| {
-                    crate::gateway::worker::conversation::blobs::expire(&mut db, &home, now).map_err(|error| error.to_string())
-                });
-                if passed.is_err() {
-                    failure(&pass_logs, "gateway.expire_output", "delete old tool output");
-                }
-            }).map_err(|_| failure(&logs, "gateway.expire_output", "start the pass")).ok();
+                crate::gateway::worker::conversation::blobs::expire(db, &home, now).map_err(|error| error.to_string())
+            });
         }
         match rx.recv_timeout(Duration::from_secs(5)) {
             Ok(Wake::Peer(id)) => requested = Some(id),
@@ -365,6 +355,29 @@ fn background(
             Ok(Wake::Effects) | Err(mpsc::RecvTimeoutError::Timeout) => requested = None,
         }
     }
+}
+// Trim and expiry take hours over an old database and pause between writes (`state::give_way`,
+// which also checkpoints for them): each gets its own thread and connection.
+fn pass(
+    logs: &Arc<Runtime>,
+    event: &'static str,
+    message: &'static str,
+    body: impl FnOnce(&mut Handle) -> Result<(), String> + Send + 'static,
+) -> Option<std::thread::JoinHandle<()>> {
+    let pass_logs = logs.clone();
+    std::thread::Builder::new()
+        .name(event.into())
+        .spawn(move || {
+            let passed = connection().and_then(|mut db| {
+                execute(&mut db, DB_EXEC, &[b"PRAGMA wal_autocheckpoint=0"])?;
+                body(&mut db)
+            });
+            if passed.is_err() {
+                failure(&pass_logs, event, message)
+            }
+        })
+        .map_err(|_| failure(logs, event, "start the pass"))
+        .ok()
 }
 fn reconcile_projects(db: &mut Handle, home: &Path, sender: &mesh::Sender, logs: &Runtime) {
     let mut changed = Vec::new();

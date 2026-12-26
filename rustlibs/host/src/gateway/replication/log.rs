@@ -835,7 +835,7 @@ mod tests {
             let mut times = Vec::new();
             loop {
                 let started = Instant::now();
-                let more = trim::step(&mut m.db, now).unwrap();
+                let more = trim::step(&mut m.db, now, trim::BATCHES).unwrap();
                 times.push(started.elapsed());
                 m.run("PRAGMA wal_checkpoint(PASSIVE)");
                 if !more {
@@ -995,13 +995,13 @@ mod tests {
         a.session("s");
         a.event("s", 1, "one");
         // Nothing is acknowledged by the enrolled peer yet.
-        while trim::step(&mut a.db, now).unwrap() {}
+        while trim::step(&mut a.db, now, trim::BATCHES).unwrap() {}
         assert_eq!(a.count(bodies), 1);
         // A second pull reports the first one's cursor.
         sync(&mut a, &mut b, 100).unwrap();
         sync(&mut a, &mut b, 100).unwrap();
         a.event("s", 2, "two");
-        while trim::step(&mut a.db, now).unwrap() {}
+        while trim::step(&mut a.db, now, trim::BATCHES).unwrap() {}
         assert_eq!(a.count(bodies), 1);
         // A peer on an older wire schema holds back even what it acknowledged.
         sync(&mut a, &mut b, 100).unwrap();
@@ -1009,14 +1009,14 @@ mod tests {
         // Set outside capture: only the peer itself may replicate its own row.
         let local = |sql: &str| format!("UPDATE sync_meta SET applying=1; {sql}; UPDATE sync_meta SET applying=0");
         a.run(&local("INSERT INTO mesh_nodes(node_id,schema_version) VALUES ('peer',1)"));
-        while trim::step(&mut a.db, now).unwrap() {}
+        while trim::step(&mut a.db, now, trim::BATCHES).unwrap() {}
         assert_eq!(a.count(bodies), 1);
         a.run(&local("DELETE FROM mesh_nodes"));
         a.event("s", 3, "three");
-        while trim::step(&mut a.db, now).unwrap() {}
+        while trim::step(&mut a.db, now, trim::BATCHES).unwrap() {}
         assert_eq!(a.count(bodies), 1);
         // Unseen for 14 days, it no longer counts.
-        while trim::step(&mut a.db, now + 15 * 86_400_000).unwrap() {}
+        while trim::step(&mut a.db, now + 15 * 86_400_000, trim::BATCHES).unwrap() {}
         assert_eq!(a.count(bodies), 0);
         sync(&mut a, &mut b, 100).unwrap();
         assert_eq!(b.rows(), a.rows());
@@ -1035,10 +1035,38 @@ mod tests {
         let titles = r#"SELECT count(*) FROM sync_log WHERE "column"='title' AND value<>''"#;
         let now = state::now_ms().unwrap();
         for left in [3, 2] {
-            assert!(trim::step(&mut a.db, now).unwrap());
+            assert!(trim::step(&mut a.db, now, trim::BATCHES).unwrap());
             assert_eq!(a.count(titles), left);
         }
-        assert!(!trim::step(&mut a.db, now).unwrap());
+        assert!(!trim::step(&mut a.db, now, trim::BATCHES).unwrap());
+    }
+
+    #[test]
+    fn a_background_pass_waits_for_a_long_read_and_shrinks_a_slow_chunk() {
+        let Some(mut a) = Machine::new() else { return };
+        let (reading, ready) = std::sync::mpsc::channel();
+        let home = a.home.path().to_owned();
+        let reader = std::thread::spawn(move || {
+            let path = std::env::var_os("AGENTPACK_RUST_DB").unwrap();
+            let lib = libraries::open_test_lib(Path::new(&path), "libap_db").unwrap();
+            let mut db = state::bootstrap::open(&home, &lib).unwrap();
+            execute(&mut db, DB_EXEC, &[b"BEGIN"]).unwrap();
+            scalar(&mut db, "SELECT count(*) FROM sync_meta", &[]).unwrap();
+            reading.send(()).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            execute(&mut db, DB_EXEC, &[b"COMMIT"]).unwrap();
+        });
+        ready.recv().unwrap();
+        let started = std::time::Instant::now();
+        a.run("PRAGMA wal_autocheckpoint=0");
+        a.run("CREATE TABLE junk AS SELECT zeroblob(20000000) AS bytes");
+        let mut size = 100;
+        state::give_way(&mut a.db, std::time::Duration::from_millis(30), &mut size, 10..=200).unwrap();
+        assert!(started.elapsed().as_millis() >= 200);
+        assert_eq!(size, 50);
+        state::give_way(&mut a.db, std::time::Duration::ZERO, &mut size, 10..=200).unwrap();
+        assert_eq!(size, 100);
+        reader.join().unwrap();
     }
 
     #[test]
@@ -1054,9 +1082,9 @@ mod tests {
         }
         let now = state::now_ms().unwrap();
         let titles = r#"SELECT count(*) FROM sync_log WHERE "column"='title'"#;
-        assert!(trim::step(&mut a.db, now).unwrap());
+        assert!(trim::step(&mut a.db, now, trim::BATCHES).unwrap());
         assert!(a.count(titles) > 1);
-        while trim::step(&mut a.db, now).unwrap() {}
+        while trim::step(&mut a.db, now, trim::BATCHES).unwrap() {}
         assert_eq!(a.count(titles), 1);
         assert_eq!(a.count(r#"SELECT count(*) FROM sync_log WHERE "column"='body' AND value IS NOT NULL"#), 1);
     }

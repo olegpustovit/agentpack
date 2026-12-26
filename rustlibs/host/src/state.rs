@@ -6,8 +6,9 @@ pub(crate) mod selfcheck;
 use crate::libraries::{self, Handle};
 use ap_abi::{ERR_OK, ERR_UNSUPPORTED};
 use serde_json::{json, Value};
+use std::ops::RangeInclusive;
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 // libap_db typed statement protocol. These reads have no caller-supplied SQL.
 const CAP_OPEN_MODES: u64 = 1;
@@ -324,6 +325,33 @@ pub(crate) fn text_param(value: &str) -> Vec<u8> {
     let mut parameter = vec![3];
     parameter.extend_from_slice(value.as_bytes());
     parameter
+}
+
+/// Between two write transactions of a background pass: `held` is what the last one took and
+/// `size` its chunk, which halves after a slow one and doubles back after a quick one.
+pub(crate) fn give_way(
+    db: &mut Handle,
+    held: Duration,
+    size: &mut usize,
+    range: RangeInclusive<usize>,
+) -> Result<(), String> {
+    let next = if held > Duration::from_millis(25) { *size / 2 } else { *size * 2 };
+    *size = next.clamp(*range.start(), *range.end());
+    loop {
+        // The pass checkpoints what it wrote, so no request or chat inherits it.
+        let mut behind = 0;
+        scan_bound_rows(db, DB_PREPARE, b"PRAGMA wal_checkpoint(PASSIVE)", &[], 3, 64, |row| {
+            take_cell::<8>(row, 1)?;
+            behind = i64::from_le_bytes(take_cell(row, 1)?) - i64::from_le_bytes(take_cell(row, 1)?);
+            Ok(true)
+        })?;
+        // A waiting writer sleeps between its tries, so a very short gap passes it by.
+        std::thread::sleep(held.max(Duration::from_millis(20)));
+        // A long read keeps the log from emptying: writing on would pile up one huge checkpoint.
+        if behind < 4096 {
+            return Ok(());
+        }
+    }
 }
 
 pub(crate) fn now_ms() -> Result<i64, String> {

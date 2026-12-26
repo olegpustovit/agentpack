@@ -305,6 +305,7 @@ fn shorten_rows(db: &mut Handle, dir: &Path, id: &str, seq: i64, cutoff: i64) ->
     let key = text_param(id);
     let still = format!("SELECT count(*) FROM sessions WHERE {QUIET} AND id=?2 AND last_seq=?3 AND node_id=(SELECT node_id FROM local_node WHERE id=1)");
     let mut after = 0;
+    let mut size = ROWS;
     loop {
         let mut rows = 0;
         let mut short = Vec::new();
@@ -321,12 +322,16 @@ fn shorten_rows(db: &mut Handle, dir: &Path, id: &str, seq: i64, cutoff: i64) ->
             }
             Ok(true)
         })?;
-        if !short.is_empty() {
+        let mut left = &short[..];
+        while !left.is_empty() {
+            let (part, later) = left.split_at(size.min(left.len()));
+            left = later;
+            let started = std::time::Instant::now();
             execute(db, DB_EXEC, &[b"BEGIN IMMEDIATE"])?;
             let written = (|| -> Result<bool> {
                 // A message may have arrived since the chat was listed.
                 let quiet = integer_query(db, still.as_bytes(), &[&integer(cutoff), &key, &integer(seq)])? == Some(1);
-                for (seq, old, new) in short.iter().filter(|_| quiet) {
+                for (seq, old, new) in part.iter().filter(|_| quiet) {
                     execute(db, DB_EXEC, &[b"UPDATE conversation_events SET body=? WHERE session_id=? AND seq=? AND body=?",
                         &text_param(new), &key, &integer(*seq), &text_param(old)])?;
                 }
@@ -341,8 +346,7 @@ fn shorten_rows(db: &mut Handle, dir: &Path, id: &str, seq: i64, cutoff: i64) ->
                     return Err(error);
                 }
             }
-            // Lets the writers that waited go first.
-            std::thread::sleep(Duration::from_millis(10));
+            crate::state::give_way(db, started.elapsed(), &mut size, 1..=ROWS)?;
         }
         if rows < ROWS {
             break;
