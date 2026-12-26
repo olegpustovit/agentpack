@@ -72,17 +72,17 @@ pub(in crate::gateway) fn extract(
         return Err((404, "404 page not found"));
     }
     let input: Extract = read(request)?;
-    let result = preview(g, input);
+    let result = preview(g, call, input);
     finish(g, result)
 }
 
-fn preview(g: &mut Gateway, input: Extract) -> Result<Value, Failure> {
+fn preview(g: &mut Gateway, call: &Call, input: Extract) -> Result<Value, Failure> {
     let mut edit = input.edit;
     edit.operation_id = operation(&edit.operation_id).ok_or(INVALID)?;
     if edit.items.is_empty() || edit.items.len() > tree::MAX_FILES {
         return Err(INVALID);
     }
-    let directory = known_checkout(g.db, &edit.directory)?;
+    let directory = known_checkout(g, call, &edit.directory)?;
     let requested_directory = std::mem::replace(
         &mut edit.directory,
         directory.to_string_lossy().into_owned(),
@@ -229,7 +229,7 @@ fn preview(g: &mut Gateway, input: Extract) -> Result<Value, Failure> {
             let operation = edit.operation_id.clone();
             // Session history can store the original spelling of a symlinked checkout.
             edit.directory = requested_directory;
-            let offer = saved::write(g, edit, Some(&id))?;
+            let offer = saved::write(g, call, edit, Some(&id))?;
             let mut pm = pm()?;
             let proposed = proposal(&mut pm, home, &directory, &before, &offer.spec, false)?;
             let destination = destination(g, directory, root, id, folded, &key)?;
@@ -281,7 +281,7 @@ pub(in crate::gateway) fn put_back_outcome(
     }
     #[cfg(unix)]
     {
-        let directory = known_checkout(g.db, call.arg("directory").ok_or(INVALID)?)?;
+        let directory = known_checkout(g, call, call.arg("directory").ok_or(INVALID)?)?;
         let receipt = operation(call.arg("receipt").ok_or(INVALID)?).ok_or(INVALID)?;
         let id = operation(call.arg("operation_id").ok_or(INVALID)?)
             .filter(|id| id != &receipt)
@@ -311,7 +311,7 @@ pub(in crate::gateway) fn put_back(
     let operation = operation(&input.operation_id)
         .filter(|id| id != &receipt)
         .ok_or(INVALID)?;
-    let checkout = match known_checkout(g.db, &input.directory) {
+    let checkout = match known_checkout(g, call, &input.directory) {
         Ok(path) => path,
         Err(failure) => return finish(g, Err(failure)),
     };
