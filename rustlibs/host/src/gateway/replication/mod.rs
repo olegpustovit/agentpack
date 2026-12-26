@@ -3,6 +3,7 @@
 mod apply;
 mod log;
 pub(crate) mod migrations;
+mod trim;
 use super::*;
 use crate::state::{self, scan_bound_rows, take_cell};
 use base64::{engine::general_purpose::STANDARD as B64, Engine};

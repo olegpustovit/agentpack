@@ -120,13 +120,16 @@ fn page(db: &mut Handle, origin: &[u8], after: i64, budget: usize) -> Result<Opt
     let mut oversized = false;
     scan_bound_rows(
         db,
-        15,
-        b"",
-        &[origin, &integer(after), NULL, NULL],
+        DB_PREPARE,
+        trim::PAGE,
+        &[origin, &integer(after)],
         12,
         FRAME,
         |row| {
             let c = Change::read(row)?;
+            if c.value.kind == "null" && c.column == "body" && c.table == "conversation_events" {
+                return Ok(true);
+            }
             if seq != c.batch {
                 if oversized {
                     return Ok(false);
@@ -523,5 +526,234 @@ mod tests {
             "arrived"
         );
         Ok(())
+    }
+
+    struct Machine {
+        db: Handle,
+        home: tempfile::TempDir,
+        transfers: HashMap<String, Snapshot>,
+    }
+    impl Machine {
+        fn new() -> Option<Self> {
+            let path = std::env::var_os("AGENTPACK_RUST_DB")?;
+            let lib = libraries::open_test_lib(Path::new(&path), "libap_db").unwrap();
+            let home = tempfile::tempdir().unwrap();
+            let db = state::bootstrap::open(home.path(), &lib).unwrap();
+            let mut machine = Self { db, home, transfers: HashMap::new() };
+            // Every test machine trusts its source under one name.
+            machine.run("INSERT INTO registry_peers(node_id,mesh,removed) VALUES ('peer',1,0)");
+            Some(machine)
+        }
+        fn run(&mut self, sql: &str) {
+            execute(&mut self.db, DB_EXEC, &[sql.as_bytes()]).unwrap();
+        }
+        fn count(&mut self, sql: &str) -> i64 {
+            scalar(&mut self.db, sql, &[]).unwrap()
+        }
+        fn session(&mut self, id: &str) {
+            self.run(&format!(
+                "INSERT INTO sessions(id,node_id,name) SELECT '{id}',node_id,'{id}' FROM local_node"
+            ));
+        }
+        fn event(&mut self, session: &str, seq: i64, text: &str) {
+            self.run(&format!(
+                r#"INSERT INTO conversation_events(session_id,seq,body) VALUES ('{session}',{seq},'{{"seq":{seq},"text":"{text}"}}')
+                   ON CONFLICT(session_id,seq) DO UPDATE SET body=excluded.body"#
+            ));
+        }
+        fn trim(&mut self) {
+            for p in positions(&mut self.db).unwrap() {
+                let origin = blob(&decode(&p.origin).unwrap());
+                trim::compact(&mut self.db, &origin, 0, p.seq).unwrap();
+            }
+        }
+        /// Every replicated row, as the person would see it.
+        fn rows(&mut self) -> Vec<String> {
+            let tables = strings(
+                &mut self.db,
+                "SELECT tbl_name FROM sqlite_schema WHERE type='trigger'
+                 AND name GLOB 'sync_capture_*_insert' ORDER BY 1",
+                &[],
+                1,
+            )
+            .unwrap();
+            let mut rows = Vec::new();
+            for table in tables {
+                let table = &table[0];
+                let columns = strings(
+                    &mut self.db,
+                    "SELECT name FROM pragma_table_info(?) ORDER BY cid",
+                    &[&text_param(table)],
+                    1,
+                )
+                .unwrap();
+                let values = columns.iter().map(|c| format!("quote(\"{}\")", c[0])).collect::<Vec<_>>();
+                let sql = format!(r#"SELECT '{table}|'||{} FROM "{table}" ORDER BY 1"#, values.join("||'|'||"));
+                rows.extend(strings(&mut self.db, &sql, &[], 1).unwrap().into_iter().map(|mut r| r.remove(0)));
+            }
+            rows
+        }
+    }
+    /// `target` pulls from `source` over the real pages; the line drops after `calls` requests.
+    fn sync(source: &mut Machine, target: &mut Machine, mut calls: usize) -> Result<(), String> {
+        let (_, rejected) = pull(&mut target.db, "peer", &mut HashSet::new(), |path| {
+            calls = calls.checked_sub(1).ok_or("line dropped")?;
+            let query = url::form_urlencoded::parse(path.split_once('?').unwrap().1.as_bytes())
+                .into_owned()
+                .collect::<Vec<_>>();
+            let reply = serve(&mut source.db, &mut source.transfers, source.home.path(), "peer", &query)
+                .map_err(|e| e.1.to_owned())?;
+            let mut body = Vec::new();
+            reply.into_reader().read_to_end(&mut body).map_err(|e| e.to_string())?;
+            Ok(body)
+        })?;
+        assert_eq!(rejected, 0);
+        Ok(())
+    }
+    fn history(m: &mut Machine) {
+        m.session("kept");
+        m.session("gone");
+        for title in ["first", "second", "third"] {
+            m.run(&format!("UPDATE sessions SET title='{title}' WHERE id='kept'"));
+        }
+        m.event("kept", 1, "draft");
+        m.event("kept", 1, "final");
+        m.event("kept", 2, "reply");
+        m.event("gone", 1, "secret");
+        m.run("DELETE FROM conversation_events WHERE session_id='gone'");
+        m.run("DELETE FROM sessions WHERE id='gone'");
+    }
+
+    #[test]
+    fn new_machine_replays_a_trimmed_log() {
+        let (Some(mut a), Some(mut b)) = (Machine::new(), Machine::new()) else { return };
+        history(&mut a);
+        let before = a.count("SELECT count(*) FROM sync_log");
+        a.trim();
+        assert!(a.count("SELECT count(*) FROM sync_log") < before);
+        assert_eq!(a.count(r#"SELECT count(*) FROM sync_log WHERE "table"='conversation_events' AND value IS NOT NULL"#), 0);
+        assert_eq!(a.count(r#"SELECT count(*) FROM sync_log WHERE "column"='title' AND value<>''"#), 1);
+        sync(&mut a, &mut b, 100).unwrap();
+        assert_eq!(b.rows(), a.rows());
+        assert_eq!(b.count("SELECT count(*) FROM sessions WHERE id='gone'"), 0);
+        assert_eq!(b.count("SELECT count(*) FROM conversation_events"), 2);
+    }
+
+    #[test]
+    fn returning_machine_keeps_its_unsent_changes() {
+        let (Some(mut a), Some(mut b)) = (Machine::new(), Machine::new()) else { return };
+        history(&mut a);
+        a.session("doomed");
+        sync(&mut a, &mut b, 100).unwrap();
+        b.session("unsent");
+        b.event("unsent", 1, "written offline");
+        b.run("UPDATE sessions SET name='renamed offline' WHERE id='kept'");
+        a.run("UPDATE sessions SET title='while away' WHERE id='kept'");
+        a.event("kept", 2, "edited while away");
+        a.run("DELETE FROM sessions WHERE id='doomed'");
+        a.trim();
+        sync(&mut a, &mut b, 100).unwrap();
+        b.trim();
+        sync(&mut b, &mut a, 100).unwrap();
+        assert_eq!(a.rows(), b.rows());
+        for m in [&mut a, &mut b] {
+            assert_eq!(m.count("SELECT count(*) FROM conversation_events WHERE session_id='unsent'"), 1);
+            assert_eq!(m.count("SELECT count(*) FROM sessions WHERE name='renamed offline' AND title='while away'"), 1);
+            assert_eq!(m.count("SELECT count(*) FROM sessions WHERE id IN ('gone','doomed')"), 0);
+        }
+    }
+
+    #[test]
+    fn interrupted_catch_up_resumes_from_its_cursor() {
+        let (Some(mut a), Some(mut b)) = (Machine::new(), Machine::new()) else { return };
+        a.session("big");
+        for seq in 1..=4 {
+            a.run(&format!("INSERT INTO conversation_events VALUES ('big',{seq},json_object('seq',{seq},'text',hex(zeroblob(600000))))"));
+        }
+        // One transaction over a page travels as a chunked transfer.
+        a.run("INSERT INTO conversation_events SELECT 'big',value,json_object('seq',value,'text',hex(zeroblob(600000)))
+               FROM json_each('[5,6,7,8]')");
+        a.trim();
+        let origin = blob(&decode(&site(&mut a.db).unwrap()).unwrap());
+        let (mut attempts, mut cursor) = (0, 0);
+        while let Err(error) = sync(&mut a, &mut b, attempts + 2) {
+            assert_eq!(error, "line dropped");
+            let now = position(&mut b.db, &origin).unwrap();
+            assert!(now >= cursor);
+            (attempts, cursor) = (attempts + 1, now);
+            assert!(attempts < 8);
+        }
+        assert!(attempts > 0 && cursor > 0);
+        assert_eq!(b.rows(), a.rows());
+    }
+
+    #[test]
+    fn deletions_survive_trimming_and_stale_copies() {
+        let (Some(mut a), Some(mut stale), Some(mut fresh)) = (Machine::new(), Machine::new(), Machine::new()) else {
+            return;
+        };
+        a.session("gone");
+        a.event("gone", 1, "secret");
+        sync(&mut a, &mut stale, 100).unwrap();
+        a.run("DELETE FROM conversation_events WHERE session_id='gone'");
+        a.run("DELETE FROM sessions WHERE id='gone'");
+        // A second pull acknowledges the deletions, so their clocks are collected.
+        sync(&mut a, &mut fresh, 100).unwrap();
+        sync(&mut a, &mut fresh, 100).unwrap();
+        assert_eq!(a.count("SELECT (SELECT count(*) FROM event_clock)+(SELECT count(*) FROM field_clock WHERE \"column\"='-1')"), 0);
+        a.trim();
+        sync(&mut stale, &mut a, 100).unwrap();
+        let mut late = Machine::new().unwrap();
+        sync(&mut stale, &mut late, 100).unwrap();
+        sync(&mut a, &mut late, 100).unwrap();
+        sync(&mut a, &mut stale, 100).unwrap();
+        for m in [&mut a, &mut stale, &mut fresh, &mut late] {
+            assert_eq!(m.count("SELECT (SELECT count(*) FROM sessions)+(SELECT count(*) FROM conversation_events)"), 0);
+        }
+    }
+
+    #[test]
+    fn three_machines_end_identical_whatever_each_trimmed() {
+        let (Some(a), Some(b), Some(c)) = (Machine::new(), Machine::new(), Machine::new()) else { return };
+        let mut mesh = [a, b, c];
+        for (m, id) in mesh.iter_mut().zip(["a", "b", "c"]) {
+            m.session(id);
+            m.event(id, 1, id);
+            m.run(&format!("INSERT INTO agent_defaults(key,value) VALUES ('shared','{id}')"));
+        }
+        let pull = |mesh: &mut [Machine; 3], from: usize, to: usize| {
+            let [a, b, c] = mesh;
+            let (from, to) = match (from, to) {
+                (0, 1) => (a, b),
+                (1, 0) => (b, a),
+                (0, 2) => (a, c),
+                (2, 0) => (c, a),
+                (1, 2) => (b, c),
+                _ => (c, b),
+            };
+            sync(from, to, 100).unwrap();
+        };
+        pull(&mut mesh, 0, 1);
+        mesh[1].run("UPDATE sessions SET name='renamed by b' WHERE id='a'");
+        mesh[1].run("UPDATE agent_defaults SET value='later' WHERE key='shared'");
+        mesh[1].trim();
+        pull(&mut mesh, 1, 2);
+        mesh[0].event("a", 1, "rewritten");
+        mesh[0].run("UPDATE sessions SET name='renamed by a' WHERE id='a'");
+        mesh[0].trim();
+        mesh[2].run("DELETE FROM conversation_events WHERE session_id='c'");
+        mesh[2].trim();
+        for _ in 0..2 {
+            for (from, to) in [(0, 1), (1, 2), (2, 0), (1, 0), (2, 1), (0, 2)] {
+                pull(&mut mesh, from, to);
+            }
+            for m in &mut mesh {
+                m.trim();
+            }
+        }
+        let expected = mesh[0].rows();
+        assert_eq!(mesh[1].rows(), expected);
+        assert_eq!(mesh[2].rows(), expected);
+        assert_eq!(mesh[0].count("SELECT count(*) FROM conversation_events"), 2);
     }
 }
