@@ -32,7 +32,7 @@ macro_rules! deleted {
 }
 // Delete records stay for machines that join later. Ownership checks read the history of
 // node_id, and an archive prune needs the clock that travelled with it.
-const SUPERSEDED: &str = concat!(
+pub(super) const SUPERSEDED: &str = concat!(
     "DELETE FROM sync_log WHERE id IN (",
     rows!(),
     r#" AND l."column" NOT IN ('-1','node_id') AND l."table"<>'archive_event_clocks'
@@ -45,7 +45,7 @@ const SUPERSEDED: &str = concat!(
     ") END)"
 );
 // Only a body identical to the event's own is dropped, so serving it loses nothing.
-const DUPLICATED: &str = concat!(
+pub(super) const DUPLICATED: &str = concat!(
     "UPDATE sync_log SET value=NULL WHERE id IN (",
     rows!(),
     r#" AND l."table"='conversation_events' AND l."column"='body' AND l.value IS NOT NULL
@@ -91,8 +91,18 @@ macro_rules! active {
     };
 }
 
-/// Trims one chunk of each origin that every active peer has acknowledged.
-/// Returns true while more is waiting.
+// A missing acknowledgement counts as nothing received. A peer never asks for its own origin.
+pub(super) const FLOORS: &str = concat!(
+    "SELECT p.origin,min(p.seq,coalesce((SELECT min(coalesce(a.seq,0))",
+    active!(),
+    "LEFT JOIN sync_peer_acks a ON a.peer=s.peer AND a.origin=p.origin
+     LEFT JOIN mesh_nodes m ON m.node_id=s.peer AND m.site_id=p.origin
+     WHERE s.at>?1 AND m.node_id IS NULL),p.seq)),coalesce(t.seq,0),coalesce(t.since,?2)
+     FROM peer_positions p LEFT JOIN sync_trim t ON t.origin=p.origin"
+);
+
+/// Trims one chunk of one origin, of what every active peer has acknowledged.
+/// Returns true when it did, so call again.
 pub(super) fn step(db: &mut Handle, now: i64) -> Result<bool, String> {
     atomic(db, |db| {
         // A peer never heard from gets its 14 days from the first look.
@@ -113,20 +123,11 @@ pub(super) fn step(db: &mut Handle, now: i64) -> Result<bool, String> {
         if scalar(db, outdated, &[&since, &integer(SCHEMA)])? != 0 {
             return Ok(false);
         }
-        // A missing acknowledgement counts as nothing received. A peer never asks for its own origin.
-        let floors = concat!(
-            "SELECT p.origin,min(p.seq,coalesce((SELECT min(coalesce(a.seq,0))",
-            active!(),
-            "LEFT JOIN sync_peer_acks a ON a.peer=s.peer AND a.origin=p.origin
-             LEFT JOIN mesh_nodes m ON m.node_id=s.peer AND m.site_id=p.origin
-             WHERE s.at>?1 AND m.node_id IS NULL),p.seq)),coalesce(t.seq,0),coalesce(t.since,?2)
-             FROM peer_positions p LEFT JOIN sync_trim t ON t.origin=p.origin"
-        );
         let mut origins = Vec::new();
         bound_rows(
             db,
             DB_PREPARE,
-            floors.as_bytes(),
+            FLOORS.as_bytes(),
             &[&since, &integer(now)],
             4,
             |row| {
@@ -140,21 +141,22 @@ pub(super) fn step(db: &mut Handle, now: i64) -> Result<bool, String> {
                 Ok(())
             },
         )?;
-        let mut more = false;
         for (origin, through, mut done, mut since) in origins {
             // Rows that were current when first passed have since been replaced.
             if done >= through && now - since > RESCAN {
                 (done, since) = (0, now);
             }
+            // shortcut: a batch is never split (1,200 events take 45 ms); split by row id if a
+            // much larger one appears.
             let end = scalar(
                 db,
                 "SELECT coalesce(max(seq),?2) FROM (SELECT seq FROM sync_batches
-                 WHERE origin=?1 AND seq>?2 AND seq<=?3 ORDER BY seq LIMIT 500)",
+                 WHERE origin=?1 AND seq>?2 AND seq<=?3 ORDER BY seq LIMIT 200)",
                 &[&origin, &integer(done), &integer(through)],
             )?;
-            if end > done {
+            let trimmed = end > done;
+            if trimmed {
                 compact(db, &origin, done, end)?;
-                more |= end < through;
             }
             execute(
                 db,
@@ -167,8 +169,12 @@ pub(super) fn step(db: &mut Handle, now: i64) -> Result<bool, String> {
                     &integer(since),
                 ],
             )?;
+            // One chunk a transaction: the writer never waits for every machine's share at once.
+            if trimmed {
+                return Ok(true);
+            }
         }
-        Ok(more)
+        Ok(false)
     })
 }
 
@@ -186,7 +192,8 @@ pub(super) fn run(db: &mut Handle, now: i64) -> Result<bool, String> {
     )?;
     let started = std::time::Instant::now();
     while step(db, now)? {
-        if started.elapsed().as_millis() >= 100 {
+        // Back to back, the chunks can starve a waiting writer for the whole burst.
+        if started.elapsed().as_millis() >= 40 {
             return Ok(true);
         }
     }

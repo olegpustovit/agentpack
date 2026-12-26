@@ -600,7 +600,9 @@ mod tests {
         }
     }
     /// `target` pulls from `source` over the real pages; the line drops after `calls` requests.
-    fn sync(source: &mut Machine, target: &mut Machine, mut calls: usize) -> Result<(), String> {
+    /// Returns what it asked for, each with the number of changes in the answer.
+    fn sync(source: &mut Machine, target: &mut Machine, mut calls: usize) -> Result<Vec<(String, usize)>, String> {
+        let mut asked = Vec::new();
         let (_, rejected) = pull(&mut target.db, "peer", &mut HashSet::new(), |path| {
             calls = calls.checked_sub(1).ok_or("line dropped")?;
             let query = url::form_urlencoded::parse(path.split_once('?').unwrap().1.as_bytes())
@@ -610,10 +612,12 @@ mod tests {
                 .map_err(|e| e.1.to_owned())?;
             let mut body = Vec::new();
             reply.into_reader().read_to_end(&mut body).map_err(|e| e.to_string())?;
+            let changes = serde_json::from_slice::<Page>(&body).map_err(|e| e.to_string())?.changes.len();
+            asked.push((path.to_owned(), changes));
             Ok(body)
         })?;
         assert_eq!(rejected, 0);
-        Ok(())
+        Ok(asked)
     }
     fn history(m: &mut Machine) {
         m.session("kept");
@@ -642,6 +646,10 @@ mod tests {
         assert_eq!(b.rows(), a.rows());
         assert_eq!(b.count("SELECT count(*) FROM sessions WHERE id='gone'"), 0);
         assert_eq!(b.count("SELECT count(*) FROM conversation_events"), 2);
+        // Rewritten after it was trimmed, as expiring old output does: the old row serves nothing.
+        a.event("kept", 2, "shortened");
+        sync(&mut a, &mut b, 100).unwrap();
+        assert_eq!(b.rows(), a.rows());
     }
 
     #[test]
@@ -665,6 +673,149 @@ mod tests {
             assert_eq!(m.count("SELECT count(*) FROM conversation_events WHERE session_id='unsent'"), 1);
             assert_eq!(m.count("SELECT count(*) FROM sessions WHERE name='renamed offline' AND title='while away'"), 1);
             assert_eq!(m.count("SELECT count(*) FROM sessions WHERE id IN ('gone','doomed')"), 0);
+        }
+    }
+
+    /// A new `target` must end on `source`'s own position although the newest batch and one in the
+    /// middle hand it nothing, and then have nothing left to ask for.
+    fn reaches_the_head(source: &mut Machine, target: &mut Machine, rows_in_newest: i64) {
+        let origin = decode(&site(&mut source.db).unwrap()).unwrap();
+        let param = blob(&origin);
+        let head = position(&mut source.db, &param).unwrap();
+        let empty = "SELECT count(*) FROM sync_batches b WHERE b.origin=(SELECT site FROM sync_meta)
+            AND NOT EXISTS(SELECT 1 FROM sync_log l WHERE l.batch=b.id)";
+        assert_eq!(source.count(&format!("SELECT count(*) FROM sync_log WHERE batch=(SELECT id FROM sync_batches
+            WHERE origin=(SELECT site FROM sync_meta) AND seq={head})")), rows_in_newest);
+        assert!(source.count(&format!("{empty} AND b.seq<{head}")) > 0, "no batch in the middle is empty");
+        sync(source, target, 100).unwrap();
+        assert_eq!(position(&mut target.db, &param).unwrap(), head);
+        assert_eq!(target.rows(), source.rows());
+        // The index, then one request per origin from its head with nothing in the answer.
+        let again = sync(source, target, 100).unwrap();
+        assert_eq!(again.len(), positions(&mut source.db).unwrap().len() + 1);
+        assert!(again.iter().all(|(_, changes)| *changes == 0), "{again:?}");
+        let from_head = format!("&origin={}&after={head}", hex(&origin));
+        assert!(again.iter().any(|(path, _)| path.ends_with(&from_head)), "{again:?}");
+        let acked = "SELECT seq FROM sync_peer_acks WHERE peer='peer' AND origin=?";
+        assert_eq!(scalar(&mut source.db, acked, &[&param]).unwrap(), head);
+    }
+
+    #[test]
+    fn a_receiver_reaches_the_head_past_batches_trimmed_away() {
+        let (Some(mut a), Some(mut b), Some(mut early), Some(mut late)) =
+            (Machine::new(), Machine::new(), Machine::new(), Machine::new())
+        else {
+            return;
+        };
+        a.session("s");
+        a.run("UPDATE sessions SET title='one' WHERE id='s'");
+        a.run("UPDATE sessions SET title='two' WHERE id='s'");
+        // Another machine replaces all the newest batch wrote, so trimming empties it.
+        a.run("UPDATE sessions SET name='mine' WHERE id='s'");
+        sync(&mut a, &mut b, 100).unwrap();
+        b.run("UPDATE sessions SET name='theirs' WHERE id='s'");
+        sync(&mut b, &mut a, 100).unwrap();
+        a.trim();
+        reaches_the_head(&mut a, &mut early, 0);
+        // The newest batch keeps a row that no page carries: its event left without a new batch.
+        a.event("s", 1, "gone");
+        a.trim();
+        a.run("UPDATE sync_meta SET applying=1; DELETE FROM conversation_events; UPDATE sync_meta SET applying=0");
+        reaches_the_head(&mut a, &mut late, 1);
+    }
+
+    /// `cargo build --release -p ap_db`, then run the `ap-host` test binary with
+    /// `AGENTPACK_RUST_DB=<that library> trim_lock_time --ignored --nocapture`.
+    #[test]
+    #[ignore = "benchmark: writes a 1 GB database and times every trim transaction"]
+    fn trim_lock_time() {
+        use std::time::{Duration, Instant};
+        let Some(mut m) = Machine::new() else { return };
+        for chat in 0..200 {
+            m.session(&format!("chat{chat}"));
+        }
+        // The shape of a real database: about 3.6 log rows a batch, event bodies of a few KB with a
+        // long tail, a quarter of the events rewritten later and one batch of 1,200 events.
+        let event = |seq: i64| {
+            let size = match seq % 100 {
+                0 => 200_000,
+                1..=9 => 10_000,
+                _ => 600,
+            };
+            format!("'chat{}',{seq},json_object('seq',{seq},'text',hex(zeroblob({})))", seq % 200, size / 2)
+        };
+        for seq in 1..=150_000_i64 {
+            m.run(&format!(
+                "BEGIN; INSERT INTO conversation_events(session_id,seq,body) VALUES ({});
+                 UPDATE sessions SET last_seq={seq},last_event_at={seq} WHERE id='chat{}'; COMMIT",
+                event(seq),
+                seq % 200
+            ));
+            if seq % 4 == 0 {
+                m.run(&format!(
+                    "UPDATE conversation_events SET body=json_set(body,'$.done',1) WHERE session_id='chat{}' AND seq={seq}",
+                    seq % 200
+                ));
+            }
+        }
+        m.run("INSERT INTO conversation_events(session_id,seq,body) SELECT 'chat0',200000+key,
+               json_object('seq',200000+key,'text',hex(zeroblob(1000))) FROM json_each('[' || rtrim(replace(hex(zeroblob(600)),'0','0,'),',') || ']')");
+        m.run("INSERT INTO sync_peer_acks(peer,origin,seq) SELECT 'peer',origin,seq FROM peer_positions");
+        // A checkpoint runs after a commit has released the write lock, so it stays out of the timing.
+        m.run("PRAGMA synchronous=FULL; PRAGMA wal_autocheckpoint=0; PRAGMA wal_checkpoint(TRUNCATE)");
+        let sizes = "SELECT (SELECT page_count*page_size FROM pragma_page_count(),pragma_page_size())";
+        println!(
+            "{} MB, {} batches, {} log rows",
+            m.count(sizes) >> 20,
+            m.count("SELECT count(*) FROM sync_batches"),
+            m.count("SELECT count(*) FROM sync_log")
+        );
+        for (name, sql, parameters) in [
+            ("SUPERSEDED", trim::SUPERSEDED.as_bytes(), 3),
+            ("DUPLICATED", trim::DUPLICATED.as_bytes(), 3),
+            ("PAGE", trim::PAGE, 2),
+            ("FLOORS", trim::FLOORS.as_bytes(), 2),
+        ] {
+            let explain = [b"EXPLAIN QUERY PLAN ".as_slice(), sql].concat();
+            println!("{name}:");
+            let unused = integer(0);
+            bound_rows(&mut m.db, DB_PREPARE, &explain, &vec![unused.as_slice(); parameters], 4, |row| {
+                for _ in 0..3 {
+                    take_integer(row)?;
+                }
+                let step = state::db_string(row)?;
+                println!("  {step}");
+                // `l` and `d` are the log: every access to it must go through an index.
+                assert!(!["SCAN l", "SCAN d"].iter().any(|scan| step.starts_with(scan)), "{step}");
+                Ok(())
+            })
+            .unwrap();
+        }
+        let mut now = state::now_ms().unwrap();
+        for pass in ["first pass", "weekly rescan"] {
+            let mut times = Vec::new();
+            loop {
+                let started = Instant::now();
+                let more = trim::step(&mut m.db, now).unwrap();
+                times.push(started.elapsed());
+                m.run("PRAGMA wal_checkpoint(PASSIVE)");
+                if !more {
+                    break;
+                }
+            }
+            // The 1,200-event batch is the newest, so it falls in the last chunk that does work.
+            let last = times[times.len() - 2];
+            times.sort_unstable();
+            println!(
+                "{pass}: {} transactions, median {:?}, p99 {:?}, worst {:?}, the large batch {last:?}, total {:?}",
+                times.len(),
+                times[times.len() / 2],
+                times[times.len() * 99 / 100],
+                times[times.len() - 1],
+                times.iter().sum::<Duration>()
+            );
+            println!("  {} log rows left", m.count("SELECT count(*) FROM sync_log"));
+            now += 8 * 86_400_000;
         }
     }
 
@@ -795,6 +946,25 @@ mod tests {
         assert_eq!(a.count(bodies), 0);
         sync(&mut a, &mut b, 100).unwrap();
         assert_eq!(b.rows(), a.rows());
+    }
+
+    #[test]
+    fn one_transaction_trims_one_machines_share() {
+        let (Some(mut a), Some(mut b)) = (Machine::new(), Machine::new()) else { return };
+        for (machine, id) in [(&mut a, "a"), (&mut b, "b")] {
+            machine.session(id);
+            machine.run("UPDATE sessions SET title='one'");
+            machine.run("UPDATE sessions SET title='two'");
+        }
+        sync(&mut b, &mut a, 100).unwrap();
+        a.run("DELETE FROM registry_peers");
+        let titles = r#"SELECT count(*) FROM sync_log WHERE "column"='title' AND value<>''"#;
+        let now = state::now_ms().unwrap();
+        for left in [3, 2] {
+            assert!(trim::step(&mut a.db, now).unwrap());
+            assert_eq!(a.count(titles), left);
+        }
+        assert!(!trim::step(&mut a.db, now).unwrap());
     }
 
     #[test]
