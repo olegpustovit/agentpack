@@ -26,7 +26,7 @@ mod mcp_bindings;
 pub(super) use library::{
     agentpack, agentpacks, catalog, conflict, delete_library_item, draft_state, drafts, latest,
     library_packages, rename_agentpack, resolve_conflict, restore, restore_preview, review_draft,
-    save_agentpack, save_package,
+    save_agentpack, save_package, spawn_catalog_refresh, PackageCatalog,
 };
 mod omp;
 pub(super) use files::tracked_files;

@@ -344,7 +344,7 @@ impl App {
         });
         shell.project.perf_fixture(section);
         if section == app_ui::shell::project::Section::Packages {
-            shell.navigate(app_ui::parse("/sessions/project/fixture-desk/%2Ffixture%2Fagentpack?install=1").unwrap());
+            shell.navigate(app_ui::parse("/sessions/project/fixture-desk/%2Ffixture%2Fagentpack?install=1&find=fi").unwrap());
         }
     }
 

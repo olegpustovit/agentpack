@@ -318,6 +318,7 @@ impl ProjectPage {
                         global_packages::Reply::Read(result) => self.packages.globals.loaded(result),
                         global_packages::Reply::Changed(result) => self.packages.globals.finish(result),
                         global_packages::Reply::Catalog(result) => self.packages.search.merge(result),
+                        global_packages::Reply::Search { id, result } => self.packages.search.merge_live(id, result),
                         _ => {}
                     }
                     return;
@@ -767,7 +768,7 @@ mod tests {
         }));
         use app_core::readers::global_packages::Action as Ask;
         assert!(matches!(page.take_beside(), Some((target, Action::Globals(Ask::Own))) if &*target.directory == "/checkout"));
-        assert!(matches!(page.take_beside(), Some((_, Action::Globals(Ask::Search(all)))) if all.is_empty()));
+        assert!(matches!(page.take_beside(), Some((_, Action::Globals(Ask::Catalog)))));
         assert!(matches!(page.take_beside(), Some((_, Action::Globals(Ask::Mesh)))));
         assert!(page.take_beside().is_none(), "the catalogs are read once");
     }

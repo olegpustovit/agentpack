@@ -1,7 +1,8 @@
 use super::*;
 use crate::cli::definition::github::{Client, Source};
+use crate::state::obs::{runtime::Runtime, Event};
 use std::{
-    sync::{atomic::AtomicUsize, Arc, LazyLock, Mutex},
+    sync::{atomic::AtomicUsize, mpsc, LazyLock, Mutex, RwLock},
     time::{Duration, Instant},
 };
 
@@ -10,17 +11,116 @@ const MCP: &str = "MCP Registry";
 const TTL: Duration = Duration::from_secs(86400);
 const MARKETPLACE_FILE: &str = ".claude-plugin/marketplace.json";
 const MCP_REGISTRY: &str = "https://registry.modelcontextprotocol.io/v0/servers";
+const CATALOG_FILE: &str = "cache/catalog.json";
+const CATALOG_BYTES: u64 = 32 << 20;
+const REGISTRY_TIMEOUT: Duration = Duration::from_secs(20);
 static LOOKUPS: LazyLock<Arc<AtomicUsize>> = LazyLock::new(Default::default);
+
+#[derive(Default)]
+pub(in crate::gateway) struct PackageCatalog {
+    current: RwLock<Option<Arc<[Value]>>>,
+    update: Mutex<()>,
+}
+
+impl PackageCatalog {
+    fn get(
+        &self,
+        path: &Path,
+        daily: bool,
+        fetch: impl FnOnce() -> Result<Vec<Value>, String>,
+    ) -> Result<Arc<[Value]>, String> {
+        if !daily {
+            if let Some(items) = self.current.read().unwrap().clone() {
+                return Ok(items);
+            }
+        }
+        let _update = self.update.lock().unwrap();
+        let previous = self.current.read().unwrap().clone();
+        let current = previous.or_else(|| {
+            let items = load_saved(path)?;
+            *self.current.write().unwrap() = Some(Arc::clone(&items));
+            Some(items)
+        });
+        if let Some(items) = current.filter(|_| !daily || !fresh_for(path).is_zero()) {
+            return Ok(items);
+        }
+
+        let raw = fetch()?;
+        let items = parse_servers(&raw);
+        if items.is_empty() {
+            return Err("MCP Registry returned no installable servers".into());
+        }
+        let bytes = serde_json::to_vec(&raw).map_err(|_| "Could not encode saved MCP catalog")?;
+        if bytes.len() as u64 > CATALOG_BYTES {
+            return Err("Saved MCP catalog exceeds size limit".into());
+        }
+        crate::gateway::credentials::harnesses::atomic_write_private(path, &bytes)
+            .map_err(|_| "Could not write saved MCP catalog")?;
+        let items: Arc<[Value]> = items.into();
+        *self.current.write().unwrap() = Some(Arc::clone(&items));
+        Ok(items)
+    }
+}
+
+pub(in crate::gateway) fn spawn_catalog_refresh(g: &Gateway) -> Option<mpsc::Sender<()>> {
+    g.lifecycle?;
+    if std::env::var("AGENTPACK_ACTIVE_PROBES").as_deref() == Ok("0") {
+        return None;
+    }
+    let (until_exit, stopped) = mpsc::channel();
+    let catalog = Arc::clone(&g.package_catalog);
+    let path = g.archive.home.join(CATALOG_FILE);
+    let logs = g.logs.hook.logs();
+    match std::thread::Builder::new().name("library-catalog-refresh".into()).spawn(move || {
+        loop {
+            let wait = match catalog.get(&path, true, || fetch_registry("")) {
+                Ok(_) => fresh_for(&path),
+                Err(message) => {
+                    record_failure(&logs, "", &message);
+                    TTL
+                }
+            };
+            let wait = if wait.is_zero() { TTL } else { wait };
+            if stopped.recv_timeout(wait) != Err(mpsc::RecvTimeoutError::Timeout) {
+                break;
+            }
+        }
+    }) {
+        Ok(_) => Some(until_exit),
+        Err(_) => {
+            g.logs.hook.fail_msg("Could not start Library catalog refresh");
+            None
+        }
+    }
+}
+
+fn fresh_for(path: &Path) -> Duration {
+    path.symlink_metadata().and_then(|info| info.modified()).ok()
+        .and_then(|stamp| stamp.elapsed().ok())
+        .map_or(Duration::ZERO, |age| TTL.saturating_sub(age))
+}
+
+fn load_saved(path: &Path) -> Option<Arc<[Value]>> {
+    let bytes = super::super::checkout::metadata(path, CATALOG_BYTES).ok()?;
+    let items = parse_servers(&serde_json::from_slice::<Vec<Value>>(&bytes).ok()?);
+    (!items.is_empty()).then(|| items.into())
+}
+
+fn parse_servers(raw: &[Value]) -> Vec<Value> {
+    raw.iter().filter_map(|entry| server(&entry["server"])).collect()
+}
 
 pub(in crate::gateway) fn catalog(g: &mut Gateway, request: Request, call: &Call) {
     let Some(slot) = worker_conversation::DispatchSlot::take(&LOOKUPS, 8) else {
         return call.finish(request, Err((503, "Too many active Library catalog lookups")));
     };
     let query = call.arg("q").unwrap_or_default().trim().to_owned();
+    let live = call.arg("live") == Some("1");
     let home = g.archive.home.to_owned();
+    let saved = Arc::clone(&g.package_catalog);
     let mut items = Vec::new();
     let mut sources = Vec::new();
-    if account(g.db, call).is_ok_and(|actor| actor.owner) {
+    if !live && account(g.db, call).is_ok_and(|actor| actor.owner) {
         match super::saved::heads(g.db) {
             Ok(heads) => {
                 let folded = query.to_lowercase();
@@ -39,52 +139,58 @@ pub(in crate::gateway) fn catalog(g: &mut Gateway, request: Request, call: &Call
     }
     let logs = g.logs.hook.logs();
     let parent = trace_parent(g);
+    let finish = call.responder();
     let spawned = std::thread::Builder::new()
         .name("library-catalog".into())
         .spawn(move || {
             let _slot = slot;
             let (plugins, servers) = std::thread::scope(|scope| {
-                let get_plugins = scope.spawn(|| {
-                    let source = Source::from_spec("anthropics/claude-plugins-official")
-                        .map_err(|_| "Invalid marketplace coordinates")?;
-                    let bytes = Client::with_timeout(&home, Duration::from_secs(20))
-                        .repo_file(&source, MARKETPLACE_FILE, TTL)
-                        .map_err(|_| "Could not read the official marketplace")?;
-                    plugins(&bytes)
-                });
-                let servers = registry(&query);
-                let plugins = get_plugins
-                    .join()
-                    .unwrap_or(Err("Could not read the official marketplace"));
+                let plugins = (!live).then(|| scope.spawn(|| marketplace(&home)));
+                let servers = if !live && query.is_empty() {
+                    saved.get(&home.join(CATALOG_FILE), false, || fetch_registry(""))
+                        .map(|entries| entries.to_vec())
+                } else if query.chars().count() >= 3 {
+                    fetch_registry(&query).map(|raw| parse_servers(&raw))
+                } else {
+                    Ok(Vec::new())
+                };
+                let plugins = plugins.map(|thread| thread.join()
+                    .unwrap_or(Err("Could not read the official marketplace"))
+                    .map_err(str::to_owned));
                 (plugins, servers)
             });
-            for (name, source) in [(MARKETPLACE, plugins.map_err(str::to_owned)), (MCP, servers)] {
+            for (name, source) in plugins.into_iter().map(|source| (MARKETPLACE, source)).chain([(MCP, servers)]) {
                 match source {
                     Ok(entries) => {
                         sources.push(json!({"name":name,"count":entries.len()}));
                         items.extend(entries);
                     }
                     Err(message) => {
-                        let mut event = crate::state::obs::Event::new(
-                            &logs.node,
-                            "gateway",
-                            "background",
-                            "gateway.library_catalog",
-                            &parent,
-                        );
-                        event.fail(&message);
-                        logs.record(event);
+                        record_failure(&logs, &parent, &message);
                         sources.push(json!({"name":name,"count":0,"error":message}));
                     }
                 }
             }
-            let response = super::super::json(json!({"items":items,"sources":sources}))
-                .unwrap_or_else(|(status, msg)| error(status, msg));
-            crate::gateway::http::respond(request, response);
+            finish(request, super::super::json(json!({"items":items,"sources":sources})));
         });
     if spawned.is_err() {
         g.logs.hook.fail_msg("start Library catalog lookup");
     }
+}
+
+fn record_failure(logs: &Runtime, parent: &str, message: &str) {
+    let mut event = Event::new(&logs.node, "gateway", "background", "gateway.library_catalog", parent);
+    event.fail(message);
+    logs.record(event);
+}
+
+fn marketplace(home: &Path) -> Result<Vec<Value>, &'static str> {
+    let source = Source::from_spec("anthropics/claude-plugins-official")
+        .map_err(|_| "Invalid marketplace coordinates")?;
+    let bytes = Client::with_timeout(home, Duration::from_secs(20))
+        .repo_file(&source, MARKETPLACE_FILE, TTL)
+        .map_err(|_| "Could not read the official marketplace")?;
+    plugins(&bytes)
 }
 
 pub(in crate::gateway) fn latest(g: &mut Gateway, mut request: Request, call: &Call) {
@@ -201,18 +307,11 @@ fn clean_path(path: &str) -> Option<String> {
     Some(parts.join("/"))
 }
 
-fn registry(search: &str) -> Result<Vec<Value>, String> {
-    // The registry refuses a shorter search.
-    if (1..3).contains(&search.chars().count()) {
-        return Ok(Vec::new());
-    }
-    static CACHE: LazyLock<Mutex<BTreeMap<String, (Instant, Vec<Value>)>>> =
-        LazyLock::new(|| Mutex::new(BTreeMap::new()));
-    let cached = CACHE.lock().unwrap().get(search).cloned();
-    if let Some((_, values)) = cached.as_ref().filter(|(stamp, _)| stamp.elapsed() < TTL) {
-        return Ok(values.clone());
-    }
-    let deadline = Instant::now() + Duration::from_secs(20);
+fn registry(
+    search: &str,
+    mut fetch: impl FnMut(&url::Url, Duration) -> Result<Vec<u8>, String>,
+) -> Result<Vec<Value>, String> {
+    let deadline = Instant::now() + REGISTRY_TIMEOUT;
     let mut url = url::Url::parse(MCP_REGISTRY).unwrap();
     url.query_pairs_mut()
         .append_pair("limit", "100")
@@ -221,56 +320,60 @@ fn registry(search: &str) -> Result<Vec<Value>, String> {
         url.query_pairs_mut().append_pair("search", search);
     }
     let base = url.clone();
-    let mut items = Vec::new();
-    for page in 0..if search.is_empty() { 10 } else { 1 } {
-        let timeout = deadline.saturating_duration_since(Instant::now());
-        let result = registry_page(&url, timeout);
-        let data = match result {
-            Ok(data) => data,
-            Err(_) if page > 0 => break,
-            Err(message) => return cached.map(|(_, values)| values).ok_or(message),
-        };
-        for entry in data["servers"].as_array().into_iter().flatten() {
-            if let Some(item) = server(&entry["server"]) {
-                items.push(item);
-            }
-        }
-        let cursor = string(&data["metadata"], "nextCursor");
-        if cursor.is_empty() {
+    let mut entries = Vec::new();
+    let mut remaining = CATALOG_BYTES;
+    loop {
+        let bytes = fetch(&url, deadline.saturating_duration_since(Instant::now()))?;
+        remaining = remaining.checked_sub(bytes.len() as u64).ok_or("MCP Registry catalog exceeds size limit")?;
+        let mut data: Value = serde_json::from_slice(&bytes).map_err(|_| "Invalid MCP Registry page")?;
+        let entries_on_page = data["servers"].as_array_mut().ok_or("Missing MCP Registry servers")?;
+        entries.append(entries_on_page);
+        if !search.is_empty() {
             break;
         }
-        url = base.clone();
-        url.query_pairs_mut().append_pair("cursor", cursor);
+        let cursor = match data["metadata"].get("nextCursor") {
+            None | Some(Value::Null) => break,
+            Some(Value::String(cursor)) if cursor.is_empty() => break,
+            Some(Value::String(cursor)) => cursor,
+            _ => return Err("Invalid MCP Registry cursor".into()),
+        };
+        let mut next = base.clone();
+        next.query_pairs_mut().append_pair("cursor", cursor);
+        if next == url {
+            return Err("MCP Registry repeated the page cursor".into());
+        }
+        url = next;
     }
-    let mut cache = CACHE.lock().unwrap();
-    if cache.len() >= 64 {
-        cache.clear();
-    }
-    cache.insert(search.to_owned(), (Instant::now(), items.clone()));
-    Ok(items)
+    Ok(entries)
 }
 
-fn registry_page(url: &url::Url, timeout: Duration) -> Result<Value, String> {
+fn fetch_registry(search: &str) -> Result<Vec<Value>, String> {
+    let client = crate::cli::definition::github::https_client(REGISTRY_TIMEOUT);
+    registry(search, |url, timeout| registry_page(&client, url, timeout))
+}
+
+fn registry_page(client: &ureq::Agent, url: &url::Url, timeout: Duration) -> Result<Vec<u8>, String> {
     const FAILED: &str = "MCP Registry: Could not read MCP Registry";
     if timeout.is_zero() {
         return Err(FAILED.into());
     }
-    let client = crate::cli::definition::github::https_client(timeout);
     let mut response = client
         .get(url.as_str())
         .header("Accept", "application/json")
+        .config()
+        .timeout_global(Some(timeout))
+        .build()
         .call()
         .map_err(|_| FAILED)?;
     if response.status() != 200 {
         return Err(format!("MCP Registry: {}", response.status()));
     }
-    let data = response
+    response
         .body_mut()
         .with_config()
         .limit(8 << 20)
         .read_to_vec()
-        .map_err(|_| FAILED)?;
-    serde_json::from_slice(&data).map_err(|_| FAILED.into())
+        .map_err(|_| FAILED.into())
 }
 
 fn server(server: &Value) -> Option<Value> {
@@ -357,5 +460,65 @@ fn shell_word(value: &str) -> String {
         value.to_owned()
     } else {
         format!("'{}'", value.replace('\'', "'\\''"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(name: &str) -> Value {
+        json!({"server":{"name":name,"remotes":[{"type":"streamable-http","url":"https://example.invalid/mcp"}]}})
+    }
+
+    #[test]
+    fn catalog_failed_refresh_keeps_the_previous_list() {
+        let home = tempfile::tempdir().unwrap();
+        let file = home.path().join(CATALOG_FILE);
+        let catalog = PackageCatalog::default();
+        let old = catalog.get(&file, false, || Ok(vec![entry("test/old")])).unwrap();
+        let bytes = std::fs::read(&file).unwrap();
+        let mtime = std::time::SystemTime::now() - TTL - Duration::from_secs(60);
+        std::fs::File::open(&file).unwrap().set_modified(mtime).unwrap();
+
+        for second in [Err("MCP Registry: 503".into()), Ok(b"{\"metadata\":{}}".to_vec())] {
+            let mut fetch = |url: &url::Url, _| {
+                if url.query_pairs().any(|(key, value)| key == "cursor" && value == "more") {
+                    return second.clone();
+                }
+                Ok(serde_json::to_vec(&json!({"servers":[entry("test/new")],"metadata":{"nextCursor":"more"}})).unwrap())
+            };
+            assert!(catalog.get(&file, true, || registry("", &mut fetch)).is_err());
+        }
+        assert!(catalog.get(&file, true, || Ok(vec![entry("")])).is_err());
+        assert_eq!(std::fs::read(&file).unwrap(), bytes);
+        assert!(Arc::ptr_eq(&old, &catalog.get(&file, false, || panic!("fetch")).unwrap()));
+    }
+
+    #[test]
+    fn catalog_loads_saved_entries_without_fetching() {
+        let home = tempfile::tempdir().unwrap();
+        let file = home.path().join(CATALOG_FILE);
+        let raw = vec![entry("test/saved"), json!({"command":"unsupported"})];
+        let first = PackageCatalog::default().get(&file, false, || Ok(raw.clone())).unwrap();
+        assert_eq!(serde_json::from_slice::<Vec<Value>>(&std::fs::read(&file).unwrap()).unwrap(), raw);
+        let catalog = PackageCatalog::default();
+        let saved = catalog.get(&file, false, || panic!("fetch")).unwrap();
+        assert_eq!(saved, first);
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0]["name"], "saved");
+    }
+
+    #[test]
+    fn catalog_ignores_corrupt_and_oversized_saved_files() {
+        let home = tempfile::tempdir().unwrap();
+        let file = home.path().join("catalog.json");
+        assert!(load_saved(&file).is_none());
+        std::fs::write(&file, b"[").unwrap();
+        assert!(load_saved(&file).is_none());
+        std::fs::write(&file, serde_json::to_vec(&vec![entry("test/large")]).unwrap()).unwrap();
+        std::fs::OpenOptions::new().append(true).open(&file).unwrap()
+            .set_len(CATALOG_BYTES + 1).unwrap();
+        assert!(load_saved(&file).is_none());
     }
 }
