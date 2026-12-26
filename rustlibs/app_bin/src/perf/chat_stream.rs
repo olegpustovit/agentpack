@@ -316,6 +316,11 @@ pub(crate) fn run() -> Result<(), String> {
         if !app.pump(&mut window)? {
             return Err("The chat performance window closed".into());
         }
+        // Ambient pointer input can reveal reply controls as the message grows beneath it.
+        app.events.clear();
+        if frame == 0 {
+            app.events.push(input::Event::PointerMoved((-1.0, -1.0)));
+        }
         let frame_time = window.time().max(time + frame as f64 / HZ as f64);
         let result = app
             .frame(&mut window, frame_time, true)?
