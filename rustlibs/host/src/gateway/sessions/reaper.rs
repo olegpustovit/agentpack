@@ -689,6 +689,17 @@ pub(in crate::gateway) fn end_worker_session(
     )
 }
 
+// A worker leaving its sleeping agent's chat: the row ends but stays marked asleep, and the next
+// message resumes it like any stopped chat.
+pub(in crate::gateway) fn retire_worker_session(db: &mut Handle, id: &str) -> Result<(), String> {
+    end(
+        db,
+        id,
+        "json_set(state,'$.running',json('false'),'$.restarting',json('false'),'$.exit_code',?)",
+        &integer(0),
+    )
+}
+
 fn end(db: &mut Handle, id: &str, state: &str, param: &[u8]) -> Result<(), String> {
     execute(db, DB_EXEC, &[format!("UPDATE sessions SET ended_at=?,state={state},
  conversation_state=CASE WHEN transport='acp' THEN 'idle' ELSE conversation_state END,subagents='',waiting='',

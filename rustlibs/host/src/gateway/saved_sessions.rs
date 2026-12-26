@@ -623,6 +623,9 @@ pub(super) struct Terminal {
     rows: u16,
     columns: u16,
     pub(super) exit_code: i64,
+    // The idle agent's process was released; stays set when its worker has exited too.
+    #[serde(skip_serializing_if = "is_false")]
+    pub(super) agent_sleeping: bool,
 }
 
 #[derive(Default, Deserialize, Serialize)]

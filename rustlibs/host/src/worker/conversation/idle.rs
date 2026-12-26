@@ -6,6 +6,9 @@ pub(super) type AgentEnv = BTreeMap<String, String>;
 
 pub(super) struct IdleAgent {
     delay: Option<Duration>,
+    // How long a sleeping agent's worker stays.
+    pub(super) retire: Option<Duration>,
+    // Start of the idle period, or of the sleep once the agent sleeps.
     since: Option<Instant>,
     wake_on_open: bool,
     retry_at: Option<Instant>,
@@ -18,13 +21,21 @@ pub(super) struct IdleAgent {
 impl IdleAgent {
     pub(super) fn new(session: &Value, fixture: &str) -> Self {
         let delay = match field(session, "harness") {
-            "claude" | "codex" if fixture == "idle" => Some(Duration::from_millis(250)),
+            "claude" | "codex" if matches!(fixture, "idle" | "retire") => {
+                Some(Duration::from_millis(250))
+            }
             "codex" if fixture.is_empty() => Some(Duration::from_secs(300)),
             "claude" if fixture.is_empty() => Some(Duration::from_secs(1800)),
             _ => None,
         };
+        let retire = delay.and(match fixture {
+            "" => Some(Duration::from_secs(3600)),
+            "retire" => Some(Duration::from_millis(150)),
+            _ => None,
+        });
         Self {
             delay,
+            retire,
             since: None,
             wake_on_open: false,
             retry_at: None,
@@ -210,6 +221,47 @@ impl Chat<'_> {
         // interrupt the idle period or wake this worker's same native session.
         self.agent = None;
         self.idle_agent.sleeping = true;
+        self.idle_agent.since = Some(Instant::now());
+    }
+
+    // The worker follows its sleeping agent once nothing needs it. The returned lock holds back
+    // senders that find no endpoint until the row has ended and a new worker can take the chat.
+    pub(super) fn retire(&mut self) -> Result<Option<fs::File>> {
+        let idle = &self.idle_agent;
+        let due = idle
+            .retire
+            .filter(|&after| idle.since.is_some_and(|since| since.elapsed() >= after));
+        let Some(after) = due.filter(|_| {
+            idle.sleeping
+                && idle.environment.is_none()
+                && idle.controls.is_empty()
+                && self.log.queue.is_empty()
+                && !self.log.has_viewers()
+                && !self.exec_commands.running()
+                // A Crew turn waits on its live chat's endpoint.
+                && self.launch.session["crew_link"]["turn_chat"] != true
+        }) else {
+            return Ok(None);
+        };
+        let lock =
+            crate::gateway::lifecycle::open_lock(&self.endpoint.dir.join("prompt.lock"), true)?;
+        // Never block: the holder may be waiting for this worker's answer.
+        if lock.try_lock().is_err() {
+            return Ok(None);
+        }
+        fs::remove_file(self.endpoint.dir.join("worker.json"))?;
+        // A sender may have read the endpoint just before it went.
+        // shortcut: one slower than this to connect gets an error; hold prompt.lock across
+        // every send if that ever shows up in the logs.
+        let grace = after.min(Duration::from_secs(1));
+        if let Some(request) = self.endpoint.server.recv_timeout(grace)? {
+            self.endpoint.publish()?;
+            drop(lock);
+            self.idle_agent.since = Some(Instant::now());
+            self.http(request);
+            return Ok(None);
+        }
+        Ok(Some(lock))
     }
 }
 
