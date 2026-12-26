@@ -280,7 +280,7 @@ impl Chat<'_> {
 }
 
 // Paused, blocked and limited goals still wait for the agent; a cleared or met one is finished.
-fn goal_over(goal: &Value) -> bool {
+pub(in crate::gateway) fn goal_over(goal: &Value) -> bool {
     goal.is_null() || matches!(goal["state"].as_str(), Some("cleared" | "met"))
 }
 
@@ -297,9 +297,10 @@ fn only_a_finished_goal_lets_the_agent_sleep() {
 }
 
 // 1 while the saved history says this agent process is still needed: no completed turn yet (Codex
-// can allocate a session ID before writing a transcript), an open durable task, or Claude's cron
-// jobs and native messaging socket, which belong to the process. History survives a worker restart.
-fn keeps_awake(db: &mut Handle, id: &str) -> Option<i64> {
+// can allocate a session ID before writing a transcript), an open durable task, a prompt still
+// queued, a turn that waits for a sign-in to carry on, or Claude's cron jobs and native messaging
+// socket, which belong to the process. History survives a worker restart.
+pub(in crate::gateway) fn keeps_awake(db: &mut Handle, id: &str) -> Option<i64> {
     integer_query(
         db,
         b"SELECT NOT EXISTS(SELECT 1 FROM conversation_events WHERE session_id=?1
@@ -307,6 +308,13 @@ fn keeps_awake(db: &mut Handle, id: &str) -> Option<i64> {
         OR EXISTS(SELECT 1 FROM agent_tasks
         WHERE state IN ('submitted','working','input_required')
         AND ((role='in' AND to_session=?1) OR (role='out' AND from_session=?1)))
+        OR EXISTS(SELECT 1 FROM (SELECT kind, max(seq) FROM conversation_events WHERE session_id=?1
+            AND kind IN ('queued_prompt','prompt','dequeued_prompt')
+            AND json_extract(body,'$.payload.queueId')<>''
+            GROUP BY json_extract(body,'$.payload.queueId')) WHERE kind='queued_prompt')
+        OR coalesce((SELECT kind='notice' FROM conversation_events WHERE session_id=?1 AND (kind='prompt'
+            OR kind='notice' AND json_extract(body,'$.payload.code')='auth_required')
+            ORDER BY seq DESC LIMIT 1),0)
         OR EXISTS(SELECT 1 FROM conversation_events WHERE session_id=?1 AND (
             kind IN ('tool_call','tool_call_update') AND (
                 json_extract(body,'$.payload._meta.claudeCode.toolName') IN ('CronCreate','SendMessage','ListAgents')
@@ -361,6 +369,15 @@ fn claude_jobs_and_native_messages_keep_the_agent_process() {
     execute(&mut db, DB_EXEC, &[b"INSERT INTO agent_tasks(id,role,from_session,to_session,state,created_at,updated_at) VALUES('t','out','chat','other','working',1,1)"]).unwrap();
     assert_eq!(keeps_awake(&mut db, "chat"), Some(1), "open task");
     execute(&mut db, DB_EXEC, &[b"DELETE FROM agent_tasks"]).unwrap();
+    add(&mut db, 4, "queued_prompt", json!({"queueId":"q"}));
+    assert_eq!(keeps_awake(&mut db, "chat"), Some(1), "queued prompt");
+    add(&mut db, 5, "dequeued_prompt", json!({"queueId":"q"}));
+    assert_eq!(keeps_awake(&mut db, "chat"), Some(0), "removed from the queue");
+    add(&mut db, 6, "notice", json!({"code":"auth_required"}));
+    assert_eq!(keeps_awake(&mut db, "chat"), Some(1), "waits for a sign-in");
+    add(&mut db, 7, "prompt", json!({}));
+    assert_eq!(keeps_awake(&mut db, "chat"), Some(0), "carried on");
+    execute(&mut db, DB_EXEC, &[b"DELETE FROM conversation_events WHERE seq>3"]).unwrap();
     for (kind, payload) in [
         (
             "tool_call",

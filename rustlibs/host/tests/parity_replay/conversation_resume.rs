@@ -158,7 +158,7 @@ fn idle_gateway(
         .env("AGENTPACK_TEST_ACP", mode)
         .env("CODEX_PATH", "/bin/true")
         .env("CLAUDE_CODE_PATH", "/bin/true");
-    if mode == "retire" {
+    if matches!(mode, "retire" | "outdated") {
         command.env("AGENTPACK_TEST_REAP_INTERVAL", "20ms");
     }
     serve_with_startup_timeout(command, Duration::from_secs(5))
@@ -273,9 +273,137 @@ impl Retiring {
         wait_for(&row.to_string(), || self.row() == row);
     }
 
+    // Half an hour later.
+    fn age(&mut self) {
+        let query = format!("UPDATE sessions SET last_event_at=1 WHERE id='{IDLE_CHAT}'");
+        sql(&mut self.db, &query);
+    }
+
     fn agent_starts(&self) -> usize {
         fs::read_to_string(self.project.join("adapter-pids")).unwrap().lines().count()
     }
+}
+
+// One codex chat whose worker an earlier build started (the same program in a file of its own,
+// never sleeping), and the gateway that replaced that build.
+#[cfg(unix)]
+fn upgraded(test: impl FnOnce(Retiring, &dyn Fn() -> crate::http::Server)) {
+    let mut replay = Replay::new();
+    let Some((library, _)) = replay.pin("db") else {
+        return;
+    };
+    if replay.pin("pm").is_none() || replay.pin("harness_codex").is_none() {
+        return;
+    }
+    let (root, project, db) = idle_home(&replay, &library, "codex", "codex-acp", "2.8.0");
+    let _workers = StopWorkers(&replay.home);
+    let installed = std::mem::replace(&mut replay.binary, root.join("previous-ap"));
+    fs::copy(&installed, &replay.binary).unwrap();
+    let (previous, address) = idle_gateway(&replay, &root, "outdated", "127.0.0.1:0");
+    idle_start(address, &project, "codex");
+    let record = replay
+        .home
+        .join(format!("network/sessions/{IDLE_CHAT}/worker.json"));
+    wait_for("worker", || record.exists());
+    let mut chat = Retiring {
+        address,
+        record,
+        project,
+        db,
+    };
+    chat.prompt("first");
+    chat.await_row(serde_json::json!(["idle", 0, 0, 0, -1, 1]));
+    drop(previous);
+    replay.binary = installed;
+    test(chat, &|| {
+        idle_gateway(&replay, &root, "outdated", &address.to_string()).0
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn idle_outdated_worker_leaves_and_the_next_message_resumes() {
+    use serde_json::json;
+
+    upgraded(|mut chat, gateway| {
+        let _server = gateway();
+        chat.age();
+        wait_for("worker leaving", || !chat.record.exists());
+        // As if it had left by itself: asleep, no newer than before, and nothing started.
+        chat.await_row(json!(["idle", 1, 0, 1, 0, 1]));
+        let query = format!("SELECT json_array(agent_session_id,last_event_at) FROM sessions WHERE id='{IDLE_CHAT}'");
+        wait_for("the last activity", || {
+            db_value(&mut chat.db, &query) == json!(["native-idle-fixture", 1])
+        });
+        let history = HttpObservation {
+            method: "GET".into(),
+            path: format!("/api/sessions/{IDLE_CHAT}/conversation"),
+            request: [("Cookie".into(), "agentpack_session=owner".into())].into(),
+            ..Default::default()
+        }
+        .request(chat.address);
+        assert_eq!(history.status, 200);
+        assert!(String::from_utf8_lossy(&history.body).contains("first"));
+        assert_eq!(chat.agent_starts(), 1);
+
+        chat.prompt("second");
+        chat.await_row(json!(["idle", 0, 0, 0, -1, 2]));
+        assert_eq!(chat.agent_starts(), 2);
+        assert_eq!(db_value(&mut chat.db, &query)[0], "native-idle-fixture");
+        // Its new worker runs this build, so another half hour takes nothing.
+        chat.age();
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(chat.record.exists());
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn idle_outdated_worker_answers_a_late_sender_and_stays() {
+    use serde_json::json;
+
+    upgraded(|mut chat, gateway| {
+        let (worker, secret) = chat.endpoint();
+        // A gateway that died while retiring left the endpoint aside; the next one puts it back.
+        fs::rename(&chat.record, chat.record.with_file_name("worker.retiring")).unwrap();
+        let _server = gateway();
+        wait_for("endpoint restored", || chat.record.exists());
+        chat.age();
+        wait_for("worker leaving", || !chat.record.exists());
+        // A sender that read the endpoint just before: the same worker answers and stays.
+        let late = HttpObservation {
+            method: "POST".into(),
+            path: "/conversation/prompt".into(),
+            input: json!({"text":"late"}).to_string(),
+            request: [
+                ("Authorization".into(), secret),
+                ("Idempotency-Key".into(), "fixture-late-sender".into()),
+            ]
+            .into(),
+            ..Default::default()
+        };
+        assert_eq!(late.request(worker).status, 200);
+        wait_for("worker staying", || chat.record.exists());
+        chat.await_row(json!(["idle", 0, 0, 0, -1, 2]));
+        assert_eq!(chat.agent_starts(), 1);
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn idle_outdated_worker_leaving_holds_a_prompt_for_the_next_one() {
+    use serde_json::json;
+
+    upgraded(|mut chat, gateway| {
+        let _server = gateway();
+        chat.age();
+        wait_for("worker leaving", || !chat.record.exists());
+        chat.prompt("during");
+        chat.await_row(json!(["idle", 0, 0, 0, -1, 2]));
+        assert_eq!(chat.agent_starts(), 2);
+        let query = format!("SELECT json_array(count(*)) FROM conversation_events WHERE session_id='{IDLE_CHAT}' AND kind='prompt' AND body LIKE '%during%'");
+        assert_eq!(db_value(&mut chat.db, &query), json!([1]));
+    });
 }
 
 #[test]

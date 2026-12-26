@@ -11,7 +11,7 @@ mod daemon;
 pub(in crate::gateway) mod exec;
 mod goal;
 mod history;
-mod idle;
+pub(in crate::gateway) mod idle;
 mod options;
 pub(in crate::gateway) mod prompt;
 mod questions;
