@@ -55,6 +55,49 @@ impl Recent {
         &self.directory
     }
 
+    pub(in crate::gateway) fn worktree_of(&self) -> &Path {
+        &self.worktree_of
+    }
+
+    pub(in crate::gateway) fn recorded_key(&self) -> &str {
+        if self.project_key.is_empty() { &self.project_origin } else { &self.project_key }
+    }
+
+    pub(in crate::gateway) fn discovered_summary(&self) -> Value {
+        self.summary(&self.directory, &self.folder_id, self.recorded_key(), true, "", [self])
+    }
+
+    pub(in crate::gateway) fn read_discovery_origin(&mut self) {
+        if !self.plain {
+            self.project_origin = checkout::discovery_origin(&self.directory).unwrap_or_default();
+        }
+    }
+
+    fn summary<'a>(
+        &self,
+        directory: &Path,
+        id: &str,
+        key: &str,
+        available: bool,
+        reason: &str,
+        folders: impl IntoIterator<Item = &'a Self>,
+    ) -> Value {
+        let origin = !key.is_empty() && !key.starts_with("local:") && !key.starts_with("dir:");
+        let mut seen = BTreeSet::new();
+        let launches: Vec<_> = folders.into_iter().filter_map(|folder| {
+            (!folder.harness.is_empty() && seen.insert((&folder.harness, &folder.mode)))
+                .then(|| json!({"harness":folder.harness,"mode":folder.mode}))
+        }).collect();
+        let name = if origin { key.rsplit('/').next().unwrap_or_default().into() }
+            else { directory.file_name().unwrap_or_default().to_string_lossy() };
+        let details_deferred = background_read_blocked(directory);
+        let worktree_base = available && !details_deferred
+            && directory.join(".git").symlink_metadata().is_ok_and(|meta| meta.is_dir());
+        json!({"summary":true,"key":(!key.is_empty()).then_some(key),"project_origin":origin.then_some(key),"name":name,
+            "directory":directory,"folder_id":id,"available":available,"unavailable_reason":reason,
+            "last_used":timestamp(self.last_used),"launches":launches,"worktree_base":worktree_base,"details_deferred":details_deferred})
+    }
+
     fn identity(&self, explicit: bool) -> (bool, bool, &'static str) {
         if !explicit && background_read_blocked(&self.directory) {
             return (
@@ -105,7 +148,8 @@ struct Checkout {
     kind: &'static str,
     agentpack_worktree: bool,
     branch: String,
-    dirty: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dirty: Option<usize>,
     sessions: usize,
     main: PathBuf,
     node: String,
@@ -204,7 +248,7 @@ fn add_worktrees(group: &mut Group, listing: &str, node: &str) {
                 kind: if worktree { "worktree" } else { "main" },
                 agentpack_worktree: false,
                 branch: entry.branch.into(),
-                dirty: 0,
+                dirty: Some(0),
                 sessions: 0,
                 main: main.clone(),
                 node: node.into(),
@@ -289,6 +333,66 @@ fn one_status_reads_the_head_branch_and_changes() {
 }
 
 #[test]
+fn listing_fifty_projects_starts_no_git_command() {
+    const TRACE: &str = "AP_TEST_PROJECT_GIT_TRACE";
+    let Some(library) = std::env::var_os("AGENTPACK_RUST_DB") else { return };
+    let Some(trace) = std::env::var_os(TRACE) else {
+        let tmp = tempfile::tempdir().unwrap();
+        let trace = checkout::canonical(tmp.path()).unwrap().join("git.log");
+        let name = module_path!().split_once("::").unwrap().1;
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &format!("{name}::listing_fifty_projects_starts_no_git_command")])
+            .env(TRACE, &trace)
+            .env("GIT_TRACE", &trace)
+            .env("GIT_TRACE_SETUP", &trace)
+            .output().unwrap();
+        assert!(output.status.success() && trace.exists(), "{}\n{}",
+            String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        return;
+    };
+    let trace = PathBuf::from(trace);
+    let root = trace.parent().unwrap();
+    let home = root.join("home");
+    let library = crate::libraries::open_test_lib(Path::new(&library), "libap_db").unwrap();
+    let mut db = crate::state::bootstrap::open(&home, &library).unwrap();
+    super::exec(&mut db, &[b"INSERT OR REPLACE INTO local_node(id,node_id) VALUES(1,'node')"]).unwrap();
+    for i in 0..50 {
+        let path = root.join(format!("project-{i}"));
+        std::fs::create_dir(&path).unwrap();
+        if i == 0 {
+            let git = |args: &[&str]| std::process::Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"])
+                .args(args).current_dir(&path).env_remove("GIT_TRACE").env_remove("GIT_TRACE_SETUP")
+                .output().unwrap().status.success();
+            assert!(git(&["init", "-q", "-b", "main"]));
+            assert!(git(&["commit", "-qm", "first", "--allow-empty"]));
+            std::fs::write(path.join("new"), "").unwrap();
+        } else {
+            std::fs::create_dir(path.join(".git")).unwrap();
+        }
+        let sql = b"INSERT INTO sessions(id,directory,transport,node_id,folder_id,project_key) VALUES(?,?,'acp','node',?,?)";
+        super::exec(&mut db, &[sql, &text_param(&i.to_string()), &text_param(&path.to_string_lossy()),
+            &text_param(&folder_identity(&path).unwrap()), &text_param(&format!("local:node:{}/.git", path.display()))]).unwrap();
+    }
+    let mut event = crate::state::obs::Event::new("node", "gateway", "background", "test", "");
+    let rows = project_rows(&mut db, &home, None, "summary", &mut event).unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 50);
+    assert_eq!(rows[0]["name"], "project-0");
+    assert_eq!(rows[0]["available"], true);
+    assert!(rows[0].get("checkouts").is_none());
+    assert!(!trace.exists(), "listing started Git");
+
+    let rows = project_rows(&mut db, &home, Some(root.join("project-0")), "selected", &mut event).unwrap();
+    assert_eq!(rows[0]["checkouts"][0]["branch"], "main");
+    assert_eq!(rows[0]["checkouts"][0]["dirty"], 1);
+    let commands = std::fs::read_to_string(trace).unwrap();
+    assert!(commands.contains("project-0"));
+    for i in 1..50 {
+        assert!(!commands.contains(&format!("project-{i}")), "selection probed project-{i}");
+    }
+}
+
+#[test]
 fn a_selected_folder_leaves_chats_in_a_nested_repository_to_that_project() {
     let Some(library) = std::env::var_os("AGENTPACK_RUST_DB") else { return };
     let library = crate::libraries::open_test_lib(Path::new(&library), "libap_db").unwrap();
@@ -316,7 +420,7 @@ fn a_selected_folder_leaves_chats_in_a_nested_repository_to_that_project() {
     }
     let mut event = crate::state::obs::Event::new("node", "gateway", "background", "test", "");
     let selected = Some(recent[0].directory.clone());
-    let rows = rows_for(&mut db, &root.join("home"), "node", &recent, &BTreeSet::new(), selected, true, &mut event).unwrap();
+    let rows = rows_for(&mut db, &root.join("home"), "node", &recent, &BTreeSet::new(), selected, true, false, &mut event).unwrap();
     assert_eq!((rows.len(), &rows[0]["checkouts"][0]["sessions"]), (1, &json!(1)));
 }
 
@@ -329,6 +433,13 @@ pub(in crate::gateway) fn projects(g: &mut Gateway, request: Request, call: &Cal
     if selected.as_ref().is_some_and(|p| !p.is_absolute()) {
         return call.finish(request, Err((400, "folder path must be absolute")));
     }
+    let view = call.arg("view");
+    let view = match (view, &selected) {
+        (Some("summary"), None) => "summary",
+        (Some("inventory"), None) => "inventory",
+        (Some("selected"), Some(_)) => "selected",
+        _ => "legacy",
+    };
     sessions::folders::read_off_handler(
         g,
         request,
@@ -336,7 +447,7 @@ pub(in crate::gateway) fn projects(g: &mut Gateway, request: Request, call: &Cal
         sessions::folders::SCAN_TIMEOUT,
         &READERS,
         4,
-        move |db, home, event| project_rows(db, home, selected, event),
+        move |db, home, event| project_rows(db, home, selected, view, event),
     );
 }
 
@@ -344,17 +455,108 @@ fn project_rows(
     db: &mut Handle,
     home: &Path,
     selected: Option<PathBuf>,
+    view: &str,
     event: &mut crate::state::obs::Event,
 ) -> Result<Value, Failure> {
     let node = mesh::node_id(db)?;
-    let recent = sessions::folders::recent_launches(db, &node, None)?;
+    let mut recent = sessions::folders::recent_launches(db, &node, None)?;
     let forgotten = forgotten(db, &node)?;
-    let mut result = rows_for(db, home, &node, &recent, &forgotten, selected, true, event)?;
+    let mut result = match view {
+        "summary" => summaries(&recent, &forgotten),
+        "inventory" => {
+            let mut rows = summaries(&recent, &forgotten);
+            let mut pm = None;
+            for row in &mut rows {
+                let directory = Path::new(row["directory"].as_str().unwrap_or_default());
+                if row["available"] != true || background_read_blocked(directory) {
+                    continue;
+                }
+                let contents = packages::definition_using(home, directory, |_| None)
+                    .and_then(|definition| packages::contents_at(&mut pm, home, directory, &definition));
+                match contents {
+                    Ok(contents) => row["mcp"] = json!(contents.mcp),
+                    Err((_, message)) => event.fail(message),
+                }
+            }
+            rows
+        }
+        _ => {
+            if let Some(directory) = selected.as_ref().filter(|_| view == "selected") {
+                keep_selected_project(&mut recent, directory, &node);
+            }
+            rows_for(db, home, &node, &recent, &forgotten, selected, true, view == "legacy", event)?
+        }
+    };
     result.sort_by(|a, b| {
         (a["name"].as_str(), a["directory"].as_str())
             .cmp(&(b["name"].as_str(), b["directory"].as_str()))
     });
     Ok(Value::Array(result))
+}
+
+fn keep_selected_project(recent: &mut Vec<Recent>, directory: &Path, node: &str) {
+    let exact = recent.iter().find(|folder| folder.directory == directory);
+    let related = exact.or_else(|| recent.iter().find(|folder| folder.worktree_of == directory));
+    let recorded = related.map(Recent::recorded_key).filter(|key| !key.is_empty()).map(str::to_owned);
+    // An unrecorded worktree can be selected from a project's folder list.
+    let key = if related.is_none() && !background_read_blocked(directory) && directory.join(".git").exists() {
+        checkout::key(directory, node)
+    } else {
+        None
+    };
+    let root = (!background_read_blocked(directory)).then(|| checkout::definition(directory).0).flatten();
+    recent.retain(|folder| {
+        folder.directory == directory || folder.worktree_of == directory
+            || [recorded.as_deref(), key.as_deref()].into_iter().flatten().any(|key| folder.recorded_key() == key)
+            || root.is_some_and(|root| folder.directory.starts_with(root)
+                && !background_read_blocked(&folder.directory)
+                && checkout::definition(&folder.directory).0 == Some(root))
+    });
+}
+
+fn summaries(recent: &[Recent], forgotten: &BTreeSet<PathBuf>) -> Vec<Value> {
+    let forgotten_path = |path: &Path| {
+        forgotten.contains(path) || (!forgotten.is_empty() && !background_read_blocked(path)
+            && checkout::canonical(path).is_ok_and(|real| forgotten.contains(&real)))
+    };
+    let mut groups = BTreeMap::<(&str, Option<&Path>), Vec<&Recent>>::new();
+    for folder in recent {
+        let path = folder.directory();
+        if !path.is_absolute() || forgotten_path(path) { continue; }
+        let key = folder.recorded_key();
+        let mut root = None;
+        if key.is_empty() && !background_read_blocked(path) {
+            let (git, pack) = checkout::definition(path);
+            root = git.or(pack);
+        }
+        if !key.is_empty() || root.is_some() {
+            groups.entry((key, root)).or_default().push(folder);
+        }
+    }
+    groups.into_iter().map(|((key, _), folders)| {
+        let first = folders[0];
+        let primary = folders.iter().copied().find(|folder| folder.directory == first.worktree_of)
+            .or_else(|| folders.iter().copied().find(|folder| !folder.worktree_of.is_absolute()))
+            .unwrap_or(first);
+        let main_id = (first.worktree_of.is_absolute()
+            && !forgotten_path(&first.worktree_of) && !background_read_blocked(&first.worktree_of)
+            && !folders.iter().any(|folder| folder.directory == first.worktree_of)
+            && first.identity(false).1)
+            .then(|| folder_identity(&first.worktree_of)).flatten();
+        if let Some(id) = main_id {
+            return first.summary(&first.worktree_of, &id, key, true, "", folders);
+        }
+        let (_, available, reason) = primary.identity(false);
+        if !available {
+            let fallback = folders.iter().copied().find(|folder| {
+                !std::ptr::eq(*folder, primary) && folder.identity(false).1
+            });
+            if let Some(folder) = fallback {
+                return first.summary(&folder.directory, &folder.folder_id, key, true, "", folders);
+            }
+        }
+        first.summary(&primary.directory, &primary.folder_id, key, available, reason, folders)
+    }).collect()
 }
 
 pub(in crate::gateway) fn recent_project_keys(recent: &[Recent], node: &str) -> BTreeSet<String> {
@@ -388,6 +590,7 @@ pub(in crate::gateway) fn rows_for<'a>(
     forgotten: &BTreeSet<PathBuf>,
     selected: Option<PathBuf>,
     count_sessions: bool,
+    full_git: bool,
     event: &mut crate::state::obs::Event,
 ) -> Result<Vec<Value>, Failure> {
     let node = node.to_owned();
@@ -435,7 +638,7 @@ pub(in crate::gateway) fn rows_for<'a>(
     // only when a chat sits in another repository nested inside one of its checkouts.
     let wanted = |folder: &&Folder| selected_group.as_ref().is_none_or(|(key, _)| *key == folder.group);
     let mut listings = worktree_listings(folders.iter().filter(wanted));
-    if selected_group.is_some() {
+    if full_git && selected_group.is_some() {
         let mut roots: BTreeSet<&Path> = folders.iter().filter(wanted).map(|folder| folder.real.as_path()).collect();
         roots.extend(listings.values().flatten().flat_map(|listing| checkout::worktrees(listing)).map(|entry| entry.path));
         let nested = directories.iter().any(|directory| {
@@ -478,7 +681,7 @@ pub(in crate::gateway) fn rows_for<'a>(
                 kind: if worktree { "worktree" } else { "main" },
                 agentpack_worktree: worktree,
                 branch: String::new(),
-                dirty: 0,
+                dirty: Some(0),
                 sessions: 0,
                 main: if worktree {
                     folder.worktree_of.clone()
@@ -504,6 +707,8 @@ pub(in crate::gateway) fn rows_for<'a>(
             .iter()
             .filter_map(|(id, group)| child_of(&directory, &group.checkouts).map(|path| (id, path)))
             .max_by_key(|(_, path)| path.components().count())
+            .filter(|(_, path)| full_git || !directory.ancestors().take_while(|dir| *dir != path.as_path())
+                .any(|dir| !background_read_blocked(dir) && dir.join(".git").symlink_metadata().is_ok()))
             .map(|(id, path)| (id.clone(), path.clone()));
         if let Some((id, path)) = best {
             if let Some(checkout) = groups
@@ -514,7 +719,7 @@ pub(in crate::gateway) fn rows_for<'a>(
             }
         }
     }
-    if selected.is_none() {
+    if full_git && selected.is_none() {
         let known = |checkout: &&Checkout| !checkout.branch.is_empty() && !background_read_blocked(&checkout.directory);
         let checkouts = groups.values().flat_map(|group| group.checkouts.values());
         parallel(&checkouts.filter(known).collect::<Vec<_>>(), |checkout| {
@@ -600,14 +805,18 @@ pub(in crate::gateway) fn rows_for<'a>(
             }
         };
         // A listing's statuses are cached by now; a selected folder's are read here.
-        let statuses = if selected.is_none() {
-            checkouts.iter().map(read).collect()
-        } else {
-            parallel(&checkouts, read)
-        };
-        for ((index, checkout), status) in checkouts.iter_mut().enumerate().zip(statuses) {
+        let mut statuses = (full_git && selected.is_some()).then(|| parallel(&checkouts, read).into_iter());
+        for (index, checkout) in checkouts.iter_mut().enumerate() {
+            let status = if let Some(statuses) = &mut statuses {
+                statuses.next().flatten()
+            } else if full_git || selected.is_some() && checkout.directory == directory && available {
+                read(checkout)
+            } else { None };
             if index != 0 && checkout.kind == "main" {
                 checkout.kind = "clone";
+            }
+            if !full_git {
+                checkout.dirty = None;
             }
             if let Some((head, branch, dirty, untracked)) = status {
                 if checkout.directory == directory {
@@ -618,7 +827,7 @@ pub(in crate::gateway) fn rows_for<'a>(
                     git_row = Some(view);
                 }
                 checkout.branch = branch;
-                checkout.dirty = dirty + untracked;
+                checkout.dirty = Some(dirty + untracked);
             }
         }
         let mut pack = pack::Pack::from_repository(None);

@@ -1723,7 +1723,7 @@ mod tests {
         let server = TcpListener::bind("127.0.0.1:0").unwrap();
         let gateway = Gateway::new(&format!("http://{}", server.local_addr().unwrap()), "", "test").unwrap();
         let worker = thread::spawn(move || {
-            let project = "/api/projects?directory=%2Ffixture&node=peer";
+            let project = "/api/projects?directory=%2Ffixture&view=selected&node=peer";
             answer(incoming_method(&server, project, Some("GET")).0, "200 OK", r#"[{"directory":"/fixture","packages":[{"module":"owner/tool"}]}]"#);
             answer(incoming_method(&server, project, Some("GET")).0, "200 OK", r#"[{"directory":"/fixture","packages":[]}]"#);
             let preview = "/api/library/agentpacks/p/revisions/r/restore-preview?directory=%2Ffixture&node=peer";
@@ -1839,7 +1839,7 @@ mod tests {
             format!(r#"[{{"id":"chat","node_id":"desk","transport":"acp","name":"{name}"}}]"#);
         for (path, body) in [
             ("/api/sessions", sessions.as_str()),
-            ("/api/projects", "[]"),
+            ("/api/projects?view=summary", "[]"),
             (
                 "/api/status",
                 r#"{"authenticated":true,"email":"native-fixture@example.com"}"#,

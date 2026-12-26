@@ -26,6 +26,7 @@ pub(super) fn read(client: &mut Client, node: &str, request: &Read) -> Result<Da
             };
             Ok(Data::Recent(projects))
         }
+        Read::Project(directory) => client.start_project(node, directory).map(Data::Project),
         Read::Browse(path) => client.browse_folders(node, path).map(Data::Browse),
         Read::CreateFolder { parent, name } => client.create_start_folder(node, parent, name).map(Data::CreatedFolder),
         Read::Found => client.found_folders(node).map(Data::Found),

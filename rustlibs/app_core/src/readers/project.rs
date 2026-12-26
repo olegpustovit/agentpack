@@ -92,7 +92,7 @@ pub(crate) fn encode(value: &str) -> String {
 impl Client {
     pub fn project(&mut self, target: &Target) -> Result<Option<Project>, Error> {
         let rows: Option<Vec<Project>> = decode(self.read(
-            &target.path("/api/projects"),
+            &format!("{}&view=selected", target.path("/api/projects")),
             Some(&target.machine),
             Timeout::Minute,
         )?)?;
