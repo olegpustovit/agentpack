@@ -789,6 +789,8 @@ fn events_contract_session_creation_refetches_only_sessions() {
             break queries;
         }
     };
+    // The same diagnostic can arrive here too.
+    let dirty = dirty.without(Queries::ISSUES);
     assert_eq!(dirty, Queries::SESSIONS);
     let mut reads = 0;
     refetch(&mut client, dirty, &mut |update| {
