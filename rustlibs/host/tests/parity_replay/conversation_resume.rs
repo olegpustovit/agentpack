@@ -36,6 +36,18 @@ fn idle_adapter(home: &std::path::Path, adapter: &str, version: &str) {
     let script = br#"
 const fs = require('node:fs');
 const readline = require('node:readline');
+// Claude opens this through the worker's tools relay and holds it while idle.
+const listen = servers => {
+    const tools = servers.find(server => server.type === 'http');
+    if (!tools) return;
+    const headers = Object.fromEntries(tools.headers.map(header => [header.name, header.value]));
+    headers['Content-Type'] = 'application/json';
+    headers.Accept = 'application/json, text/event-stream';
+    require('node:http').request(tools.url, {method: 'POST', headers}, response => {
+        response.once('data', () => fs.writeFileSync('listening', ''));
+    }).on('error', () => {}).end(JSON.stringify({jsonrpc: '2.0', id: 'listen',
+        method: 'subscriptions/listen', params: {notifications: {toolsListChanged: true}}}));
+};
 readline.createInterface({input: process.stdin}).on('line', async line => {
     const {id, method, params} = JSON.parse(line);
     if (id === undefined) return;
@@ -44,10 +56,11 @@ readline.createInterface({input: process.stdin}).on('line', async line => {
     case 'initialize':
         // Stands for a tool server such as Playwright's, started by the agent.
         require('node:child_process').spawn('sleep', ['60'], {stdio: 'ignore'});
-        result = {protocolVersion: 1, agentCapabilities: {loadSession: true}};
+        result = {protocolVersion: 1, agentCapabilities: {loadSession: true, mcpCapabilities: {http: true}}};
         break;
     case 'session/new':
         result = {sessionId: 'native-idle-fixture'};
+        listen(params.mcpServers);
         break;
     case 'session/load':
         if (params.sessionId !== 'native-idle-fixture') process.exit(2);
@@ -61,6 +74,7 @@ readline.createInterface({input: process.stdin}).on('line', async line => {
             console.log(JSON.stringify({jsonrpc:'2.0', id, error:{code:-32002,message:'missing native session'}}));
             return;
         }
+        listen(params.mcpServers);
         break;
     case 'session/prompt':
         result = {stopReason: 'end_turn'};
@@ -161,7 +175,8 @@ fn idle_start(address: std::net::SocketAddr, project: &std::path::Path, harness:
     let reply = idle_post(
         "/api/sessions",
         serde_json::json!({"id":IDLE_CHAT,"directory":project,"harness":harness,
-        "transport":"acp","tools":false}),
+        // Code mode for Codex would need its model catalog; the subscription is Claude's anyway.
+        "transport":"acp","tools":harness == "claude"}),
         "idle-start",
     )
     .request(address);
@@ -181,7 +196,7 @@ fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
     }
 }
 
-// One claude chat whose idle agent sleeps after 250 ms and whose worker leaves 150 ms later.
+// One claude chat whose idle agent sleeps after 50 ms and whose worker leaves 150 ms later.
 struct Retiring {
     address: std::net::SocketAddr,
     record: std::path::PathBuf,
@@ -207,6 +222,7 @@ impl Retiring {
             .home
             .join(format!("network/sessions/{IDLE_CHAT}/worker.json"));
         wait_for("worker", || record.exists());
+        wait_for("tool subscription", || project.join("listening").exists());
         test(Retiring {
             address,
             record,
@@ -239,7 +255,11 @@ impl Retiring {
         let query = format!(
             "SELECT json_array(conversation_state,ended_at<>0,closed_at,coalesce(json_extract(state,'$.agent_sleeping'),0),json_extract(state,'$.exit_code'),(SELECT count(*) FROM conversation_events WHERE session_id=sessions.id AND kind='turn_end')) FROM sessions WHERE id='{IDLE_CHAT}'"
         );
-        wait_for(&row.to_string(), || db_value(&mut self.db, &query) == row);
+        db_value(&mut self.db, &query)
+    }
+
+    fn await_row(&mut self, row: Value) {
+        wait_for(&row.to_string(), || self.row() == row);
     }
 
     fn agent_starts(&self) -> usize {
@@ -259,7 +279,8 @@ fn idle_worker_stays_for_a_viewer_and_for_a_late_sender() {
         viewer.read_exact(&mut [0]).unwrap();
         chat.prompt("first");
         chat.await_row(json!(["idle", 0, 0, 1, -1, 1]));
-        std::thread::sleep(Duration::from_millis(350));
+        // Past the fixture's 150 ms stay.
+        std::thread::sleep(Duration::from_millis(200));
         assert!(chat.record.exists(), "a viewed chat lost its worker");
         drop(viewer);
         chat.prompt("second");
@@ -396,27 +417,13 @@ fn idle_agent_load_after_sleep_and_gateway_restart(harness: &str, adapter: &str,
     };
     let prompt_path = format!("/api/sessions/{id}/conversation/prompt");
     await_state(&mut db, 0, 0);
-    std::thread::sleep(Duration::from_millis(330));
-    await_state(&mut db, 0, 0);
-    sql(
-        &mut db,
-        &format!(
-            "INSERT INTO agent_tasks(id,role,from_session,to_session,state,created_at,updated_at) VALUES('idle-open-task','out','{id}','other','working',unixepoch()*1000000000,unixepoch()*1000000000)"
-        ),
-    );
+    // The row turns idle a moment before the worker publishes its endpoint.
+    let record_path = replay.home.join(format!("network/sessions/{id}/worker.json"));
+    wait_for("worker", || record_path.exists());
+    if harness == "claude" {
+        wait_for("tool subscription", || project.join("listening").exists());
+    }
     assert_eq!(post(&prompt_path, json!({"text":"first"}), "first-prompt").request(address).status, 200);
-    await_state(&mut db, 0, 1);
-    std::thread::sleep(Duration::from_millis(330));
-    assert_eq!(
-        db_value(
-            &mut db,
-            &format!(
-                "SELECT json(coalesce(json_extract(state,'$.agent_sleeping'),0)) FROM sessions WHERE id='{id}'"
-            )
-        ),
-        json!(0)
-    );
-    sql(&mut db, "DELETE FROM agent_tasks WHERE id='idle-open-task'");
     await_state(&mut db, 1, 1);
     // The whole process group went with the agent, not only the adapter.
     let group = fs::read_to_string(project.join("adapter-pids")).unwrap();
@@ -426,7 +433,6 @@ fn idle_agent_load_after_sleep_and_gateway_restart(harness: &str, adapter: &str,
         assert!(Instant::now() < deadline, "a tool server outlived its sleeping agent");
         std::thread::sleep(Duration::from_millis(5));
     }
-    let started = Instant::now();
     let next = post(&prompt_path, json!({"text":"during sleep"}), "idle-race");
     let node_path = replay.home.join("network/node.json");
     let node_bytes = fs::read(&node_path).unwrap();
@@ -469,11 +475,6 @@ fn idle_agent_load_after_sleep_and_gateway_restart(harness: &str, adapter: &str,
         assert_eq!(waited.join().unwrap().status, 200);
     });
     sql(&mut db, "DELETE FROM agent_tasks WHERE id='t_fixture_during_load'");
-    await_state(&mut db, 0, 4);
-    eprintln!(
-        "{harness} mock adapter wake and turn: {:?}",
-        started.elapsed()
-    );
     await_state(&mut db, 1, 4);
     drop(server);
     let (_server, address) = gateway(&address.to_string());
@@ -545,7 +546,6 @@ fn idle_agent_load_after_sleep_and_gateway_restart(harness: &str, adapter: &str,
         json!(["native-idle-fixture", 1, "queued_prompt"])
     );
 
-    let record_path = replay.home.join(format!("network/sessions/{id}/worker.json"));
     let original = fs::read(&record_path).unwrap();
     let mut record: Value = serde_json::from_slice(&original).unwrap();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

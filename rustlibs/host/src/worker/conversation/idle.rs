@@ -22,7 +22,7 @@ impl IdleAgent {
     pub(super) fn new(session: &Value, fixture: &str) -> Self {
         let delay = match field(session, "harness") {
             "claude" | "codex" if matches!(fixture, "idle" | "retire") => {
-                Some(Duration::from_millis(250))
+                Some(Duration::from_millis(50))
             }
             "codex" if fixture.is_empty() => Some(Duration::from_secs(300)),
             "claude" if fixture.is_empty() => Some(Duration::from_secs(1800)),
@@ -341,6 +341,9 @@ fn claude_jobs_and_native_messages_keep_the_agent_process() {
         json!({"_meta":{"_claude/origin":{"kind":"peer","senderTaskId":"a1"}}}),
     );
     assert_eq!(keeps_awake(&mut db, "chat"), Some(0));
+    execute(&mut db, DB_EXEC, &[b"INSERT INTO agent_tasks(id,role,from_session,to_session,state,created_at,updated_at) VALUES('t','out','chat','other','working',1,1)"]).unwrap();
+    assert_eq!(keeps_awake(&mut db, "chat"), Some(1), "open task");
+    execute(&mut db, DB_EXEC, &[b"DELETE FROM agent_tasks"]).unwrap();
     for (kind, payload) in [
         (
             "tool_call",
