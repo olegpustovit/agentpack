@@ -64,9 +64,9 @@ The Agentpack app is the interactive client for the gateway. Modes are edited wi
 
 - **Local first.** A screen draws saved data in its first frame and never waits for a network, disk or Git read. Loading and failure show only in the section they affect.
 - **Nothing slow on the gateway thread.** No step over 50 ms. Reads that touch disk, Git or another machine run off it.
-- **Idle costs nothing.** An idle agent sleeps. 150 idle chats use under 1 GB in total. The app stays under 50 MB.
+- **Idle costs nothing.** An idle agent sleeps. 150 idle chats use under 1 GB. The app stays within 50 MiB of physical footprint with 1,000 sessions. An unchanged frame allocates nothing.
 - **Every stored byte has an owner and an end.** New data states who reads it and when it is deleted. Tool output over 2 KB never enters `state.db`.
-- **Lists never do work per row.** No request, Git command or query for each item.
+- **Lists never do work per row.** No request, Git command or query for each item. A burst of 100 session changes takes at most four list requests.
 - **Builds and tests stay fast.** A one-function gateway fix builds in 10 s, one test run takes under 60 s, one app frame test under 1 s.
 - A change that breaks a limit is fixed or reverted. The limit is never raised to pass.
 
