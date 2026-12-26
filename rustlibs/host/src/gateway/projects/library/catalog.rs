@@ -2,7 +2,7 @@ use super::*;
 use crate::cli::definition::github::{Client, Source};
 use crate::state::obs::{runtime::Runtime, Event};
 use std::{
-    sync::{atomic::AtomicUsize, mpsc, LazyLock, Mutex, RwLock},
+    sync::{atomic::AtomicUsize, mpsc, LazyLock, Mutex},
     time::{Duration, Instant},
 };
 
@@ -12,39 +12,34 @@ const TTL: Duration = Duration::from_secs(86400);
 const MARKETPLACE_FILE: &str = ".claude-plugin/marketplace.json";
 const MCP_REGISTRY: &str = "https://registry.modelcontextprotocol.io/v0/servers";
 const CATALOG_FILE: &str = "cache/catalog.json";
-const CATALOG_BYTES: u64 = 32 << 20;
+const CATALOG_BYTES: u64 = 8 << 20;
+/// shortcut: the first 1,000 servers, because the whole registry takes minutes to read. Live search finds the rest.
+const CATALOG_PAGES: usize = 10;
+const RETRY: Duration = Duration::from_secs(15 * 60);
 const REGISTRY_TIMEOUT: Duration = Duration::from_secs(20);
 static LOOKUPS: LazyLock<Arc<AtomicUsize>> = LazyLock::new(Default::default);
 
+/// Only the refresh thread asks the registry for the list; requests read what it saved.
 #[derive(Default)]
-pub(in crate::gateway) struct PackageCatalog {
-    current: RwLock<Option<Arc<[Value]>>>,
-    update: Mutex<()>,
-}
+pub(in crate::gateway) struct PackageCatalog(Mutex<Option<Arc<[Value]>>>);
 
 impl PackageCatalog {
-    fn get(
+    fn saved(&self, path: &Path) -> Option<Arc<[Value]>> {
+        let mut current = self.0.lock().unwrap();
+        if current.is_none() {
+            *current = load_saved(path);
+        }
+        current.clone()
+    }
+
+    fn refresh(
         &self,
         path: &Path,
-        daily: bool,
         fetch: impl FnOnce() -> Result<Vec<Value>, String>,
-    ) -> Result<Arc<[Value]>, String> {
-        if !daily {
-            if let Some(items) = self.current.read().unwrap().clone() {
-                return Ok(items);
-            }
+    ) -> Result<(), String> {
+        if !fresh_for(path).is_zero() && self.saved(path).is_some() {
+            return Ok(());
         }
-        let _update = self.update.lock().unwrap();
-        let previous = self.current.read().unwrap().clone();
-        let current = previous.or_else(|| {
-            let items = load_saved(path)?;
-            *self.current.write().unwrap() = Some(Arc::clone(&items));
-            Some(items)
-        });
-        if let Some(items) = current.filter(|_| !daily || !fresh_for(path).is_zero()) {
-            return Ok(items);
-        }
-
         let raw = fetch()?;
         let items = parse_servers(&raw);
         if items.is_empty() {
@@ -56,9 +51,8 @@ impl PackageCatalog {
         }
         crate::gateway::credentials::harnesses::atomic_write_private(path, &bytes)
             .map_err(|_| "Could not write saved MCP catalog")?;
-        let items: Arc<[Value]> = items.into();
-        *self.current.write().unwrap() = Some(Arc::clone(&items));
-        Ok(items)
+        *self.0.lock().unwrap() = Some(items.into());
+        Ok(())
     }
 }
 
@@ -73,14 +67,14 @@ pub(in crate::gateway) fn spawn_catalog_refresh(g: &Gateway) -> Option<mpsc::Sen
     let logs = g.logs.hook.logs();
     match std::thread::Builder::new().name("library-catalog-refresh".into()).spawn(move || {
         loop {
-            let wait = match catalog.get(&path, true, || fetch_registry("")) {
-                Ok(_) => fresh_for(&path),
+            let wait = match catalog.refresh(&path, || fetch_registry("")) {
+                Ok(()) => fresh_for(&path),
                 Err(message) => {
                     record_failure(&logs, "", &message);
-                    TTL
+                    RETRY
                 }
             };
-            let wait = if wait.is_zero() { TTL } else { wait };
+            let wait = if wait.is_zero() { RETRY } else { wait };
             if stopped.recv_timeout(wait) != Err(mpsc::RecvTimeoutError::Timeout) {
                 break;
             }
@@ -147,8 +141,9 @@ pub(in crate::gateway) fn catalog(g: &mut Gateway, request: Request, call: &Call
             let (plugins, servers) = std::thread::scope(|scope| {
                 let plugins = (!live).then(|| scope.spawn(|| marketplace(&home)));
                 let servers = if !live && query.is_empty() {
-                    saved.get(&home.join(CATALOG_FILE), false, || fetch_registry(""))
+                    saved.saved(&home.join(CATALOG_FILE))
                         .map(|entries| entries.to_vec())
+                        .ok_or_else(|| "The MCP server list is not ready yet".to_owned())
                 } else if query.chars().count() >= 3 {
                     fetch_registry(&query).map(|raw| parse_servers(&raw))
                 } else {
@@ -322,7 +317,7 @@ fn registry(
     let base = url.clone();
     let mut entries = Vec::new();
     let mut remaining = CATALOG_BYTES;
-    loop {
+    for _ in 0..CATALOG_PAGES {
         let bytes = fetch(&url, deadline.saturating_duration_since(Instant::now()))?;
         remaining = remaining.checked_sub(bytes.len() as u64).ok_or("MCP Registry catalog exceeds size limit")?;
         let mut data: Value = serde_json::from_slice(&bytes).map_err(|_| "Invalid MCP Registry page")?;
@@ -476,7 +471,8 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let file = home.path().join(CATALOG_FILE);
         let catalog = PackageCatalog::default();
-        let old = catalog.get(&file, false, || Ok(vec![entry("test/old")])).unwrap();
+        catalog.refresh(&file, || Ok(vec![entry("test/old")])).unwrap();
+        let old = catalog.saved(&file).unwrap();
         let bytes = std::fs::read(&file).unwrap();
         let mtime = std::time::SystemTime::now() - TTL - Duration::from_secs(60);
         std::fs::File::open(&file).unwrap().set_modified(mtime).unwrap();
@@ -488,25 +484,39 @@ mod tests {
                 }
                 Ok(serde_json::to_vec(&json!({"servers":[entry("test/new")],"metadata":{"nextCursor":"more"}})).unwrap())
             };
-            assert!(catalog.get(&file, true, || registry("", &mut fetch)).is_err());
+            assert!(catalog.refresh(&file, || registry("", &mut fetch)).is_err());
         }
-        assert!(catalog.get(&file, true, || Ok(vec![entry("")])).is_err());
+        assert!(catalog.refresh(&file, || Ok(vec![entry("")])).is_err());
         assert_eq!(std::fs::read(&file).unwrap(), bytes);
-        assert!(Arc::ptr_eq(&old, &catalog.get(&file, false, || panic!("fetch")).unwrap()));
+        assert!(Arc::ptr_eq(&old, &catalog.saved(&file).unwrap()));
     }
 
     #[test]
-    fn catalog_loads_saved_entries_without_fetching() {
+    fn catalog_reads_never_wait_for_a_refresh() {
         let home = tempfile::tempdir().unwrap();
         let file = home.path().join(CATALOG_FILE);
         let raw = vec![entry("test/saved"), json!({"command":"unsupported"})];
-        let first = PackageCatalog::default().get(&file, false, || Ok(raw.clone())).unwrap();
+        let first = PackageCatalog::default();
+        first.refresh(&file, || {
+            assert!(first.saved(&file).is_none());
+            Ok(raw.clone())
+        }).unwrap();
         assert_eq!(serde_json::from_slice::<Vec<Value>>(&std::fs::read(&file).unwrap()).unwrap(), raw);
         let catalog = PackageCatalog::default();
-        let saved = catalog.get(&file, false, || panic!("fetch")).unwrap();
-        assert_eq!(saved, first);
+        catalog.refresh(&file, || panic!("fetch")).unwrap();
+        let saved = catalog.saved(&file).unwrap();
         assert_eq!(saved.len(), 1);
         assert_eq!(saved[0]["name"], "saved");
+    }
+
+    #[test]
+    fn catalog_stops_before_the_end_of_an_endless_registry() {
+        let mut pages = 0;
+        let entries = registry("", |_, _| {
+            pages += 1;
+            Ok(serde_json::to_vec(&json!({"servers":[entry("test/a")],"metadata":{"nextCursor":pages.to_string()}})).unwrap())
+        }).unwrap();
+        assert_eq!((pages, entries.len()), (CATALOG_PAGES, CATALOG_PAGES));
     }
 
     #[test]

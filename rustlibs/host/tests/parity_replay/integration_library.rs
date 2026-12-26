@@ -1002,7 +1002,7 @@ fn recorded_integration_library_catalog() {
     let fixture_server = std::thread::spawn(move || {
         let deadline = Instant::now() + Duration::from_secs(2);
         let mut observed = Vec::new();
-        for _ in 0..6 {
+        for _ in 0..7 {
             let socket = accept(&proxy, deadline);
             let (authority, _, mut stream) = tunnel(
                 socket,
@@ -1049,7 +1049,7 @@ fn recorded_integration_library_catalog() {
             .iter()
             .filter(|path| path.contains("search=fixture"))
             .count(),
-        1
+        2
     );
     assert_eq!(
         observed

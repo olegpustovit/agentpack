@@ -730,10 +730,10 @@ mod tests {
 }
 
 #[cfg(test)]
-fn test_state_readers() -> (tempfile::TempDir, StateReaders) {
+fn test_state_readers() -> Option<(tempfile::TempDir, StateReaders)> {
     use std::path::Path;
 
-    let lib = std::env::var_os("AGENTPACK_RUST_DB").expect("run with cargo t");
+    let lib = std::env::var_os("AGENTPACK_RUST_DB")?;
     let library = libraries::open_test_lib(Path::new(&lib), "libap_db").unwrap();
     let home = tempfile::tempdir().unwrap();
     let _db = state::bootstrap::open(home.path(), &library).unwrap();
@@ -742,7 +742,7 @@ fn test_state_readers() -> (tempfile::TempDir, StateReaders) {
         let library = libraries::open_test_lib(Path::new(&lib), "libap_db")?;
         state::open_plain_read_only(&library, &path)
     }).unwrap();
-    (home, readers)
+    Some((home, readers))
 }
 
 #[cfg(test)]
@@ -750,7 +750,7 @@ fn test_state_readers() -> (tempfile::TempDir, StateReaders) {
 fn a_delayed_state_read_leaves_another_reader_available() {
     use std::sync::mpsc;
 
-    let (_home, readers) = test_state_readers();
+    let Some((_home, readers)) = test_state_readers() else { return };
     let (started, waiting) = mpsc::channel();
     let (release, gated) = mpsc::channel();
     let (done, finished) = mpsc::channel();
@@ -777,7 +777,7 @@ fn a_delayed_state_read_leaves_another_reader_available() {
 fn terminal_probes_leave_state_readers_available() {
     use std::sync::{atomic::AtomicUsize, mpsc, Mutex};
 
-    let (_home, readers) = test_state_readers();
+    let Some((_home, readers)) = test_state_readers() else { return };
     let active = Arc::new(AtomicUsize::new(0));
     let (release, gate) = mpsc::channel::<()>();
     let gate = Arc::new(Mutex::new(gate));

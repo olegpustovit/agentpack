@@ -766,7 +766,7 @@ pub(super) struct WaitItem {
 fn combined_session_list_only_exposes_the_viewers_crew_chats() {
     use std::path::Path;
 
-    let lib = std::env::var_os("AGENTPACK_RUST_DB").expect("run with cargo t");
+    let Some(lib) = std::env::var_os("AGENTPACK_RUST_DB") else { return };
     let library = libraries::open_test_lib(Path::new(&lib), "libap_db").unwrap();
     let home = tempfile::tempdir().unwrap();
     let mut db = state::bootstrap::open(home.path(), &library).unwrap();
