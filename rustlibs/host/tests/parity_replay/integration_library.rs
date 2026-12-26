@@ -541,6 +541,37 @@ fn native_put_back_outcome_requires_the_exact_receipt_and_digest() {
     assert_eq!(request("ffffffffffffffffffffffffffffffff", &review).status, 409);
 }
 
+#[test]
+fn local_items_follow_a_chat_from_its_worktree_to_the_main_checkout_only() {
+    let Some(mut library) = Library::new() else { return };
+    let root = library.test.root.clone();
+    let [main, stranger] = ["main-checkout", "stranger-checkout"].map(|name| {
+        let path = root.join(name);
+        fs::create_dir(&path).unwrap();
+        library.git(&path, &["init", "-q"]);
+        library.git(&path, &["commit", "-qm", "First", "--allow-empty"]);
+        path
+    });
+    let worktree = root.join("chat-worktree");
+    library.git(&main, &["worktree", "add", "-q", "--detach", worktree.to_str().unwrap()]);
+    fs::create_dir(main.join("folder")).unwrap();
+    library.test.seed(&worktree, "worktree-chat", "codex", library.test.last_used);
+    let (_server, address) = library.server();
+    let headers = || json!({"Cookie":"agentpack_session=owner","Origin":"$ORIGIN","Content-Type":"application/json"});
+    let status = |directory: &std::path::Path| {
+        let query = url::form_urlencoded::byte_serialize(directory.to_str().unwrap().as_bytes()).collect::<String>();
+        let read = peer_http("GET", &format!("/api/projects/artifacts?directory={query}"), headers(), "").request(address).status;
+        let input = json!({"directory":directory,"receipt":"0".repeat(32),"operation_id":"1".repeat(32),"preview_digest":""});
+        let write = peer_http("POST", "/api/projects/artifacts/put-back", headers(), &input.to_string()).request(address).status;
+        (read, write)
+    };
+    let (read, write) = status(&main);
+    assert_eq!(read, 200);
+    assert_ne!(write, 404, "the known checkout gets past the folder check");
+    assert_eq!(status(&stranger), (404, 404));
+    assert_eq!(status(&main.join("folder")), (404, 404), "only a checkout's own root");
+}
+
 const MOVE_SKILL: &str = ".agents/skills/build/SKILL.md";
 const MOVE_AGENT: &str = ".agents/agents/team/check-fixture.md";
 const MOVE_COMMAND: &str = ".agents/commands/team/review-fixture.md";
