@@ -20,6 +20,7 @@ struct State {
     attempt: Mutex<String>,
     stop: AtomicBool,
     active: Arc<AtomicUsize>,
+    calls: Arc<AtomicUsize>,
 }
 
 pub(super) struct Relay {
@@ -37,7 +38,7 @@ pub(super) fn attempt(id: &str) -> bool {
 
 impl Relay {
     pub(super) fn running(&self) -> bool {
-        self.state.active.load(Ordering::Acquire) != 0
+        self.state.calls.load(Ordering::Acquire) != 0
     }
 
     pub(super) fn open(home: &Path, endpoint: &Endpoint, crew: bool) -> Result<Self> {
@@ -58,6 +59,7 @@ impl Relay {
             attempt: Mutex::default(),
             stop: AtomicBool::new(false),
             active: Arc::default(),
+            calls: Arc::default(),
         });
         let mut relay = Self {
             state,
@@ -91,7 +93,8 @@ impl Relay {
                         if thread::Builder::new()
                             .name("chat-tools-request".into())
                             .spawn(move || {
-                                state.serve(request, slot);
+                                let _slot = slot;
+                                state.serve(request);
                             })
                             .is_err()
                         {
@@ -154,7 +157,7 @@ impl State {
             .collect()
     }
 
-    fn serve(&self, mut req: Request, slot: DispatchSlot) {
+    fn serve(&self, mut req: Request) {
         let forwarded = [
             "Origin",
             "Forwarded",
@@ -251,8 +254,8 @@ impl State {
         // makes MCP clients drop the agentpack tools for the rest of the chat.
         let rpc = serde_json::from_slice::<Value>(&data).unwrap_or_default();
         let rpc_id = rpc["id"].clone();
-        // Claude holds this subscription open while it is idle, so it is no work to stay awake for.
-        let _slot = (rpc["method"] != "subscriptions/listen").then_some(slot);
+        // An idle Claude reconnects every few minutes and holds a subscription open: only a tool call is work.
+        let _call = (rpc["method"] == "tools/call").then(|| DispatchSlot::take(&self.calls, usize::MAX));
         let unavailable = |req: Request, id: &Value| {
             let body = if id.is_null() {
                 json!({"error":"agentpack gateway is restarting; retry"})
@@ -483,7 +486,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_held_subscription_is_not_running_work() {
+    fn only_a_tool_call_is_running_work() {
         let home = tempfile::tempdir().unwrap();
         let dir = home.path().join("network");
         fs::create_dir(&dir).unwrap();
@@ -517,7 +520,7 @@ mod tests {
             }
             (stream, forwarded)
         };
-        let _listening = call("subscriptions/listen");
+        let _connected = ["server/discover", "tools/list", "subscriptions/listen"].map(call);
         assert!(!relay.running());
         let _working = call("tools/call");
         assert!(relay.running());
@@ -533,6 +536,7 @@ mod tests {
             attempt: Mutex::new("crew-first".into()),
             stop: AtomicBool::new(false),
             active: Arc::default(),
+            calls: Arc::default(),
         };
         let request = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
             "name":"crew_update", "arguments":{"status":"done"},
