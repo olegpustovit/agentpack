@@ -253,7 +253,7 @@ pub(super) fn stage(
             }
         }
     }
-    let executable = env::current_exe()
+    let executable = crate::program()
         .and_then(fs::canonicalize)
         .map_err(|error| format!("resolve Agentpack host executable: {error}"))?;
     let executable = executable

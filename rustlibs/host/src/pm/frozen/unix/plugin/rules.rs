@@ -69,7 +69,7 @@ impl Guidance {
         }
         let file = "_agentpack/guidance.md";
         let normalized = published.join(file);
-        let executable = std::env::current_exe()
+        let executable = crate::program()
             .and_then(fs::canonicalize)
             .map_err(|error| io_error(published, error))?;
         let (status, [data]) = harnesses.load("claude")?.invoke(

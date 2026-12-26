@@ -121,7 +121,7 @@ fn spawn(home: &Path, log_path: &Path, args: &[&str]) -> Result<platform::Gatewa
         .open(log_path)
         .map_err(|error| format!("open gateway log: {error}"))?;
     let binary =
-        env::current_exe().map_err(|error| format!("locate Agentpack executable: {error}"))?;
+        crate::program().map_err(|error| format!("locate Agentpack executable: {error}"))?;
     let mut child = command(binary);
     child.args(args).env("AGENTPACK_HOME", home);
     platform::spawn_gateway(child, log).map_err(|error| error.to_string())

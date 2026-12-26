@@ -103,7 +103,7 @@ fn prepare(g: &mut Gateway, call: &Call, input: Input) -> Result<(Value, String)
 }
 
 fn launch(home: &Path, mut info: Value, folder_id: String) -> Result<Value, String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe = crate::program().map_err(|e| e.to_string())?;
     let program = login_shell()?;
     let mut environment: Vec<_> = std::env::vars()
         .map(|(key, value)| format!("{key}={value}"))

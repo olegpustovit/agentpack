@@ -160,7 +160,7 @@ fn app_bundle(executable: &Path) -> bool {
 }
 
 pub(super) fn status(g: &mut Gateway, _: &mut Request, _: &Call) -> Result<Reply, Failure> {
-    if std::env::current_exe().is_ok_and(|executable| app_bundle(&executable)) {
+    if crate::program().is_ok_and(|executable| app_bundle(&executable)) {
         return Ok(json_response("{\"state\":\"app\",\"error\":\"\"}\n".into()));
     }
     Ok(json_response(format!(
@@ -195,7 +195,7 @@ fn newest(
 }
 
 pub(super) fn start(g: &mut Gateway, request: Request, call: &Call) {
-    if std::env::current_exe().is_ok_and(|executable| app_bundle(&executable)) {
+    if crate::program().is_ok_and(|executable| app_bundle(&executable)) {
         return call.finish(request, Err(APP_UPDATE));
     }
     let Some(lifecycle) = g.lifecycle else {
@@ -282,7 +282,7 @@ pub(super) fn start(g: &mut Gateway, request: Request, call: &Call) {
 }
 
 fn install(version: &str, phase: impl Fn(&'static str)) -> Result<(), String> {
-    let executable = std::env::current_exe().map_err(|_| "locate Agentpack executable")?;
+    let executable = crate::program().map_err(|_| "locate Agentpack executable")?;
     let directory = executable.parent().ok_or("locate Agentpack installation")?;
     #[cfg(target_os = "macos")]
     if directory.ends_with("Contents/MacOS")

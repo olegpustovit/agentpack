@@ -240,7 +240,7 @@ pub(in crate::pm::frozen) fn synchronize(
 
 fn synced_record(stage: &ModeStage<'_>, digest: &str, strict_external: bool) -> Result<String, Error> {
     use crate::launch::staging::collisions::{Collisions, user_roots};
-    let executable = std::env::current_exe().map_err(|error| io_error(stage.definition, error))?;
+    let executable = crate::program().map_err(|error| io_error(stage.definition, error))?;
     let executable = launch_state::executable_stamp(&executable)?;
     let mut pins = vec![stage.agentpack.join("libs.lock")];
     pins.extend(crate::install_roots().map_err(|error| io_error(stage.definition, error))?

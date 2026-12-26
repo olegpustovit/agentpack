@@ -259,14 +259,15 @@ fn reap(
     }
 }
 
-// A chat idle this long is as good as asleep, so a worker of another build can go.
+// A chat idle this long is as good as asleep, so a worker of another build can go. One asleep goes at once.
 const OUTDATED_IDLE: i64 = 30 * 60 * 1_000_000_000;
 // A chat that had to stay is looked at again after this long.
 const KEPT_RECHECK: Duration = Duration::from_secs(600);
 const IDLE_CHATS: &str = "transport='acp' AND ended_at=0 AND closed_at=0 AND archived_at=0
  AND conversation_state='idle' AND subagents='' AND waiting='' AND agent_session_id<>''
  AND CASE WHEN json_valid(agent_capabilities) THEN json_extract(agent_capabilities,'$.loadSession') END
- AND last_event_at>0 AND last_event_at<?1 AND node_id=(SELECT node_id FROM local_node WHERE id=1)";
+ AND last_event_at>0 AND (last_event_at<?1 OR CASE WHEN json_valid(state) THEN json_extract(state,'$.agent_sleeping') IS 1 END)
+ AND node_id=(SELECT node_id FROM local_node WHERE id=1)";
 
 // A worker keeps running the build that started it. Once nothing needs an idle chat's outdated
 // worker, it goes as a sleeping one does, and the next message starts a current one on the same
@@ -357,7 +358,9 @@ fn retire_idle_worker(
             // order, so once it has answered /state it has handled that request too.
             std::thread::sleep(Duration::from_millis(200));
             record.state()?;
-            Ok(unneeded(db, id, record.pid)? && stop_and_wait(db, record, id)?)
+            Ok(before(db, "last_event_at")? == Some(last_event)
+                && unneeded(db, id, record.pid)?
+                && stop_and_wait(db, record, id)?)
         });
     if !matches!(stopped, Ok(true)) {
         if !path.exists() {
@@ -391,7 +394,7 @@ fn retire_idle_worker(
 #[cfg(unix)]
 fn installed_build() -> Option<(u64, u64)> {
     use std::os::unix::fs::MetadataExt;
-    let installed = std::fs::metadata(std::env::current_exe().ok()?).ok()?;
+    let installed = std::fs::metadata(crate::program().ok()?).ok()?;
     running_file(std::process::id()).filter(|&file| file == (installed.dev(), installed.ino()))
 }
 
@@ -536,6 +539,10 @@ fn only_an_idle_chat_that_needs_nothing_gives_up_its_worker() {
         assert!(!unneeded(&mut db, "chat", alone.id()).unwrap(), "{change}");
         run(&mut db, "ROLLBACK TO change");
     }
+    run(&mut db, "SAVEPOINT change");
+    run(&mut db, "UPDATE sessions SET last_event_at=9223372036854775807,state='{\"agent_sleeping\":true}'");
+    assert!(unneeded(&mut db, "chat", alone.id()).unwrap(), "asleep since a moment ago");
+    run(&mut db, "ROLLBACK TO change");
     // What the history holds is keeps_awake's to judge, and its own test's to cover.
     run(&mut db, "INSERT INTO agent_tasks(id,role,from_session,to_session,state,created_at,updated_at)
         VALUES('t','out','chat','other','working',1,1)");

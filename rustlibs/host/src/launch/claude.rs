@@ -77,7 +77,7 @@ fn terminal_settings(library: &mut crate::libraries::Handle, bundle: &Path) -> R
     let Some(session) = session.filter(|_| env::var_os("AGENTPACK_SESSION_WORKER").as_deref() == Some("1".as_ref())) else {
         return Ok(data);
     };
-    let executable = env::current_exe().map_err(|error| format!("locate terminal hook executable: {error}"))?;
+    let executable = crate::program().map_err(|error| format!("locate terminal hook executable: {error}"))?;
     let (status, [plan]) = library.invoke(OP_TERMINAL_SESSION, &[], 4096)?;
     let plan = std::str::from_utf8(&plan).map_err(|_| "invalid Claude terminal session plan")?;
     let mut fields = plan.split('\0');

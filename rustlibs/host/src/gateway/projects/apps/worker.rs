@@ -615,7 +615,7 @@ fn spawn(home: &Path, launch: &Value, id: &str, trace: &str) -> Result<(), Failu
     }
     lifecycle::regular(&log_path).map_err(|_| START_FAILED)?;
     let log = log.open(log_path).map_err(|_| START_FAILED)?;
-    let exe = std::env::current_exe().map_err(|_| START_FAILED)?;
+    let exe = crate::program().map_err(|_| START_FAILED)?;
     let mut cmd = Command::new(exe);
     cmd.arg("session-worker")
         .env_clear()

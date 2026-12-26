@@ -60,7 +60,7 @@ pub(super) fn register(home: &Path, required: bool) -> Result<Option<String>, St
         return agent.start_desktop(&home, required);
     }
     entrypoint::check_bootstrap(&home)?;
-    let executable = env::current_exe().map_err(|error| error.to_string())?;
+    let executable = crate::program().map_err(|error| error.to_string())?;
     let definition = definition(&executable, &home)?;
     let directory = agent
         .plist

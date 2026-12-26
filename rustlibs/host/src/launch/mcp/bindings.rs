@@ -45,7 +45,7 @@ pub(crate) fn apply(
     let urls: BTreeMap<String, String> = read(&state.join("mcp-logins.json"))?;
     let plugins: BTreeMap<String, PluginLogin> = read(&state.join("mcp-plugin-logins.json"))?;
     let executable =
-        std::env::current_exe().map_err(|_| "cannot locate agentpack for MCP bridge")?;
+        crate::program().map_err(|_| "cannot locate agentpack for MCP bridge")?;
     let mut servers = BTreeMap::new();
     let mut bridges = BTreeMap::new();
     let mut modules = BTreeMap::new();

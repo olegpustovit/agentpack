@@ -58,7 +58,7 @@ pub(super) fn pin(
         if trees.files.iter().any(|(planned, _)| planned == &path) {
             return Err(super::rejected(format!("MCP server {name:?} has a conflicting tree filename")));
         }
-        let command = env::current_exe().map_err(|error| error.to_string())?;
+        let command = crate::program().map_err(|error| error.to_string())?;
         let command = command.canonicalize().unwrap_or(command);
         let spec_path = path.to_str().ok_or_else(|| super::rejected("non-UTF-8 MCP tree spec path"))?;
         let command = command.to_str().ok_or_else(|| super::rejected("non-UTF-8 Agentpack executable path"))?;

@@ -207,9 +207,35 @@ mod libraries;
 #[cfg(any(unix, windows))]
 mod claude_acp;
 
+/// The installed `ap`. After an update, Linux calls the file a process still runs "ap (deleted)":
+/// the new one is at the same path.
+#[cfg(any(unix, windows))]
+fn program() -> std::io::Result<std::path::PathBuf> {
+    std::env::current_exe().map(installed_path)
+}
+
+#[cfg(any(unix, windows))]
+fn installed_path(path: std::path::PathBuf) -> std::path::PathBuf {
+    match path.to_str().and_then(|path| path.strip_suffix(" (deleted)")) {
+        Some(installed) if !path.exists() => installed.into(),
+        _ => path,
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_replaced_program_is_found_at_its_installed_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ap, replaced) = (dir.path().join("ap"), dir.path().join("ap (deleted)"));
+    assert_eq!(installed_path(ap.clone()), ap);
+    assert_eq!(installed_path(replaced.clone()), ap);
+    std::fs::write(&replaced, "").unwrap();
+    assert_eq!(installed_path(replaced.clone()), replaced);
+}
+
 #[cfg(any(unix, windows))]
 fn install_roots() -> std::io::Result<Vec<std::path::PathBuf>> {
-    let executable = std::env::current_exe()?.canonicalize()?;
+    let executable = crate::program()?.canonicalize()?;
     Ok(executable
         .ancestors()
         .skip(1)

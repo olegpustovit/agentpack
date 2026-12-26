@@ -1211,7 +1211,7 @@ impl Hooks {
     }
 
     fn hook_plan(&mut self, path: &Path, fields: &[&[u8]]) -> Result<String, Error> {
-        let executable = std::env::current_exe()
+        let executable = crate::program()
             .and_then(fs::canonicalize)
             .map_err(|error| io_error(path, error))?;
         let args = std::iter::once(executable.as_os_str().as_encoded_bytes())
@@ -1345,7 +1345,7 @@ impl Hooks {
                 ))
             })?;
         emit(&script, data)?;
-        let executable = std::env::current_exe()
+        let executable = crate::program()
             .and_then(fs::canonicalize)
             .map_err(|error| io_error(stage, error))?;
         let entries = self

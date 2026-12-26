@@ -27,7 +27,7 @@ pub(super) fn register(home: &Path, required: bool) -> Result<Option<String>, St
     let home = absolute_home(home)?;
     let environment = home_environment(&home)?;
     verified_unit(&path, &environment)?;
-    let executable = env::current_exe().map_err(|error| error.to_string())?;
+    let executable = crate::program().map_err(|error| error.to_string())?;
     // systemd rejects these characters in the executable even after parsing its quoting.
     if executable
         .as_os_str()

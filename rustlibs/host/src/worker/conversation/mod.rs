@@ -1022,7 +1022,7 @@ pub(crate) fn record_launch_environment(
     )
 }
 fn store_environment(dir: &Path, mut environment: Environment) -> Result<Option<String>> {
-    let binary = std::env::current_exe()?;
+    let binary = crate::program()?;
     let meta = binary.metadata()?;
     environment.binary = format!(
         "{}:{}:{}",

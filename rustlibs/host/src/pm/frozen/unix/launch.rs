@@ -300,7 +300,7 @@ fn prepare_target<T>(
         }
         _ => false,
     };
-    let executable = std::env::current_exe().map_err(|error| rejected(error.to_string()))?;
+    let executable = crate::program().map_err(|error| rejected(error.to_string()))?;
     let mut raw_lock = document(&project.join("pack.lock"))?;
     let raw_manifest = document(&project.join("agentpack.toml"))?;
     super::check_dot_agents(workspace)?;

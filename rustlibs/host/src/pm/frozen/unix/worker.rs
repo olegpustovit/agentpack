@@ -69,7 +69,7 @@ fn current_stamp(
         &home, &state, definition, workspace, root, mode, target, inherited,
     )
     .map_err(rejected)?;
-    let executable = std::env::current_exe().map_err(|error| rejected(error.to_string()))?;
+    let executable = crate::program().map_err(|error| rejected(error.to_string()))?;
     let binary = launch_state::executable_stamp(&executable)?;
     if document(&definition.join("pack.lock"))? != raw {
         return Err(rejected("pack.lock changed while checking launch inputs"));

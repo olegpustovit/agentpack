@@ -50,7 +50,7 @@ pub(super) fn register(home: &Path, required: bool) -> Result<Option<String>, St
     if relationship(&home)? == Relationship::Other {
         return Err(OTHER_HOME.into());
     }
-    let executable = env::current_exe().map_err(|error| error.to_string())?;
+    let executable = crate::program().map_err(|error| error.to_string())?;
     let log = directory.join("gateway-service.log");
     crate::platform::private_file(&log, true)?;
     stop_running(&home)?;

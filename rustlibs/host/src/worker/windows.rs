@@ -208,7 +208,7 @@ impl Pty {
     }
     pub fn stop(&self, force: bool, _: bool) -> Result<()> {
         if !force
-            && Command::new(std::env::current_exe()?)
+            && Command::new(crate::program()?)
                 .arg("session-signal")
                 .arg(self.pid.to_string())
                 .status()?

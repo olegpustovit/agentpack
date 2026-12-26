@@ -1207,7 +1207,7 @@ fn launch_harness(
     fork: Option<&str>,
     cancel: Option<&std::sync::atomic::AtomicBool>,
 ) -> Result<String, String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe = crate::program().map_err(|e| e.to_string())?;
     let field = |key: &str| info[key].as_str().unwrap_or_default();
     let mut arguments = vec!["--workspace".to_owned(), field("directory").to_owned()];
     for (flag, value) in [

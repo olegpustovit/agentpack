@@ -585,7 +585,7 @@ fn setup(
             Value::Object(read_config(&hook_config)?)
         } else {
             super::write_companions(library, OP_STAGE_COMPANION, root, &[(PLUGIN, b"plugin", 0o644)])?;
-            let executable = env::current_exe()
+            let executable = crate::program()
                 .map_err(|error| format!("resolve Agentpack host executable: {error}"))?;
             json!({"agentpack":executable,"hooks":[]})
         };

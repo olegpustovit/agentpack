@@ -119,7 +119,7 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
         });
     let mut command = super::process::command("Codex", "CODEX_PATH", "codex", &workspace)?;
     if let (None, Some(session)) = (&login, session) {
-        if let Ok(executable) = std::env::current_exe() {
+        if let Ok(executable) = crate::program() {
             command.args(["-c", &session_notify(native_home, &executable, &session)?]);
         }
     }

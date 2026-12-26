@@ -111,7 +111,7 @@ impl Relay {
         if http {
             return json!([{"type":"http","name":"agentpack","url":url,"headers":[{"name":"Authorization","value":format!("Bearer {}", &*self.state.token)}]}]);
         }
-        match std::env::current_exe() {
+        match crate::program() {
             Ok(executable) => {
                 json!([{"name":"agentpack","command":executable,"args":["mcp-bridge",format!("chat:{}",self.state.token.split('.').next().unwrap_or_default()),"--url",url],"env":[]}])
             }
