@@ -96,29 +96,31 @@ impl Dispatcher {
     }
 }
 
-pub(in crate::gateway) fn progress(
-    g: &mut Gateway,
-    _: &mut Request,
-    call: &Call,
-) -> Result<Reply, Failure> {
-    let id = call.param("id")?;
-    let slots = g.turns.slots.lock().map_err(|_| crew_failure())?;
-    let reply = respond(transaction(g.db, false, |db| {
-        let account = account(db, call)?;
-        thread(db, &account, &text_param(&id))?;
-        let Some(slot) = slots.get(&id).filter(|slot| {
-            text_param(&slot.account) == account
-                && !slot.progress.is_empty()
-                && !slot.cancel.load(Ordering::Acquire)
-        }) else {
-            return Ok(None);
-        };
-        if !live(db, slot)? {
-            return Ok(None);
-        }
-        render(&serde_json::json!({"turn_id":slot.turn,"text":slot.progress})).map(Some)
-    }))?;
-    Ok(add(reply, "Cache-Control", "no-store"))
+pub(in crate::gateway) fn progress(g: &mut Gateway, request: Request, call: &Call) {
+    let slots = g.turns.slots.clone();
+    call.read_state(g, request, move |db, _, call| {
+        let id = call.param("id")?;
+        let reply = respond(transaction(db, false, |db| {
+            let account = account(db, call)?;
+            thread(db, &account, &text_param(&id))?;
+            let (turn, progress, cancel) = {
+                let slots = slots.lock().map_err(|_| crew_failure())?;
+                let Some(slot) = slots.get(&id).filter(|slot| {
+                    text_param(&slot.account) == account
+                        && !slot.progress.is_empty()
+                        && !slot.cancel.load(Ordering::Acquire)
+                }) else {
+                    return Ok(None);
+                };
+                (slot.turn.clone(), slot.progress.clone(), slot.cancel.clone())
+            };
+            if !live(db, &account, &turn)? || cancel.load(Ordering::Acquire) {
+                return Ok(None);
+            }
+            render(&serde_json::json!({"turn_id":turn,"text":progress})).map(Some)
+        }))?;
+        Ok(add(reply, "Cache-Control", "no-store"))
+    });
 }
 
 /// Runs queued turns of threads this gateway owns until the gateway stops (gateway.crew).
@@ -217,7 +219,7 @@ impl Turns<'_> {
         let mut active = self.slots.lock().unwrap();
         for slot in active.values() {
             // ValidateCrewTurn: a stopped thread, removed member or finished row cancels the attempt.
-            if transaction(db, false, |db| live(db, slot)) == Ok(false) {
+            if transaction(db, false, |db| live(db, &text_param(&slot.account), &slot.turn)) == Ok(false) {
                 slot.cancel.store(true, Ordering::Release);
             }
         }
@@ -307,13 +309,13 @@ impl Turns<'_> {
     }
 }
 
-fn live(db: &mut Handle, slot: &Slot) -> Result<bool, Failure> {
+fn live(db: &mut Handle, account: &[u8], turn: &str) -> Result<bool, Failure> {
     Ok(integer_query(db, b"SELECT EXISTS(SELECT 1 FROM crew_turns t
         JOIN crew_threads h ON h.id=t.thread_id AND h.account=t.account
         JOIN crew_members m ON m.thread_id=t.thread_id AND m.account=t.account AND m.agent_id=t.agent_id
         WHERE t.account=? AND t.id=? AND json_extract(t.execution,'$.status') IN ('queued','running')
         AND h.node_id=(SELECT node_id FROM local_node WHERE id=1) AND coalesce(json_extract(h.spec,'$.archived_at'),0)=0
-        AND json_type(m.spec,'$.active')='true')", &[&text_param(&slot.account), &text_param(&slot.turn)])
+        AND json_type(m.spec,'$.active')='true')", &[account, &text_param(turn)])
         .map_err(|_| crew_failure())? == Some(1))
 }
 

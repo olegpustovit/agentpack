@@ -13,9 +13,9 @@ pub(super) mod tree;
 const FAILED: Failure = (500, "gateway operation failed");
 pub(super) const UNKNOWN: Failure = (404, "Choose a known project checkout.");
 
-pub(super) fn known_checkout(db: &mut Handle, directory: &str) -> Result<PathBuf, Failure> {
+pub(super) fn known_checkout(g: &mut Gateway, call: &Call, directory: &str) -> Result<PathBuf, Failure> {
     let raw = Path::new(directory);
-    if !raw.is_absolute() || !recent_directory(db, raw)? || protected::background_read_blocked(raw)
+    if !raw.is_absolute() || protected::background_read_blocked(raw) || !known_project_directory(g, call, raw)?
     {
         return Err(UNKNOWN);
     }
@@ -58,7 +58,7 @@ pub(in crate::gateway) fn list(
         return Err((404, "404 page not found"));
     }
     let directory = call.arg("directory").unwrap_or_default();
-    let checkout = match known_checkout(g.db, directory) {
+    let checkout = match known_checkout(g, call, directory) {
         Ok(checkout) => checkout,
         Err(UNKNOWN) => return artifact_result(g, 404, "unknown_folder", UNKNOWN.1),
         Err(failure) => return Err(failure),

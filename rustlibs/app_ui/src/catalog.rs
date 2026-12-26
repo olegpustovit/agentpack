@@ -14,23 +14,64 @@ use pxui::{KeyCode, MenuItem, Mods, Rect, Ui};
 use std::collections::{HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
-/// Typing rests this long before the registry is asked for it.
+/// Typing rests this long before the live registry is asked for it.
 const SETTLE: Duration = Duration::from_millis(300);
+/// The live MCP registry refuses shorter searches.
+const LIVE_MIN_CHARS: usize = 3;
+const MAX_ROWS: usize = 7;
+
+struct Entry {
+    /// Lowercase searchable text (`name\nsource\ndescription`).
+    text: Box<str>,
+    /// Preformatted subtitle (`"MCP server · ..."` or `"Package · ..."`), borrowed each frame.
+    note: Box<str>,
+    item: CatalogItem,
+}
+
+impl Entry {
+    fn new(item: CatalogItem, source: &str) -> Self {
+        let about = item.description.as_deref().unwrap_or("");
+        let text = format!("{}\n{source}\n{about}", item.name).to_lowercase();
+        let kind = if item.server.is_some() { "MCP server" } else { "Package" };
+        let note = if about.is_empty() {
+            kind.into()
+        } else {
+            format!("{kind} · {about}").into()
+        };
+        Self { text: text.into(), note, item }
+    }
+}
+
+struct LiveEntry {
+    /// Canonical install key used to drop duplicates if the base catalog arrives later.
+    key: Box<str>,
+    entry: Entry,
+}
 
 /// The field that finds a package or server, and what it found.
 #[derive(Default)]
 pub(crate) struct Search {
-    pub find: String,
+    find: String,
+    /// Lowercase trimmed `find`, reused in place across keystrokes.
+    folded: String,
+    source: Option<Box<str>>,
+    pasted: Option<CatalogItem>,
     /// The pasted server's name, once edited.
     name: Option<String>,
     focus: bool,
-    /// When the registry is asked for the typed text.
+    /// When the live registry is asked for the typed text (three or more letters only).
     at: Option<Instant>,
-    /// What the catalogs answered, each with the lowercase text it is found by. It only grows, so indices hold.
-    items: Vec<(Box<str>, CatalogItem)>,
+    /// What the base catalogs answered. It only grows, so indices hold.
+    items: Vec<Entry>,
+    /// Canonical install keys of `items`.
     known: HashSet<Box<str>>,
-    /// The items the typed text matches. Later answers go below, so no row moves under the pointer.
+    /// Indices into `items` matching `folded`. Later base answers go below, so no row moves under the pointer.
     shown: Vec<usize>,
+    /// Incremented on every query change so late live answers for an old query are dropped.
+    live_seq: u64,
+    live_loading: bool,
+    live: Vec<LiveEntry>,
+    live_failed: bool,
     asked: bool,
     asks: VecDeque<Action>,
     waiting: usize,
@@ -43,6 +84,7 @@ pub(crate) enum Found {
     Source,
     Pasted,
     Catalog(usize),
+    Live(usize),
 }
 
 pub(crate) enum Pick {
@@ -50,7 +92,29 @@ pub(crate) enum Pick {
     Server(ServerSpec),
 }
 
+/// The existing canonical install key and searchable source text of a catalog entry.
+fn install_key(item: &CatalogItem) -> Option<(Box<str>, String)> {
+    match (&item.server, &item.spec) {
+        (Some(server), _) => {
+            let url = server.url.as_deref().unwrap_or("");
+            let command = server.command.as_deref().unwrap_or("");
+            let source = format!("{url} {command} {}", server.args_json());
+            Some((format!("{}\n{source}", server.name).into(), source))
+        }
+        (None, Some(spec)) => Some((spec.clone(), spec.to_string())),
+        (None, None) => None,
+    }
+}
+
+fn matches_folded(text: &str, folded: &str) -> bool {
+    !folded.is_empty() && folded.split_whitespace().all(|word| text.contains(word))
+}
+
 impl Search {
+    pub fn is_empty(&self) -> bool {
+        self.find.is_empty()
+    }
+
     pub fn seed(&mut self, text: &str, focus: bool) {
         self.set(text);
         self.focus = focus;
@@ -59,13 +123,54 @@ impl Search {
     fn set(&mut self, text: &str) {
         self.find.clear();
         self.find.push_str(text);
+        self.folded.clear();
+        let trimmed = self.find.trim();
+        for c in trimmed.chars() {
+            self.folded.extend(c.to_lowercase());
+        }
         self.name = None;
-        self.at = (!text.trim().is_empty()).then(|| Instant::now() + SETTLE);
-        self.shown = self.matching(0);
+        self.source = source_path(&self.find).map(source_spec);
+        self.pasted = self
+            .source
+            .is_none()
+            .then(|| pasted_server(&self.find))
+            .flatten()
+            .map(|server| CatalogItem {
+                server: Some(server),
+                ..Default::default()
+            });
+        self.live_seq = self.live_seq.wrapping_add(1);
+        self.live.clear();
+        self.live_loading = false;
+        self.live_failed = false;
+        self.at = (self.source.is_none()
+            && self.pasted.is_none()
+            && trimmed.chars().count() >= LIVE_MIN_CHARS)
+            .then(|| Instant::now() + SETTLE);
+        self.shown.clear();
+        self.append_matching(0);
+    }
+
+    fn set_pasted_name(&mut self, name: &str) {
+        let buf = self.name.get_or_insert_with(String::new);
+        buf.clear();
+        buf.push_str(name);
+        if let Some(server) = self.pasted.as_mut().and_then(|item| item.server.as_mut()) {
+            server.name = buf.trim().into();
+        }
     }
 
     #[cfg(test)]
-    pub fn rename_for_test(&mut self, name: &str) { self.name = Some(name.into()); }
+    pub fn rename_for_test(&mut self, name: &str) {
+        self.set_pasted_name(name);
+    }
+
+    #[cfg(test)]
+    pub fn make_live_due(&mut self) {
+        if self.at.is_some() {
+            self.at = Some(Instant::now());
+        }
+    }
 
     pub fn clear(&mut self) {
         self.set("");
@@ -90,60 +195,72 @@ impl Search {
         self.partial |= catalog.partial;
         let from = self.items.len();
         for item in catalog.items {
-            let about = item.description.as_deref().unwrap_or("");
-            let (key, source) = match (&item.server, &item.spec) {
-                (Some(server), _) => {
-                    let (url, command) = (server.url.as_deref().unwrap_or(""), server.command.as_deref().unwrap_or(""));
-                    let source = format!("{url} {command} {}", server.args_json());
-                    (format!("{}\n{source}", server.name), source)
-                }
-                (None, Some(spec)) => (spec.to_string(), spec.to_string()),
-                (None, None) => continue,
+            let Some((key, source)) = install_key(&item) else {
+                continue;
             };
-            if self.known.insert(key.into()) {
-                let text = format!("{}\n{source}\n{about}", item.name).to_lowercase();
-                self.items.push((text.into(), item));
+            if self.known.insert(key) {
+                self.items.push(Entry::new(item, &source));
             }
         }
-        let more = self.matching(from);
-        self.shown.extend(more);
+        self.append_matching(from);
+        self.live.retain(|row| !self.known.contains(&row.key));
     }
 
-    /// The items from `from` on that hold every typed word, those named for the text first.
-    fn matching(&self, from: usize) -> Vec<usize> {
-        let typed = self.find.trim().to_lowercase();
-        if typed.is_empty() {
-            return Vec::new();
+    pub fn merge_live(&mut self, id: u64, reply: Result<Catalog, Error>) {
+        if id != self.live_seq {
+            return;
         }
-        let mut found: Vec<usize> = (from..self.items.len())
-            .filter(|&i| typed.split_whitespace().all(|word| self.items[i].0.contains(word)))
-            .collect();
-        found.sort_by_key(|&i| {
-            let name = self.items[i].0.split('\n').next().unwrap_or("");
-            (!name.starts_with(&typed), !name.contains(&typed))
-        });
-        found
+        self.live_loading = false;
+        let Ok(catalog) = reply else {
+            self.live_failed = true;
+            return;
+        };
+        self.live_failed = catalog.partial;
+        self.live.clear();
+        let mut seen = HashSet::new();
+        for item in catalog.items {
+            let Some((key, source)) = install_key(&item) else {
+                continue;
+            };
+            if self.known.contains(&key) || !seen.insert(key.clone()) {
+                continue;
+            }
+            let entry = Entry::new(item, &source);
+            // Older gateways ignore `live=1` and return unfiltered marketplace plugins too.
+            if entry.item.server.is_none() && !matches_folded(&entry.text, &self.folded) {
+                continue;
+            }
+            self.live.push(LiveEntry { key, entry });
+        }
     }
 
-    /// The pasted server, under the name typed for it.
-    fn pasted(&self) -> Option<ServerSpec> {
-        let mut server = pasted_server(&self.find)?;
-        if let Some(name) = &self.name { server.name = name.trim().into(); }
-        Some(server)
+    /// Appends matching items from `from` on into `self.shown` in place, those named for the text first.
+    fn append_matching(&mut self, from: usize) {
+        if self.folded.is_empty() {
+            return;
+        }
+        let start = self.shown.len();
+        for i in from..self.items.len() {
+            if matches_folded(&self.items[i].text, &self.folded) {
+                self.shown.push(i);
+            }
+        }
+        let folded = self.folded.as_str();
+        let items = &self.items;
+        self.shown[start..].sort_unstable_by_key(|&i| {
+            let name = items[i].text.split('\n').next().unwrap_or("");
+            (!name.starts_with(folded), !name.contains(folded), i)
+        });
     }
 
     pub fn pick(&self, found: Found) -> Option<Pick> {
-        match found {
-            Found::Source => Some(Pick::Spec(source_spec(source_path(&self.find)?))),
-            Found::Pasted => self.pasted().map(Pick::Server),
-            Found::Catalog(at) => {
-                let (_, item) = self.items.get(at)?;
-                item.server
-                    .clone()
-                    .map(Pick::Server)
-                    .or_else(|| item.spec.clone().map(Pick::Spec))
-            }
-        }
+        let item = match found {
+            Found::Source => return self.source.clone().map(Pick::Spec),
+            Found::Pasted => self.pasted.as_ref()?,
+            Found::Catalog(at) => &self.items.get(at)?.item,
+            Found::Live(at) => &self.live.get(at)?.entry.item,
+        };
+        item.server.clone().map(Pick::Server).or_else(|| item.spec.clone().map(Pick::Spec))
     }
 
     /// The field, then what it finds. `install` follows an Install button's spoken name; `taken` hides what is already there.
@@ -155,7 +272,7 @@ impl Search {
         install: &str,
         taken: impl Fn(&CatalogItem) -> bool,
     ) -> (Option<Found>, bool) {
-        let waiting = self.waiting;
+        let queued = self.asks.len();
         ui.row(
             Node::row().w(Size::Grow).padding(Edges::ZERO.t(S[2])),
             |ui| {
@@ -187,58 +304,80 @@ impl Search {
                 if !self.asked && (search.focused || !self.find.is_empty()) {
                     self.asked = true;
                     self.ask(Action::Own);
-                    self.ask(Action::Search("".into()));
+                    self.ask(Action::Catalog);
                     self.ask(Action::Mesh);
                 }
             },
         );
-        let source = source_path(&self.find).map(source_spec);
-        let pasted = source
-            .is_none()
-            .then(|| self.pasted())
-            .flatten();
         if let Some(at) = self.at {
             let wait = at.saturating_duration_since(Instant::now());
             if !wait.is_zero() {
                 ui.repaint_after(wait.as_secs_f64());
             } else {
                 self.at = None;
-                if source.is_none() && pasted.is_none() {
-                    self.ask(Action::Search(self.find.trim().into()));
-                }
+                self.live_loading = true;
+                self.asks.push_back(Action::Search {
+                    id: self.live_seq,
+                    query: self.find.trim().into(),
+                });
             }
         }
         let mut pressed = None;
-        if !self.find.trim().is_empty() {
-            self.results(ui, write, install, taken, source.as_deref(), pasted.as_ref(), &mut pressed);
+        if !self.folded.is_empty() {
+            self.results(ui, write, install, taken, &mut pressed);
         }
-        let redraw = pressed.is_some() || self.waiting > waiting;
+        let redraw = pressed.is_some() || self.asks.len() > queued;
         (pressed, redraw)
     }
 
-    /// What the typed text finds or adds: a pasted GitHub source or server first, then the catalog.
+    /// What the typed text finds or adds: a pasted GitHub source or server first, then local matches, then live registry results.
     fn results(
         &mut self,
         ui: &mut Ui,
         write: bool,
         suffix: &str,
         taken: impl Fn(&CatalogItem) -> bool,
-        source: Option<&str>,
-        pasted: Option<&ServerSpec>,
         pressed: &mut Option<Found>,
     ) {
         let mut refused = None;
-        if let Some(server) = pasted.filter(|_| write) {
-            refused = if !valid_name(&server.name) { Some(BAD_NAME) }
-                else { taken(&CatalogItem { server: Some(server.clone()), ..Default::default() }).then_some("A server with this name exists. Choose another name.") };
-            let shown = self.name.as_deref().unwrap_or(&server.name);
-            let field = kit::labelled_field(ui, "pasted-name", shown, &kit::Field { name: "Server name", literal: true, ..Default::default() }, refused);
-            if field.focused && refused.is_none() && ui.key_pressed(KeyCode::Enter, Mods::NONE) { *pressed = Some(Found::Pasted); }
-            if let Some(text) = field.changed { self.name = Some(text); ui.request_frame(); }
+        let mut renamed = None;
+        if let Some(item) = self.pasted.as_ref().filter(|_| write) {
+            if let Some(server) = &item.server {
+                refused = if !valid_name(&server.name) {
+                    Some(BAD_NAME)
+                } else {
+                    taken(item).then_some("A server with this name exists. Choose another name.")
+                };
+                let shown = self.name.as_deref().unwrap_or(&server.name);
+                let field = kit::labelled_field(
+                    ui,
+                    "pasted-name",
+                    shown,
+                    &kit::Field {
+                        name: "Server name",
+                        literal: true,
+                        ..Default::default()
+                    },
+                    refused,
+                );
+                if field.focused && refused.is_none() && ui.key_pressed(KeyCode::Enter, Mods::NONE)
+                {
+                    *pressed = Some(Found::Pasted);
+                }
+                renamed = field.changed;
+            }
+        }
+        if let Some(text) = renamed {
+            self.set_pasted_name(&text);
+            ui.request_frame();
         }
         let mut install = |ui: &mut Ui, name: &str, note: &str, found: Found| {
             // Two results can share a name.
-            let row = match found { Found::Catalog(i) => 3 + i as i64, _ => 2 };
+            let row = match found {
+                Found::Catalog(i) => 3 + i as i64,
+                Found::Live(i) => -1 - i as i64,
+                _ => 2,
+            };
             ui.id(key_of(row, name), |ui| {
                 line(
                     ui,
@@ -259,15 +398,25 @@ impl Search {
                 )
             });
         };
-        if let Some(spec) = source {
+        if let Some(spec) = self.source.as_deref() {
             let path = module_of(spec);
             match path.match_indices('/').nth(1) {
                 // A folder in a repository is known by its own name.
-                Some((at, _)) => install(ui, spec_name(spec), &text!("Plugin · {}", &path[..at]), Found::Source),
+                Some((at, _)) => install(
+                    ui,
+                    spec_name(spec),
+                    &text!("Plugin · {}", &path[..at]),
+                    Found::Source,
+                ),
                 None => install(ui, path, "Plugin · GitHub", Found::Source),
             }
         }
-        if let Some(server) = pasted.filter(|_| refused.is_none()) {
+        if let Some(server) = self
+            .pasted
+            .as_ref()
+            .filter(|_| refused.is_none())
+            .and_then(|item| item.server.as_ref())
+        {
             let note = if server.url.is_some() {
                 "MCP server · Pasted address"
             } else {
@@ -276,39 +425,46 @@ impl Search {
             install(ui, &server.name, note, Found::Pasted);
         }
         let mut found = 0;
-        for (i, item) in self
-            .shown
-            .iter()
-            .map(|&i| (i, &self.items[i].1))
-            .filter(|(_, item)| !taken(item))
-            .take(7)
+        for (i, entry) in self.shown.iter().map(|&i| (i, &self.items[i]))
+            .filter(|(_, entry)| !taken(&entry.item)).take(MAX_ROWS)
         {
             found += 1;
-            let kind = if item.server.is_some() {
-                "MCP server"
-            } else {
-                "Package"
-            };
-            let note = item
-                .description
-                .as_deref()
-                .map_or_else(|| text!("{kind}"), |about| text!("{kind} · {about}"));
-            install(ui, &item.name, &note, Found::Catalog(i));
+            install(ui, &entry.item.name, &entry.note, Found::Catalog(i));
         }
-        if source.is_some() || pasted.is_some() {
+        if self.source.is_some() || self.pasted.is_some() {
             return;
         }
-        if self.partial {
+        let searching_live = self.live_loading || self.at.is_some();
+        if searching_live {
+            ui.label("Searching registry", *META);
+        } else {
+            for (i, row) in self.live.iter().enumerate()
+                .filter(|(_, row)| !taken(&row.entry.item)).take(MAX_ROWS)
+            {
+                found += 1;
+                install(ui, &row.entry.item.name, &row.entry.note, Found::Live(i));
+            }
+        }
+        if self.partial || self.live_failed {
             ui.row(Node::row().gap(S[2]).align(Align::Center), |ui| {
                 ui.label("Some catalog sources are unavailable", *META);
                 if kit::quiet(ui, "retry-search", "Retry").clicked {
-                    (self.partial, self.asked, self.at) = (false, false, Some(Instant::now()));
+                    if self.partial {
+                        self.partial = false;
+                        self.asked = false;
+                    }
+                    if self.live_failed {
+                        self.live_failed = false;
+                        self.live_seq = self.live_seq.wrapping_add(1);
+                        self.live.clear();
+                        self.at = Some(Instant::now());
+                    }
                     ui.request_frame();
                 }
             });
-        } else if found == 0 && (self.waiting > 0 || self.at.is_some()) {
+        } else if found == 0 && self.waiting > 0 && !searching_live {
             ui.label("Searching", *META);
-        } else if found == 0 {
+        } else if found == 0 && !searching_live {
             ui.label("Nothing matches. Paste a GitHub source like owner/repo, or a server's URL or command.", META.grow().wrap());
         }
     }
@@ -775,7 +931,7 @@ fn typing_filters_what_is_held_and_later_answers_go_below() {
         spec: Some(name.into()),
         ..Default::default()
     };
-    let names = |search: &Search| search.shown.iter().map(|&i| search.items[i].1.name.to_string()).collect::<Vec<_>>();
+    let names = |search: &Search| search.shown.iter().map(|&i| search.items[i].item.name.to_string()).collect::<Vec<_>>();
     let mut search = Search::default();
     search.merge(Ok(Catalog { items: vec![item("other", "Deploy things"), item("deploy", "")], partial: false }));
     assert!(names(&search).is_empty());
@@ -785,4 +941,125 @@ fn typing_filters_what_is_held_and_later_answers_go_below() {
     assert_eq!(names(&search), ["deploy", "other", "deploy-more"]);
     search.merge(Err(ErrorKind::Unreachable.into()));
     assert!(search.partial && search.shown.len() == 3);
+}
+
+#[test]
+fn short_queries_filter_in_memory_without_live_requests_and_long_queries_append_deduped_live_results() {
+    use pxui::{doc, testing, Role};
+    let server_item = |name: &str, url: &str, about: &str| CatalogItem {
+        name: name.into(),
+        description: Some(about.into()),
+        server: Some(ServerSpec {
+            name: name.into(),
+            url: Some(url.into()),
+            transport: Some("http".into()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let mut search = Search::default();
+    search.asked = true;
+    search.merge(Ok(Catalog {
+        items: vec![
+            server_item("linear", "https://linear.invalid/mcp", "Issues"),
+            server_item("notes", "https://notes.invalid/mcp", "Notes"),
+        ],
+        partial: false,
+    }));
+
+    // 1 and 2 letters filter locally and never schedule a live registry request.
+    search.seed("li", false);
+    assert!(search.at.is_none());
+    let ui = doc::frames(1, &mut |ui| {
+        search.draw(ui, true, "", |_| false);
+    });
+    assert!(testing::find(&ui, Role::Button, "Install linear").is_some());
+    assert!(testing::find(&ui, Role::Label, "Searching registry").is_none());
+    assert!(search.take().is_none());
+
+    // 3+ letters show local matches immediately with a loading line below, then ask the live registry.
+    search.seed("lin", false);
+    assert!(search.at.is_some());
+    let ui = doc::frames(1, &mut |ui| {
+        search.draw(ui, true, "", |_| false);
+    });
+    assert!(testing::find(&ui, Role::Button, "Install linear").is_some());
+    assert!(testing::find(&ui, Role::Label, "Searching registry").is_some());
+
+    search.make_live_due();
+    let _ = doc::frames(1, &mut |ui| {
+        search.draw(ui, true, "", |_| false);
+    });
+    let Some(Action::Search { id: first_id, query }) = search.take() else {
+        panic!("expected live search action for 3-letter query");
+    };
+    assert_eq!(&*query, "lin");
+    assert!(search.live_loading);
+
+    // Changing the query drops a late answer for the previous query.
+    search.seed("line", false);
+    search.make_live_due();
+    let _ = doc::frames(1, &mut |ui| {
+        search.draw(ui, true, "", |_| false);
+    });
+    let Some(Action::Search { id: second_id, query }) = search.take() else {
+        panic!("expected live search action for updated query");
+    };
+    assert_eq!(&*query, "line");
+    assert_ne!(first_id, second_id);
+
+    // Late answer for `first_id` is ignored completely (even on error or with items).
+    search.merge_live(first_id, Err(ErrorKind::Unreachable.into()));
+    assert!(search.live_loading && !search.live_failed && search.live.is_empty());
+    search.merge_live(
+        first_id,
+        Ok(Catalog {
+            items: vec![server_item("stale", "https://stale.invalid/mcp", "Old")],
+            partial: false,
+        }),
+    );
+    assert!(search.live_loading && search.live.is_empty());
+
+    // Current answer removes duplicates by canonical install key while keeping distinct items with the same name.
+    search.merge_live(
+        second_id,
+        Ok(Catalog {
+            items: vec![
+                server_item("linear", "https://linear.invalid/mcp", "Duplicate"),
+                server_item("linear", "https://linear-alt.invalid/mcp", "Alternate"),
+                server_item("linear-extra", "https://extra.invalid/mcp", "Extra"),
+                server_item("linear-extra", "https://extra.invalid/mcp", "Dup in live"),
+                // Unfiltered marketplace plugin from an older gateway that does not match "line" is skipped.
+                CatalogItem {
+                    name: "unrelated".into(),
+                    spec: Some("github.com/owner/unrelated".into()),
+                    ..Default::default()
+                },
+            ],
+            partial: false,
+        }),
+    );
+    assert!(!search.live_loading);
+    assert_eq!(search.live.len(), 2);
+    let ui = doc::frames(2, &mut |ui| {
+        search.draw(ui, true, "", |_| false);
+    });
+    assert!(testing::find(&ui, Role::Label, "Searching registry").is_none());
+    let local_btn = testing::find(&ui, Role::Button, "Install linear").unwrap();
+    let live_btn = testing::find(&ui, Role::Button, "Install linear-extra").unwrap();
+    assert!(live_btn.y > local_btn.y, "live results appear below local matches");
+    assert!(testing::find(&ui, Role::Button, "Install unrelated").is_none());
+
+    // Picking a live result returns its ServerSpec.
+    assert!(matches!(
+        search.pick(Found::Live(1)),
+        Some(Pick::Server(spec)) if &*spec.name == "linear-extra"
+    ));
+
+    // If the base catalog later receives the same canonical key, the duplicate is pruned from live.
+    search.merge(Ok(Catalog {
+        items: vec![server_item("linear-extra", "https://extra.invalid/mcp", "Now local")],
+        partial: false,
+    }));
+    assert_eq!(search.live.len(), 1);
 }

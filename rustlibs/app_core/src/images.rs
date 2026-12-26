@@ -14,7 +14,6 @@ pub const ATTACHMENT_LIMIT: u64 = 20 * 1024 * 1024;
 const MAX_RGBA: usize = 64 * 1024 * 1024;
 const CACHE_RGBA: usize = 8 * 1024 * 1024;
 const CACHE_ENTRIES: usize = 128;
-const RESPONSE_SCRATCH: usize = 256 * 1024;
 const TOO_LARGE: &str = "Attach up to 32 files, 20 MiB in total.";
 
 pub struct Image {
@@ -95,7 +94,7 @@ impl ImageWorker {
                 .map(|response| {
                     (decode_bounded(response.bytes, CACHE_RGBA / 4, room), response.bytes.len() as u64)
                 });
-            client.release_large_response(RESPONSE_SCRATCH);
+            client.release_large_response();
             let (image, size) = decoded?;
             let Some(image) = image else {
                 return Ok(Preview::File(crate::conversation::Attachment {

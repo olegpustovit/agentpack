@@ -60,6 +60,16 @@ Headless model prompts and exact-response launch checks are optional local check
 
 The Agentpack app is the interactive client for the gateway. Modes are edited with `ap mode list|show|create|delete|enable|disable|base`.
 
+### Performance is a release requirement
+
+- **Local first.** A screen draws saved data in its first frame and never waits for a network, disk or Git read. Loading and failure show only in the section they affect.
+- **Nothing slow on the gateway thread.** No step over 50 ms. Reads that touch disk, Git or another machine run off it.
+- **Idle costs nothing.** An idle agent sleeps. 150 idle chats use under 1 GB. The app stays within 50 MiB of physical footprint with 1,000 sessions. An unchanged frame allocates nothing.
+- **Every stored byte has an owner and an end.** New data states who reads it and when it is deleted. Tool output over 2 KB never enters `state.db`.
+- **Lists never do work per row.** No request, Git command or query for each item. A burst of 100 session changes takes at most four list requests.
+- **Builds and tests stay fast.** A one-function gateway fix builds in 10 s, one test run takes under 60 s, one app frame test under 1 s.
+- A change that breaks a limit is fixed or reverted. The limit is never raised to pass.
+
 ### Startup performance is a release requirement
 
 Benchmark cold setup and verified warm launches before and after changing launch, staging, or fingerprint code. Keep reproducible benchmarks and measured results in the repository. On the Linux ARM64 reference host, `BenchmarkMaterializationHome` must stay below 1 ms, `BenchmarkCodexSetup/cold` below 20 ms, and `BenchmarkCodexSetup/warm` below 1 ms (medians of five repeated runs; 32 MiB history fixture). Investigate regressions before release; these are setup budgets, excluding harness startup and downloads.

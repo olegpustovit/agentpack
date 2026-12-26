@@ -13,6 +13,7 @@ use app_core::readers::global_packages;
 use app_core::readers::project::git::{Binding, Removed};
 use app_core::readers::project::snapshots::{SnapshotAction, SnapshotReply};
 use app_core::readers::session_git::CommitsAs;
+use app_core::snapshot::{ProjectData, ProjectPart, View};
 use app_core::store::{SessionRow, Store};
 use app_core::readers::{
     project::{Apps, EnvChange, Target, Variable},
@@ -102,7 +103,7 @@ pub enum Action {
 }
 
 pub enum Reply {
-    Details(Details, bool),
+    Environment(Apps),
     Chats(Result<Vec<SessionRow>, Error>),
     Snapshot(SnapshotReply),
     Artifact(ArtifactReply),
@@ -113,13 +114,36 @@ pub enum Reply {
     CheckoutsRemoved(Vec<(Box<str>, Removed)>),
 }
 
-pub struct Details {
-    /// Who agents commit as; none without saved identities.
-    pub git: Result<Option<CommitsAs>, Error>,
-    pub row: Option<Project>,
-    pub apps: Result<Apps, Error>,
-    pub vault: Vec<Connection>,
-    pub vault_needs_update: bool,
+#[derive(Default)]
+struct Details {
+    git: Option<CommitsAs>,
+    row: Option<Project>,
+    apps: Option<Apps>,
+    vault: Vec<Connection>,
+}
+
+struct PartStatus {
+    cached: bool,
+    live: bool,
+    loading: bool,
+    error: Option<Error>,
+}
+
+impl Default for PartStatus {
+    fn default() -> Self { Self { cached: false, live: false, loading: true, error: None } }
+}
+
+impl PartStatus {
+    fn visible(&self) -> bool { self.loading || self.error.is_some() }
+
+    fn draw(&self, ui: &mut Ui, loading: &str, failed: &str, saved: &str) {
+        if self.loading { ui.label(loading, *META); }
+        else if let Some(error) = &self.error {
+            ui.label(if self.cached || self.live { saved }
+                else if error.kind == ErrorKind::NeedsUpdate { "Needs update" }
+                else { failed }, *META);
+        }
+    }
 }
 use pxui::{SearchField, Ui};
 
@@ -151,8 +175,9 @@ pub struct ProjectPage {
     pub app_running: bool,
     connected: bool,
     target: Option<Target>,
-    details: Option<Details>,
-    read_failure: Option<ErrorKind>,
+    details: Details,
+    parts: [PartStatus; ProjectPart::ALL.len()],
+    restored: bool,
     env: env::Env,
     open: Option<places::Open>,
     reload: bool,
@@ -182,8 +207,9 @@ impl ProjectPage {
             app_running: false,
             connected: false,
             target: None,
-            details: None,
-            read_failure: None,
+            details: Details::default(),
+            parts: Default::default(),
+            restored: false,
             env: env::Env::default(),
             open: None,
             reload: false,
@@ -216,8 +242,9 @@ impl ProjectPage {
                 .as_ref()
                 .is_some_and(|target| target.matches(machine, folder))
             {
-                self.details = None;
-                self.read_failure = None;
+                self.details = Details::default();
+                self.parts = Default::default();
+                self.restored = false;
                 self.env = env::Env::default();
                 self.open = None;
                 self.reload = false;
@@ -260,8 +287,9 @@ impl ProjectPage {
         self.packages = packages::Packages::default();
         self.artifacts = artifacts::LocalItems::default();
         self.snapshots = snapshots::Snapshots::default();
-        self.details = None;
-        self.read_failure = None;
+        self.details = Details::default();
+        self.parts = Default::default();
+        self.restored = false;
         self.read_chats = self.target.is_some();
         self.chats_loaded = false;
         self.chats_loading = Default::default();
@@ -294,15 +322,56 @@ impl ProjectPage {
         Some((target.clone(), action))
     }
 
+    pub fn begin_part(&mut self, target: &Target, part: ProjectPart) {
+        if self.target.as_ref() == Some(target) {
+            self.parts[part as usize].loading = true;
+        }
+    }
+
+    pub fn finish_part(&mut self, target: &Target, part: ProjectPart, result: Result<ProjectData, Error>) {
+        if self.target.as_ref() != Some(target) { return; }
+        let status = &mut self.parts[part as usize];
+        status.loading = false;
+        match result {
+            Ok(data) => {
+                status.live = true;
+                status.error = None;
+                self.apply_part(data);
+            }
+            Err(error) => status.error = Some(error),
+        }
+    }
+
+    fn apply_part(&mut self, data: ProjectData) {
+        match data {
+            ProjectData::Row(row) => self.details.row = row,
+            ProjectData::Apps(apps) => self.details.apps = Some(apps),
+            ProjectData::Vault(vault) => self.details.vault = vault,
+            ProjectData::Git(git) => self.details.git = git,
+            ProjectData::Globals(globals) => self.packages.globals.loaded(Ok(globals)),
+        }
+    }
+
+    fn restore(&mut self, store: &Store) {
+        if self.restored || self.target.is_none() { return; }
+        self.restored = true;
+        for view in store.views.iter() {
+            let View::Project(target, data) = view else { continue; };
+            if self.target.as_ref() != Some(target) { continue; }
+            let status = &mut self.parts[data.part() as usize];
+            if !status.live {
+                status.cached = true;
+                self.apply_part(data.clone());
+            }
+        }
+    }
+
     pub fn replace(&mut self, target: &Target, reply: Reply) {
         if self.target.as_ref() == Some(target) {
             match reply {
-                Reply::Details(details, saved) => {
-                    self.read_failure = None;
-                    self.details = Some(details);
-                    if saved {
-                        self.env.saved();
-                    }
+                Reply::Environment(apps) => {
+                    self.details.apps = Some(apps);
+                    self.env.saved();
                 }
                 Reply::Chats(chats) => {
                     self.chats_in_flight = false;
@@ -318,54 +387,50 @@ impl ProjectPage {
                         global_packages::Reply::Read(result) => self.packages.globals.loaded(result),
                         global_packages::Reply::Changed(result) => self.packages.globals.finish(result),
                         global_packages::Reply::Catalog(result) => self.packages.search.merge(result),
+                        global_packages::Reply::Search { id, result } => self.packages.search.merge_live(id, result),
                         _ => {}
                     }
                     return;
                 }
-                Reply::Snapshot(reply) => self.snapshots.replace(reply),
+                Reply::Snapshot(reply) => {
+                    self.reload |= matches!(reply, SnapshotReply::Restored);
+                    self.snapshots.replace(reply);
+                }
+
                 Reply::Artifact(reply) => self.artifacts.replace(reply),
                 Reply::Package(PackageReply::Installed(result)) => {
-                    match (&result, &mut self.details) {
-                        (Ok(Some(row)), Some(details)) => details.row = Some(row.clone()),
-                        (Ok(None), _) => self.reload = true,
-                        _ => {}
+                    match &result {
+                        Ok(Some(row)) => self.details.row = Some(row.clone()),
+                        Ok(None) => self.reload = true,
+                        Err(_) => {}
                     }
                     self.packages.installed(result.err());
                     return;
                 }
                 Reply::Package(PackageReply::Project(row)) => {
-                    if let Some(details) = &mut self.details {
-                        details.row = row;
-                    }
+                    self.details.row = row;
                 }
                 Reply::Package(PackageReply::ServerDefinition(spec)) => self.packages.install_definition(spec),
                 Reply::Package(PackageReply::Draft(reply)) => {
-                    if let Some(details) = &mut self.details {
-                        self.packages.install_drafts(reply, &mut details.row);
-                    }
+                    self.packages.install_drafts(reply, &mut self.details.row);
                 }
                 Reply::Package(PackageReply::ServerEdited(row)) => {
                     self.packages.finish_edit();
-                    if let Some(details) = &mut self.details { details.row = row; }
+                    self.details.row = row;
                 }
                 Reply::Package(PackageReply::Login(server, Ok(login))) => self.packages.begin_login(server, login),
                 Reply::Package(PackageReply::Login(server, Err(refused))) => self.packages.refuse_login(&server, &refused),
                 Reply::Package(PackageReply::LoginChecked(state)) => self.packages.finish_login(state),
                 Reply::Package(PackageReply::LoginBound(row, vault)) => {
                     self.packages.finish_login(app_core::readers::system_panes::McpLoginState::Connected);
-                    if let Some(details) = &mut self.details {
-                        details.row = row;
-                        details.vault = vault;
-                        details.vault_needs_update = false;
-                    }
+                    self.details.row = row;
+                    self.details.vault = vault;
                 }
-                Reply::Git(git) => if let Some(details) = &mut self.details { details.git = Ok(git); },
+                Reply::Git(git) => self.details.git = git,
                 Reply::CheckoutsRemoved(outcomes) => self.places.removed(outcomes),
                 Reply::App(reply) => {
                     if let Some(apps) = self.apps.reply(reply) {
-                        if let Some(details) = &mut self.details {
-                            details.apps = Ok(apps);
-                        }
+                        self.details.apps = Some(apps);
                     }
                 }
             }
@@ -375,7 +440,6 @@ impl ProjectPage {
 
     pub fn failed(&mut self, target: &Target, kind: ErrorKind) {
         if self.target.as_ref() == Some(target) {
-            if self.details.is_none() { self.read_failure = Some(kind.clone()); }
             self.places.removal_failed();
             self.artifacts.fail();
             self.busy = false;
@@ -389,13 +453,13 @@ impl ProjectPage {
             return None;
         }
         let target = self.target.as_ref()?;
-        if std::mem::take(&mut self.reload) { self.busy = true; return Some((target.clone(), Action::Reload)); }
-        let details = self.details.as_ref()?;
+        if std::mem::take(&mut self.reload) { return Some((target.clone(), Action::Reload)); }
+        let details = &self.details;
         let ready = details.row.as_ref().filter(|row| row.available);
-        let env = ready.zip(details.apps.as_ref().ok()).and_then(|(_, apps)| self.env.take(apps, &details.vault)).map(Action::Env);
+        let env = ready.zip(details.apps.as_ref()).and_then(|(_, apps)| self.env.take(apps, &details.vault)).map(Action::Env);
         let action = env
             .or_else(|| self.packages.take(details.row.as_ref()?, &details.vault).map(Action::Package))
-            .or_else(|| Some(match self.apps.take(details.apps.as_ref().ok()?, &target.directory)? {
+            .or_else(|| Some(match self.apps.take(details.apps.as_ref()?, &target.directory)? {
                 apps::AppCommand::Server(action) => Action::App(action),
                 apps::AppCommand::Open(url) => Action::OpenApp(url),
             }))
@@ -461,7 +525,7 @@ impl ProjectPage {
                 server: Some(ServerSpec { name: "fixture-command".into(), command: Some("fixture-launcher".into()), ..Default::default() }),
             }], partial: false }));
         }
-        self.details = Some(Details {
+        self.details = Details {
             row: Some(Project {
                 name: "Agentpack".into(),
                 available: true,
@@ -485,9 +549,8 @@ impl ProjectPage {
                 ..Default::default()
             }),
             vault: Vec::new(),
-            vault_needs_update: false,
-            git: Ok(None),
-            apps: Ok(Apps {
+            git: None,
+            apps: Some(Apps {
                 source: "repo".into(),
                 apps: vec![app_core::readers::project::apps::App {
                     name: "fixture-app".into(),
@@ -517,9 +580,10 @@ impl ProjectPage {
                     },
                 ],
             }),
-        });
+        };
+        self.parts = std::array::from_fn(|_| PartStatus { live: true, loading: false, ..Default::default() });
         if section == Section::Apps {
-            self.apps.perf_edit_first(self.details.as_ref().unwrap().apps.as_ref().unwrap());
+            self.apps.perf_edit_first(self.details.apps.as_ref().unwrap());
         }
     }
 
@@ -533,13 +597,18 @@ impl ProjectPage {
     fn draw_page(&mut self, ui: &mut Ui, store: &Store) -> bool {
         use places::Open;
         let Some(target) = &self.target else { return false; };
-        let row = self.details.as_ref().and_then(|details| details.row.as_ref());
+        let details = &self.details;
+        let row = details.row.as_ref();
+        let [project_status, apps_status, vault_status, git_status, globals_status] = &self.parts;
         let folder = target.directory.trim_end_matches(['/', '\\']);
         let name = row.map(|row| &*row.name).filter(|name| !name.is_empty()).unwrap_or_else(|| folder.rsplit(['/', '\\']).next().unwrap_or(folder));
         // The gateway lists its peers, never itself.
         let peer = store.gateways.iter().find(|peer| peer.id == target.machine);
         let machine = peer.map(|peer| &*peer.name).or_else(|| store.status.as_ref().and_then(|status| status.node_name.as_deref())).filter(|name| !name.is_empty()).unwrap_or(&target.machine);
         let ready = row.is_some_and(|row| row.available && row.error.is_empty());
+        let enabled = ready && !self.busy && peer.is_none_or(|peer| peer.online);
+        let write = enabled && project_status.live;
+
         let chat_rows = self.chat_rows.as_deref().unwrap_or(&store.sessions);
         self.places.chats(store, chat_rows, target, row, &mut self.chat_order);
         let (mut dirty, mut open) = (false, None);
@@ -547,70 +616,69 @@ impl ProjectPage {
             kit::headline(ui, name, false);
             ui.label_fmt(format_args!("{machine} · {}", target.directory), META.grow().wrap());
             if let Some(row) = row { self.snapshots.draw_pack(ui, row, self.busy); }
-            if ready && peer.is_none_or(|peer| peer.online) {
+            if enabled {
                 ui.row(kit::FIT.padding(Edges::ZERO.t(S[2])), |ui| if kit::primary(ui, "new-chat-here", "New chat here", false).clicked { open = Some(Open::NewChat(target.directory.clone())); });
             }
         });
-        if row.is_none() && self.details.is_none() && self.read_failure.is_none() {
-            ui.label("Loading project", META.grow().wrap());
-        } else if !ready {
-            let failure = self.read_failure.as_ref().map(|kind| kind.unavailable_label().unwrap_or("Couldn't load project"));
-            let reason = failure.or_else(|| row.map(|row| if row.available { &*row.error } else { &*row.unavailable_reason })).filter(|text| !text.is_empty()).unwrap_or("Project folder unavailable.");
+        project_status.draw(ui, "Refreshing project", "Couldn’t load project", "Couldn’t refresh project. Showing saved project.");
+        if !ready && !project_status.loading && (project_status.error.is_none() || row.is_some()) {
+            let reason = row.map(|row| if row.available { &*row.error } else { &*row.unavailable_reason })
+                .filter(|text| !text.is_empty()).unwrap_or("Project folder unavailable.");
             ui.label(reason, BODY.grow().wrap());
             ui.row(Node::row().gap(S[6]).align(Align::Center).padding(Edges::ZERO.t(S[4])), |ui| {
                 if kit::primary(ui, "another-folder", "Choose another folder", false).clicked { open = Some(Open::NewChat("".into())); }
-                if kit::word(ui, "try-again", "Try again").clicked { self.reload = true; }
             });
-            dirty |= self.reload;
         }
-        if let Some((row, details)) = row.zip(self.details.as_ref()) {
-            let enabled = ready && !self.busy;
-            if ready {
-                if self.busy && !self.artifacts.draw_activity(ui) { ui.label("Saving change", *META); }
-                if details.vault_needs_update { ui.label("Vault · Needs update", *META); }
-                match &details.apps {
-                    Ok(apps) => {
-                        ledger::group(ui, "Apps", Line::Item, |ui| dirty |= self.apps.draw(ui, apps, enabled));
-                        ledger::group(ui, "Environment", Line::Item, |ui| dirty |= self.env.draw(ui, apps, &details.vault, enabled));
-                    }
-                    Err(error) => {
-                        let text = if error.kind == ErrorKind::NeedsUpdate { "Needs update" } else { "Couldn't load project configuration" };
-                        ledger::group(ui, "Apps", Line::Fact, |ui| { ui.label(text, *META); });
-                    }
-                }
-                ledger::group(ui, "Packages", Line::Item, |ui| {
-                    self.snapshots.draw_banner(ui, row, self.busy);
-                    self.artifacts.draw_moving_package(ui);
-                    dirty |= self.packages.draw(ui, row, &details.vault, !self.busy);
-                });
-                if self.artifacts.shown() {
-                    let mut all = false;
-                    let items = std::cell::RefCell::new(&mut self.artifacts);
-                    ledger::group_with(ui, "In this repo", Line::Fact, |ui| all = items.borrow_mut().draw_select(ui), |ui| dirty |= items.borrow_mut().draw(ui, true, self.busy));
-                    if all { self.artifacts.select_all(); dirty = true; }
-                } else {
-                    dirty |= self.artifacts.draw(ui, true, self.busy);
-                }
+        if self.parts.iter().any(|status| !status.loading && status.error.as_ref().is_some_and(|error| error.kind != ErrorKind::NeedsUpdate)) {
+            if kit::word(ui, "retry-project", "Retry project refresh").clicked { self.reload = true; }
+        }
+        if self.busy && !self.artifacts.draw_activity(ui) { ui.label("Saving change", *META); }
+        if details.apps.is_some() || apps_status.visible() {
+            ledger::group(ui, "Apps", Line::Item, |ui| {
+                apps_status.draw(ui, "Refreshing apps and environment", "Couldn’t load apps and environment", "Couldn’t refresh apps and environment. Showing saved configuration.");
+                if let Some(apps) = &details.apps { dirty |= self.apps.draw(ui, apps, write && apps_status.live); }
+            });
+        }
+        if details.apps.is_some() || vault_status.visible() {
+            ledger::group(ui, "Environment", Line::Item, |ui| {
+                vault_status.draw(ui, "Refreshing Vault", "Couldn’t load Vault", "Couldn’t refresh Vault. Showing saved connections.");
+                if let Some(apps) = &details.apps { dirty |= self.env.draw(ui, apps, &details.vault, write && apps_status.live && vault_status.live, apps_status.cached && !apps_status.live); }
+            });
+        }
+        if let Some(row) = row.filter(|_| ready) {
+            ledger::group(ui, "Packages", Line::Item, |ui| {
+                self.snapshots.draw_banner(ui, row, self.busy);
+                self.artifacts.draw_moving_package(ui);
+                dirty |= self.packages.draw(ui, row, &details.vault, write);
+            });
+            if self.artifacts.shown() {
+                let mut all = false;
+                let items = std::cell::RefCell::new(&mut self.artifacts);
+                ledger::group_with(ui, "In this repo", Line::Fact, |ui| all = items.borrow_mut().draw_select(ui), |ui| dirty |= items.borrow_mut().draw(ui, true, self.busy));
+                if all { self.artifacts.select_all(); dirty = true; }
+            } else {
+                dirty |= self.artifacts.draw(ui, true, self.busy);
             }
+        }
+        if globals_status.visible() || self.packages.globals.shown().is_some() {
+            ledger::group(ui, "Global packages", Line::Item, |ui| {
+                globals_status.draw(ui, "Refreshing global packages", "Couldn’t load global packages", "Couldn’t refresh global packages. Showing saved packages.");
+                dirty |= self.packages.draw_globals(ui, row, write && globals_status.live);
+            });
+        }
+        if let Some(row) = row {
             let folders = row.checkouts.as_deref().unwrap_or_default();
             if self.places.show_folders(folders) {
-                let enabled = !self.busy && peer.is_none_or(|peer| peer.online);
                 ledger::group(ui, "Folders", Line::Plain, |ui| {
-                    open = self.places.draw_folders(ui, folders, target, enabled, &mut dirty).or(open.take());
+                    open = self.places.draw_folders(ui, folders, target, write, &mut dirty).or(open.take());
                 });
             }
-            if ready {
-                match &details.git {
-                    Ok(None) => {}
-                    Ok(Some(git)) => { ledger::group(ui, "Git", Line::Fact, |ui| self.places.draw_git(ui, git, machine, enabled)); }
-                    Err(error) => {
-                        let old = error.kind == ErrorKind::NeedsUpdate;
-                        ledger::group(ui, "Git", Line::Acts, |ui| ledger::row(ui, if old { "Needs update" } else { "Couldn’t load the Git identity" }, if old { "Update Agentpack on this machine to choose who agents commit as." } else { "" }, if old { Line::Plain } else { Line::Acts }, |ui| {
-                            if !old && kit::word(ui, "retry-git", "Retry").clicked { self.reload = true; }
-                        }));
-                    }
-                }
-            }
+        }
+        if details.git.is_some() || git_status.visible() {
+            ledger::group(ui, "Git", Line::Fact, |ui| {
+                git_status.draw(ui, "Refreshing Git identity", "Couldn’t load the Git identity", "Couldn’t refresh Git identity. Showing saved identity.");
+                if let Some(git) = &details.git { self.places.draw_git(ui, git, machine, write && git_status.live); }
+            });
         }
         if !self.chat_order.is_empty() || !self.chats_loaded || self.chats_error.is_some() {
             ledger::group(ui, "Chats", Line::Plain, |ui| {
@@ -634,6 +702,7 @@ impl ProjectPage {
 
     pub fn draw(&mut self, ui: &mut Ui, store: &Store) -> bool {
         if self.connected {
+            self.restore(store);
             return self.draw_connected(ui, store);
         }
         let mut dirty = false;
@@ -721,10 +790,16 @@ mod tests {
         error.trace = Some("fixture-trace".into());
         page.replace(&target, Reply::Chats(Err(error)));
         let mut draw = |ui: &mut Ui| { page.draw(ui, &Store::default()); };
-        let mut ui = doc::frames(2, &mut draw);
+        let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
+        ui.set_a11y(true);
+        let frame = pxui::FrameIn::new(900.0, 900.0);
+        ui.frame(&frame, &mut draw).unwrap();
         let retry = testing::find(&ui, Role::Button, "Retry").unwrap();
         assert!(testing::find(&ui, Role::Label, "Trace fixture-trace").is_some());
-        testing::click(&mut ui, f64::from(retry.x + 5.0), f64::from(retry.y + 5.0), &mut draw);
+        for kind in [pxui::Event::POINTER_PRESSED, pxui::Event::POINTER_RELEASED] {
+            let events = [pxui::Event::pointer(kind, 0, (retry.x + retry.w / 2.0).into(), (retry.y + retry.h / 2.0).into())];
+            ui.frame(&pxui::FrameIn::new(900.0, 900.0).events(&events), &mut draw).unwrap();
+        }
         assert_eq!(page.take_chats_request().unwrap().machine, target.machine);
     }
 
@@ -734,18 +809,40 @@ mod tests {
         page.connect();
         page.sync(&crate::parse("/sessions/project/desk/%2Fcheckout").unwrap());
         let target = page.target.clone().unwrap();
-        page.failed(&target, ErrorKind::NeedsUpdate);
-        let ui = doc::frames(2, &mut |ui| { page.draw(ui, &Store::default()); });
+        page.finish_part(&target, ProjectPart::Vault, Err(ErrorKind::NeedsUpdate.into()));
+        page.finish_part(&target, ProjectPart::Apps, Ok(ProjectData::Apps(Apps::default())));
+        let ui = doc::frames(1, &mut |ui| { page.draw(ui, &Store::default()); });
         assert!(testing::find(&ui, Role::Label, "Needs update").is_some());
-        page.replace(&target, Reply::Details(Details {
-            row: Some(Project { name: "Fixture".into(), available: true, ..Default::default() }),
-            vault: Vec::new(), vault_needs_update: true, git: Ok(None), apps: Ok(Apps::default()),
-        }, false));
-        let ui = doc::frames(2, &mut |ui| { page.draw(ui, &Store::default()); });
-        assert!(testing::find(&ui, Role::Label, "Vault · Needs update").is_some());
-        assert!(testing::find(&ui, Role::Button, "Retry").is_none());
-        let ui = doc::frames(2, &mut |ui| { page.draw(ui, &Store::default()); });
         assert!(testing::find(&ui, Role::Label, "No apps").is_some());
+        assert!(testing::find(&ui, Role::Label, "Refreshing project").is_some());
+    }
+
+    #[test]
+    fn saved_project_draws_on_the_first_frame_and_keeps_failed_sections() {
+        use app_core::readers::project::apps::App;
+        let route = crate::parse("/sessions/project/desk/%2Fcheckout").unwrap();
+        let mut page = ProjectPage::fixture();
+        page.connect();
+        page.sync(&route);
+        let target = page.target.clone().unwrap();
+        let mut store = Store::default();
+        for data in [
+            ProjectData::Row(Some(Project { name: "Saved project".into(), available: true, ..Default::default() })),
+            ProjectData::Apps(Apps { apps: vec![App { name: "saved-app".into(), ..Default::default() }], ..Default::default() }),
+        ] { store.views.remember(View::Project(target.clone(), data)); }
+        let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
+        ui.set_a11y(true);
+        let frame = pxui::FrameIn::new(900.0, 900.0);
+        ui.frame(&frame, &mut |ui| { page.draw(ui, &store); }).unwrap();
+        assert!(testing::find(&ui, Role::Heading, "Saved project").is_some());
+        assert!(testing::find(&ui, Role::Label, "saved-app").is_some());
+        page.finish_part(&target, ProjectPart::Apps, Err(ErrorKind::Unreachable.into()));
+        page.finish_part(&target, ProjectPart::Row, Ok(ProjectData::Row(Some(Project { name: "Live project".into(), available: true, ..Default::default() }))));
+        ui.frame(&frame, &mut |ui| { page.draw(ui, &store); }).unwrap();
+        assert!(testing::find(&ui, Role::Heading, "Live project").is_some());
+        assert!(testing::find(&ui, Role::Label, "saved-app").is_some());
+        assert!(testing::find(&ui, Role::Label, "Couldn’t refresh apps and environment. Showing saved configuration.").is_some());
+        assert!(testing::find(&ui, Role::Label, "Refreshing Git identity").is_some());
     }
 
     #[test]
@@ -755,10 +852,8 @@ mod tests {
         page.sync(&crate::parse("/sessions/project/desk/%2Fcheckout?install=1&find=deploy").unwrap());
         let target = page.target.clone().unwrap();
         assert!(page.take_action().is_none());
-        page.replace(&target, Reply::Details(Details {
-            row: Some(Project { name: "Fixture".into(), available: true, ..Default::default() }),
-            vault: Vec::new(), vault_needs_update: false, git: Ok(None), apps: Ok(Apps::default()),
-        }, false));
+        page.finish_part(&target, ProjectPart::Row, Ok(ProjectData::Row(Some(Project { name: "Fixture".into(), available: true, ..Default::default() }))));
+        page.finish_part(&target, ProjectPart::Apps, Ok(ProjectData::Apps(Apps::default())));
         let ui = doc::frames(2, &mut |ui| { page.draw(ui, &Store::default()); });
         assert!(ui.a11y_nodes().iter().any(|node| {
             node.is_role(Role::TextField)
@@ -767,7 +862,7 @@ mod tests {
         }));
         use app_core::readers::global_packages::Action as Ask;
         assert!(matches!(page.take_beside(), Some((target, Action::Globals(Ask::Own))) if &*target.directory == "/checkout"));
-        assert!(matches!(page.take_beside(), Some((_, Action::Globals(Ask::Search(all)))) if all.is_empty()));
+        assert!(matches!(page.take_beside(), Some((_, Action::Globals(Ask::Catalog)))));
         assert!(matches!(page.take_beside(), Some((_, Action::Globals(Ask::Mesh)))));
         assert!(page.take_beside().is_none(), "the catalogs are read once");
     }

@@ -22,6 +22,7 @@ pub(super) struct LocalItems {
     pending: Option<Pending>,
     started_at: Option<f64>,
     awaiting_inventory: bool,
+    read_failed: bool,
 }
 
 enum Pending {
@@ -122,6 +123,9 @@ impl LocalItems {
         if self.rows.is_none() && !self.asked && enabled && !busy {
             // The page shows what the checkout keeps without being asked, once.
             (self.asked, self.intent) = (true, Some(Intent::List));
+        }
+        if self.read_failed {
+            ui.label(if self.rows.is_some() { "Couldn't refresh local items" } else { "Couldn't load local items" }, Label::CAPTION);
         }
         let Some(rows) = &self.rows else { return redraw || self.intent.is_some(); };
         let mut picked = None;
@@ -242,6 +246,7 @@ impl LocalItems {
         match reply {
             ArtifactReply::List(rows) => {
                 self.awaiting_inventory = false;
+                self.read_failed = false;
                 self.fail();
                 self.rows = Some(rows);
                 self.selected.clear();
@@ -249,6 +254,7 @@ impl LocalItems {
                 self.problem = None;
             }
             ArtifactReply::RefreshFailed(_) => self.awaiting_inventory = true,
+            ArtifactReply::ReadFailed => self.read_failed = true,
             ArtifactReply::Review {
                 selection,
                 digest,

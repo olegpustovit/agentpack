@@ -160,11 +160,12 @@ impl Client {
         self.token.as_ref() == Some(token)
     }
 
-    /// Release completed request connections at the end of a worker batch.
+    /// Release completed request connections and oversized response scratch at the end of a worker batch.
     pub fn close_idle_connections(&mut self) {
         if std::mem::take(&mut self.used_connection) {
             self.agent = self.agent.config().clone().new_agent();
         }
+        self.release_large_response();
     }
 
     pub fn for_worker(&self) -> Self {
@@ -187,10 +188,11 @@ impl Client {
         now: std::time::Instant,
         sessions: &[crate::store::SessionRow],
         chats: &[crate::snapshot::CachedChat],
+        views: &crate::snapshot::Views,
     ) -> io::Result<Option<std::time::Instant>> {
-        if self.token.is_some() {
+        if self.auth() == Auth::SignedIn {
             if let Some(snapshot) = self.snapshot.as_mut() {
-                return snapshot.write(now, sessions, chats);
+                return snapshot.write(now, sessions, chats, views);
             }
         }
         Ok(None)
@@ -216,8 +218,8 @@ impl Client {
             .map(|body| body.bytes)
     }
 
-    pub(crate) fn release_large_response(&mut self, keep_capacity: usize) {
-        if self.buffer.capacity() > keep_capacity {
+    pub(crate) fn release_large_response(&mut self) {
+        if self.buffer.capacity() > 256 * 1024 {
             self.buffer = Vec::new();
         }
     }
@@ -448,11 +450,11 @@ mod tests {
             },
         )
         .unwrap();
+        client.buffer = vec![0; 256 * 1024];
+        client.close_idle_connections();
+        assert_eq!(client.buffer.capacity(), 256 * 1024);
         client.buffer = vec![0; 512 * 1024];
-        let capacity = client.buffer.capacity();
-        client.release_large_response(capacity);
-        assert_eq!(client.buffer.capacity(), capacity);
-        client.release_large_response(256 * 1024);
+        client.close_idle_connections();
         assert_eq!(client.buffer.capacity(), 0);
     }
 
@@ -472,7 +474,7 @@ mod tests {
             let mut reader = BufReader::new(&mut wire);
             let mut line = String::new();
             reader.read_line(&mut line).unwrap();
-            assert_eq!(line, "GET /api/projects?node=peer-1 HTTP/1.1\r\n");
+            assert_eq!(line, "GET /api/projects?view=summary&node=peer-1 HTTP/1.1\r\n");
             loop {
                 line.clear();
                 if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {

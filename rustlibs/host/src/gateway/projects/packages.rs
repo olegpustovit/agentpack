@@ -76,7 +76,7 @@ pub(super) fn definition(home: &Path, directory: &Path, node: &str) -> Result<Pa
     definition_using(home, directory, |root| checkout::key(root, node))
 }
 
-fn definition_using(
+pub(super) fn definition_using(
     home: &Path,
     directory: &Path,
     read_key: impl FnOnce(&Path) -> Option<String>,
@@ -272,9 +272,18 @@ pub(super) fn contents(
             checkout::key(root, node)
         }
     })?;
-    let (lock, project) = project_files(pm, &definition)?;
+    contents_at(pm, home, directory, &definition)
+}
+
+pub(super) fn contents_at(
+    pm: &mut Option<Handle>,
+    home: &Path,
+    directory: &Path,
+    definition: &Path,
+) -> Result<Contents, Failure> {
+    let (lock, project) = project_files(pm, definition)?;
     let entries = mcp::entries(home, directory, &lock, &project);
-    let bindings = checkout::state_dir(home, &definition);
+    let bindings = checkout::state_dir(home, definition);
     let urls = mcp_bindings::read::<String>(&bindings.join("mcp-logins.json"))
         .map(|(_, map)| map)
         .unwrap_or_default();

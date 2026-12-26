@@ -6,12 +6,14 @@ use app_core::auth::TokenStorage;
 use app_core::chat_controls::Operation;
 use app_core::client::{Client, Error, ErrorKind};
 use app_core::conversation::{ConversationWorker, Wake};
-use app_core::events::{self, Backoff, EventStop, EventsWorker, Queries, StreamState, Update, Updates};
+use app_core::events::{self, Backoff, EventStop, EventsWorker, Queries, SessionRefresh, StreamState, Update, Updates};
 #[cfg(test)]
 use app_core::gateway::Gateway;
 use app_core::intents::{Id, Kind as IntentKind, Queue, id_hex};
-use app_core::notify::{Kind, Notifications, notification_rows};
-use app_core::snapshot::CachedChat;
+use app_core::notify::{Kind, Notifications, legacy_crew_rows};
+use app_core::readers::project::Target;
+use app_core::snapshot::{CachedChat, ProjectData, ProjectPart, View, Views};
+use app_ui::shell::new_session::{Data as LaunchData, Read as LaunchRead};
 use app_core::store::SessionRow;
 use std::collections::BTreeMap;
 use std::io;
@@ -54,7 +56,8 @@ pub(super) enum Command {
         tag: u64,
         id: Id,
     },
-    Checkpoint(CachedChat),
+    RememberView(View),
+    ProjectLoaded(Target, ProjectPart, Result<ProjectData, Error>),
     System(SystemRequest),
     History(Option<Box<str>>),
     ChatDetails(u64, ChatKey, Box<str>, bool),
@@ -63,7 +66,9 @@ pub(super) enum Command {
     ChatAgents(u64, Box<str>),
     ChatOmpRoles(u64, Box<str>),
     ChatEarlier(u64, ChatKey, u64),
-    LaunchRead(u64, Box<str>, app_ui::shell::new_session::Read),
+    LaunchRead(u64, Box<str>, LaunchRead),
+    LaunchLists(Box<str>),
+    LaunchIdentities,
     LaunchAgents(Box<str>),
     StartSession(Box<str>, app_core::readers::launch::Start, bool),
     RecoveredStartResult(Id, Box<str>, Result<SessionRow, Error>),
@@ -130,8 +135,10 @@ pub(super) enum Message {
     ChatAgents(u64, Vec<Box<str>>),
     ChatOmpRoles(u64, Vec<(&'static str, Box<str>)>),
     ChatEarlier(u64, Result<app_core::conversation::Earlier, Error>),
-    LaunchRead(u64, app_ui::shell::new_session::Read, Result<app_ui::shell::new_session::Data, Error>),
-    LaunchAgents(Box<str>, Result<Vec<app_core::readers::agents::AgentAccount>, Error>, Vec<app_core::readers::system_panes::GitIdentity>),
+    LaunchRead(u64, Box<str>, LaunchRead, Result<LaunchData, Error>),
+    LaunchList(Box<str>, LaunchRead, Result<LaunchData, Error>),
+    LaunchIdentities(Vec<app_core::readers::system_panes::GitIdentity>),
+    LaunchAgents(Box<str>, Result<Vec<app_core::readers::agents::AgentAccount>, Error>),
     StartRecorded(Box<str>),
     StartRecovered(Box<str>, app_core::readers::launch::Start),
     Started(Box<str>, Result<SessionRow, Error>),
@@ -168,6 +175,7 @@ struct ChatSelection {
     generation: u64,
     pending: Option<(ChatKey, Option<ChatText>)>,
     opened: Option<OpenedChat>,
+    checkpoint: Option<CachedChat>,
 }
 
 impl Activity {
@@ -199,7 +207,6 @@ impl NetWorker {
         let stopping = stop.clone();
         let chat_client = client.for_worker();
         let chat_wake = wake.clone();
-        let checkpoints = commands.clone();
         let worker = thread::Builder::new()
             .name("gateway-net".into())
             .spawn(move || {
@@ -249,6 +256,10 @@ impl NetWorker {
                     if window.signed_out.load(Ordering::Acquire) || stopping.load(Ordering::Acquire) {
                         continue;
                     }
+                    let checkpoint = window.chat.lock().unwrap().checkpoint.take();
+                    if let Some(chat) = checkpoint {
+                        network.save_chat(chat);
+                    }
                     network.process(&publish);
                     if network.outbox_retry.as_ref().is_some_and(|retry| retry.next <= Instant::now()) {
                         network.reopen(&publish, &callbacks, &stopping);
@@ -257,7 +268,7 @@ impl NetWorker {
                     if window.revision.load(Ordering::Acquire) != revision {
                         continue;
                     }
-                    let due = [network.snapshot_at, network.notice_at, network.moving.as_ref().map(|moving| moving.next), network.prompt_due(), network.outbox_retry.as_ref().map(|retry| retry.next)]
+                    let due = [network.snapshot_at, network.notice_at, network.session_refresh.deadline(), network.moving.as_ref().map(|moving| moving.next), network.prompt_due(), network.outbox_retry.as_ref().map(|retry| retry.next)]
                         .into_iter()
                         .flatten()
                         .min();
@@ -281,7 +292,7 @@ impl NetWorker {
                     (selection.generation, selection.pending.take())
                 };
                 if let Some((key, text)) = request {
-                    let tx = checkpoints.clone();
+                    let window = chat_window.clone();
                     let pump = pump.clone();
                     let save = key.clone();
                     let opened = if chat_client.auth() == Auth::SignedIn {
@@ -291,8 +302,18 @@ impl NetWorker {
                             &key.session,
                             chat_wake.clone(),
                             move |conversation| {
-                                let chat = CachedChat { node: save.node.clone(), session: save.session.clone(), rows: conversation.rows().to_vec() };
-                                if tx.try_send(Command::Checkpoint(chat)).is_ok() { pump.unpark(); }
+                                if let Some(chat) = CachedChat::checkpoint(&save.node, &save.session, conversation.rows()) {
+                                    let prior = {
+                                        let mut selected = window.chat.lock().unwrap();
+                                        if selected.generation == generation && !window.signed_out.load(Ordering::Acquire) {
+                                            pump.unpark();
+                                            selected.checkpoint.replace(chat)
+                                        } else {
+                                            None
+                                        }
+                                    };
+                                    drop(prior);
+                                }
                             },
                             move |request| text.as_ref()?.prepare_request(request),
                         ).map_err(|_| ErrorKind::Unreachable.into())
@@ -339,11 +360,16 @@ impl NetWorker {
     }
 
     pub fn open_chat(&self, generation: u64, key: Option<&ChatKey>, text: Option<&ChatText>) {
-        let old = std::mem::replace(&mut *self.activity.chat.lock().unwrap(), ChatSelection {
-            generation,
-            pending: key.cloned().map(|key| (key, text.cloned())),
-            opened: None,
-        });
+        let old = {
+            let mut selected = self.activity.chat.lock().unwrap();
+            let checkpoint = selected.checkpoint.take();
+            std::mem::replace(&mut *selected, ChatSelection {
+                generation,
+                pending: key.cloned().map(|key| (key, text.cloned())),
+                opened: None,
+                checkpoint,
+            })
+        };
         self.chat_worker.unpark();
         drop(old);
     }
@@ -367,6 +393,8 @@ impl NetWorker {
 
     pub fn invalidate(&self) {
         self.activity.signed_out.store(true, Ordering::Release);
+        let checkpoint = self.activity.chat.lock().unwrap().checkpoint.take();
+        drop(checkpoint);
         self.chat_worker.unpark();
         self.activity.close_events();
         self.worker.unpark();
@@ -502,17 +530,22 @@ struct Network {
     refresh: RefreshCache,
     chats: Vec<CachedChat>,
     snapshot_at: Option<Instant>,
+    snapshot_sessions: Vec<SessionRow>,
+    views: Views,
     notice_rows: Vec<SessionRow>,
+    session_refresh: SessionRefresh,
+    sessions_changed: bool,
     notifications: Notifications,
     notice_at: Option<Instant>,
     system_page: Option<SystemPage>,
+    project_reads: Vec<(Target, ProjectPart, bool)>,
     moving: Option<Moving>,
     beside: Option<Beside>,
 }
 
 impl Network {
     fn new(client: Client, data: &std::path::Path) -> Self {
-        let chats = client.read_snapshot().unwrap_or_default().chats;
+        let snapshot = client.read_snapshot().unwrap_or_default();
         let mut network = Self {
             client,
             events: None,
@@ -525,12 +558,17 @@ impl Network {
             outbox_retry: None,
             deferred_prompts: Vec::new(),
             refresh: RefreshCache::default(),
-            chats,
+            chats: snapshot.chats,
             snapshot_at: None,
+            snapshot_sessions: snapshot.sessions,
+            views: snapshot.views,
             notice_rows: Vec::new(),
+            session_refresh: SessionRefresh::default(),
+            sessions_changed: false,
             notifications: Notifications::default(),
             notice_at: None,
             system_page: None,
+            project_reads: Vec::new(),
             moving: None,
             beside: None,
         };
@@ -590,11 +628,33 @@ impl Network {
     }
 
     fn read_page(&mut self, page: SystemPage, topics: Option<Queries>, publish: &dyn Fn(Message)) {
+        if let SystemPage::Project(target) = page {
+            let full = topics.is_none_or(|topics| topics == Queries::ALL
+                || topics.contains(Queries::PROJECTS.union(Queries::CHECKOUT).union(Queries::MCP)));
+            let parts: &[ProjectPart] = if full { &ProjectPart::ALL }
+                else if topics.is_some_and(|topics| topics.contains(Queries::PACKAGES)) { &[ProjectPart::Globals] }
+                else { &[] };
+            for &part in parts { self.read_project_part(target.clone(), part, publish); }
+            return;
+        }
         let read = PageRead { client: self.client.for_worker(), page, topics };
         match &self.beside {
             Some(beside) => { let _ = beside.pages.send(read); }
             None => read.run(publish),
         }
+    }
+
+    fn read_project_part(&mut self, target: Target, part: ProjectPart, publish: &dyn Fn(Message)) {
+        if let Some((_, _, again)) = self.project_reads.iter_mut().find(|(pending, section, _)| *pending == target && *section == part) {
+            *again = true;
+            return;
+        }
+        self.project_reads.push((target.clone(), part, false));
+        publish(Message::System(Ok(vec![SystemData::ProjectLoading(target.clone(), part)])));
+        self.beside(publish, move |client, _| {
+            let result = system_data::project_part(client, &target, part);
+            Some(Command::ProjectLoaded(target, part, result))
+        });
     }
 
     fn bootstrap(&mut self, account: Option<Box<str>>, publish: &dyn Fn(Message)) {
@@ -695,6 +755,7 @@ impl Network {
         self.events = None;
         self.event_state = None;
         self.dirty.take();
+        self.session_refresh = SessionRefresh::default();
         if visible && self.client.auth() == Auth::SignedIn {
             match EventsWorker::start(&self.client, self.dirty.clone()) {
                 Ok(events) => self.events = Some(events),
@@ -734,7 +795,7 @@ impl Network {
                 let changed = result.is_ok();
                 publish(Message::Visibility(change, result));
                 if changed {
-                    self.refresh_sessions(publish);
+                    self.sessions_changed = true;
                 }
             }
             Command::Checkout(target, inspect) => {
@@ -772,15 +833,55 @@ impl Network {
                 }
                 publish(Message::GitChanged(target, action, result));
             }
+            Command::RememberView(view) => if self.client.auth() == Auth::SignedIn {
+                self.views.remember(view);
+                self.snapshot_at.get_or_insert_with(Instant::now);
+            },
+            Command::ProjectLoaded(target, part, result) => {
+                let again = self.project_reads.iter().position(|(pending, section, _)| *pending == target && *section == part)
+                    .is_some_and(|index| self.project_reads.swap_remove(index).2);
+                if self.client.auth() == Auth::SignedIn {
+                    if let Ok(data) = &result {
+                        self.views.remember(View::Project(target.clone(), data.clone()));
+                        self.snapshot_at.get_or_insert_with(Instant::now);
+                    }
+                    publish(Message::System(Ok(vec![SystemData::ProjectPart(target.clone(), part, result)])));
+                    if again && self.system_page.as_ref().is_some_and(|page| *page == SystemPage::Project(target.clone())) {
+                        self.read_project_part(target, part, publish);
+                    }
+                }
+            }
             Command::LaunchRead(generation, node, request) => self.beside(publish, move |client, publish| {
                 let result = crate::launch::read(client, &node, &request);
-                publish(Message::LaunchRead(generation, request, result));
+                let view = match (&request, &result) {
+                    (LaunchRead::Options(target), Ok(LaunchData::Options(options, ..))) => Some(View::Options(node.clone(), target.clone(), options.clone())),
+                    _ => None,
+                };
+                publish(Message::LaunchRead(generation, node, request, result));
+                view.map(Command::RememberView)
+            }),
+            Command::LaunchLists(node) => for request in [LaunchRead::Recent, LaunchRead::Found] {
+                let node = node.clone();
+                self.beside(publish, move |client, publish| {
+                    let result = crate::launch::read(client, &node, &request);
+                    let view = match &result {
+                        Ok(LaunchData::Recent(rows)) => Some(View::Recent(node.clone(), rows.clone())),
+                        Ok(LaunchData::Found(rows)) => Some(View::Found(node.clone(), rows.clone())),
+                        _ => None,
+                    };
+                    publish(Message::LaunchList(node, request, result));
+                    view.map(Command::RememberView)
+                });
+            },
+            Command::LaunchIdentities => self.beside(publish, move |client, publish| {
+                publish(Message::LaunchIdentities(client.start_identities().unwrap_or_default()));
                 None
             }),
             Command::LaunchAgents(node) => self.beside(publish, move |client, publish| {
                 let agents = client.agents(Some(&node), false);
-                publish(Message::LaunchAgents(node, agents, client.start_identities().unwrap_or_default()));
-                None
+                let view = agents.as_ref().ok().map(|rows| View::Harnesses(node.clone(), rows.clone()));
+                publish(Message::LaunchAgents(node, agents));
+                view.map(Command::RememberView)
             }),
             Command::StartSession(node, input, retry) => {
                 let missing = self.no_outbox();
@@ -845,6 +946,9 @@ impl Network {
             Command::System(SystemRequest::Read(page)) => {
                 self.system_page.clone_from(&page);
                 if let Some(page) = page { self.read_page(page, None, publish); }
+            }
+            Command::System(SystemRequest::Project(target, app_ui::shell::project::Action::Reload)) => {
+                self.read_page(SystemPage::Project(target), None, publish);
             }
             Command::System(SystemRequest::RetryUsage(part)) => {
                 let topic = match part {
@@ -944,15 +1048,16 @@ impl Network {
                 let prompt = self.queue.as_ref().is_some_and(|queue| queue.is_prompt(id));
                 self.dispatch(tag, id, prompt, publish);
             }
-            Command::Checkpoint(chat) if self.client.auth() == Auth::SignedIn => {
-                self.chats
-                    .retain(|prior| prior.session != chat.session || prior.node != chat.node);
-                self.chats.insert(0, chat);
-                self.chats.truncate(5);
-                self.snapshot_at.get_or_insert_with(Instant::now);
-            }
-            Command::Checkpoint(_) => {}
         }
+    }
+
+    fn save_chat(&mut self, chat: CachedChat) {
+        if self.client.auth() != Auth::SignedIn { return; }
+        self.chats.retain(|prior| prior.session != chat.session || prior.node != chat.node);
+        self.chats.insert(0, chat);
+        self.chats.truncate(5);
+        CachedChat::trim(&mut self.chats, false);
+        self.snapshot_at.get_or_insert_with(Instant::now);
     }
 
     fn enqueue(&mut self, node: Option<&str>, kind: IntentKind, body: &str) -> Result<Id, Error> {
@@ -1070,12 +1175,37 @@ impl Network {
     fn finish_session_action(&mut self, command: SessionCommand, result: Result<ActionResult, Error>, publish: &dyn Fn(Message)) {
         let changed = result.is_ok();
         publish(Message::SessionChanged(command, result));
-        if changed { self.refresh_sessions(publish); }
+        if changed { self.sessions_changed = true; }
     }
 
     fn refresh_sessions(&mut self, publish: &dyn Fn(Message)) {
-        let update = Update::Sessions(self.client.sessions());
+        let update = match self.client.sessions_with_crew() {
+            Ok((sessions, crew)) => {
+                let crew = match crew {
+                    Some(crew) => Ok(crew),
+                    None => legacy_crew_rows(&mut self.client, &sessions),
+                };
+                match crew {
+                    Ok(crew) => {
+                        self.notice_rows = crew;
+                        self.notice_at = Some(Instant::now());
+                    }
+                    Err(error) if error.kind == ErrorKind::SignedOut => {
+                        self.signed_out();
+                        return publish(Message::Refresh(Update::SignedOut));
+                    }
+                    Err(_) => {}
+                }
+                Update::Sessions(Ok(sessions))
+            }
+            Err(error) if error.kind == ErrorKind::SignedOut => {
+                self.signed_out();
+                return publish(Message::Refresh(Update::SignedOut));
+            }
+            Err(error) => Update::Sessions(Err(error)),
+        };
         if self.refresh.changed(&update) {
+            if matches!(update, Update::Sessions(Ok(_))) { self.snapshot_sessions = Vec::new(); }
             self.snapshot_at.get_or_insert_with(Instant::now);
             publish(Message::Refresh(update));
         }
@@ -1110,11 +1240,16 @@ impl Network {
         self.refresh = RefreshCache::default();
         self.deferred_prompts.clear();
         self.chats.clear();
+        self.snapshot_sessions.clear();
+        self.views = Views::default();
         self.snapshot_at = None;
         self.notice_rows.clear();
+        self.session_refresh = SessionRefresh::default();
+        self.sessions_changed = false;
         self.notice_at = None;
         self.notifications = Notifications::default();
         self.system_page = None;
+        self.project_reads.clear();
         self.moving = None;
     }
 
@@ -1127,12 +1262,26 @@ impl Network {
             }
         }
         let topics = self.dirty.take();
-        if self.visible && topics != Queries::default() {
+        let visible = self.visible;
+        let changed = std::mem::take(&mut self.sessions_changed) || visible && topics.contains(Queries::SESSIONS);
+        if self.client.auth() == Auth::SignedIn && !topics.contains(Queries::SIGNED_OUT)
+            && self.session_refresh.poll(Instant::now(), changed)
+        {
+            self.refresh_sessions(publish);
+        }
+        if visible && self.client.auth() == Auth::SignedIn && topics != Queries::default() {
             let mut signed_out = false;
-            events::refetch(&mut self.client, topics, &mut |update| {
+            events::refetch(&mut self.client, topics.without(Queries::SESSIONS), &mut |update| {
                 let changed = self.refresh.changed(&update);
                 match &update {
-                    Update::Sessions(Ok(_)) if changed => { self.snapshot_at.get_or_insert_with(Instant::now); }
+                    Update::Nodes(Ok(rows)) if changed => {
+                        self.views.remember(View::Machines(rows.clone()));
+                        self.snapshot_at.get_or_insert_with(Instant::now);
+                    }
+                    Update::Projects(Ok(rows)) if changed => {
+                        self.views.remember(View::Recent("local".into(), rows.clone()));
+                        self.snapshot_at.get_or_insert_with(Instant::now);
+                    }
                     Update::Status(Ok(status)) if status.authenticated => {
                         self.account.clone_from(&status.email)
                     }
@@ -1145,20 +1294,6 @@ impl Network {
             });
             if signed_out {
                 self.signed_out();
-            } else if topics.contains(Queries::SESSIONS) {
-                if let Some(sessions) = &self.refresh.sessions {
-                    match notification_rows(&mut self.client, sessions.clone()) {
-                        Ok(rows) => {
-                            self.notice_rows = rows;
-                            self.notice_at = Some(Instant::now());
-                        }
-                        Err(error) if error.kind == ErrorKind::SignedOut => {
-                            self.signed_out();
-                            publish(Message::Refresh(Update::SignedOut));
-                        }
-                        Err(_) => {}
-                    }
-                }
             }
             if !signed_out && topics.contains(Queries::CHECKOUT) { publish(Message::CheckoutDirty); }
             if !signed_out {
@@ -1172,11 +1307,10 @@ impl Network {
         self.check_move(now, publish);
         if self.snapshot_at.is_some_and(|due| due <= now) {
             self.snapshot_at = None;
-            if let Some(sessions) = &self.refresh.sessions {
-                match self.client.write_snapshot(now, sessions, &self.chats) {
-                    Ok(next) => self.snapshot_at = next,
-                    Err(_) => publish(Message::Error(ErrorKind::Storage.into())),
-                }
+            let sessions = self.refresh.sessions.as_deref().unwrap_or(&self.snapshot_sessions);
+            match self.client.write_snapshot(now, sessions, &self.chats, &self.views) {
+                Ok(next) => self.snapshot_at = next,
+                Err(_) => publish(Message::Error(ErrorKind::Storage.into())),
             }
         }
         if self.notice_at.is_some_and(|due| due <= now) {
@@ -1186,7 +1320,7 @@ impl Network {
                 .as_millis() as i64;
             self.notice_at = self
                 .notifications
-                .observe(&self.notice_rows, ms, &mut |row, kind| {
+                .observe(self.refresh.sessions.iter().flatten().chain(&self.notice_rows), ms, &mut |row, kind| {
                     publish(Message::Notice(
                         ChatKey::from_row(row),
                         kind,
@@ -1404,6 +1538,31 @@ mod tests {
         assert!(peer.enrolled && !peer.can_add);
         assert_eq!(discovered.gateway.id.as_ref(), "new");
         assert!(!discovered.member && discovered.can_add);
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn failed_local_items_read_is_not_a_failed_update() {
+        use app_core::readers::project::{Target, artifacts::{ArtifactAction, ArtifactReply}};
+        use app_ui::shell::project::{Action, Reply};
+
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let gateway = Gateway::new(&format!("http://{}", server.local_addr().unwrap()), "", "test").unwrap();
+        let worker = thread::spawn(move || {
+            let inventory = "/api/projects/artifacts?directory=%2Ffixture&node=peer";
+            answer(incoming(&server, inventory).0, "503 Service Unavailable", "{}");
+        });
+        let mut client = Client::new(gateway, TokenStorage {
+            save: |_, _| Ok(()), load: |_| Ok(Some(format!("app-{}", "a".repeat(64)))),
+        }).unwrap();
+        let target = Target { machine: "peer".into(), directory: "/fixture".into() };
+        let reply = SystemRequest::Project(target, Action::Artifact(ArtifactAction::List))
+            .run(&mut client)
+            .unwrap();
+        assert!(matches!(
+            reply.as_slice(),
+            [SystemData::Project(_, Ok(Reply::Artifact(ArtifactReply::ReadFailed)), _)]
+        ));
         worker.join().unwrap();
     }
 
@@ -1698,7 +1857,7 @@ mod tests {
         let server = TcpListener::bind("127.0.0.1:0").unwrap();
         let gateway = Gateway::new(&format!("http://{}", server.local_addr().unwrap()), "", "test").unwrap();
         let worker = thread::spawn(move || {
-            let project = "/api/projects?directory=%2Ffixture&node=peer";
+            let project = "/api/projects?directory=%2Ffixture&view=selected&node=peer";
             answer(incoming_method(&server, project, Some("GET")).0, "200 OK", r#"[{"directory":"/fixture","packages":[{"module":"owner/tool"}]}]"#);
             answer(incoming_method(&server, project, Some("GET")).0, "200 OK", r#"[{"directory":"/fixture","packages":[]}]"#);
             let preview = "/api/library/agentpacks/p/revisions/r/restore-preview?directory=%2Ffixture&node=peer";
@@ -1813,15 +1972,15 @@ mod tests {
         let sessions =
             format!(r#"[{{"id":"chat","node_id":"desk","transport":"acp","name":"{name}"}}]"#);
         for (path, body) in [
-            ("/api/sessions", sessions.as_str()),
-            ("/api/projects", "[]"),
+            ("/api/sessions?include_crew=1", sessions.as_str()),
+            ("/api/crew/threads", r#"{"threads":[]}"#),
+            ("/api/projects?view=summary", "[]"),
             (
                 "/api/status",
                 r#"{"authenticated":true,"email":"native-fixture@example.com"}"#,
             ),
             ("/api/nodes", "[]"),
             ("/api/limits?cached=1", r#"{"limits":[]}"#),
-            ("/api/crew/threads", r#"{"threads":[]}"#),
         ] {
             answer(incoming(server, path).0, "200 OK", body);
         }
@@ -1833,8 +1992,8 @@ mod tests {
         let gateway = Gateway::new(&format!("http://{}", server.local_addr().unwrap()), "", "test").unwrap();
         let worker = thread::spawn(move || {
             for name in ["Original", "Original", "Renamed"] {
-                let (wire, _, _) = incoming(&server, "/api/sessions");
-                answer(wire, "200 OK", &format!(r#"[{{"id":"chat","name":"{name}"}}]"#));
+                let (wire, _, _) = incoming(&server, "/api/sessions?include_crew=1");
+                answer(wire, "200 OK", &format!(r#"{{"sessions":[{{"id":"chat","name":"{name}"}}],"crew":[]}}"#));
             }
         });
         let client = Client::new(gateway, TokenStorage {
@@ -2257,7 +2416,7 @@ mod tests {
     }
 
     #[test]
-    fn chat_opens_while_the_gateway_reader_is_stalled() {
+    fn chat_draws_while_model_settings_are_pending() {
         use pxui::{FrameIn, Node, Ui, UiDesc, ui::Size};
 
         let server = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -2285,9 +2444,24 @@ mod tests {
             old.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n: ready\n\n").unwrap();
             wires.send(old).unwrap();
             let mut superseded = Vec::new();
+            // Hold the global event stream open too, so no unrelated refreshes enter this fixture.
+            loop {
+                let (wire, request, _, _) = read_incoming(&server);
+                if request.starts_with("GET /api/events ") {
+                    superseded.push(wire);
+                } else {
+                    assert!(request.starts_with("GET /api/agent-snapshot?"), "unexpected request {request}");
+                    wires.send(wire).unwrap();
+                    break;
+                }
+            }
             loop {
                 let (wire, request, _, _) = read_incoming(&server);
                 if request.is_empty() { continue; }
+                if request.starts_with("GET /api/events ") {
+                    superseded.push(wire);
+                    continue;
+                }
                 assert!(request.contains("/conversation?node=desk"), "unexpected request {request}");
                 if request.contains("/chat-9/conversation?node=desk") {
                     answer(wire, "200 OK", &page);
@@ -2307,6 +2481,13 @@ mod tests {
         worker.open_chat(10, Some(&old_key), Some(&text));
         let old_stream = requests.recv_timeout(Duration::from_secs(1)).unwrap();
         let old_chat = worker.take_chat().and_then(|(_, opened)| opened.ok());
+        answer(stalled, "200 OK", r#"{"authenticated":true,"email":"native-fixture@example.com"}"#);
+        let target = app_core::readers::launch::StartOptions {
+            directory: "/fixture".into(), harness: "claude".into(), mode: "default".into(),
+        };
+        let latest = ChatKey { node: "desk".into(), session: "chat-9".into() };
+        assert!(worker.command(Command::ChatOptions(9, latest, target)));
+        let stalled_settings = requests.recv_timeout(Duration::from_secs(1)).unwrap();
         let started = Instant::now();
         for generation in 0..10 {
             let key = ChatKey { node: "desk".into(), session: format!("chat-{generation}").into() };
@@ -2316,7 +2497,7 @@ mod tests {
         let mut chat = loop {
             if let Some((9, opened)) = worker.take_chat() { break crate::runtime::ChatInbox::live(opened.unwrap()); }
             wakes.recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                .expect("selected chat waited for unrelated status");
+                .expect("selected chat waited for model settings");
         };
         let mut rows = Vec::new();
         while rows.is_empty() {
@@ -2333,7 +2514,8 @@ mod tests {
             ui.column(Node::column().h(Size::Grow), |ui| { view.draw(ui, &[], &rows, &images, &store, None); });
         }).unwrap();
         eprintln!("chat rows ready {ready:?}, first frame {:?}", started.elapsed());
-        drop((stalled, old_stream, old_chat));
+        answer(stalled_settings, "200 OK", "null");
+        drop((old_stream, old_chat));
         server.join().unwrap();
     }
 

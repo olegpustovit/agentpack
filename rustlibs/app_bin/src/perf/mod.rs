@@ -504,7 +504,7 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
             if measured {
                 typed += text.len();
             }
-            app.events.push(Event::TextInput(text));
+            app.events.push(Event::TextInput(text.into()));
         }
         if app
             .app
@@ -830,7 +830,7 @@ impl Scenario {
         }
         if self == Self::Memory {
             // Nothing works, so nothing moves: this measures an app at rest.
-            let mut store = app_core::fixtures::store();
+            let mut store = app_core::fixtures::store_with_session_rows(1000);
             for row in &mut store.sessions { if &*row.conversation_state != "needs_you" { row.conversation_state = "idle".into(); } }
             return store;
         }

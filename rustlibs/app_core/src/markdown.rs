@@ -54,6 +54,32 @@ pub struct Markdown {
 }
 
 impl Markdown {
+    pub(crate) fn heap_bytes(&self) -> usize {
+        fn spans(values: &Vec<Span>) -> usize {
+            values.capacity() * size_of::<Span>() + values.iter().map(|span| match &span.link {
+                Some(Link::TextFile(path) | Link::Web(path)) => path.len(),
+                Some(Link::Session { node, id }) => node.len() + id.len(),
+                None => 0,
+            }).sum::<usize>()
+        }
+        fn blocks(values: &Vec<Block>) -> usize {
+            values.capacity() * size_of::<Block>() + values.iter().map(|block| match block {
+                Block::Paragraph(line) | Block::Heading(_, line) => spans(line),
+                Block::List(_, items) => items.capacity() * size_of::<Vec<Block>>()
+                    + items.iter().map(blocks).sum::<usize>(),
+                Block::Code { language, marks, .. } => language.len() + size_of_val(marks.as_ref()),
+                Block::Quote(quote) => blocks(quote),
+                Block::Rule => 0,
+                Block::Table(rows) => rows.capacity() * size_of::<Vec<Vec<Span>>>()
+                    + rows.iter().map(|row| row.capacity() * size_of::<Vec<Span>>()
+                        + row.iter().map(spans).sum::<usize>()).sum::<usize>(),
+                Block::Image { url, alt } => url.len() + spans(alt),
+                Block::SessionCard { node, id, name } => node.len() + id.len() + name.len(),
+            }).sum::<usize>()
+        }
+        size_of::<Self>() + 2 * size_of::<usize>() + self.text.capacity() + blocks(&self.blocks)
+    }
+
     pub fn parse(source: &str, streaming: bool, files: bool) -> Self {
         let repaired;
         let tail = source.rsplit("\n\n").next().unwrap_or_default();

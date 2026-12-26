@@ -34,29 +34,15 @@ pub struct Notifications {
     seen: HashMap<(Box<str>, Box<str>), Seen>,
 }
 
-impl Notifications {
-    /// Run on the network worker after a sessions invalidation. The ordinary list omits Crew turns.
-    pub fn refresh(
-        &mut self,
-        client: &mut Client,
-        rows: Vec<SessionRow>,
-        now_ms: i64,
-        publish: &mut dyn FnMut(&SessionRow, Kind),
-    ) -> Result<Option<i64>, Error> {
-        Ok(self.observe(&notification_rows(client, rows)?, now_ms, publish))
-    }
-}
-
-pub fn notification_rows(
-    client: &mut Client,
-    mut rows: Vec<SessionRow>,
-) -> Result<Vec<SessionRow>, Error> {
+pub fn legacy_crew_rows(client: &mut Client, sessions: &[SessionRow]) -> Result<Vec<SessionRow>, Error> {
+    let mut rows = Vec::new();
     let threads = match client.crew_threads() {
         Ok(result) => result.threads.unwrap_or_default(),
         Err(error) if error.kind == ErrorKind::NeedsUpdate => Vec::new(),
         Err(error) => return Err(error),
     };
-    let mut ids: HashSet<_> = rows.iter().map(|row| row.id.clone()).collect();
+    let listed: HashSet<&str> = sessions.iter().map(|row| row.id.as_ref()).collect();
+    let mut ids = HashSet::new();
     for thread in threads {
         let turns = match client.crew_turns(&thread.id) {
             Ok(turns) => turns,
@@ -64,7 +50,7 @@ pub fn notification_rows(
             Err(error) => return Err(error),
         };
         for id in turns.into_iter().filter_map(|turn| turn.session_id) {
-            if id.is_empty() || !ids.insert(id.clone()) {
+            if id.is_empty() || listed.contains(&*id) || !ids.insert(id.clone()) {
                 continue;
             }
             match client.session_row(None, &id) {
@@ -80,9 +66,9 @@ pub fn notification_rows(
 
 impl Notifications {
     // Feed the ordinary session snapshot together with Crew turn-chat rows.
-    pub fn observe(
+    pub fn observe<'a>(
         &mut self,
-        rows: &[SessionRow],
+        rows: impl IntoIterator<Item = &'a SessionRow>,
         now_ms: i64,
         publish: &mut dyn FnMut(&SessionRow, Kind),
     ) -> Option<i64> {
@@ -202,11 +188,8 @@ fn notifications_refresh_includes_a_crew_turn_missing_from_the_session_list() {
     let mut notices = Vec::new();
     let mut policy = Notifications::default();
     for now in [0, 1] {
-        policy
-            .refresh(&mut client, Vec::new(), now, &mut |row, kind| {
-                notices.push((row.id.clone(), kind));
-            })
-            .unwrap();
+        let rows = legacy_crew_rows(&mut client, &[]).unwrap();
+        policy.observe(&rows, now, &mut |row, kind| notices.push((row.id.clone(), kind)));
     }
     assert_eq!(notices, [("turn-chat".into(), Kind::Finished)]);
     server.join().unwrap();

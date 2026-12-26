@@ -240,14 +240,15 @@ fn replicated(g: &mut Gateway, call: &Call) -> Result<Reply, Failure> {
 
 // GET /api/agent-snapshot: the newest stored ACP snapshot for an agent, folder and mode.
 pub(in crate::gateway) fn snapshot(
-    g: &mut Gateway,
-    _: &mut Request,
+    db: &mut Handle,
+    _: &std::path::Path,
     call: &Call,
 ) -> Result<Reply, Failure> {
     const HAS_CHOICES: &str = "(coalesce(json_array_length(snapshot,'$.config.configOptions'),0)>0
         OR coalesce(json_array_length(snapshot,'$.config.modes.availableModes'),0)>0)";
     let arg = |name| call.arg(name).unwrap_or_default().to_owned();
-    let result = transaction(g.db, false, |db| {
+    let result = transaction(db, false, |db| {
+        let viewer = account(db, call)?;
         let mut owner = arg("owner");
         if owner.is_empty() || owner == "local" {
             owner = mesh::node_id(db)?;
@@ -313,7 +314,6 @@ pub(in crate::gateway) fn snapshot(
         // An open chat shows the settings it runs with, not those of the folder's last chat.
         let session = arg("session");
         if !session.is_empty() {
-            let viewer = account(db, call).map_err(|_| UNAVAILABLE)?;
             conversation::readable_session(db, &viewer, &session).map_err(|_| UNAVAILABLE)?;
             let base = found.as_ref().map_or("{}", |(body, _)| body).to_owned();
             if let Some(own) = chat_config(db, &session, &base).map_err(|_| UNAVAILABLE)? {
@@ -327,10 +327,8 @@ pub(in crate::gateway) fn snapshot(
             compact_json(&body).ok_or(UNAVAILABLE)? + "\n",
         )),
         Ok(None) => Ok(json_response("null\n".into())),
-        Err(_) => {
-            g.logs.hook.fail_msg("read agent snapshot");
-            Err((500, "replicated state unavailable"))
-        }
+        Err(failure @ (401 | 403, _)) => Err(failure),
+        Err(_) => Err((500, "replicated state unavailable")),
     }
 }
 
