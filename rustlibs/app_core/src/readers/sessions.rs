@@ -52,6 +52,9 @@ pub struct History {
 #[derive(Clone, Default, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Project {
+    pub summary: bool,
+    pub worktree_base: bool,
+    pub details_deferred: bool,
     pub directory: Box<str>,
     pub name: Box<str>,
     pub last_used: Box<str>,
@@ -149,7 +152,7 @@ impl Client {
 
     pub fn projects(&mut self, node: Option<&str>) -> Result<Vec<Project>, Error> {
         Ok(super::decode::<Option<Vec<Project>>>(self.read(
-            "/api/projects",
+            "/api/projects?view=summary",
             node,
             Timeout::Default,
         )?)?
