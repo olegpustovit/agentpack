@@ -11,7 +11,7 @@ mod daemon;
 pub(in crate::gateway) mod exec;
 mod goal;
 mod history;
-mod idle;
+pub(in crate::gateway) mod idle;
 mod options;
 pub(in crate::gateway) mod prompt;
 mod questions;
@@ -96,6 +96,8 @@ pub(super) fn run(
     } else {
         format!("session-{}", &token()?[..26])
     };
+    // Declared before the endpoint, so it is released after the endpoint has given up the chat.
+    let mut retired = None;
     let endpoint = Endpoint::create(db, home, "acp", id)?;
     launch.session["transport"] = json!("acp");
     if field(&launch.session, "directory").is_empty() {
@@ -232,16 +234,20 @@ pub(super) fn run(
         ready(&endpoint.id, announced)?;
         chat.launch.startup_cancel = None;
         chat.drain()?;
-        chat.serve()?;
-        chat.log.append("agent_exit", json!({}))?;
+        retired = chat.serve()?;
+        // A retired worker's chat is asleep: an exit event would date it as active just now.
+        if retired.is_none() {
+            chat.log.append("agent_exit", json!({}))?;
+        }
         Ok(())
     })();
     // session.EndSession: the row ends idle, with the worker's exit code, as Go's worker records it.
-    crate::gateway::sessions::reaper::end_worker_session(
-        db,
-        &endpoint.id,
-        if result.is_ok() { 0 } else { 1 },
-    )?;
+    use crate::gateway::sessions::reaper;
+    if retired.is_some() {
+        reaper::retire_worker_session(db, &endpoint.id)?;
+    } else {
+        reaper::end_worker_session(db, &endpoint.id, if result.is_ok() { 0 } else { 1 })?;
+    }
     result?;
     Ok(0)
 }
@@ -715,7 +721,7 @@ impl Chat<'_> {
         publish_private(&stamp, time.to_string().as_bytes())?;
         self.log.append("queued_prompt",json!({"queueId":token()?,"text":{"text":"Your last turn was cut off because this machine went offline or restarted. Continue where you left off."}}))
     }
-    fn serve(&mut self) -> Result<()> {
+    fn serve(&mut self) -> Result<Option<fs::File>> {
         while !self.endpoint.stop.load(Ordering::Acquire) {
             self.exec_tick();
             if let Some(agent) = self.agent.as_mut() {
@@ -796,12 +802,16 @@ impl Chat<'_> {
             }
             self.drain()?;
             self.idle_agent_tick();
+            if let Some(lock) = self.retire()? {
+                return Ok(Some(lock));
+            }
             let timeout = if self.current.is_some() {
                 Duration::from_millis(12)
             } else if self.waking_agent() {
                 Duration::from_millis(25)
             } else if self.idle_agent.sleeping {
-                Duration::from_secs(1)
+                let second = Duration::from_secs(1);
+                self.idle_agent.retire.map_or(second, |after| after.min(second))
             } else {
                 Duration::from_millis(100)
             };
@@ -809,7 +819,7 @@ impl Chat<'_> {
                 self.http(req);
             }
         }
-        Ok(())
+        Ok(None)
     }
 
     fn reply_steer(&mut self, delivered: bool) {

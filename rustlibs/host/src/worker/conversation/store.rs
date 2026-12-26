@@ -460,6 +460,10 @@ impl<'a> Log<'a> {
         self.feed.changed.notify_all();
         Ok(())
     }
+    // Each attached stream holds the feed until its next write fails, at most one ping later.
+    pub fn has_viewers(&self) -> bool {
+        Arc::strong_count(&self.feed) > 1
+    }
     pub fn serve(&mut self, req: Request, home: &Path) {
         let stream = query(req.url(), "stream").as_deref() == Some("1")
             || header(&req, "Accept").contains("text/event-stream");

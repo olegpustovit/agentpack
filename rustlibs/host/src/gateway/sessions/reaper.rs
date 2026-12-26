@@ -1,6 +1,7 @@
 // gateway.reaper: settle workers that died while this gateway runs, finish chats closed on another
 // machine, and end starts the previous gateway left behind.
 use super::*;
+use crate::gateway::worker::conversation::idle;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
@@ -75,6 +76,7 @@ pub(in crate::gateway) fn spawn(
             let Ok(mut db) = connection() else {
                 return fail(&logs, "gateway.reaper", "open state");
             };
+            let mut kept = HashMap::new();
             while !auto_resume.stop.load(Ordering::Acquire) {
                 std::thread::sleep(interval);
                 reap(
@@ -85,6 +87,9 @@ pub(in crate::gateway) fn spawn(
                     &auto_resume,
                     &mut verified,
                 );
+                if let Err(e) = retire_outdated_worker(&mut db, &home, &sessions, &mut kept) {
+                    fail(&logs, "retire_outdated_worker", &e);
+                }
             }
         });
     if spawned.is_err() {
@@ -251,6 +256,296 @@ fn reap(
     }
     if !failures.is_empty() {
         fail(logs, "reap_stopped_chats", &failures.join("; "));
+    }
+}
+
+// A chat idle this long is as good as asleep, so a worker of another build can go.
+const OUTDATED_IDLE: i64 = 30 * 60 * 1_000_000_000;
+// A chat that had to stay is looked at again after this long.
+const KEPT_RECHECK: Duration = Duration::from_secs(600);
+const IDLE_CHATS: &str = "transport='acp' AND ended_at=0 AND closed_at=0 AND archived_at=0
+ AND conversation_state='idle' AND subagents='' AND waiting='' AND agent_session_id<>''
+ AND CASE WHEN json_valid(agent_capabilities) THEN json_extract(agent_capabilities,'$.loadSession') END
+ AND last_event_at>0 AND last_event_at<?1 AND node_id=(SELECT node_id FROM local_node WHERE id=1)";
+
+// A worker keeps running the build that started it. Once nothing needs an idle chat's outdated
+// worker, it goes as a sleeping one does, and the next message starts a current one on the same
+// conversation. One per pass: a machine can hold a hundred, and each takes a moment.
+fn retire_outdated_worker(
+    db: &mut Handle,
+    home: &Path,
+    sessions: &Sessions,
+    kept: &mut HashMap<String, Instant>,
+) -> Result<(), String> {
+    // Only the installed build judges: a gateway still waiting for its restart leaves everything.
+    let Some(build) = installed_build() else {
+        return Ok(());
+    };
+    let quiet_since = integer(now_nanos() - OUTDATED_IDLE);
+    for (row, _) in rows(db, IDLE_CHATS, &[&quiet_since])? {
+        let id = row.id;
+        if kept.get(&id).is_some_and(|until| Instant::now() < *until) || sessions.starting(&id) {
+            continue;
+        }
+        let Ok(record) = WorkerRecord::load(home, &id) else {
+            continue;
+        };
+        if running_file(record.pid).is_none_or(|file| file == build) {
+            continue;
+        }
+        kept.insert(id.clone(), Instant::now() + KEPT_RECHECK);
+        if unneeded(db, &id, record.pid)? && retire_idle_worker(db, home, sessions, &record, &id)? {
+            break;
+        }
+    }
+    Ok(())
+}
+
+// Nothing keeps this idle chat's worker: what the row holds, the saved history, and no process
+// of its own besides the agent (a terminal or a command still running is one).
+fn unneeded(db: &mut Handle, id: &str, pid: u32) -> Result<bool, String> {
+    let filter = format!("{IDLE_CHATS} AND id=?2");
+    let quiet_since = integer(now_nanos() - OUTDATED_IDLE);
+    let Some((row, _)) = rows(db, &filter, &[&quiet_since, &text_param(id)])?.pop() else {
+        return Ok(false);
+    };
+    let goal = serde_json::to_value(&row.goal).map_err(|e| e.to_string())?;
+    Ok(!row.turn_chat()
+        && !row.state.restarting
+        && idle::goal_over(&goal)
+        && idle::keeps_awake(db, id) == Some(0)
+        && child_processes(pid).is_some_and(|count| count <= 1))
+}
+
+// Where a worker's endpoint waits while it is being retired.
+const RETIRING: &str = "worker.retiring";
+
+// Ends the chat as a worker that left by itself does. Senders that find no endpoint wait on
+// prompt.lock until the row has ended, then start a new worker.
+fn retire_idle_worker(
+    db: &mut Handle,
+    home: &Path,
+    sessions: &Sessions,
+    record: &WorkerRecord,
+    id: &str,
+) -> Result<bool, String> {
+    let Some(_claim) = SessionClaim::take(&sessions.retiring, id) else {
+        return Ok(false);
+    };
+    let path = worker_path(home, id);
+    let lock = lifecycle::open_lock(&path.with_file_name("prompt.lock"), true)?;
+    if lock.try_lock().is_err() {
+        return Ok(false);
+    }
+    let aside = path.with_file_name(RETIRING);
+    let before = |db: &mut Handle, column: &str| {
+        let sql = format!("SELECT {column} FROM sessions WHERE id=?");
+        integer_query(db, sql.as_bytes(), &[&text_param(id)])
+    };
+    let slept = before(db, "json_extract(state,'$.agent_sleeping') IS 1")?.unwrap_or_default();
+    let last_event = before(db, "last_event_at")?.unwrap_or_default();
+    let mark = |db: &mut Handle, sleeping: i64| {
+        execute(db, DB_EXEC, &[b"UPDATE sessions SET state=CASE ?1 WHEN 1 THEN json_set(state,'$.agent_sleeping',json('true'))
+ ELSE json_remove(state,'$.agent_sleeping') END WHERE id=?2 AND node_id=(SELECT node_id FROM local_node WHERE id=1)", &integer(sleeping), &text_param(id)])
+    };
+    // A sleeping row sends new prompts to the lock.
+    mark(db, 1)?;
+    let stopped = std::fs::rename(&path, &aside)
+        .map_err(|e| e.to_string())
+        .and_then(|()| {
+            // A sender may have read the endpoint just before it went. The worker answers in
+            // order, so once it has answered /state it has handled that request too.
+            std::thread::sleep(Duration::from_millis(200));
+            record.state()?;
+            Ok(unneeded(db, id, record.pid)? && stop_and_wait(db, record, id)?)
+        });
+    if !matches!(stopped, Ok(true)) {
+        if !path.exists() {
+            std::fs::rename(&aside, &path).map_err(|e| e.to_string())?;
+        }
+        mark(db, slept)?;
+        return stopped;
+    }
+    std::fs::remove_file(&aside).map_err(|e| e.to_string())?;
+    // The old worker ended its row as a stopped chat: asleep, and no newer than it was.
+    mark(db, 1)?;
+    execute(
+        db,
+        DB_EXEC,
+        &[
+            b"UPDATE sessions SET last_event_at=? WHERE id=? AND ended_at>0 AND node_id=(SELECT node_id FROM local_node WHERE id=1)",
+            &integer(last_event),
+            &text_param(id),
+        ],
+    )?;
+    // A new worker cannot claim the chat until the old process has let go of it.
+    let claim = lifecycle::open_lock(&path.with_file_name("acp.lock"), true)?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while claim.try_lock().is_err() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Ok(true)
+}
+
+// The program this gateway runs, if it is still the one installed.
+#[cfg(unix)]
+fn installed_build() -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let installed = std::fs::metadata(std::env::current_exe().ok()?).ok()?;
+    running_file(std::process::id()).filter(|&file| file == (installed.dev(), installed.ino()))
+}
+
+// (device, inode) of the program a process runs: replacing `ap` on disk leaves the processes
+// already running on the old file.
+#[cfg(target_os = "linux")]
+fn running_file(pid: u32) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let file = std::fs::metadata(format!("/proc/{pid}/exe")).ok()?;
+    Some((file.dev(), file.ino()))
+}
+
+#[cfg(target_os = "macos")]
+fn running_file(pid: u32) -> Option<(u64, u64)> {
+    // libc lacks proc_regionwithpathinfo: 96 bytes about the mapping, then the mapped file.
+    #[repr(C)]
+    struct Region {
+        mapping: [u64; 12],
+        file: libc::vnode_info_path,
+    }
+    const PROC_PIDREGIONPATHINFO: i32 = 8;
+    let mut region = std::mem::MaybeUninit::<Region>::uninit();
+    let size = std::mem::size_of::<Region>() as i32;
+    // The lowest mapping of a process is its own executable.
+    let read = unsafe {
+        libc::proc_pidinfo(
+            i32::try_from(pid).ok()?,
+            PROC_PIDREGIONPATHINFO,
+            0,
+            region.as_mut_ptr().cast(),
+            size,
+        )
+    };
+    if read != size {
+        return None;
+    }
+    let file = unsafe { region.assume_init() }.file.vip_vi.vi_stat;
+    Some((u64::from(file.vst_dev), file.vst_ino))
+}
+
+#[cfg(target_os = "linux")]
+fn child_processes(pid: u32) -> Option<usize> {
+    let entries = std::fs::read_dir("/proc").ok()?;
+    Some(
+        entries
+            .flatten()
+            .filter_map(|entry| std::fs::read_to_string(entry.path().join("stat")).ok())
+            .filter(|stat| {
+                // "pid (name) state ppid ..."; a finished child not yet collected does not count.
+                stat.rsplit_once(')').is_some_and(|(_, rest)| {
+                    let mut fields = rest.split_whitespace();
+                    fields.next() != Some("Z")
+                        && fields.next().and_then(|ppid| ppid.parse().ok()) == Some(pid)
+                })
+            })
+            .count(),
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn child_processes(pid: u32) -> Option<usize> {
+    let mut pids = [0i32; 64];
+    let count = unsafe {
+        libc::proc_listchildpids(
+            i32::try_from(pid).ok()?,
+            pids.as_mut_ptr().cast(),
+            std::mem::size_of_val(&pids) as i32,
+        )
+    };
+    usize::try_from(count).ok()
+}
+
+// shortcut: Windows workers stay until they exit; add the three lookups if old ones pile up there.
+#[cfg(not(unix))]
+fn installed_build() -> Option<(u64, u64)> {
+    None
+}
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn running_file(_: u32) -> Option<(u64, u64)> {
+    None
+}
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn child_processes(_: u32) -> Option<usize> {
+    None
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn only_an_idle_chat_that_needs_nothing_gives_up_its_worker() {
+    use std::os::unix::process::CommandExt;
+    let Some(path) = std::env::var_os("AGENTPACK_RUST_DB") else {
+        return;
+    };
+    let home = tempfile::tempdir().unwrap();
+    let lib = libraries::open_test_lib(Path::new(&path), "libap_db").unwrap();
+    let mut db = crate::state::bootstrap::open(home.path(), &lib).unwrap();
+    let run = |db: &mut Handle, sql: &str| execute(db, DB_EXEC, &[sql.as_bytes()]).unwrap();
+    run(&mut db, "INSERT INTO local_node(id,node_id) VALUES(1,'here') ON CONFLICT(id) DO UPDATE SET node_id='here'");
+    run(&mut db, "INSERT INTO sessions(id,node_id,transport,conversation_state,agent_session_id,agent_capabilities,state,last_event_at)
+        VALUES('chat','here','acp','idle','native','{\"loadSession\":true}','{\"running\":true}',1)");
+    run(&mut db, "INSERT INTO conversation_events(session_id,seq,body)
+        VALUES('chat',1,'{\"kind\":\"turn_end\",\"payload\":{\"stopReason\":\"end_turn\"}}')");
+    let spawn = |script: &str| {
+        std::process::Command::new("sh")
+            .args(["-c", script])
+            .process_group(0)
+            .spawn()
+            .unwrap()
+    };
+    // The agent is a worker's one child; a terminal or a running command is another.
+    let mut alone = spawn("exec sleep 5");
+    let mut busy = spawn("sleep 5 & sleep 5 & wait");
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while child_processes(busy.id()) != Some(2) {
+        assert!(Instant::now() < deadline, "{:?}", child_processes(busy.id()));
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(unneeded(&mut db, "chat", alone.id()).unwrap());
+    assert!(!unneeded(&mut db, "chat", busy.id()).unwrap(), "a running command");
+    for change in [
+        "conversation_state='working'",
+        "conversation_state='needs_you'",
+        "subagents='[{\"id\":\"a\"}]'",
+        "waiting='[{\"kind\":\"task\"}]'",
+        "goal='{\"state\":\"active\"}'",
+        "goal='{\"state\":\"paused\"}'",
+        "goal='{\"state\":\"blocked\"}'",
+        "goal='{\"state\":\"limited\"}'",
+        "crew_link='{\"turn_chat\":true}'",
+        "state='{\"restarting\":true}'",
+        "last_event_at=9223372036854775807",
+        "agent_capabilities='{}'",
+        "agent_session_id=''",
+        "node_id='elsewhere'",
+        "transport='shell'",
+        "closed_at=1",
+        "archived_at=1",
+        "ended_at=1",
+    ] {
+        run(&mut db, "SAVEPOINT change");
+        run(&mut db, &format!("UPDATE sessions SET {change}"));
+        assert!(!unneeded(&mut db, "chat", alone.id()).unwrap(), "{change}");
+        run(&mut db, "ROLLBACK TO change");
+    }
+    // What the history holds is keeps_awake's to judge, and its own test's to cover.
+    run(&mut db, "INSERT INTO agent_tasks(id,role,from_session,to_session,state,created_at,updated_at)
+        VALUES('t','out','chat','other','working',1,1)");
+    assert!(!unneeded(&mut db, "chat", alone.id()).unwrap(), "open task");
+    for child in [&mut alone, &mut busy] {
+        let _ = nix::sys::signal::killpg(
+            nix::unistd::Pid::from_raw(child.id() as i32),
+            nix::sys::signal::Signal::SIGKILL,
+        );
+        let _ = child.wait();
     }
 }
 
@@ -444,6 +739,11 @@ fn reap_endpoints(
             continue;
         }
         let path = worker_path(home, &id);
+        // A gateway that stopped while retiring this worker left its endpoint aside. Only this
+        // thread retires, so none is in progress now.
+        if !path.exists() {
+            let _ = std::fs::rename(path.with_file_name(RETIRING), &path);
+        }
         let Ok(before) = path.symlink_metadata() else {
             continue;
         };
@@ -686,6 +986,17 @@ pub(in crate::gateway) fn end_worker_session(
         id,
         "json_set(json_remove(state,'$.agent_sleeping'),'$.running',json('false'),'$.restarting',json('false'),'$.exit_code',?)",
         &integer(code),
+    )
+}
+
+// A worker leaving its sleeping agent's chat: the row ends but stays marked asleep, and the next
+// message resumes it like any stopped chat.
+pub(in crate::gateway) fn retire_worker_session(db: &mut Handle, id: &str) -> Result<(), String> {
+    end(
+        db,
+        id,
+        "json_set(state,'$.running',json('false'),'$.restarting',json('false'),'$.exit_code',?)",
+        &integer(0),
     )
 }
 

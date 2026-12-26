@@ -6,6 +6,9 @@ pub(super) type AgentEnv = BTreeMap<String, String>;
 
 pub(super) struct IdleAgent {
     delay: Option<Duration>,
+    // How long a sleeping agent's worker stays.
+    pub(super) retire: Option<Duration>,
+    // Start of the idle period, or of the sleep once the agent sleeps.
     since: Option<Instant>,
     wake_on_open: bool,
     retry_at: Option<Instant>,
@@ -18,13 +21,21 @@ pub(super) struct IdleAgent {
 impl IdleAgent {
     pub(super) fn new(session: &Value, fixture: &str) -> Self {
         let delay = match field(session, "harness") {
-            "claude" | "codex" if fixture == "idle" => Some(Duration::from_millis(250)),
+            "claude" | "codex" if matches!(fixture, "idle" | "retire") => {
+                Some(Duration::from_millis(50))
+            }
             "codex" if fixture.is_empty() => Some(Duration::from_secs(300)),
             "claude" if fixture.is_empty() => Some(Duration::from_secs(1800)),
             _ => None,
         };
+        let retire = delay.and(match fixture {
+            "" => Some(Duration::from_secs(3600)),
+            "retire" => Some(Duration::from_millis(150)),
+            _ => None,
+        });
         Self {
             delay,
+            retire,
             since: None,
             wake_on_open: false,
             retry_at: None,
@@ -74,6 +85,11 @@ impl Chat<'_> {
                 return fail(req, 400, "restart requires a valid Idempotency-Key");
             }
             if self.restarts.iter().any(|op| op == key) {
+                return reply(req, json!({"restarted":true}));
+            }
+            // A package reload: waking stages the project afresh, so there is nothing to restart.
+            if query(req.url(), "when").as_deref() == Some("idle") {
+                self.remember_restart(key.to_owned());
                 return reply(req, json!({"restarted":true}));
             }
             // The gateway may have changed the Git identity before it sent this request.
@@ -165,7 +181,7 @@ impl Chat<'_> {
             && self.pause.is_none()
             && self.deferred.is_none()
             && self.due.is_none()
-            && (self.log.goal.is_null() || self.log.goal["state"] == "cleared")
+            && goal_over(&self.log.goal)
             && !self.exec_commands.running()
             && !self.tools_relay.as_ref().is_some_and(relay::Relay::running);
         if !eligible {
@@ -210,13 +226,81 @@ impl Chat<'_> {
         // interrupt the idle period or wake this worker's same native session.
         self.agent = None;
         self.idle_agent.sleeping = true;
+        self.idle_agent.since = Some(Instant::now());
+    }
+
+    // The worker follows its sleeping agent once nothing needs it. The returned lock holds back
+    // senders that find no endpoint until the row has ended and a new worker can take the chat.
+    pub(super) fn retire(&mut self) -> Result<Option<fs::File>> {
+        let idle = &self.idle_agent;
+        let due = idle
+            .retire
+            .filter(|&after| idle.since.is_some_and(|since| since.elapsed() >= after));
+        let Some(after) = due.filter(|_| {
+            idle.sleeping
+                && idle.environment.is_none()
+                && idle.controls.is_empty()
+                && self.log.queue.is_empty()
+                && !self.log.has_viewers()
+                && !self.exec_commands.running()
+                // A Crew turn waits on its live chat's endpoint.
+                && self.launch.session["crew_link"]["turn_chat"] != true
+        }) else {
+            return Ok(None);
+        };
+        let lock =
+            crate::gateway::lifecycle::open_lock(&self.endpoint.dir.join("prompt.lock"), true)?;
+        // Never block: the holder may be waiting for this worker's answer.
+        if lock.try_lock().is_err() {
+            return Ok(None);
+        }
+        fs::remove_file(self.endpoint.dir.join("worker.json"))?;
+        // A sender may have read the endpoint just before it went.
+        // shortcut: one slower than this to connect gets an error; hold prompt.lock across
+        // every send if that ever shows up in the logs.
+        let end = Instant::now() + after.min(Duration::from_millis(200));
+        while let Some(request) = self
+            .endpoint
+            .server
+            .recv_timeout(end.saturating_duration_since(Instant::now()))?
+        {
+            // The gateway's health checks and page reads want an answer, not a worker that stays.
+            if *request.method() == tiny_http::Method::Get && !request.url().contains("stream=1") {
+                self.http(request);
+                continue;
+            }
+            self.endpoint.publish()?;
+            drop(lock);
+            self.idle_agent.since = Some(Instant::now());
+            self.http(request);
+            return Ok(None);
+        }
+        Ok(Some(lock))
+    }
+}
+
+// Paused, blocked and limited goals still wait for the agent; a cleared or met one is finished.
+pub(in crate::gateway) fn goal_over(goal: &Value) -> bool {
+    goal.is_null() || matches!(goal["state"].as_str(), Some("cleared" | "met"))
+}
+
+#[cfg(test)]
+#[test]
+fn only_a_finished_goal_lets_the_agent_sleep() {
+    assert!(goal_over(&Value::Null));
+    for state in ["cleared", "met"] {
+        assert!(goal_over(&json!({ "state": state })), "{state}");
+    }
+    for state in ["active", "paused", "blocked", "limited"] {
+        assert!(!goal_over(&json!({ "state": state })), "{state}");
     }
 }
 
 // 1 while the saved history says this agent process is still needed: no completed turn yet (Codex
-// can allocate a session ID before writing a transcript), an open durable task, or Claude's cron
-// jobs and native messaging socket, which belong to the process. History survives a worker restart.
-fn keeps_awake(db: &mut Handle, id: &str) -> Option<i64> {
+// can allocate a session ID before writing a transcript), an open durable task, a prompt still
+// queued, a turn that waits for a sign-in to carry on, or Claude's cron jobs and native messaging
+// socket, which belong to the process. History survives a worker restart.
+pub(in crate::gateway) fn keeps_awake(db: &mut Handle, id: &str) -> Option<i64> {
     integer_query(
         db,
         b"SELECT NOT EXISTS(SELECT 1 FROM conversation_events WHERE session_id=?1
@@ -224,6 +308,13 @@ fn keeps_awake(db: &mut Handle, id: &str) -> Option<i64> {
         OR EXISTS(SELECT 1 FROM agent_tasks
         WHERE state IN ('submitted','working','input_required')
         AND ((role='in' AND to_session=?1) OR (role='out' AND from_session=?1)))
+        OR EXISTS(SELECT 1 FROM (SELECT kind, max(seq) FROM conversation_events WHERE session_id=?1
+            AND kind IN ('queued_prompt','prompt','dequeued_prompt')
+            AND json_extract(body,'$.payload.queueId')<>''
+            GROUP BY json_extract(body,'$.payload.queueId')) WHERE kind='queued_prompt')
+        OR coalesce((SELECT kind='notice' FROM conversation_events WHERE session_id=?1 AND (kind='prompt'
+            OR kind='notice' AND json_extract(body,'$.payload.code')='auth_required')
+            ORDER BY seq DESC LIMIT 1),0)
         OR EXISTS(SELECT 1 FROM conversation_events WHERE session_id=?1 AND (
             kind IN ('tool_call','tool_call_update') AND (
                 json_extract(body,'$.payload._meta.claudeCode.toolName') IN ('CronCreate','SendMessage','ListAgents')
@@ -275,6 +366,18 @@ fn claude_jobs_and_native_messages_keep_the_agent_process() {
         json!({"_meta":{"_claude/origin":{"kind":"peer","senderTaskId":"a1"}}}),
     );
     assert_eq!(keeps_awake(&mut db, "chat"), Some(0));
+    execute(&mut db, DB_EXEC, &[b"INSERT INTO agent_tasks(id,role,from_session,to_session,state,created_at,updated_at) VALUES('t','out','chat','other','working',1,1)"]).unwrap();
+    assert_eq!(keeps_awake(&mut db, "chat"), Some(1), "open task");
+    execute(&mut db, DB_EXEC, &[b"DELETE FROM agent_tasks"]).unwrap();
+    add(&mut db, 4, "queued_prompt", json!({"queueId":"q"}));
+    assert_eq!(keeps_awake(&mut db, "chat"), Some(1), "queued prompt");
+    add(&mut db, 5, "dequeued_prompt", json!({"queueId":"q"}));
+    assert_eq!(keeps_awake(&mut db, "chat"), Some(0), "removed from the queue");
+    add(&mut db, 6, "notice", json!({"code":"auth_required"}));
+    assert_eq!(keeps_awake(&mut db, "chat"), Some(1), "waits for a sign-in");
+    add(&mut db, 7, "prompt", json!({}));
+    assert_eq!(keeps_awake(&mut db, "chat"), Some(0), "carried on");
+    execute(&mut db, DB_EXEC, &[b"DELETE FROM conversation_events WHERE seq>3"]).unwrap();
     for (kind, payload) in [
         (
             "tool_call",

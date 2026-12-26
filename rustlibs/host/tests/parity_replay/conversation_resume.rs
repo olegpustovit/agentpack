@@ -36,6 +36,29 @@ fn idle_adapter(home: &std::path::Path, adapter: &str, version: &str) {
     let script = br#"
 const fs = require('node:fs');
 const readline = require('node:readline');
+// Claude also reconnects while idle, with requests that take a few hundred milliseconds.
+const reconnect = (url, headers) => {
+    const body = JSON.stringify({jsonrpc: '2.0', id: 'tools', method: 'tools/list', params: {}});
+    // No Content-Length: the relay's server holds back a short declared body until it is whole.
+    const request = require('node:http').request(url, {method: 'POST', headers}, response => {
+        response.on('end', () => reconnect(url, headers)).resume();
+    }).on('error', () => {});
+    request.write(body.slice(0, 1));
+    setTimeout(() => request.end(body.slice(1)), 250);
+};
+// Claude opens this through the worker's tools relay and holds it while idle.
+const listen = servers => {
+    const tools = servers.find(server => server.type === 'http');
+    if (!tools) return;
+    const headers = Object.fromEntries(tools.headers.map(header => [header.name, header.value]));
+    headers['Content-Type'] = 'application/json';
+    headers.Accept = 'application/json, text/event-stream';
+    reconnect(tools.url, headers);
+    require('node:http').request(tools.url, {method: 'POST', headers}, response => {
+        response.once('data', () => fs.writeFileSync('listening', ''));
+    }).on('error', () => {}).end(JSON.stringify({jsonrpc: '2.0', id: 'listen',
+        method: 'subscriptions/listen', params: {notifications: {toolsListChanged: true}}}));
+};
 readline.createInterface({input: process.stdin}).on('line', async line => {
     const {id, method, params} = JSON.parse(line);
     if (id === undefined) return;
@@ -44,10 +67,11 @@ readline.createInterface({input: process.stdin}).on('line', async line => {
     case 'initialize':
         // Stands for a tool server such as Playwright's, started by the agent.
         require('node:child_process').spawn('sleep', ['60'], {stdio: 'ignore'});
-        result = {protocolVersion: 1, agentCapabilities: {loadSession: true}};
+        result = {protocolVersion: 1, agentCapabilities: {loadSession: true, mcpCapabilities: {http: true}}};
         break;
     case 'session/new':
         result = {sessionId: 'native-idle-fixture'};
+        listen(params.mcpServers);
         break;
     case 'session/load':
         if (params.sessionId !== 'native-idle-fixture') process.exit(2);
@@ -61,6 +85,7 @@ readline.createInterface({input: process.stdin}).on('line', async line => {
             console.log(JSON.stringify({jsonrpc:'2.0', id, error:{code:-32002,message:'missing native session'}}));
             return;
         }
+        listen(params.mcpServers);
         break;
     case 'session/prompt':
         result = {stopReason: 'end_turn'};
@@ -91,6 +116,395 @@ readline.createInterface({input: process.stdin}).on('line', async line => {
     .unwrap();
 }
 
+const IDLE_CHAT: &str = "session-0123456789abcdef0123456789abcdef";
+
+// A project folder, its recent-folder row and the fixture adapter for one idle chat.
+fn idle_home(
+    replay: &Replay,
+    library: &std::path::Path,
+    harness: &str,
+    adapter: &str,
+    version: &str,
+) -> (std::path::PathBuf, std::path::PathBuf, crate::libraries::Handle) {
+    idle_adapter(&replay.home, adapter, version);
+    let root = replay.root().canonicalize().unwrap();
+    let project = root.join("project");
+    fs::create_dir(&project).unwrap();
+    let mut db = gateway_state(replay, library, "idle-agent-node");
+    let folder = format!("{:x}", fs::metadata(&project).unwrap().ino());
+    sql(
+        &mut db,
+        &format!(
+            "INSERT INTO sessions(id,node_id,directory,folder_id,harness,ended_at) VALUES('session-idle-known','idle-agent-node','{}','{folder}','{harness}',1)",
+            project.display()
+        ),
+    );
+    (root, project, db)
+}
+
+fn idle_gateway(
+    replay: &Replay,
+    root: &std::path::Path,
+    mode: &str,
+    listen: &str,
+) -> (crate::http::Server, std::net::SocketAddr) {
+    let mut command = replay.command();
+    command
+        .args(["gateway", "serve", "--listen", listen])
+        .env("HOME", root)
+        .env("TMPDIR", root)
+        .env("TS_SOCKET", root.join("offline.sock"))
+        .env("PATH", std::env::var_os("PATH").unwrap())
+        .env("AGENTPACK_TEST_ACP", mode)
+        .env("CODEX_PATH", "/bin/true")
+        .env("CLAUDE_CODE_PATH", "/bin/true");
+    if matches!(mode, "retire" | "outdated") {
+        command.env("AGENTPACK_TEST_REAP_INTERVAL", "20ms");
+    }
+    serve_with_startup_timeout(command, Duration::from_secs(5))
+}
+
+fn idle_post(path: &str, input: Value, operation: &str) -> HttpObservation {
+    HttpObservation {
+        method: "POST".into(),
+        path: path.into(),
+        input: input.to_string(),
+        request: [
+            ("Cookie".into(), "agentpack_session=owner".into()),
+            ("Origin".into(), "$ORIGIN".into()),
+            (
+                "Idempotency-Key".into(),
+                format!("fixture-idle-{operation}"),
+            ),
+        ]
+        .into(),
+        ..Default::default()
+    }
+}
+
+fn idle_start(address: std::net::SocketAddr, project: &std::path::Path, harness: &str) {
+    let reply = idle_post(
+        "/api/sessions",
+        serde_json::json!({"id":IDLE_CHAT,"directory":project,"harness":harness,
+        // Code mode for Codex would need its model catalog; the subscription is Claude's anyway.
+        "transport":"acp","tools":harness == "claude"}),
+        "idle-start",
+    )
+    .request(address);
+    assert_eq!(
+        reply.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&reply.body)
+    );
+}
+
+fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !done() {
+        assert!(Instant::now() < deadline, "timed out: {what}");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+// One claude chat whose idle agent sleeps after 50 ms and whose worker leaves 150 ms later.
+struct Retiring {
+    address: std::net::SocketAddr,
+    record: std::path::PathBuf,
+    project: std::path::PathBuf,
+    db: crate::libraries::Handle,
+}
+
+impl Retiring {
+    fn run(test: impl FnOnce(Retiring)) {
+        let mut replay = Replay::new();
+        let Some((library, _)) = replay.pin("db") else {
+            return;
+        };
+        if replay.pin("pm").is_none() || replay.pin("harness_claude").is_none() {
+            return;
+        }
+        let (root, project, db) =
+            idle_home(&replay, &library, "claude", "claude-agent-acp", "0.100.0");
+        let _workers = StopWorkers(&replay.home);
+        let (_server, address) = idle_gateway(&replay, &root, "retire", "127.0.0.1:0");
+        idle_start(address, &project, "claude");
+        let record = replay
+            .home
+            .join(format!("network/sessions/{IDLE_CHAT}/worker.json"));
+        wait_for("worker", || record.exists());
+        wait_for("tool subscription", || project.join("listening").exists());
+        test(Retiring {
+            address,
+            record,
+            project,
+            db,
+        });
+    }
+
+    fn post(&self, action: &str, input: Value, operation: &str) -> crate::http::HttpReply {
+        let path = format!("/api/sessions/{IDLE_CHAT}/conversation{action}");
+        idle_post(&path, input, operation)
+            .request_with_timeout(self.address, Duration::from_secs(4))
+    }
+
+    fn prompt(&self, text: &str) {
+        let reply = self.post("/prompt", serde_json::json!({"text":text}), text);
+        assert_eq!(reply.status, 200, "{text}: {}", String::from_utf8_lossy(&reply.body));
+    }
+
+    fn endpoint(&self) -> (std::net::SocketAddr, String) {
+        let record: Value = serde_json::from_slice(&fs::read(&self.record).unwrap()).unwrap();
+        (
+            record["address"].as_str().unwrap().parse().unwrap(),
+            format!("Bearer {}", record["secret"].as_str().unwrap()),
+        )
+    }
+
+    // state, ended, closed, asleep, exit code, turns
+    fn row(&mut self) -> Value {
+        let query = format!(
+            "SELECT json_array(conversation_state,ended_at<>0,closed_at,coalesce(json_extract(state,'$.agent_sleeping'),0),json_extract(state,'$.exit_code'),(SELECT count(*) FROM conversation_events WHERE session_id=sessions.id AND kind='turn_end')) FROM sessions WHERE id='{IDLE_CHAT}'"
+        );
+        db_value(&mut self.db, &query)
+    }
+
+    fn await_row(&mut self, row: Value) {
+        wait_for(&row.to_string(), || self.row() == row);
+    }
+
+    // Half an hour later.
+    fn age(&mut self) {
+        let query = format!("UPDATE sessions SET last_event_at=1 WHERE id='{IDLE_CHAT}'");
+        sql(&mut self.db, &query);
+    }
+
+    fn agent_starts(&self) -> usize {
+        fs::read_to_string(self.project.join("adapter-pids")).unwrap().lines().count()
+    }
+}
+
+// One codex chat whose worker an earlier build started (the same program in a file of its own,
+// never sleeping), and the gateway that replaced that build.
+#[cfg(unix)]
+fn upgraded(test: impl FnOnce(Retiring, &dyn Fn() -> crate::http::Server)) {
+    let mut replay = Replay::new();
+    let Some((library, _)) = replay.pin("db") else {
+        return;
+    };
+    if replay.pin("pm").is_none() || replay.pin("harness_codex").is_none() {
+        return;
+    }
+    let (root, project, db) = idle_home(&replay, &library, "codex", "codex-acp", "2.8.0");
+    let _workers = StopWorkers(&replay.home);
+    let installed = std::mem::replace(&mut replay.binary, root.join("previous-ap"));
+    fs::copy(&installed, &replay.binary).unwrap();
+    let (previous, address) = idle_gateway(&replay, &root, "outdated", "127.0.0.1:0");
+    idle_start(address, &project, "codex");
+    let record = replay
+        .home
+        .join(format!("network/sessions/{IDLE_CHAT}/worker.json"));
+    wait_for("worker", || record.exists());
+    let mut chat = Retiring {
+        address,
+        record,
+        project,
+        db,
+    };
+    chat.prompt("first");
+    chat.await_row(serde_json::json!(["idle", 0, 0, 0, -1, 1]));
+    drop(previous);
+    replay.binary = installed;
+    test(chat, &|| {
+        idle_gateway(&replay, &root, "outdated", &address.to_string()).0
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn idle_outdated_worker_leaves_and_the_next_message_resumes() {
+    use serde_json::json;
+
+    upgraded(|mut chat, gateway| {
+        let _server = gateway();
+        chat.age();
+        wait_for("worker leaving", || !chat.record.exists());
+        // As if it had left by itself: asleep, no newer than before, and nothing started.
+        chat.await_row(json!(["idle", 1, 0, 1, 0, 1]));
+        let query = format!("SELECT json_array(agent_session_id,last_event_at) FROM sessions WHERE id='{IDLE_CHAT}'");
+        wait_for("the last activity", || {
+            db_value(&mut chat.db, &query) == json!(["native-idle-fixture", 1])
+        });
+        let history = HttpObservation {
+            method: "GET".into(),
+            path: format!("/api/sessions/{IDLE_CHAT}/conversation"),
+            request: [("Cookie".into(), "agentpack_session=owner".into())].into(),
+            ..Default::default()
+        }
+        .request(chat.address);
+        assert_eq!(history.status, 200);
+        assert!(String::from_utf8_lossy(&history.body).contains("first"));
+        assert_eq!(chat.agent_starts(), 1);
+
+        chat.prompt("second");
+        chat.await_row(json!(["idle", 0, 0, 0, -1, 2]));
+        assert_eq!(chat.agent_starts(), 2);
+        assert_eq!(db_value(&mut chat.db, &query)[0], "native-idle-fixture");
+        // Its new worker runs this build, so another half hour takes nothing.
+        chat.age();
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(chat.record.exists());
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn idle_outdated_worker_answers_a_late_sender_and_stays() {
+    use serde_json::json;
+
+    upgraded(|mut chat, gateway| {
+        let (worker, secret) = chat.endpoint();
+        // A gateway that died while retiring left the endpoint aside; the next one puts it back.
+        fs::rename(&chat.record, chat.record.with_file_name("worker.retiring")).unwrap();
+        let _server = gateway();
+        wait_for("endpoint restored", || chat.record.exists());
+        chat.age();
+        wait_for("worker leaving", || !chat.record.exists());
+        // A sender that read the endpoint just before: the same worker answers and stays.
+        let late = HttpObservation {
+            method: "POST".into(),
+            path: "/conversation/prompt".into(),
+            input: json!({"text":"late"}).to_string(),
+            request: [
+                ("Authorization".into(), secret),
+                ("Idempotency-Key".into(), "fixture-late-sender".into()),
+            ]
+            .into(),
+            ..Default::default()
+        };
+        assert_eq!(late.request(worker).status, 200);
+        wait_for("worker staying", || chat.record.exists());
+        chat.await_row(json!(["idle", 0, 0, 0, -1, 2]));
+        assert_eq!(chat.agent_starts(), 1);
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn idle_outdated_worker_leaving_holds_a_prompt_for_the_next_one() {
+    use serde_json::json;
+
+    upgraded(|mut chat, gateway| {
+        let _server = gateway();
+        chat.age();
+        wait_for("worker leaving", || !chat.record.exists());
+        chat.prompt("during");
+        chat.await_row(json!(["idle", 0, 0, 0, -1, 2]));
+        assert_eq!(chat.agent_starts(), 2);
+        let query = format!("SELECT json_array(count(*)) FROM conversation_events WHERE session_id='{IDLE_CHAT}' AND kind='prompt' AND body LIKE '%during%'");
+        assert_eq!(db_value(&mut chat.db, &query), json!([1]));
+    });
+}
+
+#[test]
+fn idle_worker_stays_for_a_viewer_and_for_a_late_sender() {
+    use serde_json::json;
+    use std::io::{Read as _, Write as _};
+
+    Retiring::run(|mut chat| {
+        let (worker, secret) = chat.endpoint();
+        let mut viewer = std::net::TcpStream::connect(worker).unwrap();
+        write!(viewer, "GET /conversation?stream=1 HTTP/1.1\r\nHost: worker\r\nAuthorization: {secret}\r\n\r\n").unwrap();
+        viewer.read_exact(&mut [0]).unwrap();
+        chat.prompt("first");
+        chat.await_row(json!(["idle", 0, 0, 1, -1, 1]));
+        // Past the fixture's 150 ms stay.
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(chat.record.exists(), "a viewed chat lost its worker");
+        drop(viewer);
+        chat.prompt("second");
+
+        // A sender that read the endpoint just before it went still reaches the worker.
+        chat.await_row(json!(["idle", 0, 0, 1, -1, 2]));
+        let (worker, secret) = chat.endpoint();
+        // A package reload leaves a sleeping agent asleep: its next wake stages afresh.
+        let reload = HttpObservation {
+            method: "POST".into(),
+            path: "/restart?when=idle".into(),
+            request: [
+                ("Authorization".into(), secret.clone()),
+                ("Idempotency-Key".into(), "fixture-idle-reload".into()),
+            ]
+            .into(),
+            ..Default::default()
+        };
+        assert_eq!(reload.request(worker).status, 200);
+        assert_eq!(chat.agent_starts(), 2);
+        wait_for("worker leaving", || !chat.record.exists());
+        let late = HttpObservation {
+            method: "POST".into(),
+            path: "/conversation/prompt".into(),
+            input: json!({"text":"third"}).to_string(),
+            request: [
+                ("Authorization".into(), secret),
+                ("Idempotency-Key".into(), "fixture-late-sender".into()),
+            ]
+            .into(),
+            ..Default::default()
+        };
+        assert_eq!(late.request(worker).status, 200);
+        wait_for("worker staying", || chat.record.exists());
+        chat.await_row(json!(["idle", 0, 0, 1, -1, 3]));
+    });
+}
+
+#[test]
+fn idle_worker_exits_and_the_next_message_resumes() {
+    use serde_json::json;
+    use std::io::{Read as _, Write as _};
+
+    Retiring::run(|mut chat| {
+        chat.prompt("first");
+        chat.await_row(json!(["idle", 0, 0, 1, -1, 1]));
+        // A sender that finds no endpoint waits for the exit, then starts a new worker.
+        wait_for("worker leaving", || !chat.record.exists());
+        chat.prompt("second");
+        chat.await_row(json!(["idle", 0, 0, 1, -1, 2]));
+        // The gateway reads /state of every quiet chat, and that keeps no worker.
+        let (worker, secret) = chat.endpoint();
+        wait_for("exit under health checks", || {
+            if let Ok(mut check) = std::net::TcpStream::connect(worker) {
+                let _ = write!(check, "GET /state HTTP/1.1\r\nHost: worker\r\nAuthorization: {secret}\r\n\r\n");
+                let _ = check.read(&mut [0]);
+            }
+            chat.row() == json!(["idle", 1, 0, 1, 0, 2])
+        });
+        assert!(!chat.record.exists());
+
+        // Several reaper passes leave the sleeping chat alone, and its history needs no worker.
+        std::thread::sleep(Duration::from_millis(60));
+        chat.await_row(json!(["idle", 1, 0, 1, 0, 2]));
+        assert_eq!(chat.agent_starts(), 2);
+        let history = HttpObservation {
+            method: "GET".into(),
+            path: format!("/api/sessions/{IDLE_CHAT}/conversation"),
+            request: [("Cookie".into(), "agentpack_session=owner".into())].into(),
+            ..Default::default()
+        }
+        .request(chat.address);
+        assert_eq!(history.status, 200);
+        assert!(String::from_utf8_lossy(&history.body).contains("second"));
+
+        // Revert sends no message, yet needs the worker: it starts one and gets its answer.
+        let revert = chat.post("/revert", json!({"turn":1}), "revert");
+        assert_eq!(revert.status, 409);
+        assert!(String::from_utf8_lossy(&revert.body).contains("changed no files"));
+        assert_eq!(chat.agent_starts(), 3);
+        let query = format!("SELECT json_array(agent_session_id,(SELECT count(*) FROM conversation_events WHERE session_id=sessions.id AND kind IN ('agent_exit','notice'))) FROM sessions WHERE id='{IDLE_CHAT}'");
+        assert_eq!(db_value(&mut chat.db, &query), json!(["native-idle-fixture", 0]));
+    });
+}
+
 #[test]
 fn idle_agent_codex_load_after_sleep_and_gateway_restart() {
     idle_agent_load_after_sleep_and_gateway_restart("codex", "codex-acp", "2.8.0");
@@ -111,63 +525,13 @@ fn idle_agent_load_after_sleep_and_gateway_restart(harness: &str, adapter: &str,
     if replay.pin("pm").is_none() || replay.pin(&format!("harness_{harness}")).is_none() {
         return;
     }
-    idle_adapter(&replay.home, adapter, version);
-    let root = replay.root().canonicalize().unwrap();
-    let project = root.join("project");
-    fs::create_dir(&project).unwrap();
-    let mut db = gateway_state(&replay, &library, "idle-agent-node");
-    let folder = format!("{:x}", fs::metadata(&project).unwrap().ino());
-    sql(
-        &mut db,
-        &format!(
-            "INSERT INTO sessions(id,node_id,directory,folder_id,harness,ended_at) VALUES('session-idle-known','idle-agent-node','{}','{folder}','{harness}',1)",
-            project.display()
-        ),
-    );
-    let gateway = |listen: &str| {
-        let mut command = replay.command();
-        command
-            .args(["gateway", "serve", "--listen", listen])
-            .env("HOME", &root)
-            .env("TMPDIR", &root)
-            .env("TS_SOCKET", root.join("offline.sock"))
-            .env("PATH", std::env::var_os("PATH").unwrap())
-            .env("AGENTPACK_TEST_ACP", "idle")
-            .env("CODEX_PATH", "/bin/true")
-            .env("CLAUDE_CODE_PATH", "/bin/true");
-        serve_with_startup_timeout(command, Duration::from_secs(5))
-    };
-    let (server, address) = gateway("127.0.0.1:0");
+    let (root, project, mut db) = idle_home(&replay, &library, harness, adapter, version);
     let _workers = StopWorkers(&replay.home);
-    let id = "session-0123456789abcdef0123456789abcdef";
-    let post = |path: &str, input: Value, operation: &str| HttpObservation {
-        method: "POST".into(),
-        path: path.into(),
-        input: input.to_string(),
-        request: [
-            ("Cookie".into(), "agentpack_session=owner".into()),
-            ("Origin".into(), "$ORIGIN".into()),
-            (
-                "Idempotency-Key".into(),
-                format!("fixture-idle-{operation}"),
-            ),
-        ]
-        .into(),
-        ..Default::default()
-    };
-    let reply = post(
-        "/api/sessions",
-        json!({"id":id,"directory":project,"harness":harness,
-        "transport":"acp","tools":false}),
-        "idle-start",
-    )
-    .request(address);
-    assert_eq!(
-        reply.status,
-        200,
-        "{}",
-        String::from_utf8_lossy(&reply.body)
-    );
+    let gateway = |listen: &str| idle_gateway(&replay, &root, "idle", listen);
+    let (server, address) = gateway("127.0.0.1:0");
+    idle_start(address, &project, harness);
+    let id = IDLE_CHAT;
+    let post = idle_post;
     let await_state = |db: &mut _, sleeping, turns| {
         let query = format!(
             "SELECT json_array(conversation_state,ended_at=0,agent_session_id,coalesce(json_extract(state,'$.agent_sleeping'),0),(SELECT count(*) FROM conversation_events WHERE session_id=sessions.id AND kind='turn_end')) FROM sessions WHERE id='{id}'"
@@ -192,27 +556,13 @@ fn idle_agent_load_after_sleep_and_gateway_restart(harness: &str, adapter: &str,
     };
     let prompt_path = format!("/api/sessions/{id}/conversation/prompt");
     await_state(&mut db, 0, 0);
-    std::thread::sleep(Duration::from_millis(330));
-    await_state(&mut db, 0, 0);
-    sql(
-        &mut db,
-        &format!(
-            "INSERT INTO agent_tasks(id,role,from_session,to_session,state,created_at,updated_at) VALUES('idle-open-task','out','{id}','other','working',unixepoch()*1000000000,unixepoch()*1000000000)"
-        ),
-    );
+    // The row turns idle a moment before the worker publishes its endpoint.
+    let record_path = replay.home.join(format!("network/sessions/{id}/worker.json"));
+    wait_for("worker", || record_path.exists());
+    if harness == "claude" {
+        wait_for("tool subscription", || project.join("listening").exists());
+    }
     assert_eq!(post(&prompt_path, json!({"text":"first"}), "first-prompt").request(address).status, 200);
-    await_state(&mut db, 0, 1);
-    std::thread::sleep(Duration::from_millis(330));
-    assert_eq!(
-        db_value(
-            &mut db,
-            &format!(
-                "SELECT json(coalesce(json_extract(state,'$.agent_sleeping'),0)) FROM sessions WHERE id='{id}'"
-            )
-        ),
-        json!(0)
-    );
-    sql(&mut db, "DELETE FROM agent_tasks WHERE id='idle-open-task'");
     await_state(&mut db, 1, 1);
     // The whole process group went with the agent, not only the adapter.
     let group = fs::read_to_string(project.join("adapter-pids")).unwrap();
@@ -222,7 +572,6 @@ fn idle_agent_load_after_sleep_and_gateway_restart(harness: &str, adapter: &str,
         assert!(Instant::now() < deadline, "a tool server outlived its sleeping agent");
         std::thread::sleep(Duration::from_millis(5));
     }
-    let started = Instant::now();
     let next = post(&prompt_path, json!({"text":"during sleep"}), "idle-race");
     let node_path = replay.home.join("network/node.json");
     let node_bytes = fs::read(&node_path).unwrap();
@@ -265,11 +614,6 @@ fn idle_agent_load_after_sleep_and_gateway_restart(harness: &str, adapter: &str,
         assert_eq!(waited.join().unwrap().status, 200);
     });
     sql(&mut db, "DELETE FROM agent_tasks WHERE id='t_fixture_during_load'");
-    await_state(&mut db, 0, 4);
-    eprintln!(
-        "{harness} mock adapter wake and turn: {:?}",
-        started.elapsed()
-    );
     await_state(&mut db, 1, 4);
     drop(server);
     let (_server, address) = gateway(&address.to_string());
@@ -341,7 +685,6 @@ fn idle_agent_load_after_sleep_and_gateway_restart(harness: &str, adapter: &str,
         json!(["native-idle-fixture", 1, "queued_prompt"])
     );
 
-    let record_path = replay.home.join(format!("network/sessions/{id}/worker.json"));
     let original = fs::read(&record_path).unwrap();
     let mut record: Value = serde_json::from_slice(&original).unwrap();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

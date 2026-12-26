@@ -764,6 +764,9 @@ pub(super) fn view_state(info: &Value) -> &str {
     let conversation = info["conversation_state"].as_str().unwrap_or_default();
     if conversation == "starting" {
         "starting"
+    } else if info["state"]["agent_sleeping"] == true && info["closed_at"].is_null() {
+        // Also an idle chat whose worker exited: its row ended, its next message resumes it.
+        "idle"
     } else if !info["ended_at"].is_null() || info["state"]["running"] != Value::Bool(true) {
         "stopped"
     } else if matches!(conversation, "needs_you" | "working") {
@@ -841,5 +844,9 @@ mod tests {
             view,
             json!({"id": "s", "name": "T", "agent": "codex", "directory": "/d", "chat": true, "state": "working", "reachable": false, "background": [{"kind": "wake"}]})
         );
+        let mut asleep = json!({"ended_at": "2026-12-26T00:00:00Z", "state": {"agent_sleeping": true}, "conversation_state": "idle"});
+        assert_eq!(view_state(&asleep), "idle");
+        asleep["closed_at"] = asleep["ended_at"].clone();
+        assert_eq!(view_state(&asleep), "stopped");
     }
 }

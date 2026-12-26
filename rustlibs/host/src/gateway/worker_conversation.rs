@@ -65,9 +65,10 @@ pub(super) fn restart(g: &mut Gateway, mut request: Request, call: &Call) {
             authorize(db, &id, call.arg("node"), call, true)?;
             account(db, call)
         })?;
-        Ok((id, operation, input.git_identity, actor, local))
+        let asleep = asleep(g.db, &id);
+        Ok((id, operation, input.git_identity, actor, local, asleep))
     })();
-    let (id, operation, identity, actor, local) = match prepared {
+    let (id, operation, identity, actor, local, asleep) = match prepared {
         Ok(prepared) => prepared,
         Err(failure) => return call.finish(request, Err(failure)),
     };
@@ -91,8 +92,16 @@ pub(super) fn restart(g: &mut Gateway, mut request: Request, call: &Call) {
                 } else {
                     None
                 };
-                let worker = WorkerRecord::load(&home, &id).map_err(|_| RESTART_UNAVAILABLE)?;
-                worker.send(Action::Restart, Some(&operation), &[])
+                match WorkerRecord::load(&home, &id) {
+                    Ok(worker) => worker.send(Action::Restart, Some(&operation), &[]),
+                    // An exited worker's next start loads everything afresh anyway.
+                    Err(_) if asleep => Ok(add(
+                        Response::from_data(b"{\"restarted\":true}\n".to_vec()),
+                        "Content-Type",
+                        "application/json",
+                    )),
+                    Err(_) => Err(RESTART_UNAVAILABLE),
+                }
             })();
             if let Err((status, message)) = result {
                 if status >= 500 {
@@ -208,7 +217,75 @@ pub(super) fn control(g: &mut Gateway, request: Request, call: &Call) {
     } else {
         Action::Control(call.route.worker)
     };
+    // Goal and revert need the worker but send the chat no message that would start it.
+    if matches!(call.route.worker, "/goal" | "/revert")
+        && call.param("id").is_ok_and(|id| asleep(g.db, &id))
+    {
+        return wake_and_forward(g, request, call);
+    }
     dispatch(g, request, call, action);
+}
+
+// An idle chat whose worker exited: the row ended, the chat is only asleep.
+fn asleep(db: &mut Handle, id: &str) -> bool {
+    integer_query(
+        db,
+        b"SELECT ended_at<>0 AND closed_at=0 AND CASE WHEN json_valid(state)
+            THEN json_extract(state,'$.agent_sleeping') IS 1 ELSE 0 END FROM sessions WHERE id=?",
+        &[&text_param(id)],
+    )
+    .is_ok_and(|found| found == Some(1))
+}
+
+fn wake_and_forward(g: &mut Gateway, mut request: Request, call: &Call) {
+    let prepared = (|| {
+        let id = call.param("id")?;
+        transaction(g.db, false, |db| {
+            authorize(db, &id, call.arg("node"), call, true)
+        })?;
+        let mut body = Vec::new();
+        request
+            .as_reader()
+            .take(BODY_LIMIT + 1)
+            .read_to_end(&mut body)
+            .map_err(|_| (400, "invalid request"))?;
+        if body.len() as u64 > BODY_LIMIT {
+            return Err((400, "invalid request"));
+        }
+        let slot = DispatchSlot::take(&g.worker_slots.prompts, MAX_ACTIVE_PROMPTS)
+            .ok_or((503, "too many prompt requests"))?;
+        let (_, launch) = sessions::resume::claim(g, &id, "", "", false)?;
+        if let Some(launch) = launch {
+            launch.spawn(g);
+        }
+        Ok((id.to_string(), body, slot))
+    })();
+    let (id, body, slot) = match prepared {
+        Ok(prepared) => prepared,
+        Err(failure) => return call.finish(request, Err(failure)),
+    };
+    let (home, path) = (g.archive.home.to_owned(), call.route.worker);
+    let spawned = std::thread::Builder::new()
+        .name("worker-wake".into())
+        .spawn(move || {
+            let _slot = slot;
+            // The worker publishes its endpoint once its agent is connected.
+            let deadline = std::time::Instant::now() + Duration::from_secs(60);
+            loop {
+                match WorkerRecord::load(&home, &id) {
+                    Ok(worker) => {
+                        return worker.forward(request, Action::Control(path), None, &body);
+                    }
+                    Err((status, message)) if std::time::Instant::now() >= deadline => {
+                        return http::respond(request, error(status, message));
+                    }
+                    Err(_) => std::thread::sleep(Duration::from_millis(50)),
+                }
+            }
+        });
+    if spawned.is_err() {
+        g.logs.hook.fail_msg("could not wake a sleeping chat");
+    }
 }
 
 fn dispatch(g: &mut Gateway, mut request: Request, call: &Call, action: Action) {

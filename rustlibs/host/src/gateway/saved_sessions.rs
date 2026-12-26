@@ -253,7 +253,7 @@ fn decorate(
         .and_then(timestamp);
 }
 
-// The status list includes active sessions, the 100 most recent ended chats,
+// The status list includes active sessions, chats that ended only because they sleep, the 100 most recent ended chats,
 // and their ended descendants. UNION bounds traversal even in creator cycles.
 fn recent(
     db: &mut Handle,
@@ -271,6 +271,9 @@ fn recent(
     let sql = if directory.is_empty() {
         format!("WITH RECURSIVE recent(id) AS (
         SELECT id FROM sessions WHERE {scope} AND (transport<>'shell' OR parent_id='') AND ended_at=0
+        UNION ALL
+        SELECT id FROM sessions WHERE {ended} AND closed_at=0 AND archived_at=0
+            AND CASE WHEN json_valid(state) THEN json_extract(state,'$.agent_sleeping') IS 1 END
         UNION ALL
         SELECT id FROM (SELECT id FROM sessions WHERE {ended} ORDER BY last_used DESC,id DESC LIMIT 100)
     ), listed(session_id) AS (
@@ -691,6 +694,9 @@ pub(super) struct Terminal {
     rows: u16,
     columns: u16,
     pub(super) exit_code: i64,
+    // The idle agent's process was released; stays set when its worker has exited too.
+    #[serde(skip_serializing_if = "is_false")]
+    pub(super) agent_sleeping: bool,
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -804,4 +810,25 @@ fn combined_session_list_only_exposes_the_viewers_crew_chats() {
     assert_eq!(combined["crew"][0]["id"], "own-turn");
     call.actor.as_mut().unwrap().owner = false;
     assert_eq!(read(&mut db, &call)["crew"], serde_json::json!([]));
+}
+
+#[cfg(test)]
+#[test]
+fn a_sleeping_chat_stays_listed_below_a_hundred_newer_ended_ones() {
+    let Some(lib) = std::env::var_os("AGENTPACK_RUST_DB") else { return };
+    let library = libraries::open_test_lib(std::path::Path::new(&lib), "libap_db").unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let mut db = state::bootstrap::open(home.path(), &library).unwrap();
+    state::execute(&mut db, DB_EXEC, &[br#"
+        UPDATE local_node SET node_id='desk';
+        INSERT INTO sessions(id,node_id,transport,ended_at,last_used,closed_at,state) VALUES
+          ('asleep','desk','acp',1,1,0,'{"agent_sleeping":true}'),
+          ('closed','desk','acp',1,1,1,'{"agent_sleeping":true}'),
+          ('stopped','desk','acp',1,1,0,'{}');
+        WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<100)
+        INSERT INTO sessions(id,node_id,transport,ended_at,last_used) SELECT 'newer'||i,'desk','acp',2,2 FROM n;
+    "#]).unwrap();
+    let rows = recent(&mut db, "desk", "", "", "").unwrap();
+    assert_eq!(rows.len(), 101);
+    assert_eq!(rows.last().unwrap().id, "asleep");
 }
