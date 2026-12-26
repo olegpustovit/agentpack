@@ -267,6 +267,35 @@ pub(super) struct Call<'a> {
     pub actor: Option<mcp::Actor>,
 }
 
+type ReadJob = Box<dyn FnOnce(Result<&mut Handle, Failure>) + Send>;
+
+pub(super) struct StateReaders(std::sync::mpsc::SyncSender<ReadJob>);
+
+impl StateReaders {
+    pub(super) fn start(
+        open: impl Fn() -> Result<Handle, String> + Clone + Send + 'static,
+    ) -> std::io::Result<Self> {
+        let (send, receive) = std::sync::mpsc::sync_channel::<ReadJob>(16);
+        let receive = Arc::new(std::sync::Mutex::new(receive));
+        for _ in 0..3 {
+            let receive = receive.clone();
+            let open = open.clone();
+            std::thread::Builder::new().name("gateway.read".into()).spawn(move || {
+                let mut db = None;
+                loop {
+                    let job = receive.lock().unwrap().recv();
+                    let Ok(job) = job else { break };
+                    if db.is_none() {
+                        db = open().ok();
+                    }
+                    job(db.as_mut().ok_or((500, "read state database")));
+                }
+            })?;
+        }
+        Ok(Self(send))
+    }
+}
+
 impl Call<'_> {
     pub(super) fn arg(&self, name: &str) -> Option<&str> {
         self.query
@@ -311,6 +340,44 @@ impl Call<'_> {
             .is_err()
         {
             g.logs.hook.fail_msg("start gateway request worker failed");
+        }
+    }
+
+    pub(super) fn read_state(
+        &self,
+        g: &Gateway,
+        request: Request,
+        work: impl FnOnce(&mut Handle, &std::path::Path, &Call) -> Result<Reply, Failure>
+            + Send + 'static,
+    ) {
+        self.read_state_then(g, request, work, self.responder());
+    }
+
+    pub(super) fn read_state_then<T>(
+        &self,
+        g: &Gateway,
+        request: Request,
+        work: impl FnOnce(&mut Handle, &std::path::Path, &Call) -> Result<T, Failure> + Send + 'static,
+        respond: impl FnOnce(Request, Result<T, Failure>) + Send + 'static,
+    ) {
+        let route = self.route;
+        let query = self.query.clone();
+        let (caller, peer, hash, actor) = (self.caller, self.peer.clone(), self.hash, self.actor.clone());
+        let home = g.archive.home.to_owned();
+        let job = Box::new(move |db: Result<&mut Handle, Failure>| {
+            let result = db.and_then(|db| {
+                let path = route_path(request.url()).map_err(|_| (400, "bad request"))?;
+                let (_, params) = routes::ROUTER.lookup(request.method().as_str(), &path)
+                    .ok_or((400, "bad request"))?;
+                work(db, &home, &Call { route, params, query, caller, peer, hash, actor })
+            });
+            respond(request, result);
+        });
+        if let Err(failure) = g.readers.0.try_send(job) {
+            let job = match failure {
+                std::sync::mpsc::TrySendError::Full(job) | std::sync::mpsc::TrySendError::Disconnected(job) => job,
+            };
+            job(Err((503, "gateway busy")));
         }
     }
 
@@ -508,6 +575,7 @@ impl Gateway<'_> {
                 call.finish(request, result);
             }
             Handler::Stream(handler) => handler(self, request, call),
+            Handler::ReadState(handler) => call.read_state(self, request, handler),
         }
     }
 
@@ -658,5 +726,95 @@ mod tests {
             received.try_iter().collect::<Vec<_>>(),
             [(200, 3), (304, 0), (204, 0), (500, 0)]
         );
+    }
+}
+
+#[cfg(test)]
+fn test_state_readers() -> (tempfile::TempDir, StateReaders) {
+    use std::path::Path;
+
+    let lib = std::env::var_os("AGENTPACK_RUST_DB").expect("run with cargo t");
+    let library = libraries::open_test_lib(Path::new(&lib), "libap_db").unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let _db = state::bootstrap::open(home.path(), &library).unwrap();
+    let path = home.path().join("state.db");
+    let readers = StateReaders::start(move || {
+        let library = libraries::open_test_lib(Path::new(&lib), "libap_db")?;
+        state::open_plain_read_only(&library, &path)
+    }).unwrap();
+    (home, readers)
+}
+
+#[cfg(test)]
+#[test]
+fn a_delayed_state_read_leaves_another_reader_available() {
+    use std::sync::mpsc;
+
+    let (_home, readers) = test_state_readers();
+    let (started, waiting) = mpsc::channel();
+    let (release, gated) = mpsc::channel();
+    let (done, finished) = mpsc::channel();
+    let timeout = Duration::from_secs(1);
+    readers.0.try_send(Box::new(move |db| {
+        let db = db.unwrap();
+        started.send(()).unwrap();
+        if gated.recv().is_err() { return; }
+        done.send(integer_query(db, b"SELECT count(*) FROM sessions", &[]).unwrap()).unwrap();
+    })).ok().unwrap();
+    waiting.recv_timeout(timeout).unwrap();
+    let (reply, other) = mpsc::channel();
+    readers.0.try_send(Box::new(move |db| {
+        reply.send(integer_query(db.unwrap(), b"SELECT count(*) FROM crew_threads", &[]).unwrap()).unwrap();
+    })).ok().unwrap();
+    let result = other.recv_timeout(timeout);
+    release.send(()).unwrap();
+    assert_eq!(finished.recv_timeout(timeout).unwrap(), Some(0));
+    assert_eq!(result.unwrap(), Some(0));
+}
+
+#[cfg(test)]
+#[test]
+fn terminal_probes_leave_state_readers_available() {
+    use std::sync::{atomic::AtomicUsize, mpsc, Mutex};
+
+    let (_home, readers) = test_state_readers();
+    let active = Arc::new(AtomicUsize::new(0));
+    let (release, gate) = mpsc::channel::<()>();
+    let gate = Arc::new(Mutex::new(gate));
+    let (started, starts) = mpsc::channel();
+    let (done, finished) = mpsc::channel();
+    let timeout = Duration::from_secs(1);
+    let list = || {
+        let (active, gate, started, done) = (active.clone(), gate.clone(), started.clone(), done.clone());
+        readers.0.try_send(Box::new(move |db| {
+            db.unwrap();
+            saved_sessions::probe_list(&active, &Mutex::default(), move |probe| {
+                if probe {
+                    let _ = started.send(());
+                    let _ = gate.lock().unwrap().recv();
+                }
+                let _ = done.send(probe);
+            });
+        })).ok().unwrap();
+    };
+    for _ in 0..3 {
+        list();
+    }
+    for _ in 0..3 {
+        starts.recv_timeout(timeout).unwrap();
+    }
+    let (reply, other) = mpsc::channel();
+    readers.0.try_send(Box::new(move |db| {
+        let _ = reply.send(integer_query(db.unwrap(), b"SELECT count(*) FROM crew_threads", &[]).unwrap());
+    })).ok().unwrap();
+    assert_eq!(other.recv_timeout(timeout).expect("state read while all three terminal probes are gated"), Some(0));
+
+    list();
+    starts.recv_timeout(timeout).unwrap();
+    list();
+    assert!(!finished.recv_timeout(timeout).expect("unprobed reply while all four terminal slots are busy"));
+    drop(release);
+    for _ in 0..4 {
+        assert!(finished.recv_timeout(timeout).unwrap());
     }
 }

@@ -1708,10 +1708,10 @@ fn a_chat_opened_before_draws_its_cached_rows_in_the_first_frame_after_the_click
         "fixture@example.test".into(),
     ).unwrap();
     let mut store = Store::default();
-    store.cached_chats.push(CachedChat {
-        node: "desk".into(), session: "chat".into(),
-        rows: vec![Row { id: 1, kind: Kind::User, text: "Cached question".into(), ..Row::default() }],
-    });
+    store.cached_chats.push(CachedChat::new(
+        "desk".into(), "chat".into(),
+        vec![Row { id: 1, kind: Kind::User, text: "Cached question".into(), ..Row::default() }],
+    ));
     let route = app_ui::parse("/sessions/desk/chat").unwrap();
     let mut app = app_ui::AppUi::new(route.clone());
     let mut ui = Ui::new(&pxui::UiDesc::DEFAULT).unwrap();
@@ -1719,7 +1719,7 @@ fn a_chat_opened_before_draws_its_cached_rows_in_the_first_frame_after_the_click
     let images = Images::default();
     let mut view = LiveView::default();
     // The click: selection, then one frame.
-    assert!(runtime.select(&mut ui, Some(("desk", "chat"))));
+    assert!(runtime.select(&mut ui, &mut store, Some(("desk", "chat"))));
     view.select(runtime.selected.as_ref());
     view.prepare(&store, &mut runtime, &route, 0.0);
     ui.frame(&FrameIn::new(900.0, 600.0), &mut |ui| {

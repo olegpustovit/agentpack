@@ -1815,7 +1815,7 @@ impl Runtime {
         }
     }
 
-    pub fn select(&mut self, ui: &mut Ui, chat: Option<(&str, &str)>) -> bool {
+    pub fn select(&mut self, ui: &mut Ui, store: &mut Store, chat: Option<(&str, &str)>) -> bool {
         let current = self
             .selected
             .as_ref()
@@ -1823,6 +1823,15 @@ impl Runtime {
         if current == chat {
             return false;
         }
+        let cached = &mut store.cached_chats;
+        if let Some(old) = cached.iter_mut().find(|old| current == Some((old.node.as_ref(), old.session.as_ref()))) {
+            old.measure();
+        }
+        let incoming = cached.iter().position(|old| chat == Some((old.node.as_ref(), old.session.as_ref())));
+        if let Some(index) = incoming {
+            cached[..=index].rotate_right(1);
+        }
+        CachedChat::trim(cached, incoming.is_some());
         self.chat = None;
         self.reset_chat_reads();
         self.selected = chat.map(|(node, session)| ChatKey {
@@ -2781,13 +2790,9 @@ impl Runtime {
                 None => {
                     store.cached_chats.insert(
                         0,
-                        CachedChat {
-                            node: key.node.clone(),
-                            session: key.session.clone(),
-                            rows: Vec::with_capacity(256),
-                        },
+                        CachedChat::new(key.node.clone(), key.session.clone(), Vec::with_capacity(256)),
                     );
-                    store.cached_chats.truncate(5);
+                    CachedChat::trim(&mut store.cached_chats, true);
                     &mut store.cached_chats[0].rows
                 }
             };
@@ -3025,10 +3030,11 @@ fn runtime_forks_chat_text_only_when_selecting_a_chat() {
         crate::startup::Ready { client, storage, sessions: None },
         "fixture@example.test".into(),
     ).unwrap();
+    let mut store = Store::default();
     assert!(runtime.chat_text.is_none());
-    assert!(!runtime.select(&mut ui, None));
+    assert!(!runtime.select(&mut ui, &mut store, None));
     assert!(runtime.chat_text.is_none());
-    assert!(runtime.select(&mut ui, Some(("fixture", "chat"))));
+    assert!(runtime.select(&mut ui, &mut store, Some(("fixture", "chat"))));
     assert!(runtime.chat_text.is_some());
 }
 
@@ -3061,7 +3067,7 @@ fn new_chat_shows_prompt_composer_and_progress_before_the_owner_registers_it() {
     let route = app.shell().route.clone();
     let mut ui = Ui::new(&pxui::UiDesc::DEFAULT).unwrap();
     ui.set_a11y(true);
-    assert!(live.select(&mut ui, Some(("desk", &row.id))));
+    assert!(live.select(&mut ui, &mut store, Some(("desk", &row.id))));
     assert!(live.chat_open == ChatOpen::WaitingForStart);
     live.starting[0].preserve(&mut store.sessions);
     live.open_registered_chat();

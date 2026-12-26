@@ -172,16 +172,12 @@ fn show<'a>(
     })
 }
 
-pub(in super::super) fn list(
-    g: &mut Gateway,
-    request: &mut Request,
-    call: &Call,
-) -> Result<Reply, Failure> {
-    let home = g.archive.home;
-    if *request.method() == Method::Post {
-        return respond(save(g.db, request, call, home, None).map(Some));
-    }
-    read(g.db, call, |db, account| {
+pub(in super::super) fn create(g: &mut Gateway, request: &mut Request, call: &Call) -> Result<Reply, Failure> {
+    respond(save(g.db, request, call, g.archive.home, None).map(Some))
+}
+
+pub(in super::super) fn list(db: &mut Handle, home: &std::path::Path, call: &Call) -> Result<Reply, Failure> {
+    read(db, call, |db, account| {
         #[derive(Serialize)]
         struct List<'a> {
             agents: Vec<Shown<'a>>,

@@ -955,7 +955,7 @@ impl App {
             }
             _ => None,
         };
-        let session_changed = runtime.select(&mut self.ui, selected);
+        let session_changed = runtime.select(&mut self.ui, &mut self.store, selected);
         if session_changed {
             self.live_view.select(runtime.selected.as_ref());
             self.redraw = true;

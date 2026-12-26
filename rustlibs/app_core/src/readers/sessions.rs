@@ -108,9 +108,26 @@ pub struct Checkout {
     pub sessions: u64,
 }
 
+#[derive(Deserialize)]
+struct SessionList {
+    sessions: Vec<Session>,
+    crew: Vec<Session>,
+}
+
 impl Client {
     pub fn sessions(&mut self) -> Result<Vec<SessionRow>, Error> {
         self.sessions_on(None)
+    }
+
+    pub fn sessions_with_crew(&mut self) -> Result<(Vec<SessionRow>, Option<Vec<SessionRow>>), Error> {
+        let rows = |sessions: Vec<Session>| sessions.into_iter().map(SessionRow::from).collect();
+        let body = self.read("/api/sessions?include_crew=1", None, Timeout::Default)?;
+        if body.bytes.iter().find(|byte| !byte.is_ascii_whitespace()) == Some(&b'{') {
+            let list: SessionList = super::decode(body)?;
+            return Ok((rows(list.sessions), Some(rows(list.crew))));
+        }
+        let sessions: Option<Vec<Session>> = super::decode(body)?;
+        Ok((rows(sessions.unwrap_or_default()), None))
     }
 
     pub fn sessions_on(&mut self, node: Option<&str>) -> Result<Vec<SessionRow>, Error> {

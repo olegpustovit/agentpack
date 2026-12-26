@@ -20,6 +20,8 @@ const VERSION: u8 = 2;
 const MAX_VIEWS: usize = 256;
 const MAX_VIEW_BYTES: usize = 2 * 1024 * 1024;
 const MAX_SNAPSHOT: u64 = 16 * 1024 * 1024;
+const MAX_RECENT_CHATS: usize = 30;
+const MAX_CHAT_BYTES: usize = 8 * 1024 * 1024;
 
 struct SnapshotWriter<W>(W, usize);
 
@@ -198,6 +200,47 @@ pub struct CachedChat {
     pub node: Box<str>,
     pub session: Box<str>,
     pub rows: Vec<Row>,
+    #[serde(skip)]
+    bytes: usize,
+}
+
+impl CachedChat {
+    pub fn new(node: Box<str>, session: Box<str>, rows: Vec<Row>) -> Self {
+        let mut chat = Self { node, session, rows, bytes: 0 };
+        chat.measure();
+        chat
+    }
+
+    pub fn checkpoint(node: &str, session: &str, rows: &[Row]) -> Option<Self> {
+        let bytes = size_of::<Self>() + node.len() + session.len() + size_of_val(rows)
+            + rows.iter().map(Row::heap_bytes).sum::<usize>();
+        (bytes <= MAX_CHAT_BYTES).then(|| Self {
+            node: node.into(), session: session.into(), rows: rows.to_vec(), bytes,
+        })
+    }
+
+    pub fn measure(&mut self) {
+        self.bytes = size_of::<Self>() + self.node.len() + self.session.len()
+            + self.rows.capacity() * size_of::<Row>()
+            + self.rows.iter().map(Row::heap_bytes).sum::<usize>();
+    }
+
+    pub fn trim(chats: &mut Vec<Self>, active: bool) {
+        let mut bytes = 0;
+        let mut remaining = MAX_RECENT_CHATS;
+        let mut active = active;
+        chats.retain(|chat| {
+            // Live history stays visible until the user leaves the chat, even if it is too large to keep.
+            if std::mem::take(&mut active) {
+                remaining -= 1;
+                return true;
+            }
+            if remaining == 0 || bytes + chat.bytes > MAX_CHAT_BYTES { return false; }
+            bytes += chat.bytes;
+            remaining -= 1;
+            true
+        });
+    }
 }
 
 #[derive(Clone)]
@@ -262,7 +305,7 @@ impl Cache {
         if bytes.len() as u64 > MAX_SNAPSHOT {
             return Err(io::ErrorKind::InvalidData.into());
         }
-        let snapshot: Snapshot = serde_json::from_slice(&bytes)?;
+        let mut snapshot: Snapshot = serde_json::from_slice(&bytes)?;
         if snapshot.version != VERSION
             || snapshot.build != self.build
             || snapshot.gateway != self.gateway
@@ -270,6 +313,8 @@ impl Cache {
         {
             return Ok(Snapshot::default());
         }
+        for chat in &mut snapshot.chats { chat.measure(); }
+        CachedChat::trim(&mut snapshot.chats, false);
         Ok(snapshot)
     }
 
@@ -363,11 +408,7 @@ fn snapshot_restores_300_sessions_and_five_chats_and_throttles_writes() {
         .collect();
     let mut chats: Vec<_> = sessions[..6]
         .iter()
-        .map(|session| CachedChat {
-            node: "desk".into(),
-            session: session.id.clone(),
-            rows: Vec::new(),
-        })
+        .map(|session| CachedChat::new("desk".into(), session.id.clone(), Vec::new()))
         .collect();
     let now = Instant::now();
     assert_eq!(cache.write(now, &sessions, &chats, &Views::default()).unwrap(), None);
@@ -448,4 +489,26 @@ fn saved_views_are_bounded_and_keep_only_display_data() {
     let data = std::str::from_utf8(&bytes).unwrap();
     assert!(!data.contains("private-value") && !data.contains("private-command"));
     assert!(data.contains("preview"));
+}
+
+#[cfg(test)]
+#[test]
+fn recent_chats_keep_thirty_and_evict_by_allocated_bytes() {
+    let mut chats: Vec<_> = (0..31).map(|id| {
+        CachedChat::new("desk".into(), id.to_string().into(), Vec::new())
+    }).collect();
+    CachedChat::trim(&mut chats, false);
+    assert_eq!(chats.len(), 30);
+    assert_eq!(&*chats.last().unwrap().session, "29");
+
+    chats.truncate(3);
+    for chat in &mut chats {
+        chat.rows.push(Row { text: String::with_capacity(MAX_CHAT_BYTES / 2), ..Row::default() });
+        chat.measure();
+    }
+    CachedChat::trim(&mut chats, true);
+    assert_eq!(chats.iter().map(|chat| chat.session.as_ref()).collect::<Vec<_>>(), ["0", "1"]);
+    chats[0].rows[0].text.reserve_exact(MAX_CHAT_BYTES);
+    chats[0].measure();
+    assert!(CachedChat::checkpoint("desk", "0", &chats[0].rows).is_none());
 }
