@@ -165,7 +165,7 @@ fn reap(
     let filter = "archived_at=0 AND node_id=(SELECT node_id FROM local_node WHERE id=1)
  AND ((ended_at>0 AND transport='acp' AND (conversation_state<>'idle' OR subagents<>'' OR waiting<>'' OR json_extract(state,'$.running') OR ended_at>?2))
  OR (ended_at=0 AND closed_at>0)
- OR (ended_at=0 AND last_used<?1 AND (transport<>'acp' OR conversation_state='starting')))";
+ OR (ended_at=0 AND last_used<?1))";
     let window = 10 * 60 * 1_000_000_000;
     let found = match rows(
         db,
@@ -200,12 +200,17 @@ fn reap(
                 continue;
             }
             if !sessions.starting(&row.id) && !worker_path(home, &row.id).exists() {
-                if let Err(e) = fail_interrupted_start(
-                    db,
-                    logs,
-                    &row,
-                    "Startup was interrupted before the agent connected. Send a message to try again.",
-                ) {
+                let settled = if row.conversation_state == "starting" {
+                    fail_interrupted_start(
+                        db,
+                        logs,
+                        &row,
+                        "Startup was interrupted before the agent connected. Send a message to try again.",
+                    )
+                } else {
+                    end_abandoned(db, home, &row.id, now)
+                };
+                if let Err(e) = settled {
                     failures.push(e);
                 }
             }
@@ -907,6 +912,50 @@ fn reap_unpublished(
             &integer(last_used),
         ],
     )
+}
+
+// A worker that failed took its endpoint with it but could not end its row. The next pass settles
+// the ended chat like any other whose worker died.
+fn end_abandoned(db: &mut Handle, home: &Path, id: &str, now: i64) -> Result<(), String> {
+    let claim = worker_path(home, id).with_file_name("acp.lock");
+    // Still held: the worker is on its way in or out.
+    if claim.exists() && lifecycle::open_lock(&claim, true)?.try_lock().is_err() {
+        return Ok(());
+    }
+    execute(
+        db,
+        DB_EXEC,
+        &[
+            b"UPDATE sessions SET ended_at=? WHERE id=? AND ended_at=0 AND node_id=(SELECT node_id FROM local_node WHERE id=1)",
+            &integer(now),
+            &text_param(id),
+        ],
+    )
+}
+
+#[cfg(test)]
+#[test]
+fn a_chat_whose_worker_left_without_a_word_ends_once_its_lock_is_free() {
+    let Some(path) = std::env::var_os("AGENTPACK_RUST_DB") else {
+        return;
+    };
+    let home = tempfile::tempdir().unwrap();
+    let lib = libraries::open_test_lib(Path::new(&path), "libap_db").unwrap();
+    let mut db = crate::state::bootstrap::open(home.path(), &lib).unwrap();
+    execute(&mut db, DB_EXEC, &[b"INSERT INTO local_node(id,node_id) VALUES(1,'here') ON CONFLICT(id) DO UPDATE SET node_id='here';
+        INSERT INTO sessions(id,node_id,transport,conversation_state) VALUES('chat','here','acp','working')"]).unwrap();
+    let ended = |db: &mut Handle| {
+        integer_query(db, b"SELECT ended_at FROM sessions", &[]).unwrap()
+    };
+    let claim = worker_path(home.path(), "chat").with_file_name("acp.lock");
+    std::fs::create_dir_all(claim.parent().unwrap()).unwrap();
+    let held = std::fs::File::create(claim).unwrap();
+    held.lock().unwrap();
+    end_abandoned(&mut db, home.path(), "chat", 7).unwrap();
+    assert_eq!(ended(&mut db), Some(0));
+    drop(held);
+    end_abandoned(&mut db, home.path(), "chat", 7).unwrap();
+    assert_eq!(ended(&mut db), Some(7));
 }
 
 // failInterruptedStart and failStart: a notice in the chat, then the row ends.

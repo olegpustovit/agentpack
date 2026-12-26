@@ -2,7 +2,7 @@ use super::{io_error, write_rendered, Error};
 use crate::{cli::definition::mcp::pinned_argument, launch::mcp::Spec};
 use serde_json::{json, Value};
 use std::{
-    env, fs,
+    fs,
     path::{Path, PathBuf},
 };
 
