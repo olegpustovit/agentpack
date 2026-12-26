@@ -253,7 +253,7 @@ impl Chat<'_> {
         // A sender may have read the endpoint just before it went.
         // shortcut: one slower than this to connect gets an error; hold prompt.lock across
         // every send if that ever shows up in the logs.
-        let grace = after.min(Duration::from_secs(1));
+        let grace = after.min(Duration::from_millis(200));
         if let Some(request) = self.endpoint.server.recv_timeout(grace)? {
             self.endpoint.publish()?;
             drop(lock);
