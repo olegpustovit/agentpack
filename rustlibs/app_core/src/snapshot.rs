@@ -8,7 +8,7 @@ use crate::readers::{
     sessions::Project,
     system_panes::Connection,
 };
-use crate::store::{Gateway, SessionRow};
+use crate::store::{ConfigSetting, Gateway, SessionRow};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io::{self, Read};
@@ -73,6 +73,7 @@ pub enum View {
     Found(Box<str>, Vec<Project>),
     Harnesses(Box<str>, Vec<AgentAccount>),
     Choice(Box<str>, StartOptions),
+    Options(Box<str>, StartOptions, Vec<ConfigSetting>),
     Project(Target, ProjectData),
 }
 
@@ -100,6 +101,7 @@ impl Views {
         self.0.retain(|(prior, _)| !match (prior, &view) {
             (Machines(_), Machines(_)) | (Choice(..), Choice(..)) => true,
             (Recent(a, _), Recent(b, _)) | (Found(a, _), Found(b, _)) | (Harnesses(a, _), Harnesses(b, _)) => a == b,
+            (Options(a, target, _), Options(b, next, _)) => a == b && target == next,
             (Project(a, part), Project(b, next)) => a == b && std::mem::discriminant(part) == std::mem::discriminant(next),
             _ => false,
         });
@@ -159,7 +161,7 @@ impl View {
                 }
                 _ => {}
             },
-            Self::Choice(..) => {}
+            Self::Choice(..) | Self::Options(..) => {}
         }
         self
     }

@@ -1004,7 +1004,11 @@ impl App {
                 self.store = Store::default();
                 self.live_view.clear();
                 self.crew_view.clear();
-                self.app.shell_mut().sessions_changed();
+                let shell = self.app.shell_mut();
+                shell.new_sheet.reset();
+                shell.new_sheet.sync(&shell.route);
+                shell.project.connect();
+                shell.sessions_changed();
             }
             if let Some((setup, status, mut ready)) = ready {
                 let route = connection.destination.take().unwrap_or_else(|| self.app.shell().route.clone());

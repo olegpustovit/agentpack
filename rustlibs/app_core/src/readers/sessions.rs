@@ -59,6 +59,7 @@ pub struct Project {
     pub project_origin: Option<Box<str>>,
     pub folder_id: Box<str>,
     pub available: bool,
+    pub details_deferred: bool,
     pub unavailable_reason: Box<str>,
     pub error: Box<str>,
     pub pack: Option<Pack>,

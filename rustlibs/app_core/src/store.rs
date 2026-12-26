@@ -370,6 +370,7 @@ pub enum RequestFieldKind {
     Choices(Vec<RequestOption>),
 }
 
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
 pub struct ConfigSetting {
     pub name: Box<str>,
     pub id: Box<str>,
@@ -377,7 +378,7 @@ pub struct ConfigSetting {
     pub kind: ConfigKind,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Deserialize, serde::Serialize)]
 pub enum ConfigRole {
     Permissions,
     Model,
@@ -385,6 +386,7 @@ pub enum ConfigRole {
     Other,
 }
 
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
 pub enum ConfigKind {
     Toggle(bool),
     Choice {
@@ -393,6 +395,7 @@ pub enum ConfigKind {
     },
 }
 
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
 pub struct ConfigChoice {
     pub id: Box<str>,
     pub name: Box<str>,

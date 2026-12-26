@@ -11,6 +11,7 @@ use app_core::readers::{
     sessions::{Checkout, Project},
     system_panes::GitIdentity,
 };
+use app_core::snapshot::View;
 use app_core::store::{ConfigKind, ConfigSetting, Store};
 use pxui::ui::{Node, Size};
 use pxui::{
@@ -36,8 +37,7 @@ pub enum Read {
     Browse(Box<str>),
     CreateFolder { parent: Box<str>, name: Box<str> },
     Found,
-    /// Every project of another machine, to find by name.
-    Elsewhere(Box<str>),
+    Details(Box<str>),
     Github(github::Request),
     Packages(packages::Read),
     Options(StartOptions),
@@ -52,7 +52,7 @@ pub enum Data {
     Browse(FolderPage),
     CreatedFolder(FolderPage),
     Found(Vec<Project>),
-    Elsewhere(Vec<Project>),
+    Details(Option<Project>),
     Github(github::Data),
     Packages(packages::Data),
     /// What the agent offers in this folder, its commands, and who commits there.
@@ -85,10 +85,34 @@ impl Ident {
 
     /// Its repository says so; its name does where one of them has none.
     fn is(&self, row: &Project) -> bool {
-        match (&self.origin, &row.project_origin) {
-            (Some(own), Some(other)) => own.eq_ignore_ascii_case(other),
-            _ => self.name == row.name,
-        }
+        same_project(&self.name, self.origin.as_deref(), row)
+    }
+}
+
+fn same_project(name: &str, origin: Option<&str>, row: &Project) -> bool {
+    match (origin, row.project_origin.as_deref()) {
+        (Some(own), Some(other)) => own.eq_ignore_ascii_case(other),
+        _ => name == &*row.name,
+    }
+}
+
+#[derive(Default)]
+struct ProjectLists {
+    recent: Vec<Project>,
+    found: Vec<Project>,
+    recent_done: bool,
+    found_done: bool,
+    recent_error: Option<Error>,
+    found_error: Option<Error>,
+}
+
+impl ProjectLists {
+    fn rows(&self) -> impl Iterator<Item = &Project> + Clone {
+        self.recent.iter().chain(&self.found)
+    }
+
+    fn row(&self, index: usize) -> &Project {
+        if index < self.recent.len() { &self.recent[index] } else { &self.found[index - self.recent.len()] }
     }
 }
 
@@ -124,14 +148,18 @@ pub struct NewSheet {
     resume_only: bool,
     mode: Box<str>,
     identity: Option<Box<str>>,
-    recent: Vec<Project>,
-    found: Vec<Project>,
-    found_loaded: bool,
+    projects: ProjectLists,
+    lists_asked: Vec<Box<str>>,
+    restored: bool,
+    saved_choice: Option<(Box<str>, StartOptions)>,
+    details_of: Box<str>,
+    details_loading: bool,
+    checkout_detail: Option<Project>,
     placed: Option<Box<str>>,
     /// The project chosen before the machine changed, until this one's copy is found.
     wanted: Option<Ident>,
     /// The projects of the other machines, and those not on this one: machine and row.
-    others: Vec<(Box<str>, Vec<Project>)>,
+    others: Vec<(Box<str>, ProjectLists)>,
     elsewhere: Vec<(usize, usize)>,
     folder: Option<FolderPage>,
     /// The folder last asked for, as typed, and whether `folder` is it.
@@ -143,10 +171,13 @@ pub struct NewSheet {
     browse_node: Option<Box<str>>,
     folder_field: Option<pxui::Handle>,
     agents: Vec<AgentAccount>,
-    agents_error: Option<Error>,
+    agents_errors: std::collections::BTreeMap<Box<str>, Error>,
     agents_loaded: bool,
     /// Each machine's harnesses as last read, shown at once while they are read again.
-    agents_known: Vec<(Box<str>, Vec<AgentAccount>, Vec<GitIdentity>)>,
+    agents_known: Vec<(Box<str>, Vec<AgentAccount>)>,
+    agents_pending: Vec<Box<str>>,
+    lists_pending: Vec<Box<str>>,
+    identities_requested: bool,
     /// The machines asked for their harnesses since the sheet opened.
     agents_asked: Vec<Box<str>>,
     identities: Vec<GitIdentity>,
@@ -156,6 +187,9 @@ pub struct NewSheet {
     option_target: Option<StartOptions>,
     options: Vec<ConfigSetting>,
     options_need_update: bool,
+    refresh_options: bool,
+    options_loading: bool,
+    options_error: Option<Error>,
     commands: Vec<Command>,
     files: Vec<Box<str>>,
     /// The folder "files" is of.
@@ -308,10 +342,15 @@ impl NewSheet {
     }
 
     pub fn sync(&mut self, route: &Route) {
+        let was_open = self.open;
         self.open = matches!(route, Route::Sessions { filters } | Route::Session { filters, .. } if filters.new);
         if !self.open {
             self.panel = false;
             self.agents_asked.clear();
+            self.lists_asked.clear();
+            self.identities_requested = false;
+        } else if !was_open {
+            self.refresh_options = true;
         }
     }
 
@@ -327,7 +366,7 @@ impl NewSheet {
         self.terminal = launch == Launch::Terminal;
         (self.resuming, self.resume) = (false, None);
         if launch == Launch::Worktree {
-            if self.node.is_empty() || self.source == Source::Github { self.choose_machine(LOCAL); }
+            if self.source == Source::Github { self.choose_machine(LOCAL); }
             self.checkout = "new".into();
         } else if self.checkout.as_ref() == "new" {
             self.checkout = "".into();
@@ -339,7 +378,6 @@ impl NewSheet {
         *self = Self {
             generation,
             attachment_target: self.attachment_target.wrapping_add(1),
-            agents_known: std::mem::take(&mut self.agents_known),
             ..Self::default()
         };
     }
@@ -390,69 +428,170 @@ impl NewSheet {
         std::mem::take(&mut self.dismissed)
     }
 
-    /// The next machine to ask for its harnesses: this one, then the others. Apart from `next_read`, so no other read replaces it.
+    pub fn restore(&mut self, store: &Store) {
+        if !self.open || self.restored { return; }
+        self.restored = true;
+        let choice = store.views.iter().find_map(|view| match view {
+            View::Choice(node, target) => Some((node, target)),
+            _ => None,
+        });
+        let starting = self.node.is_empty();
+        if starting { self.node = choice.map_or(LOCAL, |(node, _)| node).into(); }
+        for view in store.views.iter() {
+            match view {
+                View::Harnesses(node, agents) => self.agents_known.push((node.clone(), agents.clone())),
+                View::Recent(node, rows) if &**node != LOCAL || store.projects.is_empty() => {
+                    self.lists_for(node).recent.clone_from(rows);
+                }
+                View::Found(node, rows) => self.lists_for(node).found.clone_from(rows),
+                _ => {}
+            }
+        }
+        if !store.projects.is_empty() { self.lists_for(LOCAL).recent.clone_from(&store.projects); }
+        self.show_agents();
+        if starting {
+            self.path.push_str("~/");
+            if let Some((node, target)) = choice {
+                let worktree = self.checkout.as_ref() == "new";
+                self.pick_project(target.directory.clone());
+                if worktree { self.checkout = "new".into(); }
+                self.harness.clone_from(&target.harness);
+                self.mode.clone_from(&target.mode);
+                if !self.mode.is_empty() && !self.modes.contains(&self.mode) { self.modes.push(self.mode.clone()); }
+                self.picked_agent = true;
+                self.saved_choice = Some((node.clone(), target.clone()));
+            }
+        }
+        self.defaults_from_projects();
+        if !self.directory().is_empty() && !self.options_current() {
+            self.restore_options(store);
+            self.refresh_options = true;
+        }
+    }
+
+    pub fn save_choice(&mut self, save: impl FnOnce(View) -> bool) {
+        if self.source == Source::Github || self.node.is_empty() || self.directory().is_empty() || self.harness.is_empty()
+            || self.saved_choice.as_ref().is_some_and(|(node, target)| *node == self.node && self.matches_options(target)) {
+            return;
+        }
+        let target = self.start_options();
+        if save(View::Choice(self.node.clone(), target.clone())) { self.saved_choice = Some((self.node.clone(), target)); }
+    }
+
+    fn machines<'a>(&'a self, store: &'a Store) -> impl Iterator<Item = &'a str> {
+        std::iter::once(&*self.node).filter(|node| !node.is_empty()).chain([LOCAL]).chain(store.gateways.iter().map(|row| &*row.id))
+    }
+
     pub fn next_agents(&mut self, store: &Store) -> Option<Box<str>> {
-        if !self.open || self.node.is_empty() { return None; }
-        let node: Box<str> = std::iter::once(&*self.node).chain([LOCAL]).chain(store.gateways.iter().filter(|row| row.online).map(|row| &*row.id))
-            .find(|id| self.agents_asked.iter().all(|asked| **asked != **id))?.into();
+        if !self.open { return None; }
+        let node: Box<str> = self.machines(store).find(|id| self.agents_asked.iter().chain(&self.agents_pending).all(|asked| &**asked != *id))?.into();
         self.agents_asked.push(node.clone());
+        self.agents_pending.push(node.clone());
         Some(node)
     }
 
-    pub fn finish_agents(&mut self, node: &str, agents: Result<Vec<AgentAccount>, Error>, identities: Vec<GitIdentity>) {
+    pub fn next_lists(&mut self, store: &Store) -> Option<Box<str>> {
+        if !self.open { return None; }
+        let node: Box<str> = self.machines(store).find(|id| self.lists_asked.iter().chain(&self.lists_pending).all(|asked| &**asked != *id))?.into();
+        self.lists_asked.push(node.clone());
+        self.lists_pending.push(node.clone());
+        let lists = self.lists_for(&node);
+        (lists.recent_done, lists.found_done) = (false, false);
+        Some(node)
+    }
+
+    pub fn needs_identities(&self) -> bool { self.open && !self.identities_requested }
+
+    pub fn requested_identities(&mut self) { self.identities_requested = true; }
+
+    pub fn finish_identities(&mut self, identities: Vec<GitIdentity>) { self.identities = identities; }
+
+    pub fn finish_agents(&mut self, node: &str, agents: Result<Vec<AgentAccount>, Error>) {
+        self.agents_pending.retain(|pending| &**pending != node);
+        if !self.agents_asked.iter().any(|asked| &**asked == node) { self.agents_asked.push(node.into()); }
         match agents {
             Ok(agents) => {
-                self.agents_known.retain(|(known, ..)| **known != *node);
-                self.agents_known.push((node.into(), agents, identities));
-                if *self.node == *node { self.show_agents(); }
+                self.agents_errors.remove(node);
+                self.agents_known.retain(|(known, ..)| &**known != node);
+                self.agents_known.push((node.into(), agents));
+                if &*self.node == node { self.show_agents(); }
             }
-            Err(error) if *self.node == *node && self.agents.is_empty() => (self.agents_loaded, self.agents_error) = (true, Some(error)),
-            Err(_) => {}
+            Err(error) => { self.agents_errors.insert(node.into(), error); }
         }
     }
 
     fn show_agents(&mut self) {
-        let Some((_, agents, identities)) = self.agents_known.iter().find(|(node, ..)| *node == self.node) else {
-            // It failed while another machine was chosen, or was never asked.
-            self.agents_asked.retain(|asked| *asked != self.node);
-            return;
-        };
-        (self.agents, self.identities) = (agents.clone(), identities.clone());
-        (self.agents_loaded, self.agents_error) = (true, None);
-        let mut installed = self.agents.iter().filter(|agent| agent.installed);
-        if !(self.picked_agent && self.agents.is_empty()) && !installed.clone().any(|agent| agent.harness == self.harness) {
-            self.harness = installed.next().map_or_else(|| "claude".into(), |agent| agent.harness.clone());
+        let Some((_, agents)) = self.agents_known.iter().find(|(node, ..)| *node == self.node) else { return; };
+        self.agents.clone_from(agents);
+        self.agents_loaded = true;
+        if self.harness.is_empty() {
+            self.harness = self.agents.iter().find(|agent| agent.installed).map_or_else(|| "claude".into(), |agent| agent.harness.clone());
         }
     }
 
+    fn lists_for(&mut self, node: &str) -> &mut ProjectLists {
+        if &*self.node == node { return &mut self.projects; }
+        let index = self.others.iter().position(|(known, _)| &**known == node).unwrap_or_else(|| {
+            self.others.push((node.into(), ProjectLists::default()));
+            self.others.len() - 1
+        });
+        &mut self.others[index].1
+    }
+
+    pub fn finish_lists(&mut self, node: &str, read: Read, result: Result<Data, Error>) {
+        let lists = self.lists_for(node);
+        match (read, result) {
+            (Read::Recent, result) => {
+                lists.recent_done = true;
+                lists.recent_error = match result {
+                    Ok(Data::Recent(rows)) => { lists.recent = rows; None }
+                    Ok(_) => Some(ErrorKind::InvalidResponse.into()),
+                    Err(error) => Some(error),
+                };
+            }
+            (Read::Found, result) => {
+                lists.found_done = true;
+                lists.found_error = match result {
+                    Ok(Data::Found(rows)) => { lists.found = rows; None }
+                    Ok(_) => Some(ErrorKind::InvalidResponse.into()),
+                    Err(error) => Some(error),
+                };
+            }
+            _ => return,
+        }
+        if lists.recent_done && lists.found_done {
+            self.lists_pending.retain(|pending| &**pending != node);
+            if !self.lists_asked.iter().any(|asked| &**asked == node) { self.lists_asked.push(node.into()); }
+        }
+        if let Some(row) = self.projects.rows().find(|row| row.directory == self.directory) {
+            add_modes(&mut self.modes, row);
+        }
+        self.defaults_from_projects();
+    }
+
     pub fn next_read(&mut self, store: &Store) -> Option<(u64, Box<str>, Read)> {
-        if !self.open {
-            return None;
-        }
-        if self.node.is_empty() {
-            self.choose_machine(LOCAL);
-        }
-        // This machine's folders are known already, and reading them again can take seconds.
-        if &*self.node == LOCAL && matches!(self.read, Some(Read::Recent)) && !store.projects.is_empty() {
-            (self.read, self.reading) = (None, false);
-            self.show_recent(store.projects.clone());
-        }
+        if !self.open { return None; }
+        self.restore(store);
         if self.read.is_none() {
             if let Some(read) = self.packages.take_read() {
                 self.queue(Read::Packages(read));
             }
         }
+        if self.read.is_none() && !self.reading && !self.directory().is_empty() && self.source != Source::Github
+            && &*self.details_of != self.directory()
+            && (self.checkout.as_ref() == "new" || self.checkouts().iter().any(|row| row.branch.is_none())
+                || self.projects().any(|row| row.directory == self.directory && row.details_deferred))
+        {
+            self.details_of = self.directory().into();
+            self.queue(Read::Details(self.details_of.clone()));
+        }
         if self.read.is_none() && !self.reading && !self.terminal && !self.directory().is_empty()
             && self.agents.iter().any(|agent| agent.installed && agent.harness == self.harness)
-            && !self.options_current()
+            && (!self.options_current() || self.refresh_options)
         {
-            let target = StartOptions { directory: self.directory().into(), harness: self.harness.clone(), mode: self.mode.clone() };
-            self.options.clear();
-            self.commands.clear();
-            self.options_need_update = false;
-            self.option_picks.clear();
-            self.option_target = Some(target.clone());
-            self.queue(Read::Options(target));
+            if !self.options_current() { self.restore_options(store); }
+            self.refresh_options = false;
+            self.queue(Read::Options(self.start_options()));
         }
         if self.read.is_none() && !self.reading && !self.terminal && self.source != Source::Github && self.options_current() && self.past_target != self.option_target {
             self.past_target = self.option_target.clone();
@@ -465,19 +604,6 @@ impl NewSheet {
                 self.files_of = folder.into();
                 self.files.clear();
                 self.queue(Read::Files(self.files_of.clone()));
-            }
-        }
-        // The rest of the machine's projects, for the list to find by name.
-        if self.read.is_none() && !self.reading && !self.searching && !self.found_loaded && self.agents_loaded {
-            self.generation = self.generation.wrapping_add(1);
-            (self.read, self.searching) = (Some(Read::Found), true);
-        }
-        if self.read.is_none() && !self.reading && !self.searching && self.found_loaded {
-            let next = std::iter::once(LOCAL).chain(store.gateways.iter().filter(|row| row.online).map(|row| &*row.id))
-                .find(|id| *id != &*self.node && self.others.iter().all(|(node, _)| **node != **id));
-            if let Some(node) = next {
-                self.generation = self.generation.wrapping_add(1);
-                (self.read, self.searching) = (Some(Read::Elsewhere(node.into())), true);
             }
         }
         self.read.take().map(|read| {
@@ -520,9 +646,16 @@ impl NewSheet {
             return;
         }
         self.reading = false;
+        self.options_loading = false;
+        self.details_loading = false;
         let searching = std::mem::take(&mut self.searching);
         match result {
-            Ok(Data::Recent(projects)) => self.show_recent(projects),
+            Ok(Data::Recent(projects)) => { self.projects.recent = projects; self.defaults_from_projects(); },
+            Ok(Data::Found(rows)) => { self.projects.found = rows; self.defaults_from_projects(); },
+            Ok(Data::Details(row)) => {
+                if let Some(row) = &row { add_modes(&mut self.modes, row); }
+                self.checkout_detail = row;
+            }
             Ok(Data::Browse(page)) => self.browsed(page),
             Ok(Data::CreatedFolder(page)) => {
                 let directory = page.path.clone();
@@ -533,14 +666,6 @@ impl NewSheet {
                 self.panel = false;
                 self.pick_browsed_folder(directory);
             }
-            Ok(Data::Found(rows)) => {
-                self.found = rows;
-                self.finish_found();
-            }
-            Ok(Data::Elsewhere(rows)) => if let Read::Elsewhere(node) = read {
-                self.others.push((node, rows));
-                self.index_elsewhere();
-            },
             Ok(Data::Github(data)) => {
                 if let Some(request) = self.github.apply(data) {
                     self.queue(Read::Github(request));
@@ -553,29 +678,24 @@ impl NewSheet {
             Ok(Data::Packages(data)) => self.packages.apply(data),
             Ok(Data::Options(options, commands, git)) => {
                 (self.git, self.commands) = (git, commands);
-                self.options = options;
+                if self.option_picks.is_empty() { self.options = options; }
                 self.options_need_update = false;
             }
             Ok(Data::Past(rows)) => self.past = rows,
             Ok(Data::Files(files)) => self.files = files,
             Err(_) if matches!(read, Read::Files(_)) => {}
             Err(error) if matches!(read, Read::Past(_)) => self.past_failed = Some(error),
-            Err(_) if searching => match read {
-                Read::Found => self.finish_found(),
-                // Asked once: a machine that does not answer leaves the rest to be found.
-                Read::Elsewhere(node) => self.others.push((node, Vec::new())),
-                _ => {}
-            },
-            Err(error) if matches!(read, Read::Options(_)) && error.kind == ErrorKind::NeedsUpdate => {
-                self.options_need_update = true;
+            Err(_) if searching => {}
+            Err(error) if matches!(read, Read::Options(_)) => {
+                self.options_need_update = error.kind == ErrorKind::NeedsUpdate && self.options.is_empty();
+                self.options_error = Some(error);
             }
             Err(error) => self.failed_read = Some((read, error)),
         }
     }
 
     /// Offers these folders and starts in the one asked for, else the last one used with the agent it had.
-    fn show_recent(&mut self, projects: Vec<Project>) {
-        self.recent = projects;
+    fn defaults_from_projects(&mut self) {
         self.index_elsewhere();
         if !self.directory.is_empty() || self.source != Source::Recent { return; }
         let folder = |project: &Project| project.directory.clone();
@@ -586,7 +706,7 @@ impl NewSheet {
                 if copy.is_none() { return self.bring(); }
                 copy
             }
-            None => self.recent.iter().find(|project| project.available).map(folder),
+            None => self.projects.recent.iter().find(|project| project.available).map(folder),
         };
         match folder {
             Some(folder) => {
@@ -601,11 +721,12 @@ impl NewSheet {
     }
 
     /// This machine's projects a chat can start in.
-    fn projects(&self) -> impl Iterator<Item = &Project> + Clone { self.recent.iter().chain(&self.found).filter(|row| row.available) }
+    fn projects(&self) -> impl Iterator<Item = &Project> + Clone { self.projects.rows().filter(|row| row.available) }
 
     /// The machine has no copy of the wanted project: clones it from GitHub, else a folder has to be chosen.
     fn bring(&mut self) {
-        if !self.found_loaded { return; }
+        if !self.projects.recent_done || !self.projects.found_done
+            || self.projects.recent_error.is_some() || self.projects.found_error.is_some() { return; }
         let origin = self.wanted.as_ref().and_then(|wanted| wanted.origin.as_deref()?.strip_prefix("github.com/")?.split_once('/'));
         match origin.map(|(owner, name)| self.github.clone_of(owner, name)) {
             Some(request) => { self.source = Source::Github; self.queue(Read::Github(request)); }
@@ -613,24 +734,23 @@ impl NewSheet {
         }
     }
 
-    fn finish_found(&mut self) {
-        self.found_loaded = true;
-        let recent = std::mem::take(&mut self.recent);
-        self.show_recent(recent);
-    }
-
     fn index_elsewhere(&mut self) {
-        let mut found: Vec<(usize, usize)> = Vec::new();
-        for (machine, (_, rows)) in self.others.iter().enumerate() {
-            for (i, row) in rows.iter().enumerate().filter(|(_, row)| row.available) {
-                let ident = Ident::of(row);
-                if !self.projects().any(|own| ident.is(own)) && !found.iter().any(|&(machine, i)| ident.is(&self.others[machine].1[i])) { found.push((machine, i)); }
+        self.elsewhere.clear();
+        for (machine, (_, lists)) in self.others.iter().enumerate() {
+            for (i, row) in lists.rows().enumerate().filter(|(_, row)| row.available) {
+                let same = |other: &Project| same_project(&row.name, row.project_origin.as_deref(), other);
+                if !self.projects().any(same) && !self.elsewhere.iter().any(|&(machine, i)| same(self.others[machine].1.row(i))) {
+                    self.elsewhere.push((machine, i));
+                }
             }
         }
-        self.elsewhere = found;
     }
 
     fn queue(&mut self, read: Read) {
+        if self.options_loading && !matches!(read, Read::Options(_)) { self.refresh_options = true; }
+        self.options_loading = matches!(read, Read::Options(_));
+        self.details_loading = matches!(read, Read::Details(_));
+        if self.options_loading { self.options_error = None; }
         self.generation = self.generation.wrapping_add(1);
         self.read = Some(read);
         self.failed_read = None;
@@ -650,16 +770,15 @@ impl NewSheet {
     fn choose_machine(&mut self, node: &str) {
         let chosen = if self.source == Source::Github { self.github.chosen() } else { self.projects().find(|row| row.directory == self.directory).map(Ident::of) };
         self.wanted = chosen.or(self.wanted.take()).filter(|_| self.placed.is_none());
-        let mut left = std::mem::take(&mut self.recent);
-        left.append(&mut self.found);
-        if self.found_loaded { self.others.push((std::mem::replace(&mut self.node, node.into()), left)); } else { self.node = node.into(); }
-        let known = self.others.iter().position(|(other, _)| **other == *node).map(|i| self.others.swap_remove(i).1);
-        self.found_loaded = known.as_ref().is_some_and(|rows| !rows.is_empty());
+        if &*self.node != node {
+            let known = self.others.iter().position(|(other, _)| &**other == node).map(|i| self.others.remove(i).1);
+            let previous = std::mem::replace(&mut self.node, node.into());
+            let previous_lists = std::mem::replace(&mut self.projects, known.unwrap_or_default());
+            if !previous.is_empty() { self.others.push((previous, previous_lists)); }
+        }
         self.failed_read = None;
         self.agents.clear();
         self.agents_loaded = false;
-        self.agents_error = None;
-        self.identities.clear();
         if self.browse_node.take().is_none_or(|browse_node| &*browse_node != node) { self.folder = None; }
         (self.asked, self.listed) = ("".into(), false);
         self.new_folder = None;
@@ -678,11 +797,12 @@ impl NewSheet {
         self.path.push_str("~/");
         self.source = Source::Recent;
         self.show_agents();
-        self.queue(Read::Recent);
-        if self.found_loaded {
-            (self.read, self.reading) = (None, false);
-            self.show_recent(known.unwrap_or_default());
-        }
+        self.generation = self.generation.wrapping_add(1);
+        (self.read, self.reading, self.searching, self.options_loading) = (None, false, false, false);
+        self.details_of = "".into();
+        self.details_loading = false;
+        self.checkout_detail = None;
+        self.defaults_from_projects();
     }
 
     fn pick_browsed_folder(&mut self, directory: Box<str>) {
@@ -695,35 +815,19 @@ impl NewSheet {
         }
         (self.identity, self.git) = (None, None);
         self.directory = directory;
+        self.option_target = None;
+        self.details_of = "".into();
+        self.details_loading = false;
+        self.checkout_detail = None;
         self.wanted = None;
         self.checkout = "".into();
         self.carry = true;
-        let project = self
-            .recent
-            .iter()
-            .chain(&self.found)
+        let project = self.projects.rows()
             .chain(self.folder.iter().filter_map(|page| page.row.as_ref()))
             .find(|row| row.directory == self.directory);
         self.modes.clear();
         self.modes.push("default".into());
-        if let Some(project) = project {
-            let launches = project
-                .launches
-                .iter()
-                .flatten()
-                .map(|item| item.mode.as_ref());
-            for name in project
-                .modes
-                .iter()
-                .flatten()
-                .map(|mode| mode.name.as_ref())
-                .chain(launches)
-            {
-                if !name.is_empty() && !self.modes.iter().any(|mode| &**mode == name) {
-                    self.modes.push(name.into());
-                }
-            }
-        }
+        if let Some(project) = project { add_modes(&mut self.modes, project); }
         let launch = project.and_then(|project| {
             project
                 .launches
@@ -765,19 +869,35 @@ impl NewSheet {
         }
     }
 
+    fn start_options(&self) -> StartOptions {
+        StartOptions { directory: self.directory().into(), harness: self.harness.clone(), mode: self.mode.clone() }
+    }
+
+    fn matches_options(&self, target: &StartOptions) -> bool {
+        target.directory.as_ref() == self.directory() && target.harness == self.harness && target.mode == self.mode
+    }
+
     fn options_current(&self) -> bool {
-        self.option_target.as_ref().is_some_and(|target| {
-            target.directory.as_ref() == self.directory() && target.harness == self.harness && target.mode == self.mode
-        })
+        self.option_target.as_ref().is_some_and(|target| self.matches_options(target))
+    }
+
+    fn restore_options(&mut self, store: &Store) {
+        let target = self.start_options();
+        self.options = store.views.iter().find_map(|view| match view {
+            View::Options(node, options_for, options) if *node == self.node && *options_for == target => Some(options.clone()),
+            _ => None,
+        }).unwrap_or_default();
+        self.option_target = Some(target);
+        self.options_need_update = false;
+        self.options_error = None;
+        self.commands.clear();
+        self.option_picks.clear();
     }
 
     fn checkouts(&self) -> &[Checkout] {
-        self.recent
-            .iter()
-            .chain(&self.found)
-            .chain(self.folder.iter().filter_map(|page| page.row.as_ref()))
-            .find(|row| row.directory.as_ref() == self.directory())
-            .and_then(|row| row.checkouts.as_deref())
+        self.checkout_detail.iter().chain(self.folder.iter().filter_map(|page| page.row.as_ref())).chain(self.projects.rows())
+            .filter(|row| row.directory.as_ref() == self.directory())
+            .find_map(|row| row.checkouts.as_deref())
             .unwrap_or_default()
     }
 
@@ -900,6 +1020,7 @@ impl NewSheet {
     /// The new chat, a page in the main pane (web `new-session-sheet.tsx`).
     pub fn draw(&mut self, ui: &mut Ui, store: &Store, crew: &Crew) -> bool {
         if !self.open { return false; }
+        self.restore(store);
         let mut dirty = false;
         kit::page(ui, "new-session", |ui| dirty |= self.draw_page(ui, store, crew));
         dirty
@@ -913,17 +1034,31 @@ impl NewSheet {
             if !kit::phone() { ui.row(kit::FIT.padding(Edges::ZERO.t(4.0)), |ui| if kit::quiet(ui, "cancel-start", "Close").clicked { self.dismissed = true; dirty = true; }); }
         });
         ui.row(Node::row().w(Size::Grow).wrap().gap(4.0).padding(Edges::ZERO.t(17.0)), |ui| dirty |= self.draw_sentence(ui, store, &mut picking));
+        if !self.terminal && !self.directory().is_empty() && !self.options_current() {
+            self.restore_options(store);
+            self.refresh_options = true;
+        }
         dirty |= self.draw_source(ui, store, picking.anchor());
         dirty |= self.draw_failed_read(ui);
-        if let Some(error) = &self.agents_error {
-            let message = if error.kind == ErrorKind::NeedsUpdate { "This machine’s gateway needs an update to check its harnesses." }
+        if let Some(error) = self.projects.recent_error.as_ref().or(self.projects.found_error.as_ref()) {
+            let message = if self.projects.rows().next().is_some() { "Couldn’t refresh folders. Showing saved folders." }
+                else if error.kind == ErrorKind::NeedsUpdate { "Folders · Needs update" }
+                else { "Couldn’t load folders" };
+            ui.label(message, *META);
+        } else if self.lists_asked.iter().any(|node| *node == self.node) && (!self.projects.recent_done || !self.projects.found_done) {
+            ui.label("Refreshing folders", *META);
+        }
+        if let Some(error) = self.agents_errors.get(&self.node) {
+            let message = if self.agents_loaded { "Couldn’t refresh harnesses. Showing saved harnesses." }
+                else if error.kind == ErrorKind::NeedsUpdate { "This machine’s gateway needs an update to check its harnesses." }
                 else { "Couldn’t check which harnesses are installed on this machine." };
             if kit::banner(ui, "harness-load", kit::Tone::Warn, message, "Retry") {
-                self.agents_loaded = false;
-                self.agents_error = None;
+                self.agents_errors.remove(&self.node);
                 self.agents_asked.retain(|asked| *asked != self.node);
                 dirty = true;
             }
+        } else if self.agents_pending.iter().any(|node| *node == self.node) {
+            ui.label(if self.agents_loaded { "Refreshing harnesses" } else { "Loading harnesses" }, *META);
         }
         if !self.terminal { dirty |= self.draw_message(ui, store, crew); }
         let packages = self.show_packages(store);
@@ -982,7 +1117,7 @@ impl NewSheet {
         let (picked, place, repo, found) = {
             let open = self.projects();
             let current = open.clone().position(|row| row.directory == self.directory);
-            let elsewhere = self.elsewhere.iter().map(|&(machine, i)| (&*self.others[machine].0, &self.others[machine].1[i]));
+            let elsewhere = self.elsewhere.iter().map(|&(machine, i)| (&*self.others[machine].0, self.others[machine].1.row(i)));
             let machine = |node: &str| store.gateways.iter().find(|row| *row.id == *node).map_or(own, |row| &*row.name);
             let count = open.clone().count() + self.elsewhere.len();
             let known = |repo: &str| open.clone().chain(elsewhere.clone().map(|(_, row)| row)).filter_map(|row| row.project_origin.as_deref()?.strip_prefix("github.com/")).any(|origin| origin.eq_ignore_ascii_case(repo));
@@ -1009,7 +1144,7 @@ impl NewSheet {
             dirty = true;
         }
         ui.label("on", PLAIN);
-        let machines: SmallVec<[(&str, &str); 64]> = std::iter::once((LOCAL, own)).chain(store.gateways.iter().filter(|row| row.online).map(|row| (&*row.id, &*row.name))).collect();
+        let machines: SmallVec<[(&str, &str); 64]> = std::iter::once((LOCAL, own)).chain(store.gateways.iter().map(|row| (&*row.id, &*row.name))).collect();
         let current = machines.iter().position(|(id, _)| *id == &*self.node).or_else(|| store.gateways.iter().all(|row| row.id != self.node).then_some(0));
         let machine = current.map_or_else(|| store.gateways.iter().find(|row| row.id == self.node).map_or(own, |row| &*row.name), |index| machines[index].1);
         if machines.len() == 1 { ui.label(machine, PLAIN.color(kit::TEXT)); }
@@ -1023,7 +1158,7 @@ impl NewSheet {
         let roster = self.harness_roster();
         let current = roster.iter().position(|(id, _)| *id == self.harness.as_ref());
         let foot = [if self.terminal { "Open as a chat instead" } else { "Open in a terminal instead" }];
-        let missing = if self.agents_error.is_some() { "Couldn’t check" }
+        let missing = if self.agents_errors.contains_key(&self.node) { "Couldn’t check" }
             else if self.agents_loaded { "Not installed" } else { "Checking…" };
         let items = roster.iter().map(|&(harness, installed)| Choice {
             look: Some(Look::mascot(harness)),
@@ -1051,7 +1186,7 @@ impl NewSheet {
 
     fn project_name(&self) -> Option<&str> {
         if self.directory.is_empty() { return None; }
-        self.recent.iter().chain(&self.found).find(|row| row.directory == self.directory).map(|row| &*row.name)
+        self.projects.rows().find(|row| row.directory == self.directory).map(|row| &*row.name)
             .or_else(|| self.directory.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next())
     }
 
@@ -1071,7 +1206,7 @@ impl NewSheet {
         if matches!(read, Read::Browse(_)) && self.panel { return false; }
         if matches!(error.kind, ErrorKind::NeedsUpdate) { ui.label("Needs update", *META); return false; }
         let message = match read {
-            Read::Options(_) => "Couldn't load agent options",
+            Read::Details(_) => "Couldn’t load checkout details",
             Read::Github(_) => "Couldn't load GitHub",
             Read::CreateFolder { .. } => "Couldn't create folder",
             Read::Packages(packages::Read::Catalog(_)) => "Couldn't reach the catalog",
@@ -1200,7 +1335,7 @@ impl NewSheet {
         }
         let Some(page) = self.folder.as_ref().filter(|_| self.listed) else { return dirty; };
         let (_, typed) = split_path(&self.path);
-        let recent = self.browse_node.as_ref().map_or(self.recent.as_slice(), |node| self.others.iter().find(|(known, _)| known == node).map_or(&[], |(_, rows)| rows.as_slice()));
+        let recent = self.browse_node.as_ref().map_or(self.projects.recent.as_slice(), |node| self.others.iter().find(|(known, _)| known == node).map_or(&[], |(_, lists)| lists.recent.as_slice()));
         let shown = || folder_entries(page, typed, self.show_hidden);
         let current = usize::from(typed.is_empty());
         let count = current + shown().count();
@@ -1271,7 +1406,7 @@ impl NewSheet {
         let mut dirty = false;
         if !self.terminal && self.options_current() {
             if self.options_need_update { ui.label("Needs update", *META); }
-            else if !self.options.is_empty() {
+            if !self.options.is_empty() {
                 let picks = &self.option_picks;
                 let options = &self.options;
                 let pending = |setting: &ConfigSetting| {
@@ -1285,10 +1420,18 @@ impl NewSheet {
                 }
             }
         }
+        if !self.terminal && self.options_current() {
+            if self.options_loading {
+                ui.label("Refreshing agent options", *META);
+            } else if self.options_error.is_some() && !self.options_need_update {
+                let message = if self.options.is_empty() { "Couldn’t load agent options" } else { "Couldn’t refresh agent options. Showing saved options." };
+                ui.label(message, *META);
+                if kit::word(ui, "retry-agent-options", "Retry").clicked { self.refresh_options = true; dirty = true; }
+            }
+        }
         if self.modes.len() > 1 {
-            let name = |mode: &'_ str| if mode == "default" { "Default mode".to_owned() } else { mode.to_owned() };
-            let names: Vec<_> = self.modes.iter().map(|mode| name(mode)).collect();
-            if let Some(index) = picker_foot(ui, "start-mode", picking, "Mode", &name(&self.mode), quiet, names.iter().map(|name| Choice::new(name)), self.modes.iter().position(|mode| *mode == self.mode), &[]) {
+            fn mode_name(mode: &str) -> &str { if mode == "default" { "Default mode" } else { mode } }
+            if let Some(index) = picker_foot(ui, "start-mode", picking, "Mode", mode_name(&self.mode), quiet, self.modes.iter().map(|name| Choice::new(mode_name(name))), self.modes.iter().position(|mode| *mode == self.mode), &[]) {
                 self.mode = self.modes[index].clone();
                 dirty = true;
             }
@@ -1311,7 +1454,7 @@ impl NewSheet {
         if !self.identities.is_empty() && !self.resuming {
             let inherited = self.git.as_ref().and_then(CommitsAs::current).map_or("machine", |row| &*row.label);
             let current = self.identity.as_ref().and_then(|id| self.identities.iter().find(|row| row.id == *id));
-            let value = format!("Git: {}", current.map_or(inherited, |row| &*row.label));
+            let value = text!("Git: {}", current.map_or(inherited, |row| &*row.label));
             if let Some(anchor) = crate::settings::ledger::popup(ui, "start-identity", "Git identity", &value, Size::Fit, kit::TEXT) { self.git_menu = Some(anchor); }
             if let Some(anchor) = self.git_menu {
                 let items: Vec<_> = std::iter::once(format!("Git: {inherited}")).chain(self.identities.iter().map(|row| format!("Git: {}", row.label))).collect();
@@ -1358,6 +1501,7 @@ impl NewSheet {
     fn draw_worktree(&mut self, ui: &mut Ui) -> bool {
         if self.source == Source::Github || self.checkout.as_ref() != "new" { return false; }
         let Some(base) = self.worktree_base() else {
+            if self.details_loading { ui.label("Loading checkout details", *META); return false; }
             ui.label("Choose a Git checkout to create a worktree.", META.grow().wrap());
             if kit::word(ui, "choose-worktree-base", "Choose checkout").clicked { self.checkout = "".into(); return true; }
             return false;
@@ -1372,6 +1516,13 @@ impl NewSheet {
         });
         if clicked { self.carry = !self.carry; }
         clicked
+    }
+}
+
+fn add_modes(modes: &mut Vec<Box<str>>, project: &Project) {
+    let launches = project.launches.iter().flatten().map(|launch| &launch.mode);
+    for name in project.modes.iter().flatten().map(|mode| &mode.name).chain(launches) {
+        if !name.is_empty() && !modes.contains(name) { modes.push(name.clone()); }
     }
 }
 
@@ -1468,7 +1619,6 @@ pub fn fixture() -> NewSheet {
             installed: true,
             ..AgentAccount::default()
         }]),
-        Vec::new(),
     );
     sheet.finish_read(
         sheet.generation,
@@ -1513,6 +1663,35 @@ fn new_session_model_and_reasoning_are_scoped_to_the_launch_target() {
     sheet.start = true;
     assert!(sheet.take_start().unwrap().1.config.is_none());
     assert!(matches!(sheet.next_read(&Store::default()), Some((_, _, Read::Options(target))) if target.mode.as_ref() == "review"));
+}
+
+#[test]
+fn saved_new_session_draws_on_the_first_frame_and_refresh_keeps_the_choice() {
+    use pxui::{FrameIn, Role, testing};
+    let seed = fixture();
+    let mut store = Store::default();
+    store.gateways.push(app_core::store::Gateway { id: "desk".into(), name: "Saved Mac".into(), online: true, ..Default::default() });
+    let target = seed.start_options();
+    store.views.remember(View::Recent("desk".into(), seed.projects.recent));
+    store.views.remember(View::Harnesses("desk".into(), seed.agents));
+    store.views.remember(View::Options("desk".into(), target.clone(), seed.options));
+    store.views.remember(View::Choice("desk".into(), target));
+    let mut sheet = NewSheet { open: true, ..Default::default() };
+    let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
+    ui.set_a11y(true);
+    ui.frame(&FrameIn::new(900.0, 700.0), &mut |ui| { sheet.draw(ui, &store, &Crew::default()); }).unwrap();
+    for name in ["Project: Agentpack", "Machine: Saved Mac", "Harness: Codex", "Auto, normal effort"] {
+        assert!(testing::find(&ui, Role::Button, name).is_some(), "{name}");
+    }
+    sheet.option_picks.push((0, 1));
+    let (generation, _, read) = sheet.next_read(&store).unwrap();
+    assert!(matches!(read, Read::Options(_)));
+    sheet.finish_lists("desk", Read::Recent, Ok(Data::Recent(Vec::new())));
+    sheet.finish_agents("desk", Ok(Vec::new()));
+    sheet.finish_read(generation, read, Ok(Data::Options(Vec::new(), Vec::new(), None)));
+    assert_eq!((&*sheet.node, sheet.directory(), &*sheet.harness), ("desk", "/work/agentpack", "codex"));
+    sheet.start = true;
+    assert_eq!(sheet.take_start().unwrap().1.config.unwrap()["model"].as_str(), Some("Fixture model"));
 }
 
 #[test]
@@ -1636,7 +1815,7 @@ fn a_resumed_chat_goes_on_in_its_folder() {
 pub fn worktree_fixture() -> NewSheet {
     let mut sheet = fixture();
     sheet.checkout = "new".into();
-    sheet.recent[0].checkouts = Some(vec![Checkout {
+    sheet.projects.recent[0].checkouts = Some(vec![Checkout {
         directory: sheet.directory.clone(), kind: "checkout".into(),
         branch: Some("main".into()), dirty: Some(1), ..Default::default()
     }]);
@@ -1668,7 +1847,7 @@ fn new_session_reviews_the_worktree_base_and_requires_a_known_checkout() {
     assert!(sheet.start_enabled(&store));
     sheet.start = true;
     assert_eq!(sheet.take_start().unwrap().1.worktree.as_ref(), "new");
-    sheet.recent[0].checkouts = None;
+    sheet.projects.recent[0].checkouts = None;
     ui.frame(&frame, &mut |ui| { sheet.draw(ui, &store, &Crew::default()); }).unwrap();
     assert!(testing::find(&ui, Role::Button, "Choose checkout").is_some());
     assert!(!sheet.start_enabled(&store));
@@ -1690,10 +1869,7 @@ fn new_session_folder_navigation_keeps_the_owning_machine_and_ignores_stale_read
         Ok(Data::Browse(FolderPage::default())),
     );
     assert!(sheet.folder.is_none());
-    assert_eq!(
-        sheet.next_read(&Store::default()).unwrap().1.as_ref(),
-        "remote"
-    );
+    assert_eq!(sheet.next_lists(&Store::default()).as_deref(), Some("remote"));
     assert_eq!(join_folder("/", "work").as_ref(), "/work");
     assert_eq!(join_folder("C:\\work", "test").as_ref(), "C:\\work\\test");
 }
@@ -1824,7 +2000,7 @@ fn the_harness_picker_shows_missing_harnesses_and_only_selects_installed_ones() 
 
     let mut sheet = browse_fixture();
     let installed = |id: &str| AgentAccount { harness: id.into(), installed: true, ..AgentAccount::default() };
-    sheet.agents = vec![installed("codex"), installed("omp")];
+    sheet.finish_agents(LOCAL, Ok(vec![installed("codex"), installed("omp")]));
     sheet.finish_read(sheet.generation, Read::CreateFolder { parent: "/work/agentpack".into(), name: "Engager".into() },
         Ok(Data::CreatedFolder(FolderPage { path: "/work/agentpack/Engager".into(), ..Default::default() })));
     assert_eq!(sheet.project_name(), Some("Engager"));
@@ -1870,13 +2046,14 @@ fn the_harness_picker_shows_missing_harnesses_and_only_selects_installed_ones() 
         let row = ui.a11y_nodes().iter().find(|row| row.is_role(Role::ListItem) && ui.a11y_name_of(row) == label).unwrap();
         assert_eq!(row.states & A11yStates::ENABLED.bits(), 0, "{label}");
     }
-    sheet.finish_agents("other", Err(ErrorKind::Unreachable.into()), Vec::new());
+    sheet.finish_agents("other", Err(ErrorKind::Unreachable.into()));
     frame(&mut ui, &mut sheet, &[]);
     assert!(testing::find(&ui, Role::ListItem, "Claude").is_some());
     assert!(testing::find(&ui, Role::Label, "Couldn’t check which harnesses are installed on this machine.").is_some());
     assert!(testing::find(&ui, Role::Button, "Retry").is_some());
-    sheet.finish_agents("other", Ok(vec![installed("claude")]), Vec::new());
-    assert_eq!(&*sheet.harness, "claude");
+    sheet.finish_agents("other", Ok(vec![installed("claude")]));
+    assert_eq!(&*sheet.harness, "omp");
+    assert!(!sheet.start_enabled(&store));
 }
 
 #[cfg(test)]
@@ -1890,20 +2067,15 @@ fn agents_show_before_the_folders_and_the_last_launch_then_chooses() {
         ..Project::default()
     };
     let mut sheet = NewSheet { open: true, ..NewSheet::default() };
-    let (generation, _, read) = sheet.next_read(&Store::default()).unwrap();
-    assert!(matches!(read, Read::Recent));
+    sheet.restore(&Store::default());
+    assert_eq!(sheet.next_lists(&Store::default()).as_deref(), Some(LOCAL));
     assert_eq!(sheet.next_agents(&Store::default()).as_deref(), Some(LOCAL));
-    sheet.finish_agents(LOCAL, Ok(vec![agent("claude"), agent("codex")]), Vec::new());
-    assert!(&*sheet.harness == "claude" && sheet.reading, "the folders are still on their way");
-    sheet.finish_read(generation, Read::Recent, Ok(Data::Recent(vec![project.clone()])));
-    assert!(&*sheet.harness == "codex" && !sheet.reading);
-    // An agent chosen by hand stays, and this machine's known folders need no reading.
-    let store = Store { projects: vec![project], ..Store::default() };
-    sheet.choose_machine(LOCAL);
-    let (_, _, read) = sheet.next_read(&store).unwrap();
-    assert!(!matches!(read, Read::Recent) && &*sheet.directory == "/work/agentpack" && &*sheet.harness == "codex");
+    sheet.finish_agents(LOCAL, Ok(vec![agent("claude"), agent("codex")]));
+    assert!(&*sheet.harness == "claude" && sheet.directory.is_empty(), "the folders are still on their way");
+    sheet.finish_lists(LOCAL, Read::Recent, Ok(Data::Recent(vec![project.clone()])));
+    assert_eq!((&*sheet.directory, &*sheet.harness), ("/work/agentpack", "codex"));
     (sheet.harness, sheet.picked_agent) = ("claude".into(), true);
-    sheet.finish_agents(LOCAL, Ok(vec![agent("claude"), agent("codex")]), Vec::new());
+    sheet.finish_agents(LOCAL, Ok(vec![agent("claude"), agent("codex")]));
     assert!(&*sheet.harness == "claude");
 }
 
@@ -1921,23 +2093,19 @@ fn harnesses_show_at_once_on_every_machine_whatever_else_is_read() {
     assert!(sheet.next_agents(&store).is_none(), "each once");
     // The project is not there, so it is cloned; that request must not cost the harnesses.
     sheet.wanted = Some(Ident { name: "viewer".into(), origin: Some("github.com/me/viewer".into()) });
-    sheet.others.push(("fedora".into(), vec![Project { name: "other".into(), directory: "/f/other".into(), available: true, ..Project::default() }]));
+    sheet.others.push(("fedora".into(), ProjectLists {
+        recent: vec![Project { name: "other".into(), directory: "/f/other".into(), available: true, ..Project::default() }],
+        recent_done: true, found_done: true, ..Default::default()
+    }));
     sheet.choose_machine("fedora");
     assert!(matches!(sheet.read, Some(Read::Github(_))) && !sheet.agents_loaded);
-    sheet.finish_agents("fedora", Ok(vec![agent("claude")]), Vec::new());
+    sheet.finish_agents("fedora", Ok(vec![agent("claude")]));
     assert!(claude(&sheet) && &*sheet.harness == "claude");
-    // Known from then on: the next sheet has them before any reply, and a failed read keeps them.
+    // A failed refresh keeps the installed harness available and reports the failure.
+    sheet.finish_agents("fedora", Err(ErrorKind::Unreachable.into()));
+    assert!(claude(&sheet) && sheet.agents_errors.contains_key(&sheet.node));
     sheet.reset();
-    sheet.open = true;
-    sheet.choose_machine("fedora");
-    assert!(claude(&sheet) && sheet.agents_loaded);
-    sheet.finish_agents("fedora", Err(ErrorKind::Unreachable.into()), Vec::new());
-    assert!(claude(&sheet) && sheet.agents_error.is_none());
-    // A machine that failed before it was chosen is asked again.
-    sheet.agents_asked.push("mini".into());
-    sheet.finish_agents("mini", Err(ErrorKind::Unreachable.into()), Vec::new());
-    sheet.choose_machine("mini");
-    assert_eq!(sheet.next_agents(&store).as_deref(), Some("mini"));
+    assert!(sheet.agents_known.is_empty());
 }
 
 #[cfg(test)]
@@ -1988,18 +2156,16 @@ fn browsing_opens_under_the_project_and_typing_finds_folders() {
 fn projects_never_opened_are_found_by_name() {
     let mut sheet = NewSheet { open: true, ..NewSheet::default() };
     sheet.choose_machine("remote");
-    sheet.read = None;
-    sheet.reading = false;
-    sheet.finish_agents("remote", Ok(vec![AgentAccount { harness: "claude".into(), installed: true, ..AgentAccount::default() }]), Vec::new());
-    let (generation, _, read) = sheet.next_read(&Store::default()).unwrap();
-    assert!(matches!(read, Read::Found) && !sheet.reading, "nothing waits for it");
-    sheet.finish_read(generation, read, Err(ErrorKind::Unreachable.into()));
-    assert!(sheet.failed_read.is_none());
-    // The other machines come last, each asked once.
-    let (generation, _, read) = sheet.next_read(&Store::default()).unwrap();
-    assert!(matches!(&read, Read::Elsewhere(node) if &**node == LOCAL) && !sheet.reading);
-    sheet.finish_read(generation, read, Err(ErrorKind::Unreachable.into()));
-    assert!(sheet.failed_read.is_none() && sheet.next_read(&Store::default()).is_none());
+    let store = Store::default();
+    assert_eq!(sheet.next_lists(&store).as_deref(), Some("remote"));
+    assert_eq!(sheet.next_lists(&store).as_deref(), Some(LOCAL));
+    assert!(sheet.next_lists(&store).is_none());
+    sheet.finish_lists(LOCAL, Read::Found, Ok(Data::Found(vec![Project {
+        name: "Discovered".into(), directory: "/discovered".into(), available: true, ..Default::default()
+    }])));
+    assert_eq!(sheet.elsewhere.len(), 1, "the remote requests have yet to finish");
+    sheet.finish_lists("remote", Read::Recent, Err(ErrorKind::Unreachable.into()));
+    assert!(sheet.projects.recent_error.is_some());
 }
 
 #[cfg(test)]
@@ -2014,17 +2180,19 @@ fn another_machine_keeps_the_project_and_the_list_finds_every_machines() {
     // Answers what the sheet reads until it has nothing left to ask, and returns the last GitHub request.
     let settle = |sheet: &mut NewSheet, mini: &[Project]| {
         let mut asked = None;
-        while let Some((generation, node, read)) = sheet.next_read(&store) {
-            while let Some(node) = sheet.next_agents(&store) { sheet.finish_agents(&node, Ok(vec![agent()]), Vec::new()); }
-            let rows = |node: &str| match node {
+        sheet.restore(&store);
+        while let Some(node) = sheet.next_agents(&store) { sheet.finish_agents(&node, Ok(vec![agent()])); }
+        while let Some(node) = sheet.next_lists(&store) {
+            let rows = match &*node {
                 "fedora" => vec![project("other", "/f/other", None), project("Viewer", "/f/code-viewer", Some("github.com/Me/viewer"))],
                 "mini" => mini.to_vec(),
                 _ => vec![project("viewer", "/a/viewer", viewer), project("notes", "/a/notes", None)],
             };
+            sheet.finish_lists(&node, Read::Recent, Ok(Data::Recent(rows)));
+            sheet.finish_lists(&node, Read::Found, Ok(Data::Found(Vec::new())));
+        }
+        while let Some((generation, _, read)) = sheet.next_read(&store) {
             let data = match &read {
-                Read::Recent => Data::Recent(rows(&node)),
-                Read::Found => Data::Found(Vec::new()),
-                Read::Elsewhere(node) => Data::Elsewhere(rows(node)),
                 Read::Github(github::Request::Accounts) => Data::Github(github::Data::Accounts(vec![app_core::readers::github::Account { id: "1".into(), login: "me".into() }])),
                 Read::Github(request) => { asked = Some(request.clone()); break; }
                 Read::Options(_) => Data::Options(Vec::new(), Vec::new(), None),
@@ -2043,10 +2211,10 @@ fn another_machine_keeps_the_project_and_the_list_finds_every_machines() {
     settle(&mut sheet, &[]);
     assert_eq!(&*sheet.directory, "/f/code-viewer");
     sheet.choose_machine(LOCAL);
-    assert_eq!((&*sheet.directory, sheet.found_loaded), ("/a/viewer", true), "known already");
+    assert_eq!((&*sheet.directory, sheet.projects.found_done), ("/a/viewer", true), "known already");
     // No copy there: it is cloned.
     let mini = [project("tool", "/m/tool", None)];
-    sheet.others.retain(|(node, _)| &**node != "mini");
+    sheet.lists_asked.retain(|node| &**node != "mini");
     sheet.choose_machine("mini");
     let Some(github::Request::Checkout(repo)) = settle(&mut sheet, &mini) else { panic!("nothing to clone") };
     assert_eq!((&*repo.account, &*repo.owner, &*repo.name, &*repo.branch), ("1", "me", "viewer", ""));
@@ -2060,7 +2228,7 @@ fn another_machine_keeps_the_project_and_the_list_finds_every_machines() {
     // The list names the projects of the other machines, once each; choosing one moves there.
     let mut sheet = NewSheet { open: true, ..NewSheet::default() };
     settle(&mut sheet, &mini);
-    let names: Vec<_> = sheet.elsewhere.iter().map(|&(machine, i)| (&*sheet.others[machine].0, &*sheet.others[machine].1[i].name)).collect();
+    let names: Vec<_> = sheet.elsewhere.iter().map(|&(machine, i)| (&*sheet.others[machine].0, &*sheet.others[machine].1.row(i).name)).collect();
     assert_eq!(names, [("fedora", "other"), ("mini", "tool")]);
     let mut ui = doc::frames(3, &mut |ui| { sheet.draw(ui, &store, &Crew::default()); });
     for name in ["Project: viewer", "tool"] {
@@ -2112,7 +2280,7 @@ fn folder_browser_shows_hidden_git_and_recent_hints_and_switches_machines() {
 
     let store = Store { gateways: vec![Gateway { id: "peer".into(), name: "Peer".into(), online: true, ..Default::default() }], ..Default::default() };
     let mut sheet = browse_fixture();
-    sheet.recent.push(Project { directory: "/work/agentpack/docs".into(), available: true, ..Default::default() });
+    sheet.projects.recent.push(Project { directory: "/work/agentpack/docs".into(), available: true, ..Default::default() });
     sheet.folder.as_mut().unwrap().entries = vec![
         FolderEntry { name: "docs".into(), git: "main".into(), ..Default::default() },
         FolderEntry { name: ".cache".into(), hidden: true, ..Default::default() },
@@ -2136,5 +2304,5 @@ fn folder_browser_shows_hidden_git_and_recent_hints_and_switches_machines() {
     let use_folder = testing::find(&ui, Role::Button, "Use this folder").unwrap();
     testing::click(&mut ui, (use_folder.x + use_folder.w / 2.0).into(), (use_folder.y + use_folder.h / 2.0).into(), &mut |ui| { sheet.draw(ui, &store, &Crew::default()); });
     assert_eq!(&*sheet.node, "peer");
-    assert_eq!(sheet.placed.as_deref(), Some("/peer/project"));
+    assert_eq!(sheet.directory(), "/peer/project");
 }

@@ -12,6 +12,7 @@ use app_core::gateway::Gateway;
 use app_core::intents::{Id, Kind as IntentKind, Queue, id_hex};
 use app_core::notify::{Kind, Notifications, notification_rows};
 use app_core::snapshot::{CachedChat, View, Views};
+use app_ui::shell::new_session::{Data as LaunchData, Read as LaunchRead};
 use app_core::store::SessionRow;
 use std::collections::BTreeMap;
 use std::io;
@@ -64,7 +65,9 @@ pub(super) enum Command {
     ChatAgents(u64, Box<str>),
     ChatOmpRoles(u64, Box<str>),
     ChatEarlier(u64, ChatKey, u64),
-    LaunchRead(u64, Box<str>, app_ui::shell::new_session::Read),
+    LaunchRead(u64, Box<str>, LaunchRead),
+    LaunchLists(Box<str>),
+    LaunchIdentities,
     LaunchAgents(Box<str>),
     StartSession(Box<str>, app_core::readers::launch::Start, bool),
     RecoveredStartResult(Id, Box<str>, Result<SessionRow, Error>),
@@ -131,8 +134,10 @@ pub(super) enum Message {
     ChatAgents(u64, Vec<Box<str>>),
     ChatOmpRoles(u64, Vec<(&'static str, Box<str>)>),
     ChatEarlier(u64, Result<app_core::conversation::Earlier, Error>),
-    LaunchRead(u64, app_ui::shell::new_session::Read, Result<app_ui::shell::new_session::Data, Error>),
-    LaunchAgents(Box<str>, Result<Vec<app_core::readers::agents::AgentAccount>, Error>, Vec<app_core::readers::system_panes::GitIdentity>),
+    LaunchRead(u64, Box<str>, LaunchRead, Result<LaunchData, Error>),
+    LaunchList(Box<str>, LaunchRead, Result<LaunchData, Error>),
+    LaunchIdentities(Vec<app_core::readers::system_panes::GitIdentity>),
+    LaunchAgents(Box<str>, Result<Vec<app_core::readers::agents::AgentAccount>, Error>),
     StartRecorded(Box<str>),
     StartRecovered(Box<str>, app_core::readers::launch::Start),
     Started(Box<str>, Result<SessionRow, Error>),
@@ -783,13 +788,35 @@ impl Network {
             },
             Command::LaunchRead(generation, node, request) => self.beside(publish, move |client, publish| {
                 let result = crate::launch::read(client, &node, &request);
-                publish(Message::LaunchRead(generation, request, result));
+                let view = match (&request, &result) {
+                    (LaunchRead::Options(target), Ok(LaunchData::Options(options, ..))) => Some(View::Options(node.clone(), target.clone(), options.clone())),
+                    _ => None,
+                };
+                publish(Message::LaunchRead(generation, node, request, result));
+                view.map(Command::RememberView)
+            }),
+            Command::LaunchLists(node) => for request in [LaunchRead::Recent, LaunchRead::Found] {
+                let node = node.clone();
+                self.beside(publish, move |client, publish| {
+                    let result = crate::launch::read(client, &node, &request);
+                    let view = match &result {
+                        Ok(LaunchData::Recent(rows)) => Some(View::Recent(node.clone(), rows.clone())),
+                        Ok(LaunchData::Found(rows)) => Some(View::Found(node.clone(), rows.clone())),
+                        _ => None,
+                    };
+                    publish(Message::LaunchList(node, request, result));
+                    view.map(Command::RememberView)
+                });
+            },
+            Command::LaunchIdentities => self.beside(publish, move |client, publish| {
+                publish(Message::LaunchIdentities(client.start_identities().unwrap_or_default()));
                 None
             }),
             Command::LaunchAgents(node) => self.beside(publish, move |client, publish| {
                 let agents = client.agents(Some(&node), false);
-                publish(Message::LaunchAgents(node, agents, client.start_identities().unwrap_or_default()));
-                None
+                let view = agents.as_ref().ok().map(|rows| View::Harnesses(node.clone(), rows.clone()));
+                publish(Message::LaunchAgents(node, agents));
+                view.map(Command::RememberView)
             }),
             Command::StartSession(node, input, retry) => {
                 let missing = self.no_outbox();

@@ -16,7 +16,7 @@ use app_core::events::Update;
 use app_core::intents::Id;
 use app_core::notify::{Kind, SystemKind};
 use app_core::readers::session_actions::{ActionResult, SessionChange, SessionCommand};
-use app_core::snapshot::CachedChat;
+use app_core::snapshot::{CachedChat, View};
 use app_core::store::{ConfigSetting, Store};
 use app_ui::shell::Shell;
 use app_ui::{crew, settings, Route};
@@ -2658,15 +2658,23 @@ impl Runtime {
                         shell.alerts.hud_success(message, self.next_hud);
                     }
                 }
-                Message::LaunchRead(generation, request, result)
-                    if store.auth == Auth::SignedIn =>
-                {
+                Message::LaunchRead(generation, node, request, result) if store.auth == Auth::SignedIn => {
+                    use app_ui::shell::new_session::{Data, Read};
+                    if let (Read::Options(target), Ok(Data::Options(options, ..))) = (&request, &result) {
+                        store.views.remember(View::Options(node, target.clone(), options.clone()));
+                    }
                     shell.new_sheet.finish_read(generation, request, result);
                 }
-                Message::LaunchRead(..) => {}
-                Message::LaunchAgents(node, agents, identities) => if store.auth == Auth::SignedIn {
-                    shell.new_sheet.finish_agents(&node, agents, identities);
-                },
+                Message::LaunchList(node, read, result) if store.auth == Auth::SignedIn => {
+                    shell.new_sheet.finish_lists(&node, read, result);
+                }
+                Message::LaunchAgents(node, agents) if store.auth == Auth::SignedIn => {
+                    shell.new_sheet.finish_agents(&node, agents);
+                }
+                Message::LaunchIdentities(identities) if store.auth == Auth::SignedIn => {
+                    shell.new_sheet.finish_identities(identities);
+                }
+                Message::LaunchRead(..) | Message::LaunchList(..) | Message::LaunchAgents(..) | Message::LaunchIdentities(..) => {}
                 Message::StartRecovered(node, input) => {
                     let start = crate::launch::Starting::recover(node, input, shell, store);
                     let selected = self.selected.as_ref().is_some_and(|key| key.session.as_ref() == start.id());
@@ -2832,9 +2840,24 @@ impl Runtime {
         };
         shell.session_tools.select(session);
         if self.visible && store.auth == Auth::SignedIn {
+            use app_ui::shell::new_session::Read;
+            shell.new_sheet.restore(store);
+            shell.new_sheet.save_choice(|view| self.net.command(Command::RememberView(view)));
+            if shell.new_sheet.needs_identities() && self.net.command(Command::LaunchIdentities) {
+                shell.new_sheet.requested_identities();
+            }
             while let Some(node) = shell.new_sheet.next_agents(store) {
+                redraw = true;
                 if !self.net.command(Command::LaunchAgents(node.clone())) {
-                    shell.new_sheet.finish_agents(&node, Err(ErrorKind::Unreachable.into()), Vec::new());
+                    shell.new_sheet.finish_agents(&node, Err(ErrorKind::Unreachable.into()));
+                }
+            }
+            while let Some(node) = shell.new_sheet.next_lists(store) {
+                redraw = true;
+                if !self.net.command(Command::LaunchLists(node.clone())) {
+                    for read in [Read::Recent, Read::Found] {
+                        shell.new_sheet.finish_lists(&node, read, Err(ErrorKind::Unreachable.into()));
+                    }
                 }
             }
             if let Some((generation, node, request)) = shell.new_sheet.next_read(store) {
