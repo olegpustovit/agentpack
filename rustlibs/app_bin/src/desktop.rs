@@ -1394,6 +1394,7 @@ impl App {
             let sheet = &self.app.shell().new_sheet;
             let first = sheet.attached();
             runtime.request_images(if sheet.open { &first } else { view.attached() }, &self.graphics, &self.ui, open_thread(&self.app.shell().route));
+            self.redraw |= runtime.sync_outputs(&mut self.live_view.rows);
         } else if self.connection.is_some() && self.store.status.is_none() {
             self.redraw |= self.live_view.rows.finish(&self.ui);
         }

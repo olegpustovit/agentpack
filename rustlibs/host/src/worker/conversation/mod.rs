@@ -135,6 +135,7 @@ pub(super) fn run(
             crate::gateway::lifecycle::open_lock(&endpoint.dir.join("prompt.lock"), true)?;
         handoff.lock()?;
         let mut log = Log::open(db, &endpoint.id, field(&launch.session, "harness"))?;
+        log.dir = Some(endpoint.dir.clone());
         let replay = if matches!(fixture.as_str(), "1" | "2") {
             replay_fixture()?
         } else {

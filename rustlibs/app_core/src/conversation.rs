@@ -151,6 +151,8 @@ pub struct ScriptCell {
     pub error: Box<str>,
     pub running: bool,
     pub calls: Vec<(Box<str>, Row)>,
+    /// Responses shown as previews, with the part of `output` each one is.
+    pub full: Vec<(tools::Full, usize, usize)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1492,6 +1494,16 @@ pub(crate) fn offered_commands(commands: &[Value]) -> Vec<Command> {
     }).collect()
 }
 
+/// Loads the whole of a previewed output; the gateway asks the machine that ran the tool.
+pub fn full_output(client: &mut Client, node: &str, session: &str, full: &tools::Full) -> Option<tools::Loaded> {
+    let tools::Full { sha, node: ran } = full;
+    if !valid_id(session) || !valid_id(sha) || !(ran.is_empty() || valid_id(ran)) { return None; }
+    let path = format!("/api/sessions/{session}/outputs/{sha}?on={ran}");
+    let loaded = client.read(&path, Some(node), Timeout::Long).ok().and_then(|body| tools::Loaded::parse(body.bytes));
+    client.release_large_response(256 << 10);
+    loaded
+}
+
 pub fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 128
@@ -1610,6 +1622,11 @@ fn update_row(row: &mut Row, payload: &Value, text: &str, ts: i64) {
             if payload["content"].as_array().is_some_and(|content| content.iter().any(|block| block["type"] == "session" && !field(block, "sessionId").is_empty())) { row.hidden = true; }
             words = tools::output(payload);
             if !words.is_empty() { text = &words; }
+            // An update that replaces the text also says whether that text is whole.
+            let full = tools::Full::of(payload);
+            if full.is_some() || !words.is_empty() {
+                if let Some(Extra::Tool(tool)) = row.extra.as_deref_mut() { tool.full = full.map(Box::new); }
+            }
         }
         Kind::Notice if !field(payload, "compactionId").is_empty() => {
             // A compaction shows only when it fails; its status names what the agent is doing.

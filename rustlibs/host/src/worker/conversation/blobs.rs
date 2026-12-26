@@ -31,12 +31,20 @@ pub(in crate::gateway) fn digest(data: &[u8]) -> String {
 }
 
 pub(in crate::gateway) fn load(dir: &Path, reference: &str) -> Result<Vec<u8>> {
+    read(dir, reference, "")
+}
+/// Full tool output has its own names (`<sha>.out`), so it is never advertised to peers and
+/// deleting it cannot touch an image or attachment.
+pub(in crate::gateway) fn load_output(dir: &Path, sha: &str) -> Result<Vec<u8>> {
+    read(dir, sha, ".out")
+}
+fn read(dir: &Path, reference: &str, suffix: &str) -> Result<Vec<u8>> {
     let id = sha(reference.strip_prefix("sha256:").unwrap_or(reference)).ok_or(INVALID)?;
     let root = dir.join("blobs");
     if !dir.symlink_metadata()?.is_dir() || !root.symlink_metadata()?.is_dir() {
         return Err(INVALID.into());
     }
-    let path = root.join(&id);
+    let path = root.join(format!("{id}{suffix}"));
     let info = path.symlink_metadata()?;
     if !info.is_file() || info.len() > LIMIT as u64 {
         return Err(INVALID.into());
@@ -74,17 +82,7 @@ pub(in crate::gateway) fn store(dir: &Path, data: &[u8]) -> Result<String> {
         return Err(INVALID.into());
     }
     let id = digest(data);
-    let root = dir.join("blobs");
-    let mut options = fs::DirBuilder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        options.mode(0o700);
-    }
-    options.recursive(true).create(&root)?;
-    if !root.symlink_metadata()?.is_dir() {
-        return Err(INVALID.into());
-    }
+    let root = private_root(dir)?;
     let lock = File::options()
         .create(true)
         .truncate(false)
@@ -105,6 +103,142 @@ pub(in crate::gateway) fn store(dir: &Path, data: &[u8]) -> Result<String> {
     #[cfg(unix)]
     File::open(root)?.sync_all()?;
     Ok(id)
+}
+fn private_root(dir: &Path) -> Result<PathBuf> {
+    let root = dir.join("blobs");
+    let mut options = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        options.mode(0o700);
+    }
+    options.recursive(true).create(&root)?;
+    if !root.symlink_metadata()?.is_dir() {
+        return Err(INVALID.into());
+    }
+    Ok(root)
+}
+pub(in crate::gateway) fn store_output(dir: &Path, data: &[u8]) -> Result<String> {
+    if data.len() > LIMIT || !dir.symlink_metadata()?.is_dir() {
+        return Err(INVALID.into());
+    }
+    let id = digest(data);
+    let root = private_root(dir)?;
+    // No disk flush on the tool path: a file torn by a crash fails its hash and the preview stays.
+    let mut tmp = tempfile::NamedTempFile::new_in(&root)?;
+    tmp.write_all(data)?;
+    tmp.persist(root.join(format!("{id}.out")))?;
+    Ok(id)
+}
+
+/// Tool output a chat keeps in its events; more goes to a file.
+const OUTPUT: usize = 2 << 10;
+const OUTPUT_KEYS: [&str; 2] = ["rawOutput", "output"];
+
+/// The text a finished call returned. Content of any other update can be the agent's input
+/// (a plan, a helper's brief), and pictures, files and diffs are never output.
+fn returned_text(kind: &str, payload: &Value) -> bool {
+    kind == "tool_call_update"
+        && payload.get("rawInput").is_none()
+        && matches!(field(payload, "status"), "completed" | "failed")
+}
+
+fn text_block(block: &Value) -> bool {
+    block["type"] == "content" && block["content"]["type"] == "text" && block["content"]["text"].is_string()
+}
+
+/// For a tool event whose output is over 2 KB: the payload with a preview and `fullOutput.size`,
+/// and the full output as `{rawOutput, output, content}`. Everything else stays as it was.
+pub(in crate::gateway) fn shorten(kind: &str, payload: &Value) -> Option<(Value, Vec<u8>)> {
+    if !matches!(kind, "tool_call" | "tool_call_update") || payload.get("fullOutput").is_some() {
+        return None;
+    }
+    let mut full = serde_json::Map::new();
+    for key in OUTPUT_KEYS {
+        if let Some(value) = payload.get(key) {
+            full.insert(key.into(), value.clone());
+        }
+    }
+    if returned_text(kind, payload) {
+        let blocks: Vec<Value> = payload["content"].as_array().into_iter().flatten()
+            .filter(|block| text_block(block)).cloned().collect();
+        if !blocks.is_empty() {
+            full.insert("content".into(), blocks.into());
+        }
+    }
+    let parts = full.iter().map(|(key, value)| match value.as_array() {
+        Some(blocks) if key == "content" => blocks.len(),
+        _ => 1,
+    }).sum::<usize>();
+    let text = returned_text(kind, payload);
+    let data = Value::Object(full).to_string().into_bytes();
+    if data.len() <= OUTPUT {
+        return None;
+    }
+    let mut budget = OUTPUT * 3 / 4;
+    loop {
+        let share = budget / parts;
+        let mut short = payload.clone();
+        let mut size = 0;
+        for key in OUTPUT_KEYS {
+            if let Some(value) = short.get_mut(key) {
+                shrink(value, &mut share.clone());
+                size += value.to_string().len();
+            }
+        }
+        if text {
+            for block in short.get_mut("content").and_then(Value::as_array_mut).into_iter().flatten().filter(|block| text_block(block)) {
+                shrink(&mut block["content"]["text"], &mut share.clone());
+                size += block.to_string().len();
+            }
+        }
+        if size <= OUTPUT || share == 0 {
+            short["fullOutput"] = json!({"size": data.len()});
+            return Some((short, data));
+        }
+        budget /= 2;
+    }
+}
+
+// Keeps the JSON shape: readers find cell ids, errors and text where they were.
+fn shrink(value: &mut Value, budget: &mut usize) {
+    // Ids, names and flags, which readers match on.
+    fn short(value: &Value) -> bool {
+        !matches!(value, Value::Array(_) | Value::Object(_)) && value.as_str().is_none_or(|text| text.len() <= 80)
+    }
+    match value {
+        Value::String(text) => {
+            // A script result often arrives as JSON in a string.
+            if text.starts_with(['{', '[']) {
+                if let Ok(mut inner) = serde_json::from_str::<Value>(text) {
+                    shrink(&mut inner, budget);
+                    *text = inner.to_string();
+                    return;
+                }
+            }
+            text.truncate(text.floor_char_boundary((*budget).min(text.len())));
+            *budget -= text.len();
+        }
+        Value::Array(items) => items.retain_mut(|item| {
+            if *budget == 0 {
+                return false;
+            }
+            *budget = budget.saturating_sub(8);
+            shrink(item, budget);
+            true
+        }),
+        Value::Object(fields) => {
+            fields.retain(|key, item| {
+                let keep = *budget > 0 || matches!(key.as_str(), "type" | "cell_id" | "running" | "error");
+                *budget = budget.saturating_sub(key.len() + if short(item) { item.as_str().map_or(0, str::len) } else { 0 });
+                keep
+            });
+            for item in fields.values_mut().filter(|item| !short(item)) {
+                shrink(item, budget);
+            }
+        }
+        _ => {}
+    }
 }
 
 fn stored(dir: &Path, data: &[u8]) -> Result<String, (u16, &'static str)> {
@@ -180,6 +314,42 @@ pub(in crate::gateway) fn receive(req: &mut Request) -> Result<Vec<u8>, (u16, &'
         return Err((400, "invalid blob"));
     }
     Ok(body)
+}
+
+#[test]
+fn large_tool_output_keeps_a_small_preview_and_the_whole_in_its_own_file() -> Result<()> {
+    let long = "line é\n".repeat(2000);
+    let image = json!({"type":"content","content":{"type":"image","data":"i".repeat(4000),"mimeType":"image/png"}});
+    let diff = json!({"type":"diff","path":"a.rs","oldText":"x".repeat(4000),"newText":"y"});
+    let text = json!({"type":"content","content":{"type":"text","text":long}});
+    let payload = json!({"toolCallId":"call","status":"completed",
+        "rawOutput":{"cell_id":"c1","output":long,"rows":vec!["row"; 5000]},
+        "content":[text, diff, image]});
+    let (short, full) = shorten("tool_call_update", &payload).unwrap();
+    let kept = short["rawOutput"].to_string().len() + short["content"][0].to_string().len();
+    assert!(kept <= OUTPUT, "{kept}");
+    assert_eq!((&short["toolCallId"], &short["status"]), (&payload["toolCallId"], &payload["status"]));
+    assert_eq!((&short["content"][1], &short["content"][2]), (&payload["content"][1], &payload["content"][2]));
+    assert_eq!(short["rawOutput"]["cell_id"], "c1");
+    assert!(short["content"][0]["content"]["text"].as_str().unwrap().starts_with("line é\n"));
+    assert_eq!(short["fullOutput"]["size"], full.len());
+    let full_value: Value = serde_json::from_slice(&full)?;
+    assert_eq!(full_value["rawOutput"], payload["rawOutput"]);
+    assert_eq!(full_value["content"], json!([text]));
+    assert!(shorten("tool_call_update", &short).is_none(), "shortening twice changes nothing");
+    // Content that can be the agent's input is not output: a plan, a brief.
+    for input in [json!({"status":"pending","content":[text]}), json!({"status":"completed","rawInput":{},"content":[text]})] {
+        assert!(shorten("tool_call_update", &input).is_none(), "{input}");
+    }
+    assert!(shorten("tool_call", &json!({"status":"completed","content":[text]})).is_none());
+    for kind in ["prompt", "agent_message_chunk", "agent_thought_chunk", "plan", "permission_request"] {
+        assert!(shorten(kind, &payload).is_none(), "{kind}");
+    }
+    let dir = tempfile::tempdir()?;
+    let id = store_output(dir.path(), &full)?;
+    assert_eq!(load_output(dir.path(), &id)?, full);
+    assert!(load(dir.path(), &id).is_err(), "an output is not an attachment");
+    Ok(())
 }
 
 #[test]

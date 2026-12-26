@@ -1,5 +1,6 @@
 //! The transcript of a live chat, laid out as the web's thread-view.tsx: messages with room around them, one line per turn's work,
 //! helpers as cards.
+use app_core::conversation::tools::{Full, Loaded};
 use app_core::conversation::{Extra, Helper, Kind, MarkdownBand, PREWARM_ROWS_PER_EDGE, Retry, Row, Sender, Turn};
 use app_core::store::{Request, Store};
 use pxui::images::Images;
@@ -259,6 +260,13 @@ impl LiveRows {
     pub fn take_message_action(&mut self) -> Option<MessageAction> {
         self.action.take()
     }
+
+    /// A full output an open step asks for. Give it back with `keep_wanting` if it could not be sent.
+    pub fn want_output(&mut self) -> Option<Full> { self.folds.want_output() }
+
+    pub fn keep_wanting(&mut self, full: Full) { self.folds.keep_wanting(full); }
+
+    pub fn output(&mut self, sha: &str, loaded: Option<Loaded>) { self.folds.output(sha, loaded); }
 
     #[cfg(feature = "fixtures")]
     pub fn perf_expand_tool(&mut self, id: u64) {
@@ -1531,6 +1539,53 @@ fn legacy_wait_result_updates_the_cell_and_leaves_no_standalone_wait() {
     testing::frame(&mut ui, &[], &mut |ui| build(&mut view, ui, &chat));
     assert!(testing::find(&ui, Role::Button, "wait_cell").is_none());
     assert!(testing::find(&ui, Role::Label, "Archived output").is_some());
+}
+
+#[cfg(test)]
+#[test]
+fn an_open_step_loads_its_full_output_and_keeps_the_preview_without_it() {
+    use crate::doc;
+    use app_core::conversation::tools::Loaded;
+    use pxui::{testing, Role};
+    let mut chat = app_core::conversation::Conversation::default();
+    for event in [
+        r#"{"seq":1,"kind":"tool_call","payload":{"toolCallId":"execute","title":"mcp__agentpack__execute","rawInput":{"code":"return 42"}}}"#,
+        r#"{"seq":2,"kind":"tool_call_update","payload":{"toolCallId":"execute","status":"completed","rawOutput":{"cell_id":"c","output":"Cut sh"},"fullOutput":{"size":9000,"sha":"aa","node":"desk"}}}"#,
+    ] {
+        chat.ingest(event.as_bytes()).unwrap();
+    }
+    let mut view = LiveRows::default();
+    let images = Images::default();
+    let store = Store::default();
+    let build = |view: &mut LiveRows, ui: &mut Ui| {
+        view.prepare(&[], chat.rows(), "");
+        ui.column(Node::column().h(pxui::Size::Grow), |ui| {
+            view.draw(ui, &[], chat.rows(), &images, &store, None);
+        });
+    };
+    view.folds.turn((1, work::Part::Group));
+    let mut ui = doc::frames(3, &mut |ui| build(&mut view, ui));
+    assert!(view.want_output().is_none(), "a closed step asks for nothing");
+    view.folds.turn((1, work::Part::Step));
+    testing::frame(&mut ui, &[], &mut |ui| build(&mut view, ui));
+    let full = view.want_output().unwrap();
+    assert_eq!((full.sha.as_ref(), full.node.as_ref()), ("aa", "desk"));
+    testing::frame(&mut ui, &[], &mut |ui| build(&mut view, ui));
+    assert!(view.want_output().is_none(), "one request per output");
+    view.output("aa", None);
+    testing::frame(&mut ui, &[], &mut |ui| build(&mut view, ui));
+    assert!(testing::find(&ui, Role::Label, "Cut sh").is_some());
+    assert!(testing::find(&ui, Role::Label, "Preview. The full output isn't available.").is_some());
+    // Closing and opening asks again.
+    view.folds.turn((1, work::Part::Step));
+    testing::frame(&mut ui, &[], &mut |ui| build(&mut view, ui));
+    view.folds.turn((1, work::Part::Step));
+    testing::frame(&mut ui, &[], &mut |ui| build(&mut view, ui));
+    let sha = view.want_output().unwrap().sha;
+    view.output(&sha, Loaded::parse(br#"{"rawOutput":{"cell_id":"c","output":"Cut short no more"}}"#));
+    testing::frame(&mut ui, &[], &mut |ui| build(&mut view, ui));
+    assert!(testing::find(&ui, Role::Label, "Cut short no more").is_some());
+    assert!(testing::find(&ui, Role::Label, "Preview. The full output isn't available.").is_none());
 }
 
 #[cfg(test)]

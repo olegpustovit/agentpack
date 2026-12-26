@@ -505,29 +505,13 @@ fn fetch_blob(
                 last = UNAVAILABLE_BLOB;
                 continue;
             };
-            let client = lifecycle::local_client(Duration::from_secs(10));
-            let mut request =
-                client.get(format!("http://{addr}/api/sessions/{source}/blobs/{sha}"));
-            if !viewer.incarnation.is_empty() {
-                request = request
-                    .header("X-Agentpack-User", &viewer.email)
-                    .header("X-Agentpack-Incarnation", &viewer.incarnation);
-            }
-            let Ok(mut response) = request.call() else {
-                last = UNAVAILABLE_BLOB;
-                continue;
-            };
-            if response.status().as_u16() != 200 {
-                continue;
-            }
-            let Ok(data) = response
-                .body_mut()
-                .with_config()
-                .limit(blobs::LIMIT as u64)
-                .read_to_vec()
-            else {
-                last = UNAVAILABLE_BLOB;
-                continue;
+            let data = match peer_bytes(&format!("http://{addr}/api/sessions/{source}/blobs/{sha}"), viewer) {
+                Ok(data) => data,
+                Err(true) => {
+                    last = UNAVAILABLE_BLOB;
+                    continue;
+                }
+                Err(false) => continue,
             };
             if blobs::digest(&data) != sha {
                 last = (409, "blob unavailable");
@@ -540,6 +524,84 @@ fn fetch_blob(
         return Ok(data);
     }
     Err(last)
+}
+
+/// Reads bytes from a peer as `viewer`. An error is true when the peer could not be read, false when it refused.
+fn peer_bytes(url: &str, viewer: &lifecycle::LocalAccount) -> Result<Vec<u8>, bool> {
+    let mut request = lifecycle::local_client(Duration::from_secs(10)).get(url);
+    if !viewer.incarnation.is_empty() {
+        request = request
+            .header("X-Agentpack-User", &viewer.email)
+            .header("X-Agentpack-Incarnation", &viewer.incarnation);
+    }
+    let mut response = request.call().map_err(|_| true)?;
+    if response.status().as_u16() != 200 {
+        return Err(false);
+    }
+    response.body_mut().with_config().limit(blobs::LIMIT as u64).read_to_vec().map_err(|_| true)
+}
+
+const NO_OUTPUT: Failure = (404, "output unavailable");
+/// The full output a tool event only previews: this machine's file, else the one on `on`, which ran the tool.
+fn full_output(
+    db: &mut Handle,
+    home: &Path,
+    id: &str,
+    sha: &str,
+    on: &str,
+    viewer: &lifecycle::LocalAccount,
+    peer: bool,
+) -> Result<Vec<u8>, Failure> {
+    readable_session(db, viewer, id)?;
+    match blobs::load_output(&home.join("network/sessions").join(id), sha) {
+        Ok(data) => return Ok(data),
+        Err(e) if e.downcast_ref::<io::Error>().is_some_and(|e| e.kind() == io::ErrorKind::NotFound) => (),
+        Err(_) => return Err(NO_OUTPUT),
+    }
+    if peer || on.is_empty() || on == mesh::node_id(db)? || !mesh::enrolled(db, on)? {
+        return Err(NO_OUTPUT);
+    }
+    let offline = (503, "output unavailable");
+    let addr = mesh::resolve(db)(on).ok_or(offline)?;
+    let data = peer_bytes(&format!("http://{addr}/api/sessions/{id}/outputs/{sha}"), viewer)
+        .map_err(|unreachable| if unreachable { offline } else { NO_OUTPUT })?;
+    if blobs::digest(&data) != sha {
+        return Err(NO_OUTPUT);
+    }
+    Ok(data)
+}
+
+pub(super) fn output(g: &mut Gateway, req: Request, call: &Call) {
+    use std::sync::{atomic::AtomicUsize, LazyLock};
+    static READS: LazyLock<Arc<AtomicUsize>> = LazyLock::new(Default::default);
+    let prepare = (|| {
+        let id = session_id(call)?;
+        let viewer = account(g.db, call)?;
+        let sha = blobs::sha(&call.param("sha")?).ok_or(NO_OUTPUT)?;
+        let slot = worker_conversation::DispatchSlot::take(&READS, 8).ok_or(NO_OUTPUT)?;
+        Ok((id, sha, viewer, slot))
+    })();
+    let (id, sha, viewer, slot) = match prepare {
+        Ok(v) => v,
+        Err(e) => return call.finish(req, Err(e)),
+    };
+    let on = call.arg("on").unwrap_or_default().to_owned();
+    let peer = call.peer.is_some();
+    let home = g.archive.home.to_owned();
+    std::thread::spawn(move || {
+        let _slot = slot;
+        let result = sessions::connection()
+            .map_err(|_| NO_OUTPUT)
+            .and_then(|mut db| full_output(&mut db, &home, &id, &sha, &on, &viewer, peer));
+        match result {
+            Ok(data) => {
+                let reply = blobs::response(data);
+                let response = http::conditional(&req, reply);
+                let _ = req.respond(private_headers(response, true));
+            }
+            Err((status, message)) => http::respond(req, error(status, message)),
+        }
+    });
 }
 
 pub(super) fn blob(g: &mut Gateway, req: Request, call: &Call) {

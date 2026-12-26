@@ -2944,6 +2944,22 @@ impl Runtime {
         self.images.take_attachments()
     }
 
+    /// Loads the full outputs the chat's open steps ask for, and hands them over.
+    pub fn sync_outputs(&mut self, rows: &mut app_ui::chat::LiveRows) -> bool {
+        let mut answered = false;
+        while let Some((sha, loaded)) = self.images.take_output() {
+            rows.output(&sha, loaded);
+            answered = true;
+        }
+        if let Some(chat) = self.selected.as_ref().filter(|_| self.visible) {
+            if let Some(full) = rows.want_output() {
+                // The worker takes one job at a time; a full inbox keeps the request for a later frame.
+                if !self.images.output(chat, full.clone()) { rows.keep_wanting(full); }
+            }
+        }
+        answered
+    }
+
     /// Loads what the open Crew `thread`, or else the open chat, shows.
     pub fn request_images(&mut self, drafts: &[app_core::images::Attachment], graphics: &Graphics, ui: &pxui::Ui, thread: Option<ChatKey>) {
         let key = thread.as_ref().or(self.selected.as_ref());

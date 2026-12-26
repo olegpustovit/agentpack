@@ -334,6 +334,7 @@ static ROUTES: &[Route] = &[
     route!("POST /api/sessions/{id}/detach-shell", Serve(worker::routes::detach), peer: Write, session: true),
     route!("GET /api/sessions/{id}/blobs/{sha}", Stream(conversation::blob), peer: Read, session: true, timeout: Long),
     route!("GET /api/sessions/{id}/blobs/{sha}/held", Serve(conversation::held), peer: Read, session: true),
+    route!("GET /api/sessions/{id}/outputs/{sha}", Stream(conversation::output), peer: Read, session: true, timeout: Long),
     route!("GET /api/sessions/{id}/conversation", Stream(conversation::stream), peer: Read, session: true, stream_socket: true),
     route!("GET /api/sessions/{id}/conversation/file", Serve(conversation::file), peer: Write, session: true, no_etag: true),
     route!("POST /api/sessions/{id}/conversation/blobs", Serve(conversation::upload), peer: Write, session: true, timeout: Long),

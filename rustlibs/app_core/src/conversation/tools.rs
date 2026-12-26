@@ -20,6 +20,52 @@ pub struct Tool {
     pub edits: Vec<Edit>,
     /// When its last update arrived, in Unix milliseconds.
     pub end: i64,
+    /// Set while the row's text is only a preview of what the tool returned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub full: Option<Box<Full>>,
+}
+
+/// Where the whole of a previewed output is: a file on the machine that ran the tool.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Full {
+    /// Empty once the output was deleted and only the preview is left.
+    pub sha: Box<str>,
+    pub node: Box<str>,
+}
+
+impl Full {
+    pub(super) fn of(payload: &Value) -> Option<Self> {
+        let full = &payload["fullOutput"];
+        full.is_object().then(|| Self { sha: field(full, "sha").into(), node: field(full, "node").into() })
+    }
+}
+
+/// A full output as the thread shows it.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Loaded {
+    pub output: Box<str>,
+    /// A script cell's result and error; empty for any other tool.
+    pub result: Box<str>,
+    pub error: Box<str>,
+}
+
+// shortcut: a frame lays out the whole text, so one output shows its first MiB; page it if that is ever too little.
+const SHOWN_BYTES: usize = 1 << 20;
+
+impl Loaded {
+    /// Reads a stored output the way the event it came from would have been read.
+    pub fn parse(bytes: &[u8]) -> Option<Self> {
+        let value: Value = serde_json::from_slice(bytes).ok()?;
+        let (mut text, result, error) = match super::cells::response(&value) {
+            Some(response) => (response.output.into(), response.result, response.error),
+            None => (output(&value), Box::default(), Box::default()),
+        };
+        if text.is_empty() {
+            text = serde_json::to_string_pretty(&value).ok()?;
+        }
+        text.truncate(text.floor_char_boundary(SHOWN_BYTES.min(text.len())));
+        Some(Self { output: text.into(), result, error })
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

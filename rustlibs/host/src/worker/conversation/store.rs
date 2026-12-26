@@ -137,6 +137,9 @@ pub(super) struct Log<'a> {
     tools: ToolInputs,
     title: String,
     feed: Arc<Feed>,
+    /// Where full tool output goes, and this machine's id for readers elsewhere.
+    pub dir: Option<PathBuf>,
+    node: String,
 }
 impl Drop for Log<'_> {
     fn drop(&mut self) {
@@ -167,7 +170,13 @@ impl<'a> Log<'a> {
             tools: ToolInputs::default(),
             title: String::new(),
             feed: Arc::default(),
+            dir: None,
+            node: String::new(),
         };
+        bound_rows(log.db, DB_PREPARE, b"SELECT node_id FROM local_node WHERE id=1", &[], 1, |row| {
+            log.node = db_string(row)?;
+            Ok(())
+        })?;
         let key = text_param(id);
         let mut tail = log.feed.tail.lock().unwrap();
         bound_rows(log.db,DB_PREPARE,b"SELECT last_seq,conversation_truncated,goal FROM sessions WHERE id=? AND node_id=(SELECT node_id FROM local_node WHERE id=1) AND archived_at=0",&[&key],3,|row|{
@@ -273,6 +282,20 @@ impl<'a> Log<'a> {
             self.feed.tail.lock().unwrap().evicted,
             &mut payload,
         );
+        if let Some(dir) = &self.dir {
+            // The file is written before the event that names it commits.
+            if let Some((mut short, full)) = blobs::shorten(kind, &payload) {
+                match blobs::store_output(dir, &full) {
+                    Ok(sha) => {
+                        short["fullOutput"]["sha"] = json!(sha);
+                        short["fullOutput"]["node"] = json!(self.node);
+                        payload = short;
+                    }
+                    // Nothing is lost: the event keeps the whole output.
+                    Err(_) => failure("worker.output", 500, ""),
+                }
+            }
+        }
         let e = json!({"seq":seq,"ts":ts,"kind":kind,"payload":payload});
         let line = e.to_string();
         if line.len() >= BYTES {

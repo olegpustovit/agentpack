@@ -112,6 +112,7 @@ GET /api/sessions/{id}/conversation/file
 GET /api/sessions/{id}/git
 GET /api/sessions/{id}/git-identity
 GET /api/sessions/{id}/output
+GET /api/sessions/{id}/outputs/{sha}
 GET /api/sessions/{id}/shells
 GET /api/sessions/{id}/terminal
 GET /api/settings
