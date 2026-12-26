@@ -450,8 +450,9 @@ struct Page<'a> {
 }
 
 // An owner does not log `last_seq` and `last_event_at` for every event, so a copy reads them off its events.
+// An archived chat's events never reach a new copy; Main archives only a complete tail, so `archived_seq` counts them.
 const DERIVE_COUNTERS: &[u8] = b"UPDATE sessions SET
-    last_seq=max(last_seq,coalesce((SELECT max(seq) FROM conversation_events WHERE session_id=?1),0)),
+    last_seq=max(last_seq,archived_seq,coalesce((SELECT max(seq) FROM conversation_events WHERE session_id=?1),0)),
     last_event_at=max(last_event_at,coalesce((SELECT CASE WHEN json_valid(body) THEN
         min(CAST(json_extract(body,'$.ts') AS INTEGER),9000000000000)*1000000 END
         FROM conversation_events WHERE session_id=?1 ORDER BY seq DESC LIMIT 1),0))

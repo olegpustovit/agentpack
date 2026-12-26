@@ -438,7 +438,7 @@ fn drain(db: &mut Handle, archive: &mut Handle, home: &Path, key: &str) -> Resul
         &[b"DELETE FROM archive_edits WHERE id=?", &key_param],
     )
 }
-fn move_session(
+pub(super) fn move_session(
     db: &mut Handle,
     archive: &mut Handle,
     home: &Path,

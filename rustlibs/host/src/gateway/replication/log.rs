@@ -909,6 +909,40 @@ mod tests {
     }
 
     #[test]
+    fn a_new_machine_reads_an_archived_chats_counters_without_its_events() {
+        let (Some(mut owner), Some(mut main)) = (Machine::new(), Machine::new()) else { return };
+        owner.session("c");
+        owner.run("UPDATE sessions SET transport='acp',last_event_at=1,conversation_state='idle' WHERE id='c'");
+        owner.event("c", 1, "a");
+        // Events that change nothing else about the chat do not log its counters.
+        owner.event("c", 2, "b");
+        owner.event("c", 3, "b");
+        sync(&mut owner, &mut main, 100).unwrap();
+        // Any database with the event table will hold the archive.
+        let mut archive = Machine::new().unwrap();
+        main.run("BEGIN IMMEDIATE");
+        super::super::archive::move_session(&mut main.db, &mut archive.db, main.home.path(), "c", i64::MAX, 2).unwrap();
+        main.run("COMMIT");
+        assert_eq!(main.count("SELECT archived_seq FROM sessions WHERE id='c'"), 3);
+        sync(&mut main, &mut owner, 100).unwrap();
+        owner.trim();
+        main.trim();
+        // Whichever machine's changes arrive first.
+        for owner_first in [true, false] {
+            let mut late = Machine::new().unwrap();
+            let mut sources = [&mut owner, &mut main];
+            if !owner_first {
+                sources.reverse();
+            }
+            for source in sources {
+                sync(source, &mut late, 100).unwrap();
+            }
+            assert_eq!(late.count("SELECT count(*) FROM conversation_events"), 0);
+            assert_eq!(late.count("SELECT last_seq FROM sessions WHERE id='c'"), 3);
+        }
+    }
+
+    #[test]
     fn three_machines_end_identical_whatever_each_trimmed() {
         let (Some(a), Some(b), Some(c)) = (Machine::new(), Machine::new(), Machine::new()) else { return };
         let mut mesh = [a, b, c];
