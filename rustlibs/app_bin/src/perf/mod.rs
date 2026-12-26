@@ -504,7 +504,7 @@ pub(super) fn run(scenario: Scenario, store: Store) -> Result<(), String> {
             if measured {
                 typed += text.len();
             }
-            app.events.push(Event::TextInput(text));
+            app.events.push(Event::TextInput(text.into()));
         }
         if app
             .app

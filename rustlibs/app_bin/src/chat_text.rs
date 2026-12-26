@@ -27,6 +27,8 @@ enum Retirement {
     Replaced(RetiredText),
     Rejected(PreparedText),
     Prewarmed(Vec<Retirement>),
+    /// A shaper with the fonts the UI has now.
+    Forked(Text),
 }
 
 pub(crate) struct Layout {
@@ -48,6 +50,7 @@ impl Worker {
             Retirement::Replaced(record) => self.reusable = Some(record),
             Retirement::Rejected(record) => drop(record),
             Retirement::Prewarmed(records) => drop(records),
+            Retirement::Forked(text) => self.text = text,
         }
     }
 }
@@ -180,10 +183,14 @@ impl Drop for Layout {
 
 impl Layout {
     pub fn install(mut self, ui: &mut Ui) {
+        let mut stale = false;
         for prepared in self.prepared.take().into_iter().chain(self.rich.drain(..)) {
             let record = match ui.text_service().install(prepared) {
                 Ok(record) => Retirement::Replaced(record),
-                Err((_, record)) => Retirement::Rejected(record),
+                Err((_, record)) => {
+                    stale = true;
+                    Retirement::Rejected(record)
+                }
             };
             if let Some(retired) = &mut self.prewarm_retired {
                 retired.push(record);
@@ -195,6 +202,10 @@ impl Layout {
         if let Some(retired) = self.prewarm_retired.take() {
             let _ = self.retire.try_send(Retirement::Prewarmed(retired));
         }
+        // A script met for the first time added a system font, and the UI refuses every layout shaped without it.
+        if stale {
+            if let Ok(text) = ui.text_service().fork() { let _ = self.retire.try_send(Retirement::Forked(text)); }
+        }
     }
 }
 
@@ -203,6 +214,27 @@ mod tests {
     use super::*;
     use app_core::conversation::row_channel;
     use std::time::Duration;
+
+    #[test]
+    fn the_worker_follows_the_ui_to_a_font_found_late() {
+        let mut ui = Ui::new(&app_ui::Theme::ui_desc()).unwrap();
+        ui.text_service().enable_system_fonts().unwrap();
+        let preparer = ChatText::new(&mut ui).unwrap();
+        preparer.set_width(640.0);
+        let mut installs = |id: u64, text: &str| {
+            preparer.prepare(&Row { id, text: text.into(), ..Row::default() }).unwrap().install(&mut ui);
+            let mut worker = preparer.worker.lock().unwrap();
+            worker.recycle();
+            let installed = worker.reusable.take().is_some();
+            drop(worker);
+            ui.text_service().measure(text, pxui::Label::BODY, None).unwrap();
+            installed
+        };
+        assert!(installs(1, "✅ 🇬🇧 English"), "emoji need no new font");
+        assert!(!installs(2, "漢字"), "the worker found a font that the UI has not");
+        installs(3, "漢字 again");
+        assert!(installs(4, "漢字 and more"), "both have the font now");
+    }
 
     #[test]
     fn the_next_layout_waits_for_a_delayed_presentation() {
