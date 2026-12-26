@@ -157,7 +157,7 @@ pub(super) fn installed(client: &mut Client) -> Result<Data, Error> {
     let machines = part(client.nodes())?.unwrap_or_default();
     let mut found: Vec<settings::Installed> = Vec::new();
     for node in std::iter::once(None).chain(machines.iter().filter(|node| node.online && !node.needs_update && node.id != local).map(|node| Some(node.id.as_ref()))) {
-        for server in part(client.projects(node))?.unwrap_or_default().into_iter().flat_map(|project| project.mcp.unwrap_or_default()) {
+        for server in part(client.project_inventory(node))?.unwrap_or_default().into_iter().flat_map(|project| project.mcp.unwrap_or_default()) {
             let Some(address) = server.url.filter(|address| !address.is_empty()) else { continue };
             let index = found.iter().position(|row| row.address == address).unwrap_or_else(|| {
                 found.push(settings::Installed { name: server.name, address, modules: Vec::new() });

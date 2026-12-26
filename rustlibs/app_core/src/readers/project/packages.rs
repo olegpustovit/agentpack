@@ -260,6 +260,11 @@ impl Client {
         Ok(Catalog { items, partial })
     }
 
+    pub fn project_inventory(&mut self, node: Option<&str>) -> Result<Vec<Project>, Error> {
+        Ok(decode::<Option<Vec<Project>>>(self.read("/api/projects?view=inventory", node, Timeout::Minute)?)?
+            .unwrap_or_default())
+    }
+
     pub(crate) fn mesh_catalog(&mut self) -> Result<Catalog, Error> {
         use std::collections::BTreeSet;
         let mut partial = false;
@@ -268,8 +273,8 @@ impl Client {
         let mut items: Vec<CatalogItem> = Vec::new();
         let nodes = self.nodes()?;
         for (node, name) in std::iter::once((None, "this gateway")).chain(nodes.iter().filter(|node| node.online).map(|node| (Some(node.id.as_ref()), node.name.as_ref()))) {
-            let projects = match self.read("/api/projects", node, Timeout::Minute).and_then(decode::<Option<Vec<Project>>>) {
-                Ok(projects) => projects.unwrap_or_default(),
+            let projects = match self.project_inventory(node) {
+                Ok(projects) => projects,
                 Err(error) if error.kind == ErrorKind::SignedOut => return Err(error),
                 Err(_) => { partial = true; continue; }
             };
@@ -336,11 +341,11 @@ fn project_catalog_reads_the_remote_manifest_and_writes_the_selected_checkout() 
             ("GET /api/mcp/credentials", r#"{"credentials":[{"id":"login-1","label":"My Aquifer","kind":"oauth","match":"https://backup.example.invalid/mcp","status":"connected"},{"id":"key","label":"A key","kind":"env","match":"","status":"connected"}],"callback_url":""}"#),
             ("GET /api/library/packages", r#"[{"module":"github.com/owner/tool","commit":"0123456789","url":"https://github.com/owner/tool"}]"#),
             ("GET /api/nodes", r#"[{"id":"source","name":"Source","online":true},{"id":"offline","online":false}]"#),
-            ("GET /api/projects", "[]"),
-            ("GET /api/projects?node=source", r#"[{"directory":"/source space","available":true,"mcp":[{"name":"fixture","source":"manifest"},{"name":"fixture-plugin","source":"plugin"}]}]"#),
+            ("GET /api/projects?view=inventory", "[]"),
+            ("GET /api/projects?view=inventory&node=source", r#"[{"directory":"/source space","available":true,"mcp":[{"name":"fixture","source":"manifest"},{"name":"fixture-plugin","source":"plugin"}]}]"#),
             ("GET /api/projects/mcp-command?name=fixture&directory=%2Fsource%20space&node=source", r#"{"name":"fixture","command":"fixture-launcher","args":["one value"],"cwd":"./tools","env":{"PRIVATE":"source only"}}"#),
             ("PUT /api/projects/settings?node=destination", "{}"),
-            ("GET /api/projects?directory=%2Fselected&node=destination", r#"[{"directory":"/selected","available":true,"mcp":[{"name":"fixture","source":"manifest"}]}]"#),
+            ("GET /api/projects?directory=%2Fselected&view=selected&node=destination", r#"[{"directory":"/selected","available":true,"mcp":[{"name":"fixture","source":"manifest"}]}]"#),
         ] {
             let (mut socket, _) = server.accept().unwrap();
             socket.set_read_timeout(Some(std::time::Duration::from_secs(2))).unwrap();

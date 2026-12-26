@@ -416,7 +416,9 @@ fn saved_views_are_bounded_and_keep_only_display_data() {
         views.remember(View::Found(i.to_string().into(), Vec::new()));
     }
     views.remember(View::Recent("desk".into(), vec![Project { name: "old".into(), ..Project::default() }]));
-    views.remember(View::Recent("desk".into(), vec![Project { name: "saved".into(), ..Project::default() }]));
+    views.remember(View::Recent("desk".into(), vec![Project {
+        name: "saved".into(), summary: true, worktree_base: true, details_deferred: true, ..Project::default()
+    }]));
     views.remember(View::Project(target, ProjectData::Apps(Apps {
         env: vec![crate::readers::project::Variable { name: "TOKEN".into(), value: Some("private-value".into()), ..Default::default() }],
         apps: vec![crate::readers::project::apps::App {
@@ -441,7 +443,8 @@ fn saved_views_are_bounded_and_keep_only_display_data() {
     bytes.push(b']');
     let saved: Views = serde_json::from_slice(&bytes).unwrap();
     assert!(!saved.iter().any(|view| matches!(view, View::Recent(node, _) if node.as_ref() == "too-large")));
-    assert!(saved.iter().any(|view| matches!(view, View::Recent(node, rows) if node.as_ref() == "desk" && rows[0].name.as_ref() == "saved")));
+    assert!(saved.iter().any(|view| matches!(view, View::Recent(node, rows) if node.as_ref() == "desk"
+        && rows[0].name.as_ref() == "saved" && rows[0].summary && rows[0].worktree_base && rows[0].details_deferred)));
     let data = std::str::from_utf8(&bytes).unwrap();
     assert!(!data.contains("private-value") && !data.contains("private-command"));
     assert!(data.contains("preview"));

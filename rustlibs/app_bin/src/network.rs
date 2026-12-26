@@ -1500,6 +1500,31 @@ mod tests {
     }
 
     #[test]
+    fn failed_local_items_read_is_not_a_failed_update() {
+        use app_core::readers::project::{Target, artifacts::{ArtifactAction, ArtifactReply}};
+        use app_ui::shell::project::{Action, Reply};
+
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let gateway = Gateway::new(&format!("http://{}", server.local_addr().unwrap()), "", "test").unwrap();
+        let worker = thread::spawn(move || {
+            let inventory = "/api/projects/artifacts?directory=%2Ffixture&node=peer";
+            answer(incoming(&server, inventory).0, "503 Service Unavailable", "{}");
+        });
+        let mut client = Client::new(gateway, TokenStorage {
+            save: |_, _| Ok(()), load: |_| Ok(Some(format!("app-{}", "a".repeat(64)))),
+        }).unwrap();
+        let target = Target { machine: "peer".into(), directory: "/fixture".into() };
+        let reply = SystemRequest::Project(target, Action::Artifact(ArtifactAction::List))
+            .run(&mut client)
+            .unwrap();
+        assert!(matches!(
+            reply.as_slice(),
+            [SystemData::Project(_, Ok(Reply::Artifact(ArtifactReply::ReadFailed)), _)]
+        ));
+        worker.join().unwrap();
+    }
+
+    #[test]
     fn project_save_keeps_its_acknowledgement_when_the_inventory_read_fails() {
         use app_core::readers::project::{Target, artifacts::{ArtifactAction, ArtifactReply, Selection}};
         use app_ui::shell::project::{Action, Reply};
@@ -1790,7 +1815,7 @@ mod tests {
         let server = TcpListener::bind("127.0.0.1:0").unwrap();
         let gateway = Gateway::new(&format!("http://{}", server.local_addr().unwrap()), "", "test").unwrap();
         let worker = thread::spawn(move || {
-            let project = "/api/projects?directory=%2Ffixture&node=peer";
+            let project = "/api/projects?directory=%2Ffixture&view=selected&node=peer";
             answer(incoming_method(&server, project, Some("GET")).0, "200 OK", r#"[{"directory":"/fixture","packages":[{"module":"owner/tool"}]}]"#);
             answer(incoming_method(&server, project, Some("GET")).0, "200 OK", r#"[{"directory":"/fixture","packages":[]}]"#);
             let preview = "/api/library/agentpacks/p/revisions/r/restore-preview?directory=%2Ffixture&node=peer";
@@ -1906,7 +1931,7 @@ mod tests {
             format!(r#"[{{"id":"chat","node_id":"desk","transport":"acp","name":"{name}"}}]"#);
         for (path, body) in [
             ("/api/sessions", sessions.as_str()),
-            ("/api/projects", "[]"),
+            ("/api/projects?view=summary", "[]"),
             (
                 "/api/status",
                 r#"{"authenticated":true,"email":"native-fixture@example.com"}"#,

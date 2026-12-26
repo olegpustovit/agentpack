@@ -17,9 +17,7 @@ pub(super) fn read(client: &mut Client, node: &str, request: &Read) -> Result<Da
         Read::Browse(path) => client.browse_folders(node, path).map(Data::Browse),
         Read::CreateFolder { parent, name } => client.create_start_folder(node, parent, name).map(Data::CreatedFolder),
         Read::Found => client.found_folders(node).map(Data::Found),
-        Read::Details(directory) => client.project(&app_core::readers::project::Target {
-            machine: node.into(), directory: directory.clone(),
-        }).map(Data::Details),
+        Read::Details(directory) => client.start_project(node, directory).map(Data::Details),
         Read::Options(target) => client.start_options(node, target, "").map(|(mut options, commands)| {
             options.retain(|option| matches!(option.role, app_core::store::ConfigRole::Model | app_core::store::ConfigRole::Effort));
             let place = app_core::readers::project::Target { machine: node.into(), directory: target.directory.clone() };

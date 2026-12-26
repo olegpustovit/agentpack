@@ -473,7 +473,7 @@ mod tests {
             let mut reader = BufReader::new(&mut wire);
             let mut line = String::new();
             reader.read_line(&mut line).unwrap();
-            assert_eq!(line, "GET /api/projects?node=peer-1 HTTP/1.1\r\n");
+            assert_eq!(line, "GET /api/projects?view=summary&node=peer-1 HTTP/1.1\r\n");
             loop {
                 line.clear();
                 if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {

@@ -91,6 +91,7 @@ pub enum ArtifactAction {
 pub enum ArtifactReply {
     List(Artifacts),
     RefreshFailed(Error),
+    ReadFailed,
     Review {
         selection: Selection,
         digest: Box<str>,
@@ -203,8 +204,9 @@ impl Client {
         }
         match self.artifact_inventory(place) {
             Ok(rows) => Ok(ArtifactReply::List(rows)),
-            Err(error) if wrote && error.kind != ErrorKind::SignedOut => Ok(ArtifactReply::RefreshFailed(error)),
-            Err(error) => Err(error),
+            Err(error) if error.kind == ErrorKind::SignedOut => Err(error),
+            Err(error) if wrote => Ok(ArtifactReply::RefreshFailed(error)),
+            Err(_) => Ok(ArtifactReply::ReadFailed),
         }
     }
 

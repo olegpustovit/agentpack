@@ -152,9 +152,9 @@ pub struct NewSheet {
     lists_asked: Vec<Box<str>>,
     restored: bool,
     saved_choice: Option<(Box<str>, StartOptions)>,
-    details_of: Box<str>,
+    project_chosen: bool,
     details_loading: bool,
-    checkout_detail: Option<Project>,
+    checkout_detail: Option<Result<Option<Project>, Error>>,
     placed: Option<Box<str>>,
     /// The project chosen before the machine changed, until this one's copy is found.
     wanted: Option<Ident>,
@@ -453,7 +453,7 @@ impl NewSheet {
             self.path.push_str("~/");
             if let Some((node, target)) = choice {
                 let worktree = self.checkout.as_ref() == "new";
-                self.pick_project(target.directory.clone());
+                self.pick_project(target.directory.clone(), false);
                 if worktree { self.checkout = "new".into(); }
                 self.harness.clone_from(&target.harness);
                 self.mode.clone_from(&target.mode);
@@ -577,15 +577,13 @@ impl NewSheet {
                 self.queue(Read::Packages(read));
             }
         }
-        if self.read.is_none() && !self.reading && !self.directory().is_empty() && self.source != Source::Github
-            && &*self.details_of != self.directory()
-            && (self.checkout.as_ref() == "new" || self.checkouts().iter().any(|row| row.branch.is_none())
-                || self.projects().any(|row| row.directory == self.directory && row.details_deferred))
-        {
-            self.details_of = self.directory().into();
-            self.queue(Read::Details(self.details_of.clone()));
+        if self.read.is_none() && !self.reading && self.needs_details() {
+            self.queue(Read::Details(self.directory.clone()));
         }
-        if self.read.is_none() && !self.reading && !self.terminal && !self.directory().is_empty()
+        // Identity, history and file reads can also touch the checkout.
+        let can_read_project = self.source == Source::Github || self.project_chosen
+            || self.listed_project().is_some_and(|row| !row.details_deferred);
+        if can_read_project && self.read.is_none() && !self.reading && !self.terminal && !self.directory().is_empty()
             && self.agents.iter().any(|agent| agent.installed && agent.harness == self.harness)
             && (!self.options_current() || self.refresh_options)
         {
@@ -593,12 +591,12 @@ impl NewSheet {
             self.refresh_options = false;
             self.queue(Read::Options(self.start_options()));
         }
-        if self.read.is_none() && !self.reading && !self.terminal && self.source != Source::Github && self.options_current() && self.past_target != self.option_target {
+        if can_read_project && self.read.is_none() && !self.reading && !self.terminal && self.source != Source::Github && self.options_current() && self.past_target != self.option_target {
             self.past_target = self.option_target.clone();
             self.forget_past();
             if let Some(target) = self.past_target.clone() { self.queue(Read::Past(target)); }
         }
-        if self.read.is_none() && !self.reading && !self.terminal && self.source != Source::Github && self.prompt.contains('@') {
+        if can_read_project && self.read.is_none() && !self.reading && !self.terminal && self.source != Source::Github && self.prompt.contains('@') {
             let folder = self.resumed().map_or(self.directory(), |past| &*past.cwd);
             if !folder.is_empty() && *folder != *self.files_of {
                 self.files_of = folder.into();
@@ -649,12 +647,13 @@ impl NewSheet {
         self.options_loading = false;
         self.details_loading = false;
         let searching = std::mem::take(&mut self.searching);
+        if matches!(&read, Read::Details(directory) if directory.as_ref() != self.directory()) { return; }
         match result {
             Ok(Data::Recent(projects)) => { self.projects.recent = projects; self.defaults_from_projects(); },
             Ok(Data::Found(rows)) => { self.projects.found = rows; self.defaults_from_projects(); },
             Ok(Data::Details(row)) => {
                 if let Some(row) = &row { add_modes(&mut self.modes, row); }
-                self.checkout_detail = row;
+                self.checkout_detail = Some(Ok(row));
             }
             Ok(Data::Browse(page)) => self.browsed(page),
             Ok(Data::CreatedFolder(page)) => {
@@ -690,6 +689,7 @@ impl NewSheet {
                 self.options_need_update = error.kind == ErrorKind::NeedsUpdate && self.options.is_empty();
                 self.options_error = Some(error);
             }
+            Err(error) if matches!(read, Read::Details(_)) => self.checkout_detail = Some(Err(error)),
             Err(error) => self.failed_read = Some((read, error)),
         }
     }
@@ -698,6 +698,7 @@ impl NewSheet {
     fn defaults_from_projects(&mut self) {
         self.index_elsewhere();
         if !self.directory.is_empty() || self.source != Source::Recent { return; }
+        let explicit = self.placed.is_some();
         let folder = |project: &Project| project.directory.clone();
         let folder = match &self.wanted {
             _ if self.placed.is_some() => self.placed.take(),
@@ -712,7 +713,7 @@ impl NewSheet {
             Some(folder) => {
                 let harness = (!self.picked_agent).then(|| std::mem::take(&mut self.harness)).unwrap_or_default();
                 let worktree = self.checkout.as_ref() == "new";
-                self.pick_project(folder);
+                self.pick_project(folder, explicit);
                 if worktree { self.checkout = "new".into(); }
                 if self.harness.is_empty() { self.harness = harness; }
             }
@@ -799,32 +800,32 @@ impl NewSheet {
         self.show_agents();
         self.generation = self.generation.wrapping_add(1);
         (self.read, self.reading, self.searching, self.options_loading) = (None, false, false, false);
-        self.details_of = "".into();
+        self.project_chosen = false;
         self.details_loading = false;
         self.checkout_detail = None;
         self.defaults_from_projects();
     }
 
     fn pick_browsed_folder(&mut self, directory: Box<str>) {
-        if let Some(node) = self.browse_node.clone() { self.place(&node, directory); } else { self.pick_project(directory); }
+        if let Some(node) = self.browse_node.clone() { self.place(&node, directory); } else { self.pick_project(directory, true); }
     }
 
-    fn pick_project(&mut self, directory: Box<str>) {
+    fn pick_project(&mut self, directory: Box<str>, explicit: bool) {
         if self.directory == directory {
+            self.project_chosen |= explicit;
             return;
         }
         (self.identity, self.git) = (None, None);
         self.directory = directory;
         self.option_target = None;
-        self.details_of = "".into();
+        self.project_chosen = explicit;
         self.details_loading = false;
         self.checkout_detail = None;
         self.wanted = None;
         self.checkout = "".into();
         self.carry = true;
-        let project = self.projects.rows()
-            .chain(self.folder.iter().filter_map(|page| page.row.as_ref()))
-            .find(|row| row.directory == self.directory);
+        let project = self.folder.iter().filter_map(|page| page.row.as_ref())
+            .chain(self.projects.rows()).find(|row| row.directory == self.directory);
         self.modes.clear();
         self.modes.push("default".into());
         if let Some(project) = project { add_modes(&mut self.modes, project); }
@@ -894,11 +895,23 @@ impl NewSheet {
         self.option_picks.clear();
     }
 
+    fn listed_project(&self) -> Option<&Project> {
+        self.folder.iter().filter_map(|page| page.row.as_ref()).chain(self.projects.rows())
+            .find(|row| row.directory.as_ref() == self.directory())
+    }
+
+    fn needs_details(&self) -> bool {
+        self.source != Source::Github && !self.directory.is_empty() && self.checkout_detail.is_none()
+            && self.listed_project().map_or(self.project_chosen, |row| {
+                if row.details_deferred { self.project_chosen } else { row.summary }
+            })
+    }
+
     fn checkouts(&self) -> &[Checkout] {
-        self.checkout_detail.iter().chain(self.folder.iter().filter_map(|page| page.row.as_ref())).chain(self.projects.rows())
-            .filter(|row| row.directory.as_ref() == self.directory())
-            .find_map(|row| row.checkouts.as_deref())
-            .unwrap_or_default()
+        match &self.checkout_detail {
+            Some(Ok(row)) => row.as_ref(),
+            _ => self.listed_project(),
+        }.and_then(|row| row.checkouts.as_deref()).unwrap_or_default()
     }
 
     fn worktree_base(&self) -> Option<&Checkout> {
@@ -1039,6 +1052,7 @@ impl NewSheet {
             self.refresh_options = true;
         }
         dirty |= self.draw_source(ui, store, picking.anchor());
+        if self.details_loading { ui.label("Loading checkout details", *META); }
         dirty |= self.draw_failed_read(ui);
         if let Some(error) = self.projects.recent_error.as_ref().or(self.projects.found_error.as_ref()) {
             let message = if self.projects.rows().next().is_some() { "Couldn’t refresh folders. Showing saved folders." }
@@ -1133,7 +1147,7 @@ impl NewSheet {
         if let Some(index) = picked {
             if let Some((node, directory)) = place {
                 self.source = Source::Recent;
-                if node == self.node { self.pick_project(directory); } else { self.place(&node, directory); }
+                if node == self.node { self.pick_project(directory, true); } else { self.place(&node, directory); }
             } else if let Some(repo) = repo {
                 self.browse(Source::Github);
                 self.packages = packages::Packages::default();
@@ -1201,23 +1215,29 @@ impl NewSheet {
     }
 
     fn draw_failed_read(&mut self, ui: &mut Ui) -> bool {
-        let Some((read, error)) = &self.failed_read else { return false; };
+        let (read, error) = match (&self.failed_read, &self.checkout_detail) {
+            (Some((read, error)), _) => (Some(read), error),
+            (None, Some(Err(error))) if !self.details_loading => (None, error),
+            _ => return false,
+        };
         // The folder browser says so itself.
-        if matches!(read, Read::Browse(_)) && self.panel { return false; }
+        if matches!(read, Some(Read::Browse(_))) && self.panel { return false; }
         if matches!(error.kind, ErrorKind::NeedsUpdate) { ui.label("Needs update", *META); return false; }
         let message = match read {
-            Read::Details(_) => "Couldn’t load checkout details",
-            Read::Github(_) => "Couldn't load GitHub",
-            Read::CreateFolder { .. } => "Couldn't create folder",
-            Read::Packages(packages::Read::Catalog(_)) => "Couldn't reach the catalog",
-            Read::Packages(_) => "Couldn't check package sign-in",
+            None => "Couldn’t load checkout details",
+            Some(Read::Github(_)) => "Couldn't load GitHub",
+            Some(Read::CreateFolder { .. }) => "Couldn't create folder",
+            Some(Read::Packages(packages::Read::Catalog(_))) => "Couldn't reach the catalog",
+            Some(Read::Packages(_)) => "Couldn't check package sign-in",
             _ => "Couldn't load folders",
         };
         let mut retry = None;
         ui.row(Node::row().gap(S[2]).align(Align::Center), |ui| {
             ui.label(message, META.color(kit::DANGER));
             if let Some(trace) = &error.trace { ui.label_fmt(format_args!("Trace {trace}"), *META); }
-            if kit::word(ui, "retry-folders", "Retry").clicked { retry = Some(read.clone()); }
+            if kit::word(ui, "retry-folders", "Retry").clicked {
+                retry = Some(read.cloned().unwrap_or_else(|| Read::Details(self.directory.clone())));
+            }
         });
         let Some(read) = retry else { return false; };
         self.queue(read);
@@ -1501,7 +1521,7 @@ impl NewSheet {
     fn draw_worktree(&mut self, ui: &mut Ui) -> bool {
         if self.source == Source::Github || self.checkout.as_ref() != "new" { return false; }
         let Some(base) = self.worktree_base() else {
-            if self.details_loading { ui.label("Loading checkout details", *META); return false; }
+            if self.details_loading || self.needs_details() || matches!(self.checkout_detail, Some(Err(_))) { return false; }
             ui.label("Choose a Git checkout to create a worktree.", META.grow().wrap());
             if kit::word(ui, "choose-worktree-base", "Choose checkout").clicked { self.checkout = "".into(); return true; }
             return false;
@@ -1643,6 +1663,38 @@ pub fn fixture() -> NewSheet {
         } });
     }
     sheet
+}
+
+#[test]
+fn a_project_summary_loads_checkout_details_for_the_current_selection() {
+    let mut sheet = fixture();
+    let store = Store::default();
+    assert!(!sheet.needs_details());
+    sheet.projects.recent[0].summary = true;
+    assert!(sheet.needs_details());
+    sheet.projects.recent[0].details_deferred = true;
+    sheet.pick_project("/work/agentpack".into(), false);
+    assert!(sheet.next_read(&store).is_none());
+    sheet.pick_project("/work/agentpack".into(), true);
+    sheet.mode = "review".into();
+    let (generation, _, read) = sheet.next_read(&store).unwrap();
+    assert!(matches!(&read, Read::Details(path) if path.as_ref() == "/work/agentpack"));
+    let details = Project {
+        directory: sheet.directory.clone(),
+        checkouts: Some(vec![Checkout {
+            directory: sheet.directory.clone(), branch: Some("main".into()), ..Checkout::default()
+        }]),
+        modes: Some(vec![app_core::readers::sessions::ProjectMode { name: "other".into() }]),
+        ..Project::default()
+    };
+    sheet.finish_read(generation, read, Ok(Data::Details(Some(details))));
+    assert_eq!(sheet.mode.as_ref(), "review");
+    assert!(sheet.modes.iter().any(|mode| mode.as_ref() == "other"));
+    assert!(sheet.worktree_base().is_some());
+
+    sheet.pick_project("/work/other".into(), true);
+    assert!(sheet.checkouts().is_empty());
+    assert!(matches!(sheet.next_read(&store), Some((_, _, Read::Details(path))) if path.as_ref() == "/work/other"));
 }
 
 #[test]
@@ -2221,7 +2273,7 @@ fn another_machine_keeps_the_project_and_the_list_finds_every_machines() {
     // One that is on no other machine and in no repository leaves the choice open, with its name.
     let mut sheet = NewSheet { open: true, ..NewSheet::default() };
     settle(&mut sheet, &mini);
-    sheet.pick_project("/a/notes".into());
+    sheet.pick_project("/a/notes".into(), true);
     sheet.choose_machine("mini");
     settle(&mut sheet, &mini);
     assert!(sheet.directory.is_empty() && sheet.panel && !sheet.start_enabled(&store));
