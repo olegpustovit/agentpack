@@ -1,5 +1,7 @@
 use super::*;
 use sha2::{Digest, Sha256};
+use crate::gateway::integer_query;
+use state::{db_string, scan_bound_rows, take_integer};
 use std::fs::File;
 use tiny_http::Header;
 
@@ -106,17 +108,21 @@ pub(in crate::gateway) fn store(dir: &Path, data: &[u8]) -> Result<String> {
 }
 fn private_root(dir: &Path) -> Result<PathBuf> {
     let root = dir.join("blobs");
+    private_dir(&root)?;
+    Ok(root)
+}
+fn private_dir(dir: &Path) -> Result<()> {
     let mut options = fs::DirBuilder::new();
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
         options.mode(0o700);
     }
-    options.recursive(true).create(&root)?;
-    if !root.symlink_metadata()?.is_dir() {
+    options.recursive(true).create(dir)?;
+    if !dir.symlink_metadata()?.is_dir() {
         return Err(INVALID.into());
     }
-    Ok(root)
+    Ok(())
 }
 pub(in crate::gateway) fn store_output(dir: &Path, data: &[u8]) -> Result<String> {
     if data.len() > LIMIT || !dir.symlink_metadata()?.is_dir() {
@@ -241,6 +247,112 @@ fn shrink(value: &mut Value, budget: &mut usize) {
     }
 }
 
+/// How long a quiet chat keeps its full tool output.
+const KEPT: i64 = 7 * 24 * 3600 * 1_000_000_000;
+const ROWS: usize = 16;
+// Positive match: nothing running, asked or waited for, and untouched for the whole period.
+const QUIET: &str = "last_event_at>0 AND last_event_at<?1 AND conversation_state IN ('idle','') AND waiting=''";
+
+/// Deletes the full tool output of quiet chats, and shortens what is still in this machine's own
+/// rows. Only `*.out` files and the output fields of finished calls go; safe to stop and repeat.
+pub(in crate::gateway) fn expire(db: &mut Handle, home: &Path, now: i64) -> Result<()> {
+    let cutoff = now - KEPT;
+    let mut chats = Vec::new();
+    let sql = format!("SELECT id,last_seq,node_id=(SELECT node_id FROM local_node WHERE id=1) AND archived_at=0 FROM sessions WHERE {QUIET}");
+    scan_bound_rows(db, DB_PREPARE, sql.as_bytes(), &[&integer(cutoff)], 3, 4 << 10, |row| {
+        chats.push((db_string(row)?, take_integer(row)?, take_integer(row)? == 1));
+        Ok(true)
+    })?;
+    let sessions = home.join("network/sessions");
+    let mut failed = Ok(());
+    for (id, seq, owned) in chats {
+        if !crate::gateway::worker::valid_id(&id) {
+            continue;
+        }
+        let dir = sessions.join(&id);
+        // One broken chat must not keep the others waiting, every hour.
+        let chat = remove_outputs(&dir, cutoff).and_then(|()| if owned { shorten_rows(db, &dir, &id, seq, cutoff) } else { Ok(()) });
+        failed = failed.and(chat);
+    }
+    failed
+}
+
+fn remove_outputs(dir: &Path, cutoff: i64) -> Result<()> {
+    let root = dir.join("blobs");
+    if !root.symlink_metadata().is_ok_and(|info| info.is_dir()) {
+        return Ok(());
+    }
+    let cutoff = std::time::UNIX_EPOCH + Duration::from_nanos(cutoff.max(0) as u64);
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let output = name.to_str().and_then(|name| name.strip_suffix(".out")).is_some_and(|id| sha(id).is_some());
+        // `metadata` of a directory entry does not follow links.
+        let info = entry.metadata()?;
+        if output && info.is_file() && info.modified()? < cutoff {
+            fs::remove_file(entry.path())?;
+        }
+    }
+    Ok(())
+}
+
+fn shorten_rows(db: &mut Handle, dir: &Path, id: &str, seq: i64, cutoff: i64) -> Result<()> {
+    // The sequence already done, so a finished chat is not read again every hour.
+    let done = dir.join("trimmed");
+    if fs::read_to_string(&done).is_ok_and(|text| text == seq.to_string()) {
+        return Ok(());
+    }
+    let key = text_param(id);
+    let still = format!("SELECT count(*) FROM sessions WHERE {QUIET} AND id=?2 AND last_seq=?3 AND node_id=(SELECT node_id FROM local_node WHERE id=1)");
+    let mut after = 0;
+    loop {
+        let mut rows = 0;
+        let mut short = Vec::new();
+        scan_bound_rows(db, DB_PREPARE, b"SELECT seq,body FROM conversation_events WHERE session_id=? AND seq>?
+            AND kind IN ('tool_call','tool_call_update') AND length(CAST(body AS BLOB)) BETWEEN 2049 AND 8388608
+            ORDER BY seq LIMIT 16", &[&key, &integer(after)], 2, (8 << 20) + 64, |row| {
+            after = take_integer(row)?;
+            let body = db_string(row)?;
+            rows += 1;
+            let Ok(mut event) = serde_json::from_str::<Value>(&body) else { return Ok(true) };
+            if let Some((payload, _)) = shorten(field(&event, "kind"), &event["payload"]) {
+                event["payload"] = payload;
+                short.push((after, body, event.to_string()));
+            }
+            Ok(true)
+        })?;
+        if !short.is_empty() {
+            execute(db, DB_EXEC, &[b"BEGIN IMMEDIATE"])?;
+            let written = (|| -> Result<bool> {
+                // A message may have arrived since the chat was listed.
+                let quiet = integer_query(db, still.as_bytes(), &[&integer(cutoff), &key, &integer(seq)])? == Some(1);
+                for (seq, old, new) in short.iter().filter(|_| quiet) {
+                    execute(db, DB_EXEC, &[b"UPDATE conversation_events SET body=? WHERE session_id=? AND seq=? AND body=?",
+                        &text_param(new), &key, &integer(*seq), &text_param(old)])?;
+                }
+                execute(db, DB_EXEC, &[b"COMMIT"])?;
+                Ok(quiet)
+            })();
+            match written {
+                Ok(true) => (),
+                Ok(false) => return Ok(()),
+                Err(error) => {
+                    execute(db, DB_EXEC, &[b"ROLLBACK"])?;
+                    return Err(error);
+                }
+            }
+            // Lets the writers that waited go first.
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        if rows < ROWS {
+            break;
+        }
+    }
+    private_dir(dir)?;
+    fs::write(done, seq.to_string())?;
+    Ok(())
+}
+
 fn stored(dir: &Path, data: &[u8]) -> Result<String, (u16, &'static str)> {
     store(dir, data).map_err(|_| (400, INVALID))
 }
@@ -349,6 +461,98 @@ fn large_tool_output_keeps_a_small_preview_and_the_whole_in_its_own_file() -> Re
     let id = store_output(dir.path(), &full)?;
     assert_eq!(load_output(dir.path(), &id)?, full);
     assert!(load(dir.path(), &id).is_err(), "an output is not an attachment");
+    Ok(())
+}
+
+#[test]
+fn quiet_chats_lose_only_tool_output_and_a_stopped_pass_repeats_safely() -> Result<()> {
+    let Some(library) = std::env::var_os("AGENTPACK_RUST_DB") else {
+        return Ok(());
+    };
+    let home = tempfile::tempdir()?;
+    let lib = libraries::open_test_lib(Path::new(&library), "libap_db")?;
+    let mut db = state::bootstrap::open(home.path(), &lib)?;
+    let now = 30 * 24 * 3600 * 1_000_000_000_i64;
+    let long = "x".repeat(5000);
+    let text = json!([{"type":"content","content":{"type":"text","text":long}}]);
+    let picture = json!({"type":"content","content":{"type":"image","data":long,"mimeType":"image/png"}});
+    // What tells a sleeping chat from one with a scheduled job: the tool's names, and a turn's origin.
+    let named = json!({"toolCallId":"c","status":"completed","title":"CronCreate","name":"CronCreate","kind":"other","_meta":{"claudeCode":{"toolName":"CronCreate"}}});
+    let mut output = named.clone();
+    output["rawOutput"] = json!(long);
+    output["content"] = json!([picture]);
+    // Seq 1 is the only tool output; everything else must keep its bytes.
+    let events = [
+        ("tool_call_update", output),
+        ("usage_update", json!({"used":1,"_meta":{"_claude/origin":{"kind":"task-notification"},"note":long}})),
+        ("prompt", json!({"text":{"text":long},"images":[{"blob":"sha256:aa"}]})),
+        ("agent_message_chunk", json!({"text":{"text":long}})),
+        ("agent_thought_chunk", json!({"text":{"text":long}})),
+        ("plan", json!({"entries":[{"content":long}]})),
+        ("permission_request", json!({"toolCall":{"content":text}})),
+        ("tool_call", json!({"toolCallId":"p","kind":"switch_mode","status":"pending","rawInput":{"plan":long},"content":text})),
+    ];
+    let chats = [
+        ("session-quiet", "idle", "", 1, true), ("session-working", "working", "", 1, true), ("session-asking", "needs_you", "", 1, true),
+        ("session-waiting", "idle", r#"[{"kind":"task"}]"#, 1, true), ("session-recent", "idle", "", now - 1, true), ("session-theirs", "idle", "", 1, false),
+    ];
+    let mut outputs = BTreeMap::new();
+    let mut attachments = BTreeMap::new();
+    for (id, state, waiting, at, mine) in chats {
+        execute(&mut db, DB_EXEC, &[b"INSERT INTO sessions(id,directory,harness,transport,conversation_state,waiting,last_event_at,last_seq,node_id)
+            SELECT ?1,'/test','claude','acp',?2,?3,?4,?5,CASE WHEN ?6 THEN node_id ELSE 'peer' END FROM local_node",
+            &text_param(id), &text_param(state), &text_param(waiting), &integer(at), &integer(events.len() as i64), &integer(mine.into())])?;
+        for (i, (kind, payload)) in events.iter().enumerate() {
+            let seq = i as i64 + 1;
+            let body = json!({"seq":seq,"ts":1,"kind":kind,"payload":payload}).to_string();
+            execute(&mut db, DB_EXEC, &[b"INSERT INTO conversation_events(session_id,seq,body) VALUES (?,?,?)", &text_param(id), &integer(seq), &text_param(&body)])?;
+        }
+        let dir = home.path().join("network/sessions").join(id);
+        std::fs::create_dir_all(&dir)?;
+        let sha = store_output(&dir, b"full output")?;
+        outputs.insert(id, dir.join("blobs").join(format!("{sha}.out")));
+        let image = store(&dir, b"\x89PNG\r\n\x1a\nstill referenced")?;
+        attachments.insert(id, dir.join("blobs").join(image));
+    }
+    let bodies = |db: &mut Handle, id: &str| -> Result<Vec<String>> {
+        let mut rows = Vec::new();
+        scan_bound_rows(db, DB_PREPARE, b"SELECT body FROM conversation_events WHERE session_id=? ORDER BY seq", &[&text_param(id)], 1, 1 << 20, |row| {
+            rows.push(db_string(row)?);
+            Ok(true)
+        })?;
+        Ok(rows)
+    };
+    let before = bodies(&mut db, "session-quiet")?;
+    // The files are newer than the cutoff at first, as in a chat that just wrote them.
+    expire(&mut db, home.path(), now)?;
+    assert!(outputs["session-quiet"].exists(), "a file written since the cutoff stays");
+    let old = std::time::UNIX_EPOCH + Duration::from_secs(1);
+    for path in outputs.values().chain(attachments.values()) {
+        File::options().write(true).open(path)?.set_modified(old)?;
+    }
+    expire(&mut db, home.path(), now)?;
+    let after = bodies(&mut db, "session-quiet")?;
+    assert_eq!(&after[1..], &before[1..]);
+    let short: Value = serde_json::from_str(&after[0])?;
+    assert!(after[0].len() < 8000 && short["payload"]["fullOutput"]["size"].as_u64() > Some(5000), "{}", after[0].len());
+    assert_eq!(short["payload"]["content"][0], picture);
+    for (key, value) in named.as_object().unwrap() {
+        assert_eq!(&short["payload"][key], value, "{key}");
+    }
+    for (id, ..) in chats {
+        let kept = !matches!(id, "session-quiet" | "session-theirs");
+        assert_eq!(outputs[id].exists(), kept, "{id}");
+        assert!(attachments[id].exists(), "{id}");
+        if id != "session-quiet" {
+            assert_eq!(bodies(&mut db, id)?, before, "{id}");
+        }
+    }
+    // The shortened row is logged, so other copies shorten too.
+    assert_eq!(integer_query(&mut db, b"SELECT count(*) FROM sync_log WHERE \"table\"='conversation_events' AND op='update'", &[])?, Some(1));
+    // Stopped before the mark was written: the next pass changes nothing.
+    std::fs::remove_file(home.path().join("network/sessions/session-quiet/trimmed"))?;
+    expire(&mut db, home.path(), now)?;
+    assert_eq!(bodies(&mut db, "session-quiet")?, after);
     Ok(())
 }
 
