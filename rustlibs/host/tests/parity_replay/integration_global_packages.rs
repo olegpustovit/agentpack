@@ -118,12 +118,39 @@ fn start() -> Option<Globals> {
     assert!(status.success());
     let tarball = fs::read(tarball).unwrap();
     proxy.set_nonblocking(false).unwrap();
+    let mut head = "a".repeat(40);
     std::thread::spawn(move || loop {
         let (socket, _) = proxy.accept().unwrap();
-        let (_, _, mut stream) = tunnel(socket, &tls, &["codeload.github.com:443"]);
+        let (host, _, mut stream) = tunnel(socket, &tls, &["codeload.github.com:443", "api.github.com:443"]);
         let (line, _) = header(&mut BufReader::new(&mut stream));
         let path = line.split_ascii_whitespace().nth(1).unwrap();
-        let data = if path.starts_with("/acme/skill/") {
+        if host == "api.github.com:443" {
+            let body = if path == "/repos/acme/skill/commits/HEAD" {
+                let result = json!({"sha": head});
+                head = if head.starts_with('a') { "b" } else { "c" }.repeat(40);
+                result
+            } else {
+                assert!(path.starts_with("/repos/acme/skill/compare/"));
+                json!({"status":"behind"})
+            };
+            super::integration_update::response(stream, "200 OK", &body.to_string());
+            continue;
+        }
+        let data = if path == format!("/acme/skill/tar.gz/{}", "c".repeat(40)) {
+            // The new revision introduces a plugin server that needs its own npm pin.
+            let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast()));
+            for (file, body) in [
+                ("archive/.claude-plugin/plugin.json", r#"{"name":"fixture"}"#),
+                ("archive/.mcp.json", r#"{"mcpServers":{"demo":{"command":"bunx","args":["demo-mcp@latest"]}}}"#),
+            ] {
+                let mut header = tar::Header::new_gnu();
+                header.set_mode(0o644);
+                header.set_size(body.len() as u64);
+                header.set_cksum();
+                tar.append_data(&mut header, file, body.as_bytes()).unwrap();
+            }
+            tar.into_inner().unwrap().finish().unwrap()
+        } else if path.starts_with("/acme/skill/") {
             tarball.clone()
         } else {
             STANDARD.decode(archives[path].as_str().unwrap()).unwrap()
@@ -907,4 +934,34 @@ env = { API_KEY = "sk-literal" }
     let unknown = json!({"directory":test.replay.root().to_str().unwrap(),"name":"tools"});
     assert_eq!(test.call("owner", "POST", path, unknown).0, 400);
     assert_eq!(test.file().len(), 2);
+}
+
+#[test]
+fn new_add_ignores_another_projects_cached_branch_pin() {
+    use std::os::unix::fs::MetadataExt;
+    let Some(mut test) = start() else { return };
+    let project = test.replay.root().join("project");
+    fs::create_dir(&project).unwrap();
+    git(&project, &["init", "-q"]);
+    fs::write(project.join("agentpack.toml"), "name = 'fixture'\n").unwrap();
+    sql(&mut test.db, &format!("INSERT INTO sessions(id,node_id,directory,harness,transport,folder_id) VALUES ('project','global-node','{}','codex','acp','{:x}')",project.display(),fs::metadata(&project).unwrap().ino()));
+    let module = "github.com/acme/skill";
+    let first = test.ok("POST","/api/packages/global",json!({"spec":module}));
+    assert_eq!(first["lock"]["packages"][0]["commit"], "a".repeat(40));
+    test.ok("POST","/api/packages",json!({"directory":project,"spec":module}));
+    let lock = || fs::read_to_string(project.join("pack.lock")).unwrap();
+    assert!(lock().contains(&"b".repeat(40)));
+    let saved = lock();
+    let receipt = test.ok("DELETE","/api/packages",json!({"directory":project,"module":module}));
+    test.ok("POST","/api/packages/undo",json!({"directory":project,"undo":receipt["undo"]}));
+    assert_eq!(lock(),saved);
+    let latest = test.ok("POST","/api/packages/latest",json!({"directory":project,"refresh":true}));
+    let pin = "c".repeat(40);
+    assert_eq!(latest,json!({"packages":[{"module":module,"state":"behind","pin":pin}]}));
+    let updated = test.ok("PATCH","/api/packages",json!({"directory":project,"modules":[{"module":module,"pin":pin}]}));
+    assert_eq!(updated,json!({"installed":true,"updated":[{"module":module,"commit":pin}]}));
+    assert!(lock().contains(&pin));
+    let saved = lock().parse::<toml_edit::DocumentMut>().unwrap();
+    let server = saved["mcp_servers"].as_array_of_tables().unwrap().get(0).unwrap();
+    assert_eq!(server["version"].as_str(), Some("1.2.3"));
 }
