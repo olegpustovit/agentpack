@@ -202,7 +202,7 @@ impl Search {
         self.selected = None;
         self.hovered = None;
         self.shown.clear();
-        self.pasted = if let Some(spec) = source_path(command).map(source_spec) {
+        self.pasted = if let Some(spec) = source_path(command).filter(|_| self.variables.is_empty()).map(source_spec) {
             let path = module_of(&spec);
             if path.matches('/').count() == 1 && !spec.contains('@') {
                 // A repository link can name several known packages. Explicit revisions stay literal.
@@ -216,7 +216,8 @@ impl Search {
             let item = CatalogItem { name: name.into(), spec: Some(spec.clone()), ..Default::default() };
             Some(Entry::new(item, &spec))
         } else {
-            pasted_server(command).map(|server| {
+            let server = if self.variables.is_empty() { pasted_server(command) } else { pasted_command(command.trim(), true) };
+            server.map(|server| {
                 let note = if server.url.is_some() { "Pasted address" } else { "Pasted command" };
                 Entry { text: "".into(), note: format!("MCP server · {note}").into(), item: CatalogItem {
                     name: server.name.clone(), server: Some(server), ..Default::default()
@@ -524,7 +525,11 @@ impl Search {
                 ui.request_frame();
             }
         });
-        if let Some(text) = renamed { self.set_pasted_name(&text); return false; }
+        if let Some(text) = renamed {
+            self.set_pasted_name(&text);
+            *enter = false;
+            return valid_name(text.trim());
+        }
         error.is_none()
     }
 
@@ -848,7 +853,7 @@ fn host(url: &str) -> Option<&str> {
 /// A pasted web address that is not a GitHub source is a server, named for its host; a pasted command, for what it runs.
 pub(crate) fn pasted_server(input: &str) -> Option<ServerSpec> {
     let url = input.trim();
-    if let Some(spec) = pasted_command(url) {
+    if let Some(spec) = pasted_command(url, false) {
         return Some(spec);
     }
     let site = host(url).filter(|_| url.starts_with("https://") || url.starts_with("http://"))?;
@@ -936,10 +941,10 @@ fn strip_assignments<'a>(input: &'a str, names: &mut String) -> &'a str {
 }
 
 /// A pasted launcher line is a server, named for the package it runs.
-fn pasted_command(input: &str) -> Option<ServerSpec> {
+fn pasted_command(input: &str, assigned: bool) -> Option<ServerSpec> {
     let mut words = words(input)?.into_iter();
     let command = words.next()?;
-    if !matches!(
+    if !assigned && !matches!(
         &*command,
         "npx"
             | "bunx"
@@ -960,7 +965,8 @@ fn pasted_command(input: &str) -> Option<ServerSpec> {
     let args: Vec<Box<str>> = words.collect();
     let package = args
         .iter()
-        .find(|arg| !arg.starts_with('-') && !matches!(&***arg, "run" | "dlx" | "x" | "exec"))?;
+        .find(|arg| !arg.starts_with('-') && !matches!(&***arg, "run" | "dlx" | "x" | "exec"))
+        .or_else(|| assigned.then_some(&command))?;
     let last = package.trim_end_matches('/').rsplit('/').next()?;
     let name = server_name(last.split(['@', ':']).next()?.trim_end_matches(".js").trim_end_matches(".py"));
     (!name.is_empty()).then(|| ServerSpec {
@@ -1239,6 +1245,11 @@ fn catalog_paste_discards_environment_values_before_display_and_install() {
     assert!(testing::find(&ui, pxui::Role::Label, "Values for KEY, TOKEN weren’t saved. Set them in Vault and link the secret with the server’s credential in agentpack.toml.").is_some());
     assert_eq!(search.find, "KEY=… TOKEN=… uv run server.py");
     assert_eq!(search.variables, "KEY, TOKEN");
+    let mut custom = Search::default();
+    custom.seed("env API_KEY=hidden ./tools/start", false);
+    assert!(matches!(custom.pick(Found::Source), Some(Pick::Server(s)) if s.name.as_ref() == "start" && s.command.as_deref() == Some("./tools/start")));
+    custom.seed("API_KEY='unfinished value", false);
+    assert!(custom.at.is_none() && custom.pasted.is_none() && !custom.find.contains("unfinished"));
     assert!(search.at.is_none());
     assert!(matches!(search.pick(Found::Source), Some(Pick::Server(server)) if server == ServerSpec {
         name: "server".into(), command: Some("uv".into()), args: Some(vec!["run".into(), "server.py".into()]), ..Default::default()
