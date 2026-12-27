@@ -86,3 +86,9 @@ Buttons have three levels: ink fill (primary), 2px edge, plain word.
 - **Banner:** a sentence and an action. **Empty:** a head and a sentence, left-aligned.
 - **StatusDot:** a word. **Meter:** 6px bar in ink or the given colour, red at 5% left.
 - **Loading:** `RowSkeleton` and `Spinner` draw the progress line.
+
+Project packages and inherited packages precede Apps and Environment. Keep refresh feedback in the section heading at a fixed height. Hide inherited packages after a successful empty read.
+
+Package rows share a flexible name column, 140 points for a commit or login, 76 for state, and 28 for ⋯, with 12-point gaps. Rows are 48 points high. Stack narrow headings and move the commit to the second line. On phones use 64-point rows and 44-point controls. Sign in uses the state column and Account moves to the menu.
+
+Reserve the summary line above search. Set changed words in place and slide rows below an insertion. Keep focus on the busy word, then move it to ⋯ if the action disappears. Ignore repeat pointer presses for 400 ms after a word changes. Keyboard actions and Undo work immediately. Right-click, Shift+F10, touch hold and ⋯ open the same menu.

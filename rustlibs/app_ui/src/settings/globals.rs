@@ -210,14 +210,12 @@ impl Globals {
             self.logins.open(at);
             ui.request_frame();
         }
-        let url_of = |i: usize| {
-            globals
-                .packages
-                .get(i)
-                .and_then(|item| item.server.as_ref()?.url.as_deref())
+        let account = |i: usize| {
+            let item = globals.packages.get(i)?;
+            Some((item.server.as_ref()?.url.as_deref()?, (!item.login.is_empty()).then_some(&*item.login)))
         };
         let vault = vault.unwrap_or_default();
-        match self.logins.menu(ui, url_of, vault).0 {
+        match self.logins.menu(ui, account, vault).0 {
             Some(LoginPress::SignIn(i)) => sign_in = Some(i),
             Some(LoginPress::Use(i, j)) => {
                 if let Some((item, login)) = globals.packages.get(i).zip(vault.get(j)) {
