@@ -225,6 +225,26 @@ fn row_actions_keep_focus_and_guard_only_repeat_pointer_presses() {
 }
 
 #[test]
+fn account_menu_checks_only_the_active_login() {
+    let mut row = sample();
+    let url = "https://example.invalid/mcp";
+    let vault = ["Personal", "Work"].map(|name| Connection {
+        id: name.into(), label: name.into(), server: Some(url.into()), kind: "oauth".into(),
+        status: "connected".into(), names: None, plugins: None,
+    });
+    for active in [Some("Work"), None] {
+        row.mcp = Some(vec![Server { name: "Server".into(), url: Some(url.into()), login: active.map(Into::into), ..Default::default() }]);
+        let mut p = Packages::default();
+        p.logins.open((0, Default::default()));
+        let ui = pxui::doc::frames(3, &mut |ui| { p.draw_rows(ui, &row, &vault, true); });
+        for name in ["Personal", "Work", "Add account…"] {
+            let item = ui.a11y_nodes().iter().find(|n| n.is_role(Role::MenuItem) && ui.a11y_name_of(n) == name).unwrap();
+            assert_eq!(item.states & pxui::A11yStates::CHECKED.bits() != 0, active == Some(name), "{name}");
+        }
+    }
+}
+
+#[test]
 fn touch_hold_and_right_click_open_the_package_menu() {
     for touch in [false, true] {
         let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();

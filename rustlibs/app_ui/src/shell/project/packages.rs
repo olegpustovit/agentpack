@@ -598,7 +598,10 @@ impl Packages {
         }
         self.order = order;
         if let Some(i) = dismiss { self.installs.remove(i); self.search.seed("", true); }
-        let (chosen, closed) = self.logins.menu(ui, |i| servers.get(i).and_then(|server| server.url.as_deref()), vault);
+        let (chosen, closed) = self.logins.menu(ui, |i| {
+            let server = servers.get(i)?;
+            Some((server.url.as_deref()?, server.login.as_deref()))
+        }, vault);
         match chosen {
             Some(LoginPress::SignIn(i)) => self.intent = Some(Intent::SignIn(i)),
             Some(LoginPress::Use(i, j)) => self.intent = Some(Intent::UseLogin(i, j)),

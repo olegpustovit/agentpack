@@ -384,7 +384,9 @@ fn menu_row_body(ui: &mut Ui, config: &MenuRowConfig) {
     let row = config.row;
     ui.within(&row, &mut |ui| {
         ui.label(config.text_of(&config.text), BODY.weight(if state.checked { 700 } else { 400 }).color(if lit { BG } else if danger { DANGER } else { TEXT }).grow().ellipsis());
-        if config.has_shortcut != 0 && show_hint(config.text_of(&config.shortcut)) {
+        if config.selected != 0 {
+            ui.label("✓", BODY.color(if lit { BG } else { TEXT }).role(pxui::Role::Unknown));
+        } else if config.has_shortcut != 0 && show_hint(config.text_of(&config.shortcut)) {
             ui.row(FIT.padding(Edges::ZERO.l(S[5])), |ui| {
                 ui.label(config.text_of(&config.shortcut), META.color(if lit { BG } else { TEXT2 }));
             });
@@ -496,8 +498,8 @@ thread_local! {
 /// A menu just closed, which fades where it was.
 struct Leaving {
     at: Point,
-    /// Each row's label and shortcut, and whether it is enabled, dangerous and the current choice.
-    items: Vec<(Box<str>, Box<str>, [bool; 3])>,
+    /// Each row's label and shortcut, and whether it is enabled, dangerous, selected or checked.
+    items: Vec<(Box<str>, Box<str>, [bool; 3], Option<bool>)>,
     context: MenuContext,
 }
 
@@ -509,8 +511,9 @@ pub fn leaving_menu(ui: &mut Ui) {
     MENU_LEAVING.with_borrow_mut(|leaving| {
         let Some(menu) = leaving else { return };
         if menu.context.closed_at.is_none_or(|at| ui.now() - at >= menu.context.leave) { *leaving = None; return; }
-        let items: Vec<_> = menu.items.iter().map(|(text, shortcut, [enabled, danger, selected])| {
-            let item = MenuItem::new(text).shortcut(shortcut).disabled(!enabled).selected(*selected);
+        let items: Vec<_> = menu.items.iter().map(|(text, shortcut, [enabled, danger, selected], checked)| {
+            let mut item = MenuItem::new(text).shortcut(shortcut).disabled(!enabled).selected(*selected);
+            item.checked = *checked;
             if *danger { item.danger() } else { item }
         }).collect();
         let w = menu_width(ui, &items);
@@ -526,7 +529,7 @@ fn menu_at(ui: &mut Ui, key: Key, at: Point, name: &str, items: &[MenuItem<'_>],
     let context = MenuContext { opened_at: motion::moving(ui).then(|| MENU_OPENED.get()), enter: motion::DUR[1].into(), shift: S[1], margin: 5.0, clearance: 5.0, input_from: if opening { usize::MAX } else { 0 }, ..context };
     let answer = ui.menu(key, at, items, &Menu::DEFAULT.name(name).w_px(w).row_h(*CTL).padding(2.0).context(context));
     if (answer.dismissed || answer.chosen.is_some()) && motion::moving(ui) {
-        let items = items.iter().map(|item| (item.text.into(), item.shortcut.into(), [item.enabled, item.danger, item.selected])).collect();
+        let items = items.iter().map(|item| (item.text.into(), item.shortcut.into(), [item.enabled, item.danger, item.selected], item.checked)).collect();
         let context = MenuContext { closed_at: Some(ui.now()), leave: motion::DUR[0].into(), by_key: false, input_from: 0, ..context };
         MENU_LEAVING.set(Some(Leaving { at, items, context }));
     }
@@ -805,7 +808,7 @@ fn a_closed_menu_fades_where_it_was_and_is_gone() {
     let mut open = true;
     let mut drawn = |ui: &mut Ui, time: f64, events: &[Event]| {
         ui.frame(&FrameIn::new(400.0, 300.0).time(time).events(events), &mut |ui| {
-            if open && menu(ui, "menu", Point::new(10.0, 10.0), "Actions", &[MenuItem::new("Copy")]).dismissed { open = false; }
+            if open && menu(ui, "menu", Point::new(10.0, 10.0), "Actions", &[MenuItem::new("Personal").checked(true)]).dismissed { open = false; }
             leaving_menu(ui);
         }).unwrap();
         ui.layers().map(|layer| layer.instances.len()).sum::<usize>()
@@ -814,6 +817,7 @@ fn a_closed_menu_fades_where_it_was_and_is_gone() {
     assert!(drawn(&mut ui, 2.0, &[]) > 0);
     drawn(&mut ui, 2.1, &[Event::key(Event::KEY_PRESSED, input::Key::Escape.code())]);
     assert!(drawn(&mut ui, 2.15, &[]) > 0, "it is still fading");
+    MENU_LEAVING.with_borrow(|menu| assert_eq!(menu.as_ref().unwrap().items[0].3, Some(true)));
     assert_eq!(drawn(&mut ui, 2.3, &[]), 0);
     motion::test_on(false);
 }

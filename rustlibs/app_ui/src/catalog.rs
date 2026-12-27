@@ -725,25 +725,28 @@ impl Logins {
         self.menu = Some(at);
     }
 
-    /// The open list of logins. `url_of` is a row's server address. Returns what was chosen, and whether it closed.
+    /// The open list of logins. `account` gives the server address and active login ID. Returns what was chosen, and whether it closed.
     pub fn menu<'a, L: Stored>(
         &mut self,
         ui: &mut Ui,
-        url_of: impl Fn(usize) -> Option<&'a str>,
+        account: impl Fn(usize) -> Option<(&'a str, Option<&'a str>)>,
         stored: &[L],
     ) -> (Option<LoginPress>, bool) {
         let Some((at, anchor)) = self.menu else {
             return (None, false);
         };
-        let url = url_of(at);
+        let Some((url, active)) = account(at) else {
+            self.menu = None;
+            return (None, true);
+        };
         let choices: Vec<_> = stored
             .iter()
             .enumerate()
-            .filter(|(_, login)| url.is_some() && login.url() == url)
+            .filter(|(_, login)| login.url() == Some(url))
             .collect();
         let items: Vec<_> = choices
             .iter()
-            .map(|(_, login)| MenuItem::new(login.label()))
+            .map(|(_, login)| MenuItem::new(login.label()).checked(active == Some(login.id())))
             .chain([MenuItem::new(""), MenuItem::new("Add account…")])
             .collect();
         let menu = kit::menu_under(ui, "mcp-logins", anchor, true, "Logins", &items);
