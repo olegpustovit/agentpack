@@ -330,7 +330,10 @@ pub(in crate::gateway) fn edit(
             return Err(pack::journal::CHANGED);
         }
     }
-    let original = pack::journal::Journal::from_snapshot(&definition, before)?;
+    let mut original = pack::journal::Journal::from_snapshot(&definition, before)?;
+    if mirror.as_ref().is_some_and(|(_, _, root, _, _)| root == &definition) {
+        original.track_mirror()?;
+    }
     let before_mcp = settings
         .filter(|settings| !specs.is_empty() && !settings.start_account.is_empty())
         .map(|_| mcp_settings::project_entries(home, &workspace, &definition))
@@ -391,41 +394,45 @@ pub(in crate::gateway) fn edit(
     };
     let definition_changed = after.manifest != original.manifest || after.lock != original.lock;
     let first_install = initial.is_some();
+    let mut mirror_before = None;
     let publish = (|| {
         if let Some(first) = initial {
             if first.publish().is_err() {
                 return Err(FAILED);
             }
         } else if let Some((checkout, key, root, id, _guard)) =
-            mirror.filter(|_| definition_changed && after.manifest.is_some() && after.lock.is_some())
+            mirror.as_ref().filter(|_| definition_changed && after.manifest.is_some() && after.lock.is_some())
         {
             let input = capture::Input {
                 directory: checkout.to_string_lossy().into_owned(),
                 agentpack_id: if id.is_empty() {
-                    pack::keyed_id(&key)
+                    pack::keyed_id(key)
                 } else {
-                    id
+                    id.clone()
                 },
                 ..Default::default()
             };
             let result = capture::capture(db, &definition, &node, &input, None)?;
             let snapshot = pack::journal::Journal::from_snapshot(&definition, after)?;
-            let location = if root == definition {
+            let location = if *root == definition {
                 "agentpack"
             } else {
+                let mut journal = pack::journal::Journal::from_snapshot(root, Snapshot::read(root)?)?;
+                journal.track_mirror()?;
+                mirror_before = Some(journal);
                 "repo"
             };
             pack::moves::publish_mirror(
                 db,
-                &root,
+                root,
                 &snapshot,
                 &result.revision.id,
-                &key,
+                key,
                 &result.agentpack.id,
                 &result.agentpack.name,
                 location,
             )?;
-            pack::bind_project(db, home, &root, checkout, &node, &key)?;
+            pack::bind_project(db, home, root, checkout, &node, key)?;
         }
         if pack::path_base(home, &definition, &workspace) == definition {
             capture::capture_enabled(db, home, &definition, &workspace)?;
@@ -434,7 +441,9 @@ pub(in crate::gateway) fn edit(
     })();
     if let Err(failure) = publish {
         let binding_restore = mcp_bindings::restore(&bindings);
+        let mirror_restore = mirror_before.map(|journal| journal.restore()).transpose();
         if !first_install { original.restore()?; }
+        mirror_restore?;
         binding_restore?;
         return Err(failure);
     }

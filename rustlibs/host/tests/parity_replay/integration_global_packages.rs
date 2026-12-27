@@ -964,4 +964,17 @@ fn new_add_ignores_another_projects_cached_branch_pin() {
     let saved = lock().parse::<toml_edit::DocumentMut>().unwrap();
     let server = saved["mcp_servers"].as_array_of_tables().unwrap().get(0).unwrap();
     assert_eq!(server["version"].as_str(), Some("1.2.3"));
+
+    // Force bind_project to fail after the mirror has been written.
+    let home = &test.replay.home;
+    let mirror = fs::read_dir(home.join("environments")).unwrap().flatten()
+        .map(|entry| entry.path()).find(|dir| dir.join(".project-pack").exists()).unwrap();
+    let files = || [project.join("agentpack.toml"), project.join("pack.lock"), mirror.join("agentpack.toml"),
+        mirror.join("pack.lock"), mirror.join(".project-pack")].map(|path| fs::read(path).unwrap());
+    let before = files();
+    let state = home.join("projects").join(super::integration_projects::project_hash(&project));
+    fs::write(state.join("environment.toml"), "[").unwrap();
+    let body = json!({"directory":project,"modules":[{"module":module,"pin":"b".repeat(40)}]});
+    assert_eq!(test.call("owner", "PATCH", "/api/packages", body).0, 422);
+    assert_eq!(files(), before);
 }
