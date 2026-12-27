@@ -197,6 +197,8 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     gateway.launches.attach_events(gateway.events.clone());
     let _ = gateway.sessions.events.set(gateway.events.clone());
+    let settled = gateway.replication.settled();
+    gateway.credentials.mcp.settled = Some(settled.clone());
     if let Some(lc) = lifecycle.as_ref() {
         sessions::reaper::spawn(
             home.clone(),
@@ -226,11 +228,14 @@ fn serve_loopback(address: &str, mode: Listener) -> Result<(), String> {
             Arc::clone(&stop),
             Arc::clone(&gateway.credentials.agents.refresh_failed),
             gateway.logs.hook.logs(),
+            settled.clone(),
         );
         credentials::mcp::spawn_mcp_credentials_loop(
             home.clone(),
             Arc::clone(&stop),
             gateway.logs.hook.logs(),
+            gateway.credentials.mcp.refresh_locks.clone(),
+            settled,
         );
         gateway.turns = crew_threads::spawn_turns(
             home.clone(),

@@ -540,6 +540,17 @@ fn state_peer(
         }
     }
 }
+// One peer synced within half a minute, and every other one was at least tried: one that is online may know more.
+fn heard_lately(peers: &[Vec<String>], contacts: &HashMap<String, Value>, now: chrono::DateTime<chrono::Utc>) -> bool {
+    let within = |peer: &str, key: &str, seconds| {
+        contacts.get(peer).and_then(|contact| contact[key].as_str())
+            .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+            .is_some_and(|at| now - at.to_utc() < chrono::TimeDelta::seconds(seconds))
+    };
+    peers.is_empty()
+        || peers.iter().any(|peer| within(&peer[0], "last_sync", 30)) && peers.iter().all(|peer| within(&peer[0], "at", 120))
+}
+
 impl Replication {
     pub(super) fn wake_peer(&self, node: String) {
         if let Some(wake) = &self.wake {
@@ -600,6 +611,18 @@ impl Replication {
                         .is_some_and(|at| at > since)
                 })
         }
+    }
+
+    /// Whether this machine may renew a rotating sign-in now. Taking over from another machine has no time limit after
+    /// which it goes ahead anyway: without a recent sync the token here may be one that was already spent.
+    pub(super) fn settled(&self) -> super::credentials::agent_sync::SettledCheck {
+        let caught_up = self.caught_up(false);
+        let contacts = self.contacts.clone();
+        Arc::new(move |db| super::credentials::agent_sync::Settled {
+            renewer: caught_up(db),
+            takeover: strings(db, "SELECT node_id FROM registry_peers WHERE removed=0 AND mesh=1", &[], 1)
+                .is_ok_and(|peers| heard_lately(&peers, &contacts.lock().unwrap(), std::time::SystemTime::now().into())),
+        })
     }
 
     pub(super) fn usage_coverage(&self, node: &str) -> Value {
@@ -762,4 +785,24 @@ pub(super) fn events(g: &mut Gateway, request: Request, call: &Call) {
         return call.finish(request, Err(failure));
     }
     super::events::serve(g, request, call);
+}
+
+#[test]
+fn a_late_renewal_is_taken_over_only_with_fresh_news_from_the_mesh() {
+    let now = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now());
+    let ago = |seconds| (now - chrono::TimeDelta::seconds(seconds)).to_rfc3339();
+    let peers = vec![vec!["main".to_owned()], vec!["laptop".to_owned()]];
+    let ready = |main: Value, laptop: Value| {
+        heard_lately(&peers, &HashMap::from([("main".to_owned(), main), ("laptop".to_owned(), laptop)]), now)
+    };
+    // Just woke: everything it knows is from before it slept.
+    assert!(!ready(json!({"at":ago(900),"last_sync":ago(900)}), json!({"at":ago(900),"last_sync":ago(900)})));
+    // Awake but cut off, for however long.
+    assert!(!ready(json!({"at":ago(2),"last_sync":ago(900),"error":"peer is unreachable"}), json!({"at":ago(2),"error":"peer is offline"})));
+    // One answered, but the machine that may have renewed it was not asked yet.
+    assert!(!ready(json!({"at":ago(900),"last_sync":ago(900)}), json!({"at":ago(2),"last_sync":ago(2)})));
+    // The usual renewer is really away.
+    assert!(ready(json!({"at":ago(20),"last_sync":ago(900),"error":"peer is offline"}), json!({"at":ago(2),"last_sync":ago(2)})));
+    assert!(!heard_lately(&peers, &HashMap::new(), now));
+    assert!(heard_lately(&[], &HashMap::new(), now));
 }
