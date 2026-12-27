@@ -1,7 +1,7 @@
 //! MCP credentials, OAuth logins/refresh/revocation, approvals, static/env connections,
 //! and GET /api/sessions/{id}/agent-env — all sealed through libap_secrets ops 3,4,6,8,9,10,13,14.
 
-use super::agent_sync::{MainRoles, reload_sessions_for_credential, renewal_turn};
+use super::agent_sync::{MainRoles, Settled, SettledCheck, reload_sessions_for_credential, renewal_turn};
 use super::git_identities::session_git_env;
 use super::secrets::{
     SecretRecord, SecretsCodec, VAULT_SEAL_FORMAT, VaultEnvelope, load_mesh_secret_key, random_hex,
@@ -111,7 +111,7 @@ pub(crate) struct McpSealedCell {
     pub(crate) names: Vec<String>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct McpCredentialRow {
     pub(crate) id: String,
     pub(crate) match_url: String,
@@ -170,16 +170,27 @@ pub(crate) struct PendingMcpLogin {
 pub(crate) struct McpBroker {
     pub(crate) logins: Arc<Mutex<BTreeMap<String, PendingMcpLogin>>>,
     pub(crate) login_cond: Arc<Condvar>,
-    pub(crate) refresh_locks: Arc<Mutex<BTreeMap<String, Arc<Mutex<()>>>>>,
+    pub(crate) refresh_locks: RefreshLocks,
     pub(in crate::gateway) fresh: BTreeMap<(String, String), Delivery>,
+    pub(in crate::gateway) settled: Option<SettledCheck>,
 }
 
-impl McpBroker {
-    pub(crate) fn lock_for(&self, id: &str) -> Arc<Mutex<()>> {
-        let mut map = self.refresh_locks.lock().unwrap();
+/// One renewal of a credential at a time in this process. Load the row after taking its lock.
+#[derive(Clone, Default)]
+pub(crate) struct RefreshLocks(Arc<Mutex<BTreeMap<String, Arc<Mutex<()>>>>>);
+
+impl RefreshLocks {
+    fn of(&self, id: &str) -> Arc<Mutex<()>> {
+        let mut map = self.0.lock().unwrap();
         map.entry(id.to_owned())
             .or_insert_with(|| Arc::new(Mutex::new(())))
             .clone()
+    }
+}
+
+impl McpBroker {
+    fn settled(&self, db: &mut Handle) -> Settled {
+        self.settled.as_ref().map_or(Settled::YES, |check| check(db))
     }
 }
 
@@ -1040,6 +1051,7 @@ fn renewal(
     row: &McpCredentialRow,
     state: &McpCredentialState,
     due_only: bool,
+    settled: Settled,
 ) -> Result<(String, bool), String> {
     let roles = MainRoles::load(db, local)?;
     let publisher = if state.renewer.is_empty() {
@@ -1056,12 +1068,13 @@ fn renewal(
         return Ok((renewer, false));
     }
     let late = renewal_turn(db, &roles, publisher, local)?;
-    let may = !due_only && (renewer.is_empty() || late.is_zero())
-        || state.token.as_ref().and_then(due).is_some_and(|when| {
-            (DateTime::<Utc>::from(SystemTime::now()) - when)
-                .to_std()
-                .is_ok_and(|elapsed| elapsed >= late)
-        });
+    let may = settled.allows(late)
+        && (!due_only && (renewer.is_empty() || late.is_zero())
+            || state.token.as_ref().and_then(due).is_some_and(|when| {
+                (DateTime::<Utc>::from(SystemTime::now()) - when)
+                    .to_std()
+                    .is_ok_and(|elapsed| elapsed >= late)
+            }));
     Ok((renewer, may))
 }
 
@@ -1208,8 +1221,9 @@ pub(in crate::gateway) fn code_delivery(
     let local = gateway::mesh::node_id(g.db)?;
     let (record, _) =
         open_mcp_record(g.archive.home, &mut codec, &row).map_err(|_| gateway::UNAVAILABLE)?;
+    let settled = g.credentials.mcp.settled(g.db);
     let (node, may) =
-        renewal(g.db, &local, &row, &record.state, false).map_err(|_| gateway::UNAVAILABLE)?;
+        renewal(g.db, &local, &row, &record.state, false, settled).map_err(|_| gateway::UNAVAILABLE)?;
     let generation = rejected.unwrap_or_default().max(current.generation);
     if !may {
         if node.is_empty() || node == local {
@@ -1217,9 +1231,10 @@ pub(in crate::gateway) fn code_delivery(
         }
         return Ok(CodeDelivery::Refresh { node, generation });
     }
-    let lock = g.credentials.mcp.lock_for(id);
+    let lock = g.credentials.mcp.refresh_locks.of(id);
     let _guard = lock.lock().unwrap();
-    refresh_one_mcp_credential(g.db, g.archive.home, &mut codec, &row, generation, true)
+    let row = load_mcp_row(g.db, id)?.ok_or((404, "MCP credential not found"))?;
+    refresh_one_mcp_credential(g.db, g.archive.home, &mut codec, &row, generation, true, settled)
         .map_err(|_| (502, "MCP token refresh failed"))?;
     let row = load_mcp_row(g.db, id)?.ok_or((404, "MCP credential not found"))?;
     let secret = delivery(g, &row, &mut codec)?;
@@ -1304,7 +1319,7 @@ pub(in crate::gateway) fn serve_refresh_mcp_credential(
     ) {
         return Err((403, "local or mesh access only"));
     }
-    let lock = g.credentials.mcp.lock_for(&id);
+    let lock = g.credentials.mcp.refresh_locks.of(&id);
     let _guard = lock.lock().unwrap();
     let mut codec = g.credentials.codec().ok();
     let Some(row) = load_mcp_row(g.db, &id)? else {
@@ -1313,6 +1328,7 @@ pub(in crate::gateway) fn serve_refresh_mcp_credential(
     if row.account != account.email {
         return Err((404, "MCP credential not found"));
     }
+    let settled = g.credentials.mcp.settled(g.db);
     refresh_one_mcp_credential(
         g.db,
         g.archive.home,
@@ -1320,6 +1336,7 @@ pub(in crate::gateway) fn serve_refresh_mcp_credential(
         &row,
         input.generation,
         true,
+        settled,
     )
     .map_err(|e| {
         g.logs.hook.fail_msg(&e);
@@ -1329,6 +1346,11 @@ pub(in crate::gateway) fn serve_refresh_mcp_credential(
     serve_mcp_credential_secret(g, request, call)
 }
 
+fn refused_lately(state: &McpCredentialState) -> bool {
+    DateTime::parse_from_rfc3339(&state.updated_at)
+        .is_ok_and(|at| DateTime::<Utc>::from(SystemTime::now()) - at.with_timezone(&Utc) < chrono::Duration::hours(1))
+}
+
 pub(crate) fn refresh_one_mcp_credential(
     db: &mut Handle,
     home: &Path,
@@ -1336,12 +1358,17 @@ pub(crate) fn refresh_one_mcp_credential(
     row: &McpCredentialRow,
     failed_generation: i64,
     force: bool,
+    settled: Settled,
 ) -> Result<bool, String> {
     if row.kind != "oauth" {
         return Ok(false);
     }
     let (mut rec, seal_rev) = open_mcp_record(home, codec, row)?;
     if failed_generation > 0 && rec.state.generation > failed_generation {
+        return Ok(false);
+    }
+    // A refused sign-in waits for the person. One try an hour finds a server that refused it by mistake.
+    if !force && rec.state.status == MCP_STATUS_EXPIRED && refused_lately(&rec.state) {
         return Ok(false);
     }
     let Some(tok) = rec.state.token.as_ref() else {
@@ -1365,7 +1392,7 @@ pub(crate) fn refresh_one_mcp_credential(
         );
         s
     };
-    if !super::owns_agent_credentials(home) || !renewal(db, &self_node, row, &rec.state, !force)?.1
+    if !super::owns_agent_credentials(home) || !renewal(db, &self_node, row, &rec.state, !force, settled)?.1
     {
         return Ok(false);
     }
@@ -1404,6 +1431,7 @@ pub(crate) fn refresh_one_mcp_credential(
     if code != 200 {
         if matches!(code, 400 | 401 | 403) {
             rec.state.status = MCP_STATUS_EXPIRED.into();
+            rec.state.updated_at = DateTime::<Utc>::from(SystemTime::now()).to_rfc3339();
             let seal =
                 is_sealed_cell(&row.state_raw) || vault_authority_staged(db).unwrap_or(false);
             if let Ok((c_raw, s_raw)) =
@@ -2427,6 +2455,8 @@ pub(crate) fn spawn_mcp_credentials_loop(
     home: std::path::PathBuf,
     stopped: Arc<std::sync::atomic::AtomicBool>,
     logs: Arc<Runtime>,
+    locks: RefreshLocks,
+    check: SettledCheck,
 ) {
     use std::sync::atomic::Ordering;
     if !super::may_touch_agent_credentials(&home, &logs, "mcp_credentials") {
@@ -2450,31 +2480,27 @@ pub(crate) fn spawn_mcp_credentials_loop(
                 if let Ok(db_lib) = crate::libraries::load_pinned("db") {
                     if let Ok(mut db) = crate::state::bootstrap::open(&home, &db_lib) {
                         let mut codec = SecretsCodec::load_pinned().ok();
-                        let mut rows = Vec::new();
+                        let mut ids = Vec::new();
                         let _ = bound_rows(
                             &mut db,
                             DB_PREPARE,
-                            b"SELECT id, match, kind, label, account, client, state, created_node, created_at FROM mcp_credentials WHERE kind='oauth'",
+                            b"SELECT id FROM mcp_credentials WHERE kind='oauth'",
                             &[],
-                            9,
+                            1,
                             |row| {
-                                rows.push(McpCredentialRow {
-                                    id: db_string(row)?,
-                                    match_url: db_string(row)?,
-                                    kind: db_string(row)?,
-                                    label: db_string(row)?,
-                                    account: db_string(row)?,
-                                    client_raw: db_string(row)?,
-                                    state_raw: db_string(row)?,
-                                    created_node: db_string(row)?,
-                                    created_at: take_integer(row)?,
-                                });
+                                ids.push(db_string(row)?);
                                 Ok(())
                             },
                         );
-                        for row in &rows {
+                        for id in &ids {
+                            let lock = locks.of(id);
+                            let _guard = lock.lock().unwrap();
+                            let settled = check(&mut db);
+                            let Ok(Some(row)) = load_mcp_row(&mut db, id) else {
+                                continue;
+                            };
                             if let Err(err) = refresh_one_mcp_credential(
-                                &mut db, &home, &mut codec, row, 0, false,
+                                &mut db, &home, &mut codec, &row, 0, false, settled,
                             ) {
                                 let mut ev = Event::new(
                                     &logs.node,
@@ -2541,4 +2567,37 @@ fn a_person_names_a_secret_first_or_calls_it_one_later() {
     for text in ["and use Apple devices", "use Apple devices", "do not use Apple secret", "how to use Apple secret", "the Apple secret"] {
         assert!(named(text).is_empty(), "{text}");
     }
+}
+
+#[test]
+fn a_stale_copy_never_spends_another_machines_refresh_token() {
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../target/debug").join(format!("{}ap_db{}", std::env::consts::DLL_PREFIX, std::env::consts::DLL_SUFFIX));
+    if !path.exists() {
+        return;
+    }
+    let lib = crate::libraries::open_test_lib(&path, "libap_db").unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let mut db = crate::state::bootstrap::open(home.path(), &lib).unwrap();
+    let now = DateTime::<Utc>::from(SystemTime::now());
+    let at = |minutes| (now + chrono::Duration::minutes(minutes)).to_rfc3339();
+    let row = McpCredentialRow { created_node: "renewer".into(), ..Default::default() };
+    // Overdue by far, as on a laptop that slept through the renewal.
+    let mut state = McpCredentialState {
+        renewer: "renewer".into(),
+        token: Some(McpToken { issued_at: at(-90), expiry: at(-30), ..Default::default() }),
+        ..Default::default()
+    };
+    let stale = Settled { renewer: true, takeover: false };
+    for due_only in [true, false] {
+        let mut may = |local: &str, settled| renewal(&mut db, local, &row, &state, due_only, settled).unwrap();
+        assert_eq!(may("laptop", stale), ("renewer".into(), false));
+        assert_eq!(may("laptop", Settled::YES), ("renewer".into(), true));
+        assert_eq!(may("renewer", stale), ("renewer".into(), true));
+        assert_eq!(may("renewer", Settled::NO), ("renewer".into(), false));
+    }
+    state.updated_at = at(-5);
+    assert!(refused_lately(&state));
+    state.updated_at = at(-61);
+    assert!(!refused_lately(&state));
 }

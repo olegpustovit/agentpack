@@ -26,6 +26,24 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use zeroize::Zeroizing;
 
 pub(crate) const RENEWAL_STEP: Duration = Duration::from_secs(5 * 60);
+
+/// Whether this machine's copy of a rotating sign-in is current enough to renew it. A machine that just woke may
+/// still hold a refresh token that another one has spent; presenting it makes the server revoke the sign-in everywhere.
+#[derive(Clone, Copy)]
+pub(crate) struct Settled {
+    /// As the machine that normally renews it.
+    pub(crate) renewer: bool,
+    /// In place of that machine, when it is late.
+    pub(crate) takeover: bool,
+}
+impl Settled {
+    pub(crate) const NO: Self = Self { renewer: false, takeover: false };
+    pub(crate) const YES: Self = Self { renewer: true, takeover: true };
+    pub(crate) fn allows(self, late: Duration) -> bool {
+        if late.is_zero() { self.renewer } else { self.takeover }
+    }
+}
+pub(crate) type SettledCheck = Arc<dyn Fn(&mut Handle) -> Settled + Send + Sync>;
 static SYNC: Mutex<()> = Mutex::new(());
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -504,7 +522,7 @@ fn sync_one_agent_credential(
     harness: HarnessKind,
     path: &Path,
     self_node: &str,
-    caught_up: bool,
+    settled: Settled,
     refresh_failed: &Arc<Mutex<BTreeMap<SignInRevision, DateTime<Utc>>>>,
     logs: Option<&Runtime>,
 ) -> Result<bool, String> {
@@ -573,7 +591,7 @@ fn sync_one_agent_credential(
         record_agent_install(db, &key, &shared)?;
         return Ok(false);
     }
-    if harness.has_refresh() && local_usable && same && caught_up {
+    if harness.has_refresh() && local_usable && same {
         let rev_key = SignInRevision {
             key: key.clone(),
             rev: shared.rev,
@@ -582,6 +600,9 @@ fn sync_one_agent_credential(
             return Ok(false);
         }
         let late = renewal_turn(db, &roles, &shared.node, self_node)?;
+        if !settled.allows(late) {
+            return Ok(false);
+        }
         match harness.refresh_credential(local.bytes(), late) {
             RefreshOutcome::NotDue => return Ok(false),
             RefreshOutcome::Refused(code) => {
@@ -630,7 +651,7 @@ pub(crate) fn sync_all_agent_credentials(
     db: &mut Handle,
     home: &Path,
     codec: &mut Option<SecretsCodec>,
-    caught_up: bool,
+    settled: Settled,
     refresh_failed: &Arc<Mutex<BTreeMap<SignInRevision, DateTime<Utc>>>>,
     logs: Option<&Runtime>,
 ) -> bool {
@@ -653,7 +674,7 @@ pub(crate) fn sync_all_agent_credentials(
             harness,
             &path,
             &self_node,
-            caught_up,
+            settled,
             refresh_failed,
             logs,
         ) {
@@ -929,7 +950,7 @@ pub(in crate::gateway) fn install_before_resume(
             db,
             home,
             &mut codec,
-            false,
+            Settled::NO,
             &refresh_failed,
             Some(logs),
         );
@@ -937,12 +958,13 @@ pub(in crate::gateway) fn install_before_resume(
 }
 
 /// Background loop for gateway.agent_credentials: syncs agent sign-ins, runs due
-/// rotating renewals (after caught_up), and lends tokens to OpenCode/OMP.
+/// rotating renewals (once settled), and lends tokens to OpenCode/OMP.
 pub(crate) fn spawn_agent_credentials_loop(
     home: std::path::PathBuf,
     stopped: Arc<std::sync::atomic::AtomicBool>,
     refresh_failed: Arc<Mutex<BTreeMap<SignInRevision, DateTime<Utc>>>>,
     logs: Arc<Runtime>,
+    check: SettledCheck,
 ) -> Option<std::sync::mpsc::SyncSender<()>> {
     use std::sync::{atomic::Ordering, mpsc};
     if !super::may_touch_agent_credentials(&home, &logs, "agent_credentials") {
@@ -966,12 +988,14 @@ pub(crate) fn spawn_agent_credentials_loop(
             if let Ok(db_lib) = crate::libraries::load_pinned("db") {
                 if let Ok(mut db) = crate::state::bootstrap::open(&home, &db_lib) {
                     let mut codec = super::secrets::SecretsCodec::load_pinned().ok();
-                    let caught_up = started.elapsed() >= catchup_window;
+                    // Every pass looks, because a long gap between looks is how a sleep shows.
+                    let settled = check(&mut db);
+                    let settled = if started.elapsed() >= catchup_window { settled } else { Settled::NO };
                     let _ = sync_all_agent_credentials(
                         &mut db,
                         &home,
                         &mut codec,
-                        caught_up,
+                        settled,
                         &refresh_failed,
                         Some(&logs),
                     );
