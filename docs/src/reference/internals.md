@@ -70,7 +70,7 @@ Resolution order (network/local):
 3. **`owner/repo/p1/p2/...`** — tries **`local/…/full/slash/spec`** first; else **GitHub** with in-repo path **`p1/p2/...`**.
 4. **Single segment** **`name`** — **`local/<name>`** only, or a cached **alias** to reuse a **`cache_key`** without network.
 
-Repeat **`owner/repo`** and **`owner/repo/path`** adds also consult the metadata alias/index after checking **`local/`**, so previously fetched GitHub packages are reused before any new GitHub request is made.
+For a GitHub module without a lock entry, `add` resolves the ref afresh unless the spec supplies a full commit. Marketplace entries sharing a branch use the same head within that edit. If both GitHub API and Git transport fail, a fresh lookup fails even when the shared index holds an older commit.
 
 5. **Filesystem path** (`./rel/dir`, `/abs/dir`) — the directory is copied to cache; an entry like **`name = { path = "rel/path" }`** is written to **`agentpack.toml`** where **`name`** is the directory basename and the path is relative to the project root. On **`lock`** / **`sync`**, path deps are always re-copied from source (content hash detects changes). **`sync`** will error on other machines if the path is missing and the cache slot is empty.
 
@@ -214,6 +214,20 @@ For Cursor specifically, **`$STAGING/cursor-home/.cursor/cli-config.json`** is m
 ### Portable environments
 
 **DefinitionRoot** holds **`agentpack.toml`** / **`pack.lock`**. **WorkspaceRoot** is the checkout (`.agents/`, overlays). Legacy **`--project-root`** alone keeps them equal. Prefer **`--env <name|path>`** or **`--definition-root`** + **`--workspace`**, or **`agentpack env use|bind <ref> --project <checkout>`** (binding under **`$AGENTPACK_HOME/projects/<hash>/environment.toml`**). Invalid **`--env`** fails (no fallthrough). Environments may live under **`$AGENTPACK_HOME/environments/<name>/`**. **`agentpack preflight`** is the pure offline check (no lock/cache/staging/repo writes); optional **`contract.json`**, ambient skill shadow findings, exit codes **`0/2/3/4/5`**. **`agentpack probe`** writes native observation receipts (Claude plugin/skill presence and Codex 0.159.2 static skill discovery; explicit controlled_projection scope, other supported Codex versions runtime-only). **`agentpack support export`** writes a redacted capsule. **`env restore`** is frozen (cache + staging, no lock rewrite); it publishes a new generation while a running launch keeps its original one. **`--strict-external`** refuses Cursor/Agy workspace overlays; Claude and OpenCode are the validated no-checkout-write adapters. See **`docs/src/concepts/environments.md`**.
+
+### Project package routes
+
+The gateway reads the project definition for the requested `directory`. Package writes use the same definition lock and mirror as installs, and reload affected agents when idle.
+
+| Request | Result |
+| --- | --- |
+| `POST /api/packages/latest` with `{directory, refresh}` | `{packages: [{module, state, pin}]}` for eligible direct GitHub dependencies. A check compares the installed commit with the last change to the package folder. Both `current` and `behind` report the branch head as `pin`. A failed or divergent comparison yields `unknown` without a pin. Explicit tags, version ranges, Library packages and local paths are omitted. Results are cached in memory for 15 minutes. Set `refresh` to bypass the cache. |
+| `PATCH /api/packages` with `{directory, modules: [{module, pin}]}` | Applies the selected 40-hex commits together. Exact commits change in the manifest and lock. Branch entries keep following their branch. Returns `{installed: true, updated: [{module, commit}]}` from the saved lock. |
+| `DELETE /api/packages` with `{directory, module}` | Returns `{undo}` after removing the dependency and its mode selectors. |
+| `PUT /api/projects/settings` with `{directory, remove_mcp: [name, ...]}` | Returns one `{undo}` for the removed servers and their sign-in bindings. A binding remains active while another server uses its URL. |
+| `POST /api/packages/undo` with `{directory, undo}` | Restores the removed entries and their pins. Returns `{installed: true}`. A missing or used ID, or an entry already back in the project, gives HTTP 409. |
+
+The gateway keeps the last 20 removals per project in memory. Restarting it clears Undo. After a successful write, the app reads the selected project row again. With an in-repo pack, commit the edited files yourself.
 
 ### Global CLI flags
 

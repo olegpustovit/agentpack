@@ -53,7 +53,7 @@ agentpack init --name my-project --version 0.1.0
 
 ### `agentpack add <spec>`
 
-Resolve a package spec, append it under `[dependencies]`, refresh `pack.lock`, then sync.
+Resolve a package spec, append it under `[dependencies]`, and refresh `pack.lock`. For a new GitHub dependency without an exact commit, `add` asks GitHub for the current ref even when another project recently installed it. This also applies to marketplace plugins and global installs. If the ref cannot be resolved, the install fails.
 
 ```sh
 agentpack add anthropics/skills/skills/canvas-design
