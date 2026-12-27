@@ -936,15 +936,53 @@ env = { API_KEY = "sk-literal" }
     assert_eq!(test.file().len(), 2);
 }
 
-#[test]
-fn new_add_ignores_another_projects_cached_branch_pin() {
+fn package_project() -> Option<(Globals, PathBuf)> {
     use std::os::unix::fs::MetadataExt;
-    let Some(mut test) = start() else { return };
+    let mut test = start()?;
     let project = test.replay.root().join("project");
     fs::create_dir(&project).unwrap();
     git(&project, &["init", "-q"]);
     fs::write(project.join("agentpack.toml"), "name = 'fixture'\n").unwrap();
     sql(&mut test.db, &format!("INSERT INTO sessions(id,node_id,directory,harness,transport,folder_id) VALUES ('project','global-node','{}','codex','acp','{:x}')",project.display(),fs::metadata(&project).unwrap().ino()));
+    Some((test, project))
+}
+
+const OFFLINE: &[(&str, &str)] = &[
+    ("HTTPS_PROXY", "http://127.0.0.1:0"),
+    ("SSL_CERT_FILE", "missing.pem"),
+];
+
+#[test]
+fn offline_package_lock_and_sync_can_refresh_from_saved_metadata() {
+    let Some((test, project)) = package_project() else { return };
+    let Some(()) = super::integration_projects::all_harnesses(&test.replay.home) else { return };
+    test.ok("POST", "/api/packages", json!({"directory":project,"spec":"acme/skill"}));
+    let saved = fs::read(project.join("pack.lock")).unwrap();
+    for args in [["lock", "--update"], ["sync", "--update-lock"]] {
+        let (code, text) = test.ap(&project, OFFLINE, &args);
+        assert_eq!(code, 0, "{args:?}: {text}");
+        assert_eq!(fs::read(project.join("pack.lock")).unwrap(), saved);
+    }
+}
+
+#[test]
+fn offline_package_update_and_new_install_refuse_saved_heads() {
+    let Some((test, project)) = package_project() else { return };
+    test.ok("POST", "/api/packages", json!({"directory":project,"spec":"acme/skill"}));
+    let fresh = test.replay.root().join("fresh");
+    fs::create_dir(&fresh).unwrap();
+    fs::write(fresh.join("agentpack.toml"), "name = 'fresh'\n").unwrap();
+    for (root, args) in [(&project, &["update"][..]), (&fresh, &["add", "acme/skill"])] {
+        let (code, text) = test.ap(root, OFFLINE, args);
+        assert_ne!(code, 0, "{args:?}: {text}");
+        assert!(text.contains("/repos/acme/skill/commits/HEAD"), "{args:?}: {text}");
+    }
+    assert!(!fresh.join("pack.lock").exists());
+}
+
+#[test]
+fn new_add_ignores_another_projects_cached_branch_pin() {
+    let Some((test, project)) = package_project() else { return };
     let module = "github.com/acme/skill";
     let first = test.ok("POST","/api/packages/global",json!({"spec":module}));
     assert_eq!(first["lock"]["packages"][0]["commit"], "a".repeat(40));

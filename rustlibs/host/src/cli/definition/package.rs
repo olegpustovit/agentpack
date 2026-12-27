@@ -3,6 +3,7 @@ pub(crate) mod update;
 use super::{
     Failure, Handle, Invocation, LOCK, MANIFEST, Path, PathBuf, Roots, Sha256, Value, atomic, base,
     decode_manifest, document, ensure_home, env, fs, github, hex, io_detail,
+    github::Refresh,
     lock::{self, Lock, Package},
     mode, quoted, read, stub,
 };
@@ -192,7 +193,11 @@ pub(super) fn run(
     if let Some(proposed) = proposed.as_deref() {
         project = decode_manifest(pm, proposed, base(root))?;
     }
-    let refresh = action == "lock" && inv.flag("update") == "true" || action == "update";
+    let refresh = match action {
+        "update" => Refresh::RequireFresh,
+        "lock" if inv.flag("update") == "true" => Refresh::PreferFresh,
+        _ => Refresh::Cached,
+    };
     let packages = resolve(
         pm,
         home,
@@ -219,7 +224,7 @@ pub(super) fn run(
         super::mcp::Pin {
             resolve: matches!(action, "lock" | "add") || action == "update" && args.is_empty(),
             allow_unpinned: inv.flag("allow-unpinned-mcp") == "true",
-            refresh,
+            refresh: refresh != Refresh::Cached,
             soft: action == "add",
         },
     )?;
@@ -558,7 +563,7 @@ pub(super) fn resolve(
     project: &Value,
     previous: &Lock,
     progress: bool,
-    refresh: bool,
+    refresh: Refresh,
     repair: bool,
     record_hashes: bool,
     selected: &[String],
@@ -618,10 +623,10 @@ pub(super) fn resolve(
                 let selected = selected.is_empty() || selected.iter().any(|name| {
                     github::Source::from_spec(name).is_ok_and(|source| source.module() == module)
                 });
-                let refresh = pins.commit.is_empty() && refresh && selected;
+                let refresh = if pins.commit.is_empty() && selected { refresh } else { Refresh::Cached };
                 let reference = remote.resolve_ref(pm, source, &pins.commit, &pins.versions, &pins.tag, &pins.branch, old, refresh)?;
                 if let Some(old) = old.filter(|old| {
-                    !record_hashes && !refresh && old.commit == reference && old.content_hash.is_empty()
+                    !record_hashes && refresh == Refresh::Cached && old.commit == reference && old.content_hash.is_empty()
                         && valid_cache_key(&old.cache_key)
                         && {
                             let slot = home.join("cache").join(&old.cache_key);

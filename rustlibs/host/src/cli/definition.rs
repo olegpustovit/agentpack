@@ -281,7 +281,7 @@ pub(crate) fn fetch_missing(pm: &mut Handle, home: &Path, lock: &lock::Lock) -> 
         if pin.module.starts_with("library/") {
             package::library_pin(pm, home, &format!("{}@{}", pin.module, pin.commit), false)?;
         } else if !pin.commit.is_empty() {
-            client.package(pm, github::Source::from_spec(&pin.module)?, &pin.commit, Some(pin), false, false).map_err(String::from)?;
+            client.package(pm, github::Source::from_spec(&pin.module)?, &pin.commit, Some(pin), github::Refresh::Cached, false).map_err(String::from)?;
         }
     }
     Ok(())
@@ -347,7 +347,7 @@ pub(crate) fn resolve_staging_dependencies(
         &definition,
         &previous,
         false,
-        refresh,
+        if refresh { github::Refresh::PreferFresh } else { github::Refresh::Cached },
         repair,
         false,
         &[],

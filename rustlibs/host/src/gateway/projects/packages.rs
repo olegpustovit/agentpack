@@ -228,8 +228,8 @@ pub(in crate::gateway) fn package_latest(g: &mut Gateway, mut request: Request, 
         let root = definition(home, &directory, &mesh::node_id(&mut db)?)?;
         drop(db);
         let (lock, project) = project_files(&mut None, &root)?;
-        let rows = crate::cli::definition::github::latest::check(home, &lock, &project, input.refresh);
-        if rows.iter().any(|row| row["state"] == "unknown") {
+        let (rows, failed) = crate::cli::definition::github::latest::check(home, &lock, &project, input.refresh);
+        if failed {
             event.lock().unwrap().fail("Could not compare all project package commits");
         }
         super::json(serde_json::json!({"packages": rows}))

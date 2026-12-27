@@ -120,7 +120,7 @@ pub(crate) fn merge(
                 &project,
                 current,
                 false,
-                false,
+                Refresh::Cached,
                 false,
                 true,
                 &[],
