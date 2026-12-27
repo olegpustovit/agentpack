@@ -5,7 +5,7 @@ use crate::shell::project::{line, rare};
 use app_core::readers::global_packages::{
     Action as Request, Change, GlobalsState, Item, Reply, EVERYWHERE,
 };
-use app_core::readers::project::packages::{CatalogItem, Server, ServerSpec};
+use app_core::readers::project::packages::Server;
 use pxui::ui::{key_of, Size};
 use pxui::{A11yStates, Role};
 
@@ -97,6 +97,11 @@ impl Globals {
             return;
         };
         ui.label("New chats load these on every machine.", META.grow());
+        let pick = if write {
+            let (found, again) = self.search.draw(ui, true, " everywhere", |item| catalog::global_status(globals, item, false));
+            if again { ui.request_frame(); }
+            found.and_then(|found| self.search.pick(found))
+        } else { None };
         let (mut change, mut open, mut sign_in) = (None, None, None);
         for (i, item) in globals.packages.iter().enumerate() {
             let (name, paused, saved) = (&*item.name, item.nowhere(), write && !item.id.is_empty());
@@ -277,25 +282,7 @@ impl Globals {
                 self.request = Some(Request::Read);
             }
         }
-        if !write {
-            return;
-        }
-        let taken = |found: &CatalogItem| {
-            self.state.shown().is_some_and(|globals| {
-                globals.packages.iter().any(|item| match &found.server {
-                    Some(server) => item.same_server(&server.name),
-                    None => found
-                        .spec
-                        .as_deref()
-                        .is_some_and(|spec| item.same_module(spec)),
-                })
-            })
-        };
-        let (found, again) = self.search.draw(ui, true, " everywhere", taken);
-        if again {
-            ui.request_frame();
-        }
-        if let Some(pick) = found.and_then(|found| self.search.pick(found)) {
+        if let Some(pick) = pick {
             self.add(pick);
             self.search.clear();
         }
@@ -363,6 +350,7 @@ fn scope_word(ui: &mut Ui, item: &Item, write: bool) -> Option<Rect> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use app_core::readers::project::packages::ServerSpec;
     use app_core::readers::global_packages::{Globals as Page, Owner, Refused};
     use pxui::testing::find;
     use pxui::{FrameIn, Role};
@@ -468,6 +456,35 @@ mod tests {
     }
 
     #[test]
+    fn global_packages_search_floats_over_installed_rows() {
+        use app_core::readers::project::packages::{Catalog, CatalogItem};
+        use pxui::Event;
+        let mut globals = loaded(set());
+        globals.search.seed("", true);
+        let mut ui = frames(&mut globals, &[]);
+        let at = |ui: &Ui| find(ui, Role::ComboBox, "artifacts loads: Everywhere").unwrap();
+        let saved = at(&ui);
+        let draw = |ui: &mut Ui, globals: &mut Globals, event| {
+            ui.frame(&FrameIn::new(900.0, 700.0).events(&[event]), &mut |ui| {
+                globals.draw(ui, Ledger { wide: true }, Some(&[]));
+            }).unwrap();
+            assert_eq!(at(ui), saved);
+        };
+        let item = |name: &str| CatalogItem { name: name.into(), spec: Some(format!("github.com/owner/{name}").into()), ..Default::default() };
+        globals.search.merge(Ok(Catalog { items: vec![item("ponytail"), item("pony")], partial: false }));
+        draw(&mut ui, &mut globals, Event { kind: Event::TEXT_INPUT, text: pxui::Str::from("pon"), ..Default::default() });
+        assert!(find(&ui, Role::Label, "Installed").is_some());
+        let first = find(&ui, Role::Button, "Install pony everywhere").unwrap();
+        globals.search.merge(Ok(Catalog { items: vec![item("pony-two")], partial: false }));
+        frame(&mut ui, &mut globals, &[]);
+        assert_eq!(at(&ui), saved);
+        assert_eq!(find(&ui, Role::Button, "Install pony everywhere"), Some(first));
+        draw(&mut ui, &mut globals, Event::key(Event::KEY_PRESSED, input::Key::Escape.code()));
+        assert!(find(&ui, Role::Button, "Install pony everywhere").is_none());
+        assert!(!globals.search.is_empty());
+    }
+
+    #[test]
     fn global_packages_group_shows_empty_set_paused_and_unsigned_items() {
         let mut empty = loaded(Vec::new());
         let ui = frames(&mut empty, &[]);
@@ -554,7 +571,7 @@ mod tests {
             &mut ui,
             &mut globals,
             Role::Button,
-            "Install owner/repo everywhere",
+            "Install repo everywhere",
         );
         assert!(find(&ui, Role::Label, "Plugin · owner/repo").is_some());
         assert!(
@@ -601,6 +618,27 @@ mod tests {
         press(&mut ui, &mut globals, Role::Button, "Save");
         assert!(find(&ui, Role::Label, "files").is_some());
         assert!(matches!(globals.take_request(), Some(Request::Change(Change::Rename { id, name })) if &*id == "g1" && &*name == "files"));
+    }
+
+    #[test]
+    fn global_packages_compare_the_full_address_or_command_and_arguments() {
+        let mut items = set();
+        let saved = catalog::pasted_server("npx -y server --port 81").unwrap();
+        items.push(Item { name: "renamed".into(), server: Some(saved), ..Default::default() });
+        let mut globals = loaded(items);
+        for query in ["https://artifacts.invalid/mcp", "npx -y server --port 81"] {
+            globals.search.seed(query, false);
+            let ui = frames(&mut globals, &[]);
+            assert!(find(&ui, Role::Label, "Installed").is_some());
+        }
+        globals.search.seed("KEY=hidden npx -y server --port 82", true);
+        let mut ui = frames(&mut globals, &[]);
+        assert!(find(&ui, Role::Button, "Install server everywhere").is_some());
+        ui.frame(&FrameIn::new(900.0, 700.0).events(&[pxui::Event::key(pxui::Event::KEY_PRESSED, input::Key::Enter.code())]), &mut |ui| {
+            globals.draw(ui, Ledger { wide: true }, Some(&[]));
+        }).unwrap();
+        assert!(matches!(globals.take_request(), Some(Request::Change(Change::Add { server, .. }))
+            if server == catalog::pasted_server("npx -y server --port 82")));
     }
 
     #[test]

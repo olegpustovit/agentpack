@@ -205,6 +205,18 @@ impl Packages {
         let write = enabled && row.available && row.error.is_empty();
         let mut redraw = false;
         if !row.error.is_empty() { ui.label(&row.error, META.grow().wrap()); }
+        let (found, again) = self.search.draw(ui, row.available && row.error.is_empty(), "", |item| {
+            already_installed(row, &self.globals, &self.installs, item)
+        });
+        if let Some(found) = found {
+            if let catalog::Found::TurnOn(i) = found {
+                if let Some(globals) = self.globals.shown() {
+                    if let Some(place) = &globals.project { self.globals.change(globals.packages[i].switch(place)); }
+                }
+            } else if let Some(pick) = self.search.pick(found) { self.install(pick); }
+            self.search.clear();
+        }
+        redraw |= again;
         for (i, pack) in row.packages.iter().flatten().enumerate().filter(|(_, pack)| pack.direct) {
             let name = if pack.name.is_empty() { &pack.module } else { &pack.name };
             let shared = self.shared(&|item| item.same_module(&pack.module));
@@ -242,13 +254,6 @@ impl Packages {
             }
         } else { self.discard_draft = None; }
         if !self.draft_notice.is_empty() { ui.label(self.draft_notice, META.grow().wrap()); }
-        // Another request of this page holds up neither the search nor an install.
-        let (found, again) = self.search.draw(ui, row.available && row.error.is_empty(), "", |item| already_installed(row, item));
-        if let Some(pick) = found.and_then(|found| self.search.pick(found)) {
-            self.install(pick);
-            self.search.clear();
-        }
-        redraw |= again;
         if let Some(editor) = &mut self.editor {
             let mut cancel = false;
             let result = kit::modal(ui, "edit-mcp-server", &Overlay::DEFAULT.name("Edit MCP server"), |ui| {
@@ -586,12 +591,22 @@ fn switch(ui: &mut Ui, key: &'static str, on: bool, name: &str) -> bool {
     switch.clicked
 }
 
-fn already_installed(row: &Project, item: &CatalogItem) -> bool {
+fn already_installed(row: &Project, globals: &GlobalsState, installs: &[Install], item: &CatalogItem) -> catalog::Availability {
+    use app_core::readers::global_packages::module_of;
+    use catalog::Availability::*;
+    let pending = || installs.iter().filter(|i| i.refused.is_none()).map(|i| &i.pick);
     if let Some(server) = &item.server {
-        return row.mcp.iter().flatten().any(|current| current.name.eq_ignore_ascii_case(&server.name));
+        let own = || row.mcp.iter().flatten().filter(|s| s.source.as_ref() != "global");
+        if server.url.is_some() && own().any(|s| s.url == server.url)
+            || pending().any(|pick| matches!(pick, Pick::Server(s) if catalog::same_server(s, server))) { return Installed; }
+        if own().any(|s| s.name.eq_ignore_ascii_case(&server.name))
+            || pending().any(|pick| matches!(pick, Pick::Server(s) if s.name.eq_ignore_ascii_case(&server.name))) { return Taken; }
+    } else if let Some(spec) = item.spec.as_deref() {
+        let same = |other: &str| module_of(spec).eq_ignore_ascii_case(module_of(other));
+        if row.packages.iter().flatten().any(|p| same(&p.module))
+            || pending().any(|pick| matches!(pick, Pick::Spec(s) if same(s))) { return Installed; }
     }
-    let Some((module, commit)) = item.spec.as_deref().and_then(|spec| spec.rsplit_once('@')) else { return false; };
-    row.packages.iter().flatten().any(|pin| pin.module.eq_ignore_ascii_case(module) && pin.commit.as_ref() == commit)
+    globals.shown().map_or(Install, |g| catalog::global_status(g, item, true))
 }
 
 /// Saved from a project's own skills: `library/<id>`.
@@ -608,6 +623,61 @@ fn field(ui: &mut Ui, id: &'static str, label: &'static str, text: &mut String) 
     {
         text.clear();
         text.push_str(value);
+    }
+}
+
+#[test]
+fn project_packages_search_floats_and_turns_on_a_global_result() {
+    use app_core::readers::{global_packages::{Globals, Place}, project::packages::{Catalog, Package}};
+    use pxui::{Event, KeyCode, Role, doc, testing};
+    let mut surface = Packages::default();
+    surface.globals.loaded(Ok(Globals {
+        project: Some(Place { key: "here".into(), owner: None }), owners: vec![],
+        packages: vec![Item { id: "g".into(), name: "impeccable".into(), spec: "owner/impeccable".into(),
+            scopes: [(EVERYWHERE.into(), true), ("here".into(), false)].into(), ..Default::default() }],
+    }));
+    let row = Project { available: true, packages: Some(vec![Package { direct: true, name: "own".into(),
+        module: "github.com/owner/own".into(), ..Default::default() }]), ..Default::default() };
+    let draw = |ui: &mut Ui, surface: &mut Packages| { surface.draw(ui, &row, &[], true); };
+    surface.seed("", true);
+    let mut ui = doc::frames(2, &mut |ui| draw(ui, &mut surface));
+    let saved = testing::find(&ui, Role::Label, "own").unwrap();
+    let item = |name: &str| CatalogItem { name: name.into(), spec: Some(format!("github.com/OWNER/{name}@pin").into()), ..Default::default() };
+    surface.search.merge(Ok(Catalog { items: vec![item("impeccable")], partial: false }));
+    testing::frame(&mut ui, &[Event { kind: Event::TEXT_INPUT, text: pxui::Str::from("imp"), ..Default::default() }], &mut |ui| draw(ui, &mut surface));
+    assert_eq!(testing::find(&ui, Role::Label, "own"), Some(saved));
+    let first = testing::find(&ui, Role::Button, "Turn on impeccable").unwrap();
+    surface.search.merge(Ok(Catalog { items: vec![item("imprint")], partial: false }));
+    let mut build = |ui: &mut Ui| draw(ui, &mut surface);
+    testing::frame(&mut ui, &[], &mut build);
+    assert_eq!(testing::find(&ui, Role::Label, "own"), Some(saved));
+    assert_eq!(testing::find(&ui, Role::Button, "Turn on impeccable"), Some(first));
+    testing::key(&mut ui, KeyCode::Escape, &mut build);
+    assert_eq!(testing::find(&ui, Role::Label, "own"), Some(saved));
+    assert!(testing::find(&ui, Role::Button, "Turn on impeccable").is_none());
+    for key in [KeyCode::ArrowDown, KeyCode::ArrowDown, KeyCode::ArrowUp, KeyCode::Enter] {
+        testing::key(&mut ui, key, &mut build);
+    }
+    assert!(surface.take_install().is_none());
+    assert!(matches!(surface.globals.take(), Some(Change::Scopes { id, .. }) if &*id == "g"));
+    surface.seed("imp", true);
+    testing::frame(&mut ui, &[], &mut |ui| draw(ui, &mut surface));
+    assert!(testing::find(&ui, Role::Label, "Global").is_some());
+}
+
+#[test]
+fn project_packages_search_refuses_taken_names_without_guessing_a_command() {
+    use pxui::{doc, testing, Role};
+    let mut surface = Packages::default();
+    let row = Project { available: true, mcp: Some(vec![
+        Server { name: "tools".into(), source: "manifest".into(), ..Default::default() },
+        Server { name: "renamed".into(), url: Some("https://api.alpha.dev/mcp".into()), ..Default::default() },
+    ]), ..Default::default() };
+    for (query, expected) in [("npx -y TOOLS", "A server with this name exists. Choose another name."),
+        ("https://api.alpha.dev/mcp", "Installed"), ("https://api.alpha.dev/other", "Install"), ("https://api.beta.dev/mcp", "Install")] {
+        surface.seed(query, true);
+        let ui = doc::frames(3, &mut |ui| { surface.draw(ui, &row, &[], true); });
+        assert!(testing::find(&ui, Role::Label, expected).is_some(), "{expected}");
     }
 }
 
@@ -632,10 +702,10 @@ fn project_packages_accepts_github_sources_and_prevents_reinstalling_the_same_pi
     let ui = doc::frames(2, &mut |ui| { surface.draw(ui, &row, &[], true); });
     // What the project already pins is not offered again.
     assert!(testing::find(&ui, Role::Button, "Install Fixture package").is_none());
-    assert!(testing::find(&ui, Role::Button, "Install owner/example").is_some());
+    assert!(testing::find(&ui, Role::Label, "Installed").is_some());
     row.error = "Could not check pins".into();
     let ui = doc::frames(2, &mut |ui| { surface.draw(ui, &row, &[], true); });
-    assert!(testing::find(&ui, Role::Button, "Install owner/example").is_none());
+    assert!(testing::find(&ui, Role::Button, "Install Fixture package").is_none());
 }
 
 #[test]

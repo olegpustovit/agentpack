@@ -1,16 +1,15 @@
 //! What Settings' Global packages and a project's Packages share: the search over the catalog or a pasted source and server, its
 //! result rows, and the login of a remote server.
 use crate::kit::{self, Level, BODY, META, S};
-use crate::shell::project::line;
 use app_core::client::{Error, ErrorKind};
 use app_core::readers::{
-    global_packages::{module_of, Action, GlobalsState, Refused},
+    global_packages::{module_of, Action, Globals, GlobalsState, Refused},
     project::packages::{server_name, Catalog, CatalogItem, Server, ServerSpec},
     system_panes::{self, McpLogin, McpLoginState},
 };
 use pxui::geom::Edges;
-use pxui::ui::{key_of, Align, Node, Size};
-use pxui::{KeyCode, MenuItem, Mods, Rect, Ui};
+use pxui::ui::{key_of, Align, Look, Node, Size, States};
+use pxui::{Event, KeyCode, MenuItem, Mods, Overlay, Point, Pressable, Rect, Ui};
 use std::collections::{HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
@@ -28,22 +27,33 @@ struct Entry {
     item: CatalogItem,
 }
 
+fn repository(module: &str) -> &str {
+    module.match_indices('/').nth(1).map_or(module, |(at, _)| &module[..at])
+}
+
 impl Entry {
     fn new(item: CatalogItem, source: &str) -> Self {
         let about = item.description.as_deref().unwrap_or("");
         let text = format!("{}\n{source}\n{about}", item.name).to_lowercase();
-        let kind = if item.server.is_some() { "MCP server" } else { "Package" };
-        let note = if about.is_empty() {
-            kind.into()
+        let note = if let Some(server) = &item.server {
+            let address = server.url.as_deref().and_then(host).or(server.command.as_deref()).unwrap_or(about);
+            format!("MCP server · {address}").into()
         } else {
-            format!("{kind} · {about}").into()
+            let path = module_of(source);
+            let repo = repository(path);
+            let kind = match path.split('/').nth(2) {
+                Some("skills") => "Skill",
+                Some("plugin" | "plugins") => "Plugin",
+                _ => "Package",
+            };
+            format!("{kind} · {repo}").into()
         };
         Self { text: text.into(), note, item }
     }
 }
 
 struct LiveEntry {
-    /// Canonical install key used to drop duplicates if the base catalog arrives later.
+    /// If this arrives in the base catalog too, keep the first result for the current query.
     key: Box<str>,
     entry: Entry,
 }
@@ -56,19 +66,22 @@ pub(crate) struct Search {
     variables: String,
     /// Lowercase trimmed `find`, reused in place across keystrokes.
     folded: String,
-    source: Option<Box<str>>,
-    pasted: Option<CatalogItem>,
+    pasted: Option<Entry>,
+    open: bool,
+    selected: Option<usize>,
+    hovered: Option<usize>,
+    focused: bool,
     /// The pasted server's name, once edited.
     name: Option<String>,
-    focus: bool,
+    grab: bool,
     /// When the live registry is asked for the typed text (three or more letters only).
     at: Option<Instant>,
     /// What the base catalogs answered. It only grows, so indices hold.
     items: Vec<Entry>,
     /// Canonical install keys of `items`.
     known: HashSet<Box<str>>,
-    /// Indices into `items` matching `folded`. Later base answers go below, so no row moves under the pointer.
-    shown: Vec<usize>,
+    /// Display order for this query. An answer can only append, even during a press.
+    shown: Vec<Found>,
     /// Incremented on every query change so late live answers for an old query are dropped.
     live_seq: u64,
     live_loading: bool,
@@ -84,7 +97,7 @@ pub(crate) struct Search {
 #[derive(Clone, Copy)]
 pub(crate) enum Found {
     Source,
-    Pasted,
+    TurnOn(usize),
     Catalog(usize),
     Live(usize),
 }
@@ -94,18 +107,63 @@ pub(crate) enum Pick {
     Server(ServerSpec),
 }
 
-/// The existing canonical install key and searchable source text of a catalog entry.
-fn install_key(item: &CatalogItem) -> Option<(Box<str>, String)> {
-    match (&item.server, &item.spec) {
-        (Some(server), _) => {
-            let url = server.url.as_deref().unwrap_or("");
-            let command = server.command.as_deref().unwrap_or("");
-            let source = format!("{url} {command} {}", server.args_json());
-            Some((format!("{}\n{source}", server.name).into(), source))
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Availability {
+    Install,
+    Installed,
+    Global,
+    TurnOn(usize),
+    Taken,
+}
+
+impl Availability {
+    fn action(self, found: Found) -> Option<Found> {
+        match self {
+            Self::Install => Some(found),
+            Self::TurnOn(i) => Some(Found::TurnOn(i)),
+            _ => None,
         }
-        (None, Some(spec)) => Some((spec.clone(), spec.to_string())),
-        (None, None) => None,
     }
+}
+
+pub(crate) fn same_server(a: &ServerSpec, b: &ServerSpec) -> bool {
+    match (&a.url, &b.url) {
+        (Some(a), Some(b)) => a == b,
+        (None, None) => a.command.is_some() && a.command == b.command
+            && a.args.as_deref().unwrap_or_default() == b.args.as_deref().unwrap_or_default(),
+        _ => false,
+    }
+}
+
+pub(crate) fn global_status(globals: &Globals, found: &CatalogItem, project: bool) -> Availability {
+    let mut status = Availability::Install;
+    for (i, item) in globals.packages.iter().enumerate() {
+        let place = globals.project.as_ref().filter(|_| project);
+        if project && !place.is_some_and(|p| item.offered(p)) { continue; }
+        if let Some(server) = &found.server {
+            if !item.server.as_ref().is_some_and(|other| same_server(server, other)) {
+                if item.same_server(&server.name) { status = Availability::Taken; }
+                continue;
+            }
+        } else if !found.spec.as_deref().is_some_and(|spec| item.same_module(spec)) { continue; }
+        return match place {
+            None => Availability::Installed,
+            Some(p) if item.loads(p) || item.id.is_empty() => Availability::Global,
+            Some(_) => Availability::TurnOn(i),
+        };
+    }
+    status
+}
+
+/// Server aliases share a row. Arguments retain their boundaries.
+fn install_key(item: &CatalogItem) -> Option<(Box<str>, String)> {
+    if let Some(server) = &item.server {
+        let source = if let Some(url) = &server.url { url.to_string() }
+            else { format!("{} {}", server.command.as_deref()?, server.args_json()) };
+        return Some((source.clone().into(), source));
+    }
+    let spec = item.spec.as_deref()?;
+    Some((module_of(spec).to_ascii_lowercase().into(), spec.to_string()))
 }
 
 fn matches_folded(text: &str, folded: &str) -> bool {
@@ -119,7 +177,7 @@ impl Search {
 
     pub fn seed(&mut self, text: &str, focus: bool) {
         self.set(text);
-        self.focus = focus;
+        self.grab = focus;
     }
 
     fn set(&mut self, text: &str) {
@@ -140,34 +198,54 @@ impl Search {
             self.folded.extend(c.to_lowercase());
         }
         self.name = None;
-        self.source = source_path(command).map(source_spec);
-        self.pasted = self
-            .source
-            .is_none()
-            .then(|| pasted_server(command))
-            .flatten()
-            .map(|server| CatalogItem {
-                server: Some(server),
-                ..Default::default()
-            });
+        self.open = !self.find.trim().is_empty();
+        self.selected = None;
+        self.hovered = None;
+        self.shown.clear();
+        self.pasted = if let Some(spec) = source_path(command).map(source_spec) {
+            let path = module_of(&spec);
+            if path.matches('/').count() == 1 && !spec.contains('@') {
+                // A repository link can name several known packages. Explicit revisions stay literal.
+                self.shown.extend(self.items.iter().enumerate().filter_map(|(i, entry)| {
+                    let module = module_of(entry.item.spec.as_deref()?);
+                    let repo = repository(module);
+                    repo.eq_ignore_ascii_case(path).then_some(Found::Catalog(i))
+                }).take(MAX_ROWS));
+            }
+            let name = spec_name(&spec);
+            let item = CatalogItem { name: name.into(), spec: Some(spec.clone()), ..Default::default() };
+            Some(Entry::new(item, &spec))
+        } else {
+            pasted_server(command).map(|server| {
+                let note = if server.url.is_some() { "Pasted address" } else { "Pasted command" };
+                Entry { text: "".into(), note: format!("MCP server · {note}").into(), item: CatalogItem {
+                    name: server.name.clone(), server: Some(server), ..Default::default()
+                } }
+            })
+        };
         self.live_seq = self.live_seq.wrapping_add(1);
         self.live.clear();
         self.live_loading = false;
         self.live_failed = false;
-        self.at = (self.variables.is_empty() && self.source.is_none()
+        self.at = (self.variables.is_empty()
             && self.pasted.is_none()
             && trimmed.chars().count() >= LIVE_MIN_CHARS)
             .then(|| Instant::now() + SETTLE);
-        self.shown.clear();
-        self.append_matching(0);
+        if self.pasted.is_some() {
+            if self.shown.is_empty() { self.shown.push(Found::Source); }
+        } else if !self.folded.is_empty() {
+            self.shown.extend((0..self.items.len()).filter(|&i| matches_folded(&self.items[i].text, &self.folded)).map(Found::Catalog));
+            self.rank(0);
+        }
     }
 
     fn set_pasted_name(&mut self, name: &str) {
         let buf = self.name.get_or_insert_with(String::new);
         buf.clear();
         buf.push_str(name);
-        if let Some(server) = self.pasted.as_mut().and_then(|item| item.server.as_mut()) {
-            server.name = buf.trim().into();
+        if let Some(entry) = &mut self.pasted {
+            entry.item.name = buf.trim().into();
+            if let Some(server) = &mut entry.item.server { server.name.clone_from(&entry.item.name); }
         }
     }
 
@@ -204,17 +282,21 @@ impl Search {
             return;
         };
         self.partial |= catalog.partial;
-        let from = self.items.len();
+        let from = self.shown.len();
         for item in catalog.items {
             let Some((key, source)) = install_key(&item) else {
                 continue;
             };
+            let duplicate = self.live.iter().any(|row| row.key == key);
             if self.known.insert(key) {
+                let i = self.items.len();
                 self.items.push(Entry::new(item, &source));
+                // The live row owns its slot until the query changes.
+                if duplicate { continue; }
+                if self.pasted.is_none() && matches_folded(&self.items[i].text, &self.folded) { self.shown.push(Found::Catalog(i)); }
             }
         }
-        self.append_matching(from);
-        self.live.retain(|row| !self.known.contains(&row.key));
+        self.rank(from);
     }
 
     pub fn merge_live(&mut self, id: u64, reply: Result<Catalog, Error>) {
@@ -227,13 +309,12 @@ impl Search {
             return;
         };
         self.live_failed = catalog.partial;
-        self.live.clear();
-        let mut seen = HashSet::new();
         for item in catalog.items {
+            if self.shown.len() >= MAX_ROWS { break; }
             let Some((key, source)) = install_key(&item) else {
                 continue;
             };
-            if self.known.contains(&key) || !seen.insert(key.clone()) {
+            if self.known.contains(&key) || self.live.iter().any(|row| row.key == key) {
                 continue;
             }
             let entry = Entry::new(item, &source);
@@ -241,55 +322,57 @@ impl Search {
             if entry.item.server.is_none() && !matches_folded(&entry.text, &self.folded) {
                 continue;
             }
+            self.shown.push(Found::Live(self.live.len()));
             self.live.push(LiveEntry { key, entry });
         }
     }
 
-    /// Appends matching items from `from` on into `self.shown` in place, those named for the text first.
-    fn append_matching(&mut self, from: usize) {
-        if self.folded.is_empty() {
-            return;
-        }
-        let start = self.shown.len();
-        for i in from..self.items.len() {
-            if matches_folded(&self.items[i].text, &self.folded) {
-                self.shown.push(i);
-            }
-        }
+    fn rank(&mut self, start: usize) {
         let folded = self.folded.as_str();
         let items = &self.items;
-        self.shown[start..].sort_unstable_by_key(|&i| {
+        self.shown[start..].sort_unstable_by_key(|&found| {
+            let Found::Catalog(i) = found else { unreachable!() };
             let name = items[i].text.split('\n').next().unwrap_or("");
             (!name.starts_with(folded), !name.contains(folded), i)
         });
     }
 
+    fn entry(&self, found: Found) -> Option<&Entry> {
+        match found {
+            Found::Source => self.pasted.as_ref(),
+            Found::Catalog(i) => self.items.get(i),
+            Found::Live(i) => self.live.get(i).map(|row| &row.entry),
+            Found::TurnOn(_) => None,
+        }
+    }
+
     pub fn pick(&self, found: Found) -> Option<Pick> {
-        let item = match found {
-            Found::Source => return self.source.clone().map(Pick::Spec),
-            Found::Pasted => self.pasted.as_ref()?,
-            Found::Catalog(at) => &self.items.get(at)?.item,
-            Found::Live(at) => &self.live.get(at)?.entry.item,
-        };
+        let item = &self.entry(found)?.item;
         item.server.clone().map(Pick::Server).or_else(|| item.spec.clone().map(Pick::Spec))
     }
 
-    /// The field, then what it finds. `install` follows an Install button's spoken name; `taken` hides what is already there.
+    /// Keep the field in the ledger. Only the results scroll inside the popup.
     /// Returns what was pressed, and whether the frame must be drawn again.
     pub fn draw(
         &mut self,
         ui: &mut Ui,
         write: bool,
         install: &str,
-        taken: impl Fn(&CatalogItem) -> bool,
+        status: impl Fn(&CatalogItem) -> Availability,
     ) -> (Option<Found>, bool) {
         let queued = self.asks.len();
+        let mut anchor = Rect::default();
+        let mut field_hovered = false;
+        let mut step = 0;
+        let mut enter = false;
         ui.row(
             Node::row().w(Size::Grow).padding(Edges::ZERO.t(S[2])),
             |ui| {
                 // The native editor paints an edit before returning it. Mask assignments even on the paste frame.
-                let secure = ui.routed_input(self.field).is_ok_and(|input| input.events().any(|e|
-                    matches!(e.kind, pxui::Event::PASTE | pxui::Event::TEXT_INPUT | pxui::Event::TEXT_EDITING) && (pxui::event_text(e).contains('=') || !self.variables.is_empty())));
+                let secure = ui.routed_input(self.field).is_ok_and(|input| input.events().any(|e| {
+                    matches!(e.kind, Event::PASTE | Event::TEXT_INPUT | Event::TEXT_EDITING)
+                        && (pxui::event_text(e).contains('=') || !self.variables.is_empty())
+                }));
                 let search = kit::field(
                     ui,
                     "catalog-search",
@@ -299,23 +382,43 @@ impl Search {
                         placeholder: "Add a package or MCP server",
                         literal: true,
                         secure,
-                        h: Some(*kit::ROW_LIST),
-                        grab: self.focus,
+                        h: Some(44.0),
+                        grab: self.grab,
                         ..Default::default()
                     },
                 );
                 self.field = Some(search.handle.box_key);
-                self.focus = false;
+                self.focused |= self.grab;
+                self.grab = false;
                 if let Some(text) = search.changed {
                     self.set(&text);
                     if secure { ui.request_frame(); }
                 }
-                if search.focused
-                    && !self.find.is_empty()
-                    && ui.key_pressed(KeyCode::Escape, Mods::NONE)
-                {
-                    self.clear();
+                anchor = ui.rect(&search.handle);
+                field_hovered = ui.hovered(&search.handle, true);
+                if let Ok(input) = ui.routed_input(None) {
+                    let [x, y] = input.input().pointer;
+                    field_hovered |= anchor.contains((x as f32, y as f32));
+                    for event in input.events() {
+                        if event.kind == Event::FOCUS_LOST { self.open = false; }
+                        if event.kind == Event::POINTER_PRESSED {
+                            self.open = field_hovered && !self.find.trim().is_empty();
+                            self.grab = self.open && !search.focused;
+                        }
+                    }
                 }
+                if search.focused && !self.find.trim().is_empty() {
+                    if !self.focused || ui.captured() && field_hovered { self.open = true; }
+                    if ui.key_pressed(KeyCode::ArrowDown, Mods::NONE) { step = 1; }
+                    if ui.key_pressed(KeyCode::ArrowUp, Mods::NONE) { step = -1; }
+                    if step != 0 && !self.open { self.open = true; step = 0; }
+                    enter = ui.key_pressed(KeyCode::Enter, Mods::NONE);
+                    if ui.key_pressed(KeyCode::Escape, Mods::NONE) {
+                        if self.open { self.open = false; } else { self.clear(); }
+                        ui.request_frame();
+                    }
+                }
+                self.focused = search.focused;
                 // Read ahead of the first letter, so typing only filters.
                 if !self.asked && (search.focused || !self.find.is_empty()) {
                     self.asked = true;
@@ -325,7 +428,7 @@ impl Search {
                 }
             },
         );
-        if let Some(at) = self.at {
+        if let Some(at) = self.at.filter(|_| self.open) {
             let wait = at.saturating_duration_since(Instant::now());
             if !wait.is_zero() {
                 ui.repaint_after(wait.as_secs_f64());
@@ -339,154 +442,131 @@ impl Search {
             }
         }
         let mut pressed = None;
-        if !self.folded.is_empty() || !self.variables.is_empty() {
-            self.results(ui, write, install, taken, &mut pressed);
+        if self.open {
+            let window = ui.content_rect();
+            let below = anchor.y + anchor.h + S[1];
+            let height = (window.y + window.h - below - S[1]).clamp(0.0, if kit::phone() { 324.0 } else { 372.0 });
+            // An ordinary popup moves keyboard focus away from the editor on its second frame.
+            let overlay = Overlay::DEFAULT.attached().name("Packages and MCP servers")
+                .at(Point::new(anchor.x + S[0], below + S[0])).w_px((anchor.w - S[1]).max(0.0)).max_h_px(height).stroke(kit::ink(kit::TEXT));
+            let mut reveal = None;
+            let popup = kit::popup(ui, "catalog-results", &overlay, false, |ui| {
+                if !self.variables.is_empty() {
+                    ui.column(Node::column().w(Size::Grow).padding(Edges::xy(S[4], S[3])), |ui| {
+                        ui.label(&text!("Values for {} weren’t saved. Set them in Vault and link the secret with the server’s credential in agentpack.toml.", self.variables), META.grow().wrap());
+                    });
+                }
+                if let Some(entry) = self.pasted.as_ref().filter(|_| write) {
+                    if !self.server_field(ui, status(&entry.item), &mut enter) { return; }
+                }
+                let rows = &self.shown[..self.shown.len().min(MAX_ROWS)];
+                let mut hovered = None;
+                if !rows.is_empty() {
+                    let first = || rows.iter().position(|&f| self.entry(f).is_some_and(|e| status(&e.item).action(f).is_some())).unwrap_or(0);
+                    let selected = self.selected.unwrap_or_else(first);
+                    self.selected = Some((selected as i32 + step).rem_euclid(rows.len() as i32) as usize);
+                }
+                for (i, &found) in rows.iter().enumerate() {
+                    let Some(entry) = self.entry(found) else { continue; };
+                    let state = status(&entry.item);
+                    let action = state.action(found).filter(|_| write);
+                    let word = match state {
+                        Availability::Install => if write { "Install" } else { "" },
+                        Availability::Installed => "Installed",
+                        Availability::Global => "Global",
+                        Availability::TurnOn(_) => if write { "Turn on" } else { "" },
+                        Availability::Taken => "Name taken",
+                    };
+                    let marked = self.selected == Some(i);
+                    let row = result_row(ui, i, entry, word, install, marked, action.is_some());
+                    if marked && step != 0 { reveal = Some(row.handle); }
+                    if ui.signal(&row.handle).hovered { hovered = Some(i); }
+                    if row.clicked || marked && enter { pressed = action; }
+                }
+                if hovered != self.hovered {
+                    self.hovered = hovered;
+                    if hovered.is_some() && step == 0 { self.selected = hovered; ui.request_frame(); }
+                }
+                if self.pasted.is_none() { self.footer(ui, rows.is_empty()); }
+            });
+            if let Some(row) = reveal { ui.reveal_descendant(&popup.handle, &row); }
+            if ui.captured() && !field_hovered && !ui.hovered(&popup.handle, true) {
+                self.open = false;
+                ui.request_frame();
+            }
         }
-        let redraw = pressed.is_some() || self.asks.len() > queued;
-        (pressed, redraw)
+        (pressed, pressed.is_some() || self.asks.len() > queued)
     }
 
-    /// What the typed text finds or adds: a pasted GitHub source or server first, then local matches, then live registry results.
-    fn results(
-        &mut self,
-        ui: &mut Ui,
-        write: bool,
-        suffix: &str,
-        taken: impl Fn(&CatalogItem) -> bool,
-        pressed: &mut Option<Found>,
-    ) {
-        if !self.variables.is_empty() {
-            ui.label(&text!("Values for {} weren’t saved. Set them in Vault and link the secret with the server’s credential in agentpack.toml.", self.variables), META.grow().wrap());
-        }
-        let mut refused = None;
+    /// Keep a conflicting or invalid name editable without offering an install.
+    fn server_field(&mut self, ui: &mut Ui, status: Availability, enter: &mut bool) -> bool {
+        let Some(server) = self.pasted.as_ref().and_then(|entry| entry.item.server.as_ref()) else { return true; };
+        if !matches!(status, Availability::Install | Availability::Taken) { return true; }
+        let error = if !valid_name(&server.name) { Some(BAD_NAME) }
+            else if status == Availability::Taken { Some("A server with this name exists. Choose another name.") }
+            else { None };
+        let name = self.name.as_deref().unwrap_or(&server.name);
         let mut renamed = None;
-        if let Some(item) = self.pasted.as_ref().filter(|_| write) {
-            if let Some(server) = &item.server {
-                refused = if !valid_name(&server.name) {
-                    Some(BAD_NAME)
-                } else {
-                    taken(item).then_some("A server with this name exists. Choose another name.")
-                };
-                let shown = self.name.as_deref().unwrap_or(&server.name);
-                let field = kit::labelled_field(
-                    ui,
-                    "pasted-name",
-                    shown,
-                    &kit::Field {
-                        name: "Server name",
-                        literal: true,
-                        ..Default::default()
-                    },
-                    refused,
-                );
-                if field.focused && refused.is_none() && ui.key_pressed(KeyCode::Enter, Mods::NONE)
-                {
-                    *pressed = Some(Found::Pasted);
+        ui.column(Node::column().w(Size::Grow).pad_x(S[4]).pad_y(S[3]).gap(S[1]), |ui| {
+            let field = kit::labelled_field(ui, "pasted-name", name, &kit::Field {
+                name: "Server name", literal: true, ..Default::default()
+            }, error);
+            if field.focused {
+                *enter = ui.key_pressed(KeyCode::Enter, Mods::NONE);
+                if ui.key_pressed(KeyCode::Escape, Mods::NONE) {
+                    self.open = false;
+                    self.grab = true;
+                    ui.request_frame();
                 }
-                renamed = field.changed;
             }
-        }
-        if let Some(text) = renamed {
-            self.set_pasted_name(&text);
-            ui.request_frame();
-        }
-        let mut install = |ui: &mut Ui, name: &str, note: &str, found: Found| {
-            // Two results can share a name.
-            let row = match found {
-                Found::Catalog(i) => 3 + i as i64,
-                Found::Live(i) => -1 - i as i64,
-                _ => 2,
-            };
-            ui.id(key_of(row, name), |ui| {
-                line(
-                    ui,
-                    name,
-                    note,
-                    false,
-                    |_| {},
-                    |ui, _| {
-                        if !write {
-                            return;
-                        }
-                        let word = kit::word(ui, "install", "Install");
-                        ui.a11y_name(&word.handle, &text!("Install {name}{suffix}"));
-                        if word.clicked {
-                            *pressed = Some(found);
-                        }
-                    },
-                )
-            });
-        };
-        if let Some(spec) = self.source.as_deref() {
-            let path = module_of(spec);
-            match path.match_indices('/').nth(1) {
-                // A folder in a repository is known by its own name.
-                Some((at, _)) => install(
-                    ui,
-                    spec_name(spec),
-                    &text!("Plugin · {}", &path[..at]),
-                    Found::Source,
-                ),
-                None => install(ui, path, "Plugin · GitHub", Found::Source),
+            if let Some(text) = field.changed {
+                renamed = Some(text);
+                ui.request_frame();
             }
-        }
-        if let Some(server) = self
-            .pasted
-            .as_ref()
-            .filter(|_| refused.is_none())
-            .and_then(|item| item.server.as_ref())
-        {
-            let note = if server.url.is_some() {
-                "MCP server · Pasted address"
-            } else {
-                "MCP server · Pasted command"
-            };
-            install(ui, &server.name, note, Found::Pasted);
-        }
-        let mut found = 0;
-        for (i, entry) in self.shown.iter().map(|&i| (i, &self.items[i]))
-            .filter(|(_, entry)| !taken(&entry.item)).take(MAX_ROWS)
-        {
-            found += 1;
-            install(ui, &entry.item.name, &entry.note, Found::Catalog(i));
-        }
-        if self.source.is_some() || self.pasted.is_some() {
-            return;
-        }
-        let searching_live = self.live_loading || self.at.is_some();
-        if searching_live {
-            ui.label("Searching registry", *META);
-        } else {
-            for (i, row) in self.live.iter().enumerate()
-                .filter(|(_, row)| !taken(&row.entry.item)).take(MAX_ROWS)
-            {
-                found += 1;
-                install(ui, &row.entry.item.name, &row.entry.note, Found::Live(i));
-            }
-        }
-        if self.partial || self.live_failed {
-            ui.row(Node::row().gap(S[2]).align(Align::Center), |ui| {
-                ui.label("Some catalog sources are unavailable", *META);
+        });
+        if let Some(text) = renamed { self.set_pasted_name(&text); return false; }
+        error.is_none()
+    }
+
+    fn footer(&mut self, ui: &mut Ui, empty: bool) {
+        let searching = self.live_loading || self.at.is_some();
+        if !self.partial && !self.live_failed && !searching && !empty { return; }
+        ui.row(Node::row().w(Size::Grow).min_h(*kit::ROW).pad_x(S[4]).gap(S[2]).align(Align::Center), |ui| {
+            if self.partial || self.live_failed {
+                ui.label("Some catalog sources are unavailable", META.grow().wrap());
                 if kit::quiet(ui, "retry-search", "Retry").clicked {
-                    if self.partial {
-                        self.partial = false;
-                        self.asked = false;
-                    }
+                    if self.partial { self.partial = false; self.asked = false; }
                     if self.live_failed {
                         self.live_failed = false;
                         self.live_seq = self.live_seq.wrapping_add(1);
-                        self.live.clear();
                         self.at = Some(Instant::now());
                     }
                     ui.request_frame();
                 }
-            });
-        } else if found == 0 && self.waiting > 0 && !searching_live {
-            ui.label("Searching", *META);
-        } else if found == 0 && !searching_live {
-            ui.label("Nothing matches. Paste a GitHub source like owner/repo, or a server's URL or command.", META.grow().wrap());
-        }
+            } else if searching { ui.label("Searching registry", *META); }
+            else if self.waiting > 0 { ui.label("Searching", *META); }
+            else { ui.label("Nothing matches. Paste a GitHub link, a server address or a command.", META.grow().wrap()); }
+        });
     }
+}
+
+fn result_row(ui: &mut Ui, i: usize, entry: &Entry, word: &str, install: &str, marked: bool, enabled: bool) -> pxui::Response {
+    let name = &*entry.item.name;
+    let inverse = marked && enabled;
+    let ink = if inverse { kit::BG } else { kit::TEXT };
+    let quiet = if inverse { kit::BG } else { kit::TEXT2 };
+    let look = if marked { Look::NONE.fill(kit::ink(if inverse { kit::TEXT } else { kit::PRESS })) } else { Look::NONE };
+    let looks = States::of(look).disabled(look);
+    let options = Pressable::DEFAULT.look(&looks).disabled(!enabled).tab_stop(false).selected(marked);
+    let node = Node::row().w(Size::Grow).h_px(if kit::phone() { 64.0 } else { 48.0 })
+        .pad_x(S[4]).gap(S[4]).align(Align::Center);
+    kit::press(ui, key_of(i as i64, name), &text!("{word} {name}{install}"), node, &options, |ui, _| {
+        ui.column(Node::column().w(Size::Grow), |ui| {
+            ui.label(name, BODY.color(ink).grow().ellipsis());
+            ui.label(&entry.note, META.color(quiet).grow().ellipsis());
+        });
+        ui.label(word, if enabled { kit::SMALL.weight(700).color(ink) } else { kit::SMALL.color(quiet) });
+    })
 }
 
 pub(crate) const BAD_NAME: &str = "Use letters, numbers, hyphens or underscores.";
@@ -799,7 +879,7 @@ pub(crate) fn source_path(input: &str) -> Option<&str> {
         }
         path
     } else {
-        input.strip_prefix("github.com/").unwrap_or(input)
+        input.strip_prefix("github.com/").or_else(|| input.strip_prefix("git@github.com:")).unwrap_or(input)
     };
     let path = path.strip_suffix(".git").unwrap_or(path);
     let (module, revision) = path
@@ -828,8 +908,10 @@ fn source_spec(path: &str) -> Box<str> {
     let folder = parts.next().unwrap_or("");
     if let (Some(owner), Some(repo), Some(kind @ ("tree" | "blob")), Some(reference)) = (owner, repo, kind, reference) {
         let folder = if folder == "SKILL.md" { "" } else { folder.strip_suffix("/SKILL.md").unwrap_or(folder) };
+        let folder = [".claude-plugin/plugin.json", ".codex-plugin/plugin.json", ".cursor-plugin/plugin.json"]
+            .iter().find_map(|file| folder.strip_suffix(file)).map_or(folder, |base| base.trim_end_matches('/'));
         // The gateway finds the package around any other file.
-        if kind == "blob" && path.ends_with(".json") {
+        if kind == "blob" && folder.ends_with(".json") {
             return text!("https://github.com/{path}").into();
         }
         let slash = if folder.is_empty() { "" } else { "/" };
@@ -954,6 +1036,8 @@ fn a_link_to_a_folder_names_the_package_in_it() {
         ("https://github.com/owner/repo/blob/main/skills/lean/SKILL.md", "github.com/owner/repo/skills/lean@main"),
         ("https://github.com/owner/repo/tree/dev", "github.com/owner/repo@dev"),
         ("owner/repo/skills/lean@v1", "github.com/owner/repo/skills/lean@v1"),
+        ("git@github.com:owner/repo.git", "github.com/owner/repo"),
+        ("https://github.com/owner/repo/blob/main/tools/.claude-plugin/plugin.json", "github.com/owner/repo/tools@main"),
         ("https://github.com/owner/repo.git", "github.com/owner/repo"),
     ] {
         assert_eq!(&*source_spec(source_path(input).unwrap()), spec, "{input}");
@@ -968,7 +1052,7 @@ fn typing_filters_what_is_held_and_later_answers_go_below() {
         spec: Some(name.into()),
         ..Default::default()
     };
-    let names = |search: &Search| search.shown.iter().map(|&i| search.items[i].item.name.to_string()).collect::<Vec<_>>();
+    let names = |search: &Search| search.shown.iter().map(|&i| search.entry(i).unwrap().item.name.to_string()).collect::<Vec<_>>();
     let mut search = Search::default();
     search.merge(Ok(Catalog { items: vec![item("other", "Deploy things"), item("deploy", "")], partial: false }));
     assert!(names(&search).is_empty());
@@ -978,6 +1062,12 @@ fn typing_filters_what_is_held_and_later_answers_go_below() {
     assert_eq!(names(&search), ["deploy", "other", "deploy-more"]);
     search.merge(Err(ErrorKind::Unreachable.into()));
     assert!(search.partial && search.shown.len() == 3);
+    search.merge(Ok(Catalog { items: vec![CatalogItem {
+        name: "lean".into(), spec: Some("github.com/owner/mote/skills/lean".into()), ..Default::default()
+    }], partial: false }));
+    search.seed("git@github.com:owner/mote.git", false);
+    assert_eq!(names(&search), ["lean"]);
+    assert!(search.at.is_none());
 }
 
 #[test]
@@ -1008,7 +1098,7 @@ fn short_queries_filter_in_memory_without_live_requests_and_long_queries_append_
     search.seed("li", false);
     assert!(search.at.is_none());
     let ui = doc::frames(1, &mut |ui| {
-        search.draw(ui, true, "", |_| false);
+        search.draw(ui, true, "", |_| Availability::Install);
     });
     assert!(testing::find(&ui, Role::Button, "Install linear").is_some());
     assert!(testing::find(&ui, Role::Label, "Searching registry").is_none());
@@ -1018,14 +1108,14 @@ fn short_queries_filter_in_memory_without_live_requests_and_long_queries_append_
     search.seed("lin", false);
     assert!(search.at.is_some());
     let ui = doc::frames(1, &mut |ui| {
-        search.draw(ui, true, "", |_| false);
+        search.draw(ui, true, "", |_| Availability::Install);
     });
     assert!(testing::find(&ui, Role::Button, "Install linear").is_some());
     assert!(testing::find(&ui, Role::Label, "Searching registry").is_some());
 
     search.make_live_due();
     let _ = doc::frames(1, &mut |ui| {
-        search.draw(ui, true, "", |_| false);
+        search.draw(ui, true, "", |_| Availability::Install);
     });
     let Some(Action::Search { id: first_id, query }) = search.take() else {
         panic!("expected live search action for 3-letter query");
@@ -1037,7 +1127,7 @@ fn short_queries_filter_in_memory_without_live_requests_and_long_queries_append_
     search.seed("line", false);
     search.make_live_due();
     let _ = doc::frames(1, &mut |ui| {
-        search.draw(ui, true, "", |_| false);
+        search.draw(ui, true, "", |_| Availability::Install);
     });
     let Some(Action::Search { id: second_id, query }) = search.take() else {
         panic!("expected live search action for updated query");
@@ -1079,7 +1169,7 @@ fn short_queries_filter_in_memory_without_live_requests_and_long_queries_append_
     assert!(!search.live_loading);
     assert_eq!(search.live.len(), 2);
     let ui = doc::frames(2, &mut |ui| {
-        search.draw(ui, true, "", |_| false);
+        search.draw(ui, true, "", |_| Availability::Install);
     });
     assert!(testing::find(&ui, Role::Label, "Searching registry").is_none());
     let local_btn = testing::find(&ui, Role::Button, "Install linear").unwrap();
@@ -1093,12 +1183,12 @@ fn short_queries_filter_in_memory_without_live_requests_and_long_queries_append_
         Some(Pick::Server(spec)) if &*spec.name == "linear-extra"
     ));
 
-    // If the base catalog later receives the same canonical key, the duplicate is pruned from live.
+    // If the base catalog later receives the same canonical key, the live row keeps its slot.
     search.merge(Ok(Catalog {
         items: vec![server_item("linear-extra", "https://extra.invalid/mcp", "Now local")],
         partial: false,
     }));
-    assert_eq!(search.live.len(), 1);
+    assert_eq!(search.live.len(), 2);
 }
 
 #[test]
@@ -1128,21 +1218,70 @@ fn catalog_popup_keeps_typing_in_the_field() {
 #[test]
 fn catalog_paste_discards_environment_values_before_display_and_install() {
     use pxui::{doc, testing, Event};
-    let mut search = Search::default();
-    search.seed("", true);
-    let mut draw = |ui: &mut Ui| { search.draw(ui, true, "", |_| false); };
-    let mut ui = doc::frames(2, &mut draw);
-    let paste = Event { kind: Event::PASTE, text: pxui::Str::from("env KEY=hidden TOKEN='hidden value' uv run server.py"), ..Default::default() };
-    for events in [&[paste][..], &[]] {
-        testing::frame(&mut ui, events, &mut draw);
-        if !events.is_empty() { assert!(ui.secure_text_input()); }
-        assert!(ui.a11y_nodes().iter().all(|node| !ui.a11y_name_of(node).contains("hidden") && !ui.a11y_value_of(node).unwrap_or_default().contains("hidden")));
-    }
+    let run = |input: &'static str| {
+        let mut search = Search::default();
+        search.seed("", true);
+        let mut draw = |ui: &mut Ui| { search.draw(ui, true, "", |_| Availability::Install); };
+        let mut ui = doc::frames(2, &mut draw);
+        let paste = Event { kind: Event::PASTE, text: pxui::Str::from(input), ..Default::default() };
+        let mut frames = Vec::new();
+        for events in [&[paste][..], &[]] {
+            testing::frame(&mut ui, events, &mut draw);
+            assert!(ui.a11y_nodes().iter().all(|node| !ui.a11y_name_of(node).contains("hidden") && !ui.a11y_value_of(node).unwrap_or_default().contains("hidden")));
+            let mut pixels = vec![0; 320 * 240 * 4];
+            ui.draw_pixels(&mut pixels, 320 * 4, (320, 240), 1.0).unwrap();
+            frames.push(pixels);
+        }
+        (ui, search, frames)
+    };
+    let (ui, search, frames) = run("env KEY=hidden TOKEN='hidden value' uv run server.py");
+    assert!(frames == run("env KEY=abcdef TOKEN='abcdef ghijk' uv run server.py").2);
     assert!(testing::find(&ui, pxui::Role::Label, "Values for KEY, TOKEN weren’t saved. Set them in Vault and link the secret with the server’s credential in agentpack.toml.").is_some());
     assert_eq!(search.find, "KEY=… TOKEN=… uv run server.py");
     assert_eq!(search.variables, "KEY, TOKEN");
     assert!(search.at.is_none());
-    assert!(matches!(search.pick(Found::Pasted), Some(Pick::Server(server)) if server == ServerSpec {
+    assert!(matches!(search.pick(Found::Source), Some(Pick::Server(server)) if server == ServerSpec {
         name: "server".into(), command: Some("uv".into()), args: Some(vec!["run".into(), "server.py".into()]), ..Default::default()
     }));
+}
+
+#[test]
+fn catalog_press_survives_late_local_results_and_live_duplicates() {
+    use pxui::{doc, testing, Event, Role};
+    let item = |name: &str| CatalogItem { name: name.into(), spec: Some(format!("owner/{name}").into()), ..Default::default() };
+    let mut search = Search::default();
+    search.seed("dev", true);
+    search.merge_live(search.live_seq, Ok(Catalog { items: vec![item("dev-live")], partial: false }));
+    let mut pressed = None;
+    let mut draw = |ui: &mut Ui, search: &mut Search| {
+        if let Some(found) = search.draw(ui, true, "", |_| Availability::Install).0 { pressed = search.pick(found); }
+    };
+    let mut ui = doc::frames(3, &mut |ui| draw(ui, &mut search));
+    let at = testing::find(&ui, Role::Button, "Install dev-live").unwrap();
+    let pointer = |kind| Event::pointer(kind, 0, (at.x + 12.0) as f64, (at.y + 22.0) as f64);
+    testing::frame(&mut ui, &[pointer(Event::POINTER_PRESSED)], &mut |ui| draw(ui, &mut search));
+    search.merge(Ok(Catalog { items: vec![item("dev-live"), item("dev-local")], partial: false }));
+    testing::frame(&mut ui, &[], &mut |ui| draw(ui, &mut search));
+    assert_eq!(testing::find(&ui, Role::Button, "Install dev-live"), Some(at));
+    assert!(testing::find(&ui, Role::Button, "Install dev-local").unwrap().y > at.y);
+    testing::frame(&mut ui, &[pointer(Event::POINTER_RELEASED)], &mut |ui| draw(ui, &mut search));
+    assert!(matches!(pressed, Some(Pick::Spec(spec)) if &*spec == "owner/dev-live"));
+}
+
+#[test]
+fn catalog_dismisses_when_pressing_elsewhere_and_reopens_on_click() {
+    use pxui::{doc, testing, Role};
+    let mut search = Search::default();
+    search.seed("query", true);
+    let mut draw = |ui: &mut Ui| {
+        search.draw(ui, true, "", |_| Availability::Install);
+        ui.node("gap", Node::DEFAULT.h_px(100.0));
+        kit::word(ui, "outside", "Other");
+    };
+    let mut ui = doc::frames(3, &mut draw);
+    let other = testing::find(&ui, Role::Button, "Other").unwrap();
+    testing::click(&mut ui, other.x as f64 + 4.0, other.y as f64 + 5.0, &mut draw);
+    assert!(testing::find(&ui, Role::Label, "Searching registry").is_none());
+    testing::click(&mut ui, 40.0, 20.0, &mut draw);
+    assert!(testing::find(&ui, Role::Label, "Searching registry").is_some());
 }
