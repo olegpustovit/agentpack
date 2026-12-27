@@ -13,6 +13,8 @@ use pxui::{A11yStates, Role};
 pub struct Globals {
     pub state: GlobalsState,
     search: Search,
+    /// A matching removal keeps Undo until this install answers.
+    reinstall: Option<Box<str>>,
     logins: Logins,
     /// The item whose sign-in is under way.
     signing: Box<str>,
@@ -28,7 +30,14 @@ impl Globals {
     pub fn reply(&mut self, reply: Reply) {
         match reply {
             Reply::Read(result) => self.state.loaded(result),
-            Reply::Changed(result) => self.state.finish(result),
+            Reply::Changed(result) => {
+                if let Some(id) = self.reinstall.take() {
+                    if result.is_ok() && self.state.removed.as_ref().is_some_and(|item| item.id == id) {
+                        self.state.removed = None;
+                    }
+                }
+                self.state.finish(result);
+            }
             Reply::Catalog(result) => self.search.merge(result),
             Reply::Search { id, result } => self.search.merge_live(id, result),
             Reply::Login(server, Ok(login)) => self.logins.begin(server, login),
@@ -47,8 +56,16 @@ impl Globals {
 
     /// The next request to send.
     pub fn take_request(&mut self) -> Option<Request> {
-        if let Some(request) = self.request.take().or_else(|| self.state.take().map(Request::Change)) {
-            return Some(request);
+        if let Some(request) = self.request.take() { return Some(request); }
+        if let Some(change) = self.state.take() {
+            if let (Some(item), Change::Add { server, spec, .. }) = (&self.state.removed, &change) {
+                if spec.as_deref().is_some_and(|spec| item.same_module(spec))
+                    || server.as_ref().zip(item.server.as_ref()).is_some_and(|(a, b)| catalog::same_server(a, b))
+                {
+                    self.reinstall = Some(item.id.clone());
+                }
+            }
+            return Some(Request::Change(change));
         }
         if let Some((_, login)) = self.logins.poll() {
             return Some(Request::CheckLogin {
@@ -639,6 +656,23 @@ mod tests {
         }).unwrap();
         assert!(matches!(globals.take_request(), Some(Request::Change(Change::Add { server, .. }))
             if server == catalog::pasted_server("npx -y server --port 82")));
+    }
+
+    #[test]
+    fn global_packages_keep_undo_until_the_reinstall_succeeds() {
+        let mut globals = loaded(set());
+        globals.state.change(Change::Remove { item: Box::new(set().pop().unwrap()) });
+        assert!(matches!(globals.take_request(), Some(Request::Change(Change::Remove { .. }))));
+        globals.reply(Reply::Changed(Ok(None)));
+        for success in [false, true] {
+            globals.add(Pick::Spec("owner/ponytail".into()));
+            assert!(matches!(globals.take_request(), Some(Request::Change(Change::Add { .. }))));
+            assert!(globals.state.removed.is_some());
+            globals.reply(Reply::Changed(if success { Ok(None) } else { Err(Refused {
+                error: ErrorKind::Unreachable.into(), message: "Offline".into(),
+            }) }));
+            assert_eq!(globals.state.removed.is_none(), success);
+        }
     }
 
     #[test]
