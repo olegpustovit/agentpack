@@ -43,4 +43,4 @@ Settings' Global packages group, after New chats, reads “New chats load these 
 
 New chat shows the last machine, folder, harness and model options on open. The folder and harness rows report their own refresh progress and keep saved choices visible on failure. Agent options stay visible with a Retry after a failed refresh.
 
-A visited project shows its saved project, apps, environment, Git and global packages while each section refreshes. Each section shows one quiet refresh line or reports whether its saved data is still on screen. Cached variables show “Saved value unavailable” until the configuration refresh returns.
+A visited project shows its saved project, apps, environment, Git and global packages while each section refreshes. Only a missing section shows Loading. A failed read puts Retry or Needs update in its heading, keeping saved values visible. Cached variables show “Saved value unavailable” until the configuration refresh returns.

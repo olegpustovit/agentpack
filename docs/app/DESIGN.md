@@ -83,3 +83,5 @@ Buttons have three levels: ink fill (primary), 2px edge, plain word.
 - **Banner:** a sentence and an action. **Empty:** a head and a sentence, left-aligned.
 - **StatusDot:** a word. **Meter:** 6px bar in ink or the given colour, red at 5% left.
 - **Loading:** `RowSkeleton` and `Spinner` draw the progress line.
+
+Project packages and inherited packages precede Apps and Environment. Keep refresh feedback in the section heading at a fixed height. Hide inherited packages after a successful empty read.

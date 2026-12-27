@@ -426,6 +426,11 @@ impl Packages {
         closed
     }
 
+    pub(super) fn has_globals(&self, row: Option<&Project>) -> bool {
+        self.globals.load_error.is_some() || self.globals.shown().is_some_and(|globals| globals.project.as_ref().is_some_and(|place|
+            globals.packages.iter().any(|item| item.offered(place) && !overridden(row, item))))
+    }
+
     /// The global packages this project loads, under its own: On or Off here, the name, why it is here.
     pub(super) fn draw_globals(&mut self, ui: &mut Ui, row: Option<&Project>, write: bool) -> bool {
         let mut redraw = false;
@@ -442,10 +447,7 @@ impl Packages {
         let write = write && self.globals.load_error.is_none();
         let mut switched = None;
         if let Some((globals, place)) = self.globals.shown().and_then(|globals| Some((globals, globals.project.as_ref()?))) {
-            // The project's own package or server of the same name wins.
-            let own = |item: &Item| row.is_some_and(|row| row.mcp.iter().flatten().any(|server| server.source.as_ref() != "global" && item.same_server(&server.name))
-                || row.packages.iter().flatten().any(|pack| item.same_module(&pack.module)));
-            for (i, item) in globals.packages.iter().enumerate().filter(|(_, item)| item.offered(place) && !own(item)) {
+            for (i, item) in globals.packages.iter().enumerate().filter(|(_, item)| item.offered(place) && !overridden(row, item)) {
                 let on = item.loads(place);
                 ui.id(key_of(100 + i as i64, &item.name), |ui| super::line(ui, &item.name, &item.inherited(place), !on, |ui| {
                     if !write || item.id.is_empty() { ui.label(if on { "On" } else { "Off" }, if on { kit::SMALL.weight(700) } else { kit::SMALL.color(kit::TEXT2) }); return; }
@@ -577,6 +579,11 @@ impl Packages {
 }
 
 /// On or Off, read as a switch.
+fn overridden(row: Option<&Project>, item: &Item) -> bool {
+    row.is_some_and(|row| row.mcp.iter().flatten().any(|server| server.source.as_ref() != "global" && item.same_server(&server.name))
+        || row.packages.iter().flatten().any(|pack| item.same_module(&pack.module)))
+}
+
 fn switch(ui: &mut Ui, key: &'static str, on: bool, name: &str) -> bool {
     let style = if on { kit::SMALL.weight(700) } else { kit::SMALL.color(kit::TEXT2) };
     let switch = kit::text_button(ui, key, if on { "On" } else { "Off" }, style, kit::TEXT, *CTL, true);

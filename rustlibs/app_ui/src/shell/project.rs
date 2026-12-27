@@ -134,15 +134,19 @@ impl Default for PartStatus {
 }
 
 impl PartStatus {
-    fn visible(&self) -> bool { self.loading || self.error.is_some() }
+    fn visible(&self) -> bool { self.loading && !self.cached && !self.live || self.error.is_some() }
 
-    fn draw(&self, ui: &mut Ui, loading: &str, failed: &str, saved: &str) {
-        if self.loading { ui.label(loading, *META); }
-        else if let Some(error) = &self.error {
-            ui.label(if self.cached || self.live { saved }
-                else if error.kind == ErrorKind::NeedsUpdate { "Needs update" }
-                else { failed }, *META);
-        }
+    fn heading(&self, ui: &mut Ui, reload: &mut bool) {
+        ui.row(Node::row().h_px(*CTL).align(Align::Center), |ui| {
+            if let Some(error) = &self.error {
+                if error.kind == ErrorKind::NeedsUpdate { ui.label("Needs update", *META); }
+                else if ledger::danger_word(ui, "retry-part", "Retry") { *reload = true; }
+            }
+        });
+    }
+
+    fn loading(&self, ui: &mut Ui, loading: &str) {
+        if self.visible() && self.error.is_none() { ui.label(loading, *META); }
     }
 }
 use pxui::{SearchField, Ui};
@@ -194,6 +198,7 @@ pub struct ProjectPage {
     packages: packages::Packages,
     apps: apps::AppPane,
     busy: bool,
+    package_busy: bool,
 }
 
 impl ProjectPage {
@@ -226,6 +231,7 @@ impl ProjectPage {
             packages: packages::Packages::default(),
             apps: apps::AppPane::default(),
             busy: false,
+            package_busy: false,
         }
     }
 
@@ -467,6 +473,7 @@ impl ProjectPage {
             .or_else(|| self.places.take_removal().map(|(directories, force)| Action::RemoveCheckouts(directories, force)))
             .or_else(|| self.artifacts.take().map(Action::Artifact))
             .or_else(|| self.snapshots.take().map(Action::Snapshot))?;
+        self.package_busy = matches!(action, Action::Package(_));
         self.busy = true;
         Some((target.clone(), action))
     }
@@ -613,14 +620,17 @@ impl ProjectPage {
         self.places.chats(store, chat_rows, target, row, &mut self.chat_order);
         let (mut dirty, mut open) = (false, None);
         ui.column(Node::column().w(Size::Grow).gap(S[2]).margin(Edges::ZERO.t(if kit::phone() { -S[4] } else { 0.0 })).padding(Edges::ZERO.b(11.0)), |ui| {
-            kit::headline(ui, name, false);
+            ui.row(kit::FIT.gap(S[3]), |ui| {
+                kit::headline(ui, name, false);
+                project_status.heading(ui, &mut self.reload);
+            });
             ui.label_fmt(format_args!("{machine} · {}", target.directory), META.grow().wrap());
             if let Some(row) = row { self.snapshots.draw_pack(ui, row, self.busy); }
-            if enabled {
+            if ready && peer.is_none_or(|peer| peer.online) {
                 ui.row(kit::FIT.padding(Edges::ZERO.t(S[2])), |ui| if kit::primary(ui, "new-chat-here", "New chat here", false).clicked { open = Some(Open::NewChat(target.directory.clone())); });
             }
         });
-        project_status.draw(ui, "Refreshing project", "Couldn’t load project", "Couldn’t refresh project. Showing saved project.");
+        project_status.loading(ui, "Refreshing project");
         if !ready && !project_status.loading && (project_status.error.is_none() || row.is_some()) {
             let reason = row.map(|row| if row.available { &*row.error } else { &*row.unavailable_reason })
                 .filter(|text| !text.is_empty()).unwrap_or("Project folder unavailable.");
@@ -629,22 +639,7 @@ impl ProjectPage {
                 if kit::primary(ui, "another-folder", "Choose another folder", false).clicked { open = Some(Open::NewChat("".into())); }
             });
         }
-        if self.parts.iter().any(|status| !status.loading && status.error.as_ref().is_some_and(|error| error.kind != ErrorKind::NeedsUpdate)) {
-            if kit::word(ui, "retry-project", "Retry project refresh").clicked { self.reload = true; }
-        }
-        if self.busy && !self.artifacts.draw_activity(ui) { ui.label("Saving change", *META); }
-        if details.apps.is_some() || apps_status.visible() {
-            ledger::group(ui, "Apps", Line::Item, |ui| {
-                apps_status.draw(ui, "Refreshing apps and environment", "Couldn’t load apps and environment", "Couldn’t refresh apps and environment. Showing saved configuration.");
-                if let Some(apps) = &details.apps { dirty |= self.apps.draw(ui, apps, write && apps_status.live); }
-            });
-        }
-        if details.apps.is_some() || vault_status.visible() {
-            ledger::group(ui, "Environment", Line::Item, |ui| {
-                vault_status.draw(ui, "Refreshing Vault", "Couldn’t load Vault", "Couldn’t refresh Vault. Showing saved connections.");
-                if let Some(apps) = &details.apps { dirty |= self.env.draw(ui, apps, &details.vault, write && apps_status.live && vault_status.live, apps_status.cached && !apps_status.live); }
-            });
-        }
+        if self.busy && !self.package_busy && !self.artifacts.draw_activity(ui) { ui.label("Saving change", *META); }
         if let Some(row) = row.filter(|_| ready) {
             ledger::group(ui, "Packages", Line::Item, |ui| {
                 self.snapshots.draw_banner(ui, row, self.busy);
@@ -660,10 +655,22 @@ impl ProjectPage {
                 dirty |= self.artifacts.draw(ui, true, self.busy);
             }
         }
-        if globals_status.visible() || self.packages.globals.shown().is_some() {
-            ledger::group(ui, "Global packages", Line::Item, |ui| {
-                globals_status.draw(ui, "Refreshing global packages", "Couldn’t load global packages", "Couldn’t refresh global packages. Showing saved packages.");
+        if globals_status.visible() || self.packages.has_globals(row) {
+            ledger::group_with(ui, "Global packages", Line::Item, |ui| globals_status.heading(ui, &mut self.reload), |ui| {
+                globals_status.loading(ui, "Refreshing global packages");
                 dirty |= self.packages.draw_globals(ui, row, write && globals_status.live);
+            });
+        }
+        if details.apps.is_some() || apps_status.visible() {
+            ledger::group_with(ui, "Apps", Line::Item, |ui| apps_status.heading(ui, &mut self.reload), |ui| {
+                apps_status.loading(ui, "Refreshing apps and environment");
+                if let Some(apps) = &details.apps { dirty |= self.apps.draw(ui, apps, write && apps_status.live); }
+            });
+        }
+        if details.apps.is_some() || vault_status.visible() {
+            ledger::group_with(ui, "Environment", Line::Item, |ui| vault_status.heading(ui, &mut self.reload), |ui| {
+                vault_status.loading(ui, "Refreshing Vault");
+                if let Some(apps) = &details.apps { dirty |= self.env.draw(ui, apps, &details.vault, write && apps_status.live && vault_status.live, apps_status.cached && !apps_status.live); }
             });
         }
         if let Some(row) = row {
@@ -675,8 +682,8 @@ impl ProjectPage {
             }
         }
         if details.git.is_some() || git_status.visible() {
-            ledger::group(ui, "Git", Line::Fact, |ui| {
-                git_status.draw(ui, "Refreshing Git identity", "Couldn’t load the Git identity", "Couldn’t refresh Git identity. Showing saved identity.");
+            ledger::group_with(ui, "Git", Line::Fact, |ui| git_status.heading(ui, &mut self.reload), |ui| {
+                git_status.loading(ui, "Refreshing Git identity");
                 if let Some(git) = &details.git { self.places.draw_git(ui, git, machine, write && git_status.live); }
             });
         }
@@ -779,6 +786,28 @@ mod tests {
     use pxui::{doc, testing};
 
     #[test]
+    fn project_refresh_preserves_every_section() {
+        let mut page = ProjectPage::fixture();
+        page.sync(&crate::parse("/sessions/project/desk/%2Fcheckout").unwrap());
+        page.perf_fixture(Section::Packages);
+        let target = page.target.clone().unwrap();
+        let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
+        ui.set_a11y(true);
+        let mut draw = |page: &mut ProjectPage| {
+            ui.frame(&pxui::FrameIn::new(1264., 1400.), &mut |ui| { page.draw(ui, &Store::default()); }).unwrap();
+            ["Packages", "Global packages", "Apps", "Environment", "Git", "Chats"].map(|name| testing::find(&ui, Role::Group, name))
+        };
+        let before = draw(&mut page);
+        assert!(before[0].unwrap().y < before[2].unwrap().y && before[1].is_none());
+        for part in ProjectPart::ALL { page.begin_part(&target, part); }
+        assert_eq!(before, draw(&mut page));
+        page.finish_part(&target, ProjectPart::Apps, Err(ErrorKind::Unreachable.into()));
+        assert_eq!(before, draw(&mut page));
+        page.finish_part(&target, ProjectPart::Globals, Err(ErrorKind::Unreachable.into()));
+        assert!(draw(&mut page)[1].is_some());
+    }
+
+    #[test]
     fn project_chats_keeps_its_section_when_the_machine_read_fails() {
         let mut page = ProjectPage::fixture();
         page.connect();
@@ -841,7 +870,7 @@ mod tests {
         ui.frame(&frame, &mut |ui| { page.draw(ui, &store); }).unwrap();
         assert!(testing::find(&ui, Role::Heading, "Live project").is_some());
         assert!(testing::find(&ui, Role::Label, "saved-app").is_some());
-        assert!(testing::find(&ui, Role::Label, "Couldn’t refresh apps and environment. Showing saved configuration.").is_some());
+        assert!(testing::find(&ui, Role::Button, "Retry").is_some());
         assert!(testing::find(&ui, Role::Label, "Refreshing Git identity").is_some());
     }
 

@@ -155,7 +155,6 @@ impl LocalItems {
             if row.clicked { picked = Some(at); }
         }
         if let Some(at) = picked { self.intent = Some(Intent::Select(at)); }
-        if rows.duplicate_check.is_some() { ui.label("Duplicate check incomplete", *META); }
         if !self.selected.is_empty() {
             let target = named_package(rows, self.name.trim());
             ui.row(Node::row().w(Size::Grow).pad_y(S[3]).gap(S[4]).align(Align::Center), |ui| {
