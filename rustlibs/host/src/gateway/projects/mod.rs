@@ -16,7 +16,7 @@ pub(in crate::gateway) mod protected;
 mod remove;
 pub(in crate::gateway) mod rows;
 mod snapshot;
-pub(super) use packages::{mcp_command, packages};
+pub(super) use packages::{mcp_command, package_latest, packages};
 pub(super) use remove::remove_checkouts;
 pub(super) use rows::projects;
 mod files;
@@ -153,13 +153,18 @@ fn crew_workspace(
 }
 
 fn known_project_directory(g: &mut Gateway, call: &Call, directory: &Path) -> Result<bool, Failure> {
-    if !directory.is_absolute() { return Ok(false); }
-    if recent_directory(g.db, directory)? { return Ok(true); }
-    let home = g.archive.home;
-    if matches!(call.caller, Caller::Browser | Caller::Peer { forwarded: true, account: true })
-        && checkout::recognized(g.db, directory)? {
-        return Ok(true);
-    }
+    project_access(g, call)(g.db, g.archive.home, directory)
+}
+
+// Capture caller identity here so worktree discovery can run on a request worker.
+fn project_access(g: &mut Gateway, call: &Call) -> impl Fn(&mut Handle, &Path, &Path) -> Result<bool, Failure> + use<> {
+    let browser = matches!(call.caller, Caller::Browser | Caller::Peer { forwarded: true, account: true });
     let actor = account(g.db, call).ok().filter(|actor| actor.owner && !actor.incarnation.is_empty());
-    crew_workspace(g.db, home, directory, actor.as_ref().map(|actor| actor.incarnation.as_str()))
+    move |db, home, directory| {
+        if !directory.is_absolute() { return Ok(false); }
+        if recent_directory(db, directory)? || browser && checkout::recognized(db, directory)? {
+            return Ok(true);
+        }
+        crew_workspace(db, home, directory, actor.as_ref().map(|actor| actor.incarnation.as_str()))
+    }
 }

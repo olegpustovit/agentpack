@@ -1,5 +1,8 @@
+mod undo;
+
 use super::{checkout, library::capture, mcp_bindings, pack, packages, snapshot::Snapshot, *};
 use crate::{cli::definition::mcp::settings as mcp_settings, state::obs};
+use crate::cli::definition::{github, package::update};
 use serde::Deserialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -20,7 +23,21 @@ struct Install {
     preview_digest: String,
 }
 
-type Change = Result<Option<PathBuf>, Failure>;
+pub(in crate::gateway) enum Edit<'a> {
+    Add(&'a [String], &'a str, Option<&'a Settings>),
+    Remove(&'a str),
+    Undo(&'a str, Option<&'a str>),
+    Update(&'a [update::Target]),
+}
+
+#[derive(Default)]
+pub(in crate::gateway) struct Edited {
+    pub definition: Option<PathBuf>,
+    updated: Vec<Value>,
+    undo: Option<String>,
+}
+
+type Change = Result<Edited, Failure>;
 
 /// Edits off the gateway's main loop, since resolving asks GitHub or a registry, then finishes on it.
 fn off_loop(
@@ -57,18 +74,24 @@ pub(in crate::gateway) fn install(g: &mut Gateway, mut request: Request, call: &
         Err(failure) => return call.finish(request, Err(failure)),
     };
     let restart = input.restart.unwrap_or(true);
+    let known = project_access(g, call);
     off_loop(
         g,
         request,
         call,
-        move |db, home, events| edit(db, home, events, &input.directory, "add", &[input.spec], &input.preview_digest, None),
+        move |db, home, events| {
+            if !known(db, home, Path::new(&input.directory))? {
+                return Err((400, "choose a recent folder and package"));
+            }
+            edit(db, home, events, &input.directory, Edit::Add(&[input.spec], &input.preview_digest, None))
+        },
         move |g, change| installed(g, change, library, restart),
     );
 }
 
 fn prepare_install(g: &mut Gateway, request: &mut Request, call: &Call) -> Result<(Install, bool), Failure> {
     let input: Install = read(request)?;
-    if input.spec.is_empty() || !known_project_directory(g, call, Path::new(&input.directory))? {
+    if input.spec.is_empty() {
         return Err((400, "choose a recent folder and package"));
     }
     let library = input.spec.trim().starts_with("library/");
@@ -87,32 +110,86 @@ fn installed(g: &mut Gateway, change: Change, library: bool, restart: bool) -> R
         change => change?,
     };
     if restart {
-        reload(g, change)?;
+        reload(g, change.definition)?;
     }
-    super::json(serde_json::json!({"installed": true}))
+    let mut reply = serde_json::json!({"installed": true});
+    if !change.updated.is_empty() {
+        reply["updated"] = change.updated.into();
+    }
+    super::json(reply)
 }
 
-pub(in crate::gateway) fn remove(
-    g: &mut Gateway,
-    request: &mut Request,
-    call: &Call,
-) -> Result<Reply, Failure> {
+pub(in crate::gateway) fn update(g: &mut Gateway, mut request: Request, call: &Call) {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Update {
+        directory: String,
+        modules: Vec<update::Target>,
+    }
+    let input: Update = match read(&mut request) {
+        Ok(input) => input,
+        Err(error) => return call.finish(request, Err(error)),
+    };
+    let known = project_access(g, call);
+    off_loop(g, request, call, move |db, home, events| {
+        if !known(db, home, Path::new(&input.directory))? {
+            return Err((404, "project folder not found"));
+        }
+        edit(db, home, events, &input.directory, Edit::Update(&input.modules))
+    }, |g, change| installed(g, change, false, true));
+}
+
+pub(in crate::gateway) fn remove(g: &mut Gateway, mut request: Request, call: &Call) {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Remove {
         directory: String,
         module: String,
     }
-    let input: Remove = read(request)?;
-    if !known_project_directory(g, call, Path::new(&input.directory))? {
-        return Err((404, "project folder not found"));
-    }
+    let input: Remove = match read(&mut request) {
+        Ok(input) => input,
+        Err(error) => return call.finish(request, Err(error)),
+    };
     if input.module.trim().is_empty() {
-        return Err((400, "choose a direct package dependency"));
+        return call.finish(request, Err((400, "choose a direct package dependency")));
     }
-    let change = edit(g.db, g.archive.home, &g.events, &input.directory, "remove", &[input.module], "", None)?;
-    reload(g, change)?;
-    Ok(Response::from_data(Vec::new()).with_status_code(204))
+    let known = project_access(g, call);
+    off_loop(g, request, call, move |db, home, events| {
+        if !known(db, home, Path::new(&input.directory))? {
+            return Err((404, "project folder not found"));
+        }
+        edit(db, home, events, &input.directory, Edit::Remove(&input.module))
+    }, saved);
+}
+
+fn saved(g: &mut Gateway, change: Change) -> Result<Reply, Failure> {
+    let change = change?;
+    reload(g, change.definition)?;
+    match change.undo {
+        Some(id) => super::json(serde_json::json!({"undo":id})),
+        None => Ok(Response::from_data(Vec::new()).with_status_code(204)),
+    }
+}
+
+pub(in crate::gateway) fn undo(g: &mut Gateway, mut request: Request, call: &Call) {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Undo {
+        directory: String,
+        undo: String,
+    }
+    let input: Undo = match read(&mut request) {
+        Ok(input) => input,
+        Err(error) => return call.finish(request, Err(error)),
+    };
+    let known = project_access(g, call);
+    let owner = account(g.db, call).ok().filter(|a| a.owner).map(|a| a.email);
+    off_loop(g, request, call, move |db, home, events| {
+        if !known(db, home, Path::new(&input.directory))? {
+            return Err((404, "project folder not found"));
+        }
+        edit(db, home, events, &input.directory, Edit::Undo(&input.undo, owner.as_deref()))
+    }, |g, change| installed(g, change, false, true));
 }
 
 #[derive(Default, Deserialize)]
@@ -147,11 +224,17 @@ pub(in crate::gateway) fn settings(g: &mut Gateway, mut request: Request, call: 
         Ok(input) => input,
         Err(failure) => return call.finish(request, Err(failure)),
     };
+    let browser = matches!(call.caller, Caller::Browser | Caller::Peer { forwarded: true, account: true });
+    let known = project_access(g, call);
     off_loop(
         g,
         request,
         call,
         move |db, home, events| {
+            let directory = Path::new(&input.directory);
+            if !directory.is_absolute() || !directory.is_dir() || !browser && !known(db, home, directory)? {
+                return Err((400, "choose an available project folder"));
+            }
             let settings = (!input.servers.is_empty()
                 || !input.remove_mcp.is_empty()
                 || !input.rename_mcp.is_empty()
@@ -159,32 +242,14 @@ pub(in crate::gateway) fn settings(g: &mut Gateway, mut request: Request, call: 
                 || input.logins.as_ref().is_some_and(|urls| !urls.is_empty())
                 || input.plugin_logins.as_ref().is_some_and(|plugins| !plugins.is_empty()))
             .then_some(&input);
-            edit(db, home, events, &input.directory, "add", &input.add, "", settings)
+            edit(db, home, events, &input.directory, Edit::Add(&input.add, "", settings))
         },
-        |g, change| {
-            reload(g, change?)?;
-            Ok(Response::from_data(Vec::new()).with_status_code(204))
-        },
+        saved,
     );
 }
 
 fn prepare_settings(g: &mut Gateway, request: &mut Request, call: &Call) -> Result<Settings, Failure> {
     let mut input: Settings = read(request)?;
-    let directory = Path::new(&input.directory);
-    let browser = matches!(
-        call.caller,
-        Caller::Browser
-            | Caller::Peer {
-                forwarded: true,
-                account: true
-            }
-    );
-    if !directory.is_absolute()
-        || !directory.is_dir()
-        || !browser && !known_project_directory(g, call, directory)?
-    {
-        return Err((400, "choose an available project folder"));
-    }
     for server in &input.servers {
         server.validate()?;
     }
@@ -199,20 +264,19 @@ pub(in crate::gateway) fn edit(
     home: &Path,
     events: &events::Hub,
     directory: &str,
-    action: &str,
-    specs: &[String],
-    expected: &str,
-    settings: Option<&Settings>,
-) -> Result<Option<PathBuf>, Failure> {
-    if specs.is_empty() && settings.is_none() {
-        return Ok(None);
-    }
+    edit: Edit<'_>,
+) -> Change {
+    let (specs, expected, settings) = match edit {
+        Edit::Add([], _, None) => return Ok(Edited::default()),
+        Edit::Add(specs, expected, settings) => (specs, expected, settings),
+        _ => (&[][..], "", None),
+    };
     let workspace = checkout::canonical(Path::new(directory)).map_err(|_| FAILED)?;
     let node = mesh::node_id(db)?;
     let mut definition = packages::definition(home, &workspace, &node)?;
     let (repo, repo_definition) = checkout::definition(&workspace);
     let creates_definition =
-        action == "add" && (!specs.is_empty() || settings.is_some_and(|s| !s.servers.is_empty()));
+        !specs.is_empty() || settings.is_some_and(|s| !s.servers.is_empty());
     let initial = if creates_definition && repo_definition.is_none() && definition == workspace {
         pack::InitialInstall::begin(home, &workspace)
             .map_err(|_| (409, "This project's pack is still being set up on this machine. Try again in a minute."))?
@@ -266,43 +330,45 @@ pub(in crate::gateway) fn edit(
             return Err(pack::journal::CHANGED);
         }
     }
-    let original = pack::journal::Journal::from_snapshot(&definition, before)?;
+    let mut original = pack::journal::Journal::from_snapshot(&definition, before)?;
+    if mirror.as_ref().is_some_and(|(_, _, root, _, _)| root == &definition) {
+        original.track_mirror()?;
+    }
     let before_mcp = settings
         .filter(|settings| !specs.is_empty() && !settings.start_account.is_empty())
         .map(|_| mcp_settings::project_entries(home, &workspace, &definition))
         .transpose()?;
-    for spec in specs {
-        let mut edit_one = || -> Result<(), Failure> {
-            if action == "add" && spec.trim().starts_with("library/") {
-                check_saved_install(db, home, &workspace, &definition, spec.trim())?;
-            }
-            crate::cli::definition::edit_dependency(home, &workspace, &definition, action, spec)
-        };
-        if let Err(failure) = edit_one() {
-            original.restore()?;
-            return Err(failure);
-        }
-    }
-    if let Some(settings) = settings {
-        if let Err(failure) = mcp_settings::apply(
-            home,
-            &workspace,
-            &definition,
-            &settings.servers,
-            &settings.remove_mcp,
-            &settings.rename_mcp,
-            &settings.mcp_enabled,
-            settings.plugin_logins.as_ref().unwrap(),
-        ) {
-            original.restore()?;
-            return Err(failure);
-        }
-    }
+    let mut result = Edited::default();
     let saved = (|| {
-        let after = Snapshot::read(&definition)?;
         let mut bindings = Vec::new();
+        match edit {
+            Edit::Undo(id, owner) => bindings = undo::restore(db, home, &workspace, &definition, id, owner)?,
+            Edit::Update(targets) => {
+                let mut pm = libraries::load_pinned("pm").and_then(|lib| lib.allocate()).map_err(|_| FAILED)?;
+                result.updated = update::apply(&mut pm, home, &workspace, &definition, targets, &mut github::Client::new(home))?;
+            }
+            Edit::Remove(module) => {
+                crate::cli::definition::edit_dependency(home, &workspace, &definition, "remove", module)?;
+            }
+            Edit::Add(..) => {
+                for spec in specs {
+                    if spec.trim().starts_with("library/") {
+                        check_saved_install(db, home, &workspace, &definition, spec.trim())?;
+                    }
+                    crate::cli::definition::edit_dependency(home, &workspace, &definition, "add", spec)?;
+                }
+            }
+        }
         if let Some(settings) = settings {
-            let urls = settings.logins.as_ref().unwrap();
+            mcp_settings::apply(
+                home, &workspace, &definition, &settings.servers, &settings.remove_mcp,
+                &settings.rename_mcp, &settings.mcp_enabled, settings.plugin_logins.as_ref().unwrap(),
+            )?;
+        }
+        let after = Snapshot::read(&definition)?;
+        let mut urls = settings.and_then(|s| s.logins.clone()).unwrap_or_default();
+        let removal = undo::removed(&edit, home, &workspace, &original, &after, &mut urls)?;
+        if let Some(settings) = settings {
             let mut plugins = settings.plugin_logins.as_ref().unwrap().clone();
             if let Some(before) = &before_mcp {
                 plugins.extend(mcp_bindings::for_started_plugins(
@@ -311,73 +377,85 @@ pub(in crate::gateway) fn edit(
             }
             if !urls.is_empty() || !plugins.is_empty() {
                 super::super::credentials::mcp::write_index(db, home)?;
-                bindings = mcp_bindings::prepare(home, &definition, urls, &plugins)?;
-                mcp_bindings::apply(&bindings)?;
+                bindings = mcp_bindings::prepare(home, &definition, &urls, &plugins)?;
             }
         }
-        Ok((after, bindings))
+        mcp_bindings::apply(&bindings)?;
+        Ok((after, bindings, removal))
     })();
-    let (after, bindings) = match saved {
+    let (after, bindings, removal) = match saved {
         Ok(saved) => saved,
         Err(failure) => {
-            original.restore()?;
+            if !Snapshot::read(&definition).is_ok_and(|now| now.manifest == original.manifest && now.lock == original.lock) {
+                original.restore()?;
+            }
             return Err(failure);
         }
     };
     let definition_changed = after.manifest != original.manifest || after.lock != original.lock;
-    if let Some(first) = initial {
-        if first.publish().is_err() {
-            mcp_bindings::restore(&bindings)?;
-            return Err(FAILED);
-        }
-    } else if let Some((checkout, key, root, id, _guard)) =
-        mirror.filter(|_| definition_changed && after.manifest.is_some() && after.lock.is_some())
-    {
-        let input = capture::Input {
-            directory: checkout.to_string_lossy().into_owned(),
-            agentpack_id: if id.is_empty() {
-                pack::keyed_id(&key)
-            } else {
-                id
-            },
-            ..Default::default()
-        };
-        let result = match capture::capture(db, &definition, &node, &input, None) {
-            Ok(value) => value,
-            Err(failure) => {
-                let binding_restore = mcp_bindings::restore(&bindings);
-                original.restore()?;
-                binding_restore?;
-                return Err(failure);
+    let first_install = initial.is_some();
+    let mut mirror_before = None;
+    let publish = (|| {
+        if let Some(first) = initial {
+            if first.publish().is_err() {
+                return Err(FAILED);
             }
-        };
-        let snapshot = pack::journal::Journal::from_snapshot(&definition, after)?;
-        let location = if root == definition {
-            "agentpack"
-        } else {
-            "repo"
-        };
-        pack::moves::publish_mirror(
-            db,
-            &root,
-            &snapshot,
-            &result.revision.id,
-            &key,
-            &result.agentpack.id,
-            &result.agentpack.name,
-            location,
-        )?;
-        pack::bind_project(db, home, &root, checkout, &node, &key)?;
-    }
-    if pack::path_base(home, &definition, &workspace) == definition {
-        capture::capture_enabled(db, home, &definition, &workspace)?;
+        } else if let Some((checkout, key, root, id, _guard)) =
+            mirror.as_ref().filter(|_| definition_changed && after.manifest.is_some() && after.lock.is_some())
+        {
+            let input = capture::Input {
+                directory: checkout.to_string_lossy().into_owned(),
+                agentpack_id: if id.is_empty() {
+                    pack::keyed_id(key)
+                } else {
+                    id.clone()
+                },
+                ..Default::default()
+            };
+            let result = capture::capture(db, &definition, &node, &input, None)?;
+            let snapshot = pack::journal::Journal::from_snapshot(&definition, after)?;
+            let location = if *root == definition {
+                "agentpack"
+            } else {
+                let mut journal = pack::journal::Journal::from_snapshot(root, Snapshot::read(root)?)?;
+                journal.track_mirror()?;
+                mirror_before = Some(journal);
+                "repo"
+            };
+            pack::moves::publish_mirror(
+                db,
+                root,
+                &snapshot,
+                &result.revision.id,
+                key,
+                &result.agentpack.id,
+                &result.agentpack.name,
+                location,
+            )?;
+            pack::bind_project(db, home, root, checkout, &node, key)?;
+        }
+        if pack::path_base(home, &definition, &workspace) == definition {
+            capture::capture_enabled(db, home, &definition, &workspace)?;
+        }
+        Ok(())
+    })();
+    if let Err(failure) = publish {
+        let binding_restore = mcp_bindings::restore(&bindings);
+        let mirror_restore = mirror_before.map(|journal| journal.restore()).transpose();
+        if !first_install { original.restore()?; }
+        mirror_restore?;
+        binding_restore?;
+        return Err(failure);
     }
     let changed = definition_changed || !bindings.is_empty();
     if changed {
         events.emit(events::Message::topic("projects"));
     }
+    if let Some(removed) = removal { result.undo = Some(removed.remember(original)); }
+    if let Edit::Undo(id, _) = edit { undo::forget(&definition, id); }
     // A previous request may have saved the definition and failed before reloading.
-    Ok(Some(definition))
+    result.definition = Some(definition);
+    Ok(result)
 }
 
 fn check_saved_install(db: &mut Handle, home: &Path, workspace: &Path, definition: &Path, spec: &str) -> Result<(), Failure> {
@@ -415,47 +493,7 @@ pub(in crate::gateway) fn reload(g: &mut Gateway, definition: Option<PathBuf>) -
         },
     )
     .map_err(|_| FAILED)?;
-    let mut workers = Vec::new();
-    for (id, directory, recorded, transport, target, mode) in sessions {
-        let path = Path::new(&directory);
-        if !path.is_absolute() || protected::background_read_blocked(path) {
-            continue;
-        }
-        let recorded = if recorded.is_empty() {
-            path
-        } else {
-            Path::new(&recorded)
-        };
-        let acp = transport == "acp";
-        let checkout = checkout::definition(path).0.unwrap_or(path);
-        let managed = recorded == path
-            || recorded == checkout
-            || pack::path_base(home, recorded, path) != recorded;
-        let effective = if acp && managed {
-            packages::definition(home, path, &node).unwrap_or_else(|_| recorded.to_owned())
-        } else {
-            recorded.to_owned()
-        };
-        if effective == definition {
-            if let Some(record) = super::super::sessions::worker_record(home, &id)? {
-                let mode = if mode.is_empty() {
-                    "default".into()
-                } else {
-                    mode
-                };
-                workers.push((
-                    id,
-                    record,
-                    acp,
-                    path.to_owned(),
-                    target,
-                    mode,
-                    recorded != effective,
-                ));
-            }
-        }
-    }
-    if workers.is_empty() {
+    if sessions.is_empty() {
         return Ok(());
     }
     let logs = g.logs.hook.logs();
@@ -477,7 +515,39 @@ pub(in crate::gateway) fn reload(g: &mut Gateway, definition: Option<PathBuf>) -
             logs.record(event);
         };
         let mut pm = None;
-        for (id, worker, acp, workspace, target, mode, moved) in workers {
+        let home = home.as_path();
+        for (id, directory, recorded, transport, target, mode) in sessions {
+            let path = Path::new(&directory);
+            if !path.is_absolute() || protected::background_read_blocked(path) {
+                continue;
+            }
+            let recorded = if recorded.is_empty() {
+                path
+            } else {
+                Path::new(&recorded)
+            };
+            let acp = transport == "acp";
+            let checkout = checkout::definition(path).0.unwrap_or(path);
+            let managed = recorded == path
+                || recorded == checkout
+                || pack::path_base(home, recorded, path) != recorded;
+            let effective = if acp && managed {
+                packages::definition(home, path, &node).unwrap_or_else(|_| recorded.to_owned())
+            } else {
+                recorded.to_owned()
+            };
+            if effective != definition { continue; }
+            let worker = match super::super::sessions::worker_record(home, &id) {
+                Ok(Some(worker)) => worker,
+                Ok(None) => continue,
+                Err((_, message)) => {
+                    report(&id, message);
+                    continue;
+                }
+            };
+            let moved = recorded != effective;
+            let workspace = path.to_owned();
+            let mode = if mode.is_empty() { "default".into() } else { mode };
             if !worker
                 .state()
                 .is_ok_and(|state| state.running && !state.restarting && (acp || state.interactive))
@@ -486,7 +556,7 @@ pub(in crate::gateway) fn reload(g: &mut Gateway, definition: Option<PathBuf>) -
             }
             let preparation = (|| {
                 if !moved
-                    && environment_current(&home, &id, &definition, &workspace, &mode, &target)?
+                    && environment_current(home, &id, &definition, &workspace, &mode, &target)?
                 {
                     return Ok(false);
                 }

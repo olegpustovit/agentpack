@@ -137,6 +137,7 @@ PATCH /api/crew/wakes/{id}
 PATCH /api/git-identities/{id}
 PATCH /api/library/agentpacks/{id}
 PATCH /api/mcp/credentials/{id}
+PATCH /api/packages
 PATCH /api/packages/global/{id}
 PATCH /api/push/subscription
 PATCH /api/sessions/{id}
@@ -203,6 +204,8 @@ POST /api/node/stop-agents
 POST /api/node/update
 POST /api/packages
 POST /api/packages/global
+POST /api/packages/latest
+POST /api/packages/undo
 POST /api/projects/apps/{name}/start
 POST /api/projects/apps/{name}/stop
 POST /api/projects/artifacts/extract

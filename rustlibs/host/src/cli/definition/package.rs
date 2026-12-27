@@ -1,3 +1,5 @@
+pub(crate) mod undo;
+pub(crate) mod update;
 use super::{
     Failure, Handle, Invocation, LOCK, MANIFEST, Path, PathBuf, Roots, Sha256, Value, atomic, base,
     decode_manifest, document, ensure_home, env, fs, github, hex, io_detail,
@@ -141,23 +143,14 @@ pub(super) fn run(
                 Some(plugin) => remote.catalog_plugin(pm, args[0], plugin)?,
                 None => github::Source::from_spec(args[0])?,
             };
-            let reference = source.reference.clone();
-            let module = source.module();
-            let old = previous.packages.iter().find(|p| p.module == module);
-            let incoming = match remote.package(pm, source, &reference, old, false, false) {
-                Ok(pkg) => vec![(reference, pkg)],
+            let incoming = match remote.add_package(pm, source, &previous.packages) {
+                Ok(entry) => vec![entry],
                 Err(github::FetchError::Marketplace(entries)) if plugin.is_none() => {
                     let mut selected = Vec::with_capacity(entries.len());
                     for (name, source) in entries {
-                        let module = source.module();
-                        let reference = source.reference.clone();
-                        let old = previous.packages.iter().find(|p| p.module == module);
-                        let pkg = remote.package(pm, source, &reference, old, false, false).map_err(
-                            |error| {
-                                format!("plugin {name} of {}: {}", args[0], String::from(error))
-                            },
-                        )?;
-                        selected.push((reference, pkg));
+                        selected.push(remote.add_package(pm, source, &previous.packages).map_err(|error| {
+                            format!("plugin {name} of {}: {}", args[0], String::from(error))
+                        })?);
                     }
                     selected
                 }
@@ -313,8 +306,8 @@ pub(super) fn lock_changes(before: &[Package], after: &[Package], membership: bo
 
 fn select(root: &Path, project: &Value, spec: &str) -> Result<String, String> {
     let deps = &project["dependencies"];
-    if deps.get(spec).is_some() {
-        return Ok(spec.to_owned());
+    if let Some((key, _)) = document::table(deps).find(|(key,_)| key.eq_ignore_ascii_case(spec)) {
+        return Ok(key.to_owned());
     }
     let spec = spec.trim();
     if spec.is_empty() {
@@ -485,6 +478,19 @@ impl Constraints {
         self.versions.extend(incoming.versions);
         Ok(())
     }
+}
+
+pub(super) fn update_source(module: &str, value: &Value) -> Option<github::Source> {
+    if !module.starts_with("github.com/") || value.is_null() || value["table"]["tag"].is_string() {
+        return None;
+    }
+    let mut source = github::Source::from_spec(module).ok()?;
+    let pins = Constraints::parse(module, value, Some(&source)).ok()?;
+    if !pins.versions.is_empty() {
+        return None;
+    }
+    source.reference = [pins.branch, pins.tag].into_iter().find(|s| !s.is_empty()).unwrap_or_else(|| "HEAD".into());
+    Some(source)
 }
 
 struct Dependency {

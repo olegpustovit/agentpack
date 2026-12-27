@@ -206,6 +206,36 @@ pub(in crate::gateway) fn packages(
     super::json(read_packages(g.archive.home, &directory, &node)?)
 }
 
+pub(in crate::gateway) fn package_latest(g: &mut Gateway, mut request: Request, call: &Call) {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Input {
+        directory: PathBuf,
+        #[serde(default)]
+        refresh: bool,
+    }
+    let input: Input = match read(&mut request) {
+        Ok(input) => input,
+        Err(error) => return call.finish(request, Err(error)),
+    };
+    let known = project_access(g, call);
+    call.background(g, request, move |home, event| {
+        let mut db = crate::gateway::sessions::connection().map_err(|_| UNAVAILABLE)?;
+        if !known(&mut db, home, &input.directory)? {
+            return Err(UNKNOWN);
+        }
+        let directory = checkout::canonical(&input.directory).map_err(|_| UNKNOWN)?;
+        let root = definition(home, &directory, &mesh::node_id(&mut db)?)?;
+        drop(db);
+        let (lock, project) = project_files(&mut None, &root)?;
+        let rows = crate::cli::definition::github::latest::check(home, &lock, &project, input.refresh);
+        if rows.iter().any(|row| row["state"] == "unknown") {
+            event.lock().unwrap().fail("Could not compare all project package commits");
+        }
+        super::json(serde_json::json!({"packages": rows}))
+    });
+}
+
 pub(super) fn read_packages(
     home: &Path,
     directory: &Path,

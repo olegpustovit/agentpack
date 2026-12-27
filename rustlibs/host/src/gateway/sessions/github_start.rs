@@ -145,12 +145,10 @@ impl ClonePlan {
                 &self.home,
                 &self.events,
                 main,
-                "add",
-                &self.specs,
-                "",
-                Some(&settings),
+                package_edit::Edit::Add(&self.specs, "", Some(&settings)),
             )
             .map_err(|(_, message)| message.to_owned())?
+            .definition
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_default()
         } else {

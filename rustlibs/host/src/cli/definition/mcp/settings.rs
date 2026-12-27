@@ -245,6 +245,13 @@ pub(crate) fn apply(
     if enabled.keys().any(|name| !valid.contains(name)) {
         return Err(CHANGED);
     }
+    let removed = |name: &str| remove.iter().any(|key| key == name)
+        && project["mcp"]["servers"].get(name).is_some() && !valid.contains(name);
+    if let Some(overrides) = mcp.get_mut("enabled").and_then(Item::as_table_like_mut) {
+        for name in remove.iter().filter(|name| removed(name)) {
+            overrides.remove(name);
+        }
+    }
     if !rename.is_empty() || !enabled.is_empty() {
         let overrides = table(mcp, "enabled")?;
         for (old, name) in rename {
@@ -254,6 +261,18 @@ pub(crate) fn apply(
         }
         for (name, value) in enabled {
             overrides.insert(name, toml_edit::value(*value));
+        }
+    }
+    if !remove.is_empty() {
+        if let Some(modes) = document.get_mut("modes").and_then(Item::as_table_like_mut) {
+            for (_, mode) in modes.iter_mut() {
+                for field in ["enable", "disable"] {
+                    if let Some(list) = mode.get_mut(field).and_then(Item::as_array_mut) {
+                        list.retain(|v| !v.as_str().and_then(|s| s.trim().strip_prefix("mcp:"))
+                            .is_some_and(|name| removed(name.trim())));
+                    }
+                }
+            }
         }
     }
     let after = document.to_string();
@@ -331,7 +350,7 @@ pub(crate) fn plugin_login_url(entry: &Entry) -> Option<String> {
     crate::gateway::credentials::mcp::canonical_mcp_url(raw).ok()
 }
 
-fn table<'a>(parent: &'a mut dyn TableLike, name: &str) -> Result<&'a mut dyn TableLike, Error> {
+pub(in crate::cli::definition) fn table<'a>(parent: &'a mut dyn TableLike, name: &str) -> Result<&'a mut dyn TableLike, Error> {
     if !parent.contains_key(name) {
         parent.insert(name, Item::Table(Table::new()));
     }

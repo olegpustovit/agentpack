@@ -200,7 +200,7 @@ pub(crate) fn edit_dependency(
     if action == "remove"
         && !project
             .as_ref()
-            .is_some_and(|p| p["dependencies"].get(spec).is_some())
+            .is_some_and(|p| document::table(&p["dependencies"]).any(|(key,_)| key.eq_ignore_ascii_case(spec)))
     {
         return Err((400, "package is not a direct dependency of this project"));
     }

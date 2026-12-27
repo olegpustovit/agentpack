@@ -330,13 +330,28 @@ impl Client {
                 server: Some(ServerSpec { login: Some(login.id), ..ServerSpec::remote(server_name(&login.label), url) }), name: login.label,
             })
         }).collect();
-        items.extend(pins.unwrap_or_default().into_iter()
-            .filter(|pin| !pin.url.starts_with("file:") && pin.url.as_ref() != "<local>" && !pin.module.is_empty() && !pin.commit.is_empty())
-            .map(|pin| CatalogItem {
-                description: Some(format!("Pinned · {}", pin.commit.get(..7).unwrap_or(&pin.commit)).into()),
-                spec: Some(format!("{}@{}", pin.module, pin.commit).into()), server: None,
+        let mut seen = std::collections::BTreeSet::new();
+        for pin in pins.unwrap_or_default() {
+            if pin.url.starts_with("file:") || pin.url.as_ref() == "<local>" || pin.module.is_empty() || pin.commit.is_empty() {
+                continue;
+            }
+            // The lock URL retains the ref used at install, including branches containing '/'.
+            let path = pin.module.splitn(4, '/').nth(3);
+            let branch = pin.url.split_once("/tree/")
+                .and_then(|(_, tail)| match path {
+                    Some(path) => tail.strip_suffix(path)?.strip_suffix('/'),
+                    None => Some(tail),
+                })
+                .filter(|r| !matches!(*r, "" | "HEAD") && !(r.len() == 40 && r.bytes().all(|b| b.is_ascii_hexdigit())));
+            let reference = if pin.module.starts_with("library/") { Some(&*pin.commit) } else { branch };
+            if !seen.insert((pin.module.to_ascii_lowercase(), reference.map(str::to_owned))) { continue; }
+            let spec = reference.map_or_else(|| pin.module.clone(), |r| format!("{}@{r}", pin.module).into());
+            items.push(CatalogItem {
+                description: Some(reference.map_or_else(|| "Default branch".into(), Box::from)),
+                spec: Some(spec), server: None,
                 name: if pin.name.is_empty() { pin.module } else { pin.name },
-            }));
+            });
+        }
         Ok(Catalog { items, partial })
     }
 
@@ -427,7 +442,9 @@ fn project_catalog_reads_the_remote_manifest_and_writes_the_selected_checkout() 
             ("GET /api/library/catalog?q=", r#"{"items":[],"sources":[{"name":"MCP Registry","count":0}]}"#),
             ("GET /api/library/catalog?q=fixture&live=1", r#"{"items":[],"sources":[{"name":"MCP Registry","count":0,"error":"down"}]}"#),
             ("GET /api/mcp/credentials", r#"{"credentials":[{"id":"login-1","label":"My Aquifer","kind":"oauth","match":"https://backup.example.invalid/mcp","status":"connected"},{"id":"key","label":"A key","kind":"env","match":"","status":"connected"}],"callback_url":""}"#),
-            ("GET /api/library/packages", r#"[{"module":"github.com/owner/tool","commit":"0123456789","url":"https://github.com/owner/tool"}]"#),
+            ("GET /api/library/packages", r#"[{"module":"github.com/owner/tool","commit":"0123456789","url":"https://github.com/owner/tool"},
+                {"module":"github.com/Owner/tool","commit":"bbbb","url":"https://github.com/owner/tool/tree/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+                {"module":"github.com/owner/tool/sub","commit":"cccc","url":"https://github.com/owner/tool/tree/dev/topic/sub"}]"#),
             ("GET /api/nodes", r#"[{"id":"source","name":"Source","online":true},{"id":"offline","online":false}]"#),
             ("GET /api/projects?view=inventory", "[]"),
             ("GET /api/projects?view=inventory&node=source", r#"[{"directory":"/source space","available":true,"mcp":[{"name":"fixture","source":"manifest"},{"name":"fixture-plugin","source":"plugin"}]}]"#),
@@ -480,7 +497,9 @@ fn project_catalog_reads_the_remote_manifest_and_writes_the_selected_checkout() 
     let public = client.public_catalog("fixture").unwrap();
     assert!(public.partial && public.items.is_empty(), "a source that failed is not hidden");
     let own = client.own_catalog().unwrap().items;
-    assert_eq!(own.iter().map(|item| &*item.name).collect::<Vec<_>>(), ["My Aquifer", "github.com/owner/tool"]);
+    assert_eq!(own.iter().map(|item| &*item.name).collect::<Vec<_>>(), ["My Aquifer", "github.com/owner/tool", "github.com/owner/tool/sub"]);
+    assert_eq!(own[1].spec.as_deref(), Some("github.com/owner/tool"));
+    assert_eq!(own[2].spec.as_deref(), Some("github.com/owner/tool/sub@dev/topic"));
     let server = own[0].server.as_ref().unwrap();
     assert_eq!((&*server.name, server.login.as_deref()), ("My-Aquifer", Some("login-1")), "found by the name given in Settings, and keeps that sign-in");
     let mut catalog = client.mesh_catalog().unwrap();

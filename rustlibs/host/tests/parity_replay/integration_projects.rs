@@ -283,8 +283,11 @@ impl Projects {
             let input = self.expand(&step.input, false);
             let path = self.expand(&step.path, true);
             let response = peer_http(&step.method, &path, headers, &input).request(address);
+            // The Go recordings predate the one-use Undo receipt on successful removals.
+            let removed = step.status == 204 && (step.method == "DELETE" && path == "/api/packages"
+                || path == "/api/projects/settings" && input.contains("remove_mcp"));
             assert_eq!(
-                response.status, step.status,
+                response.status, if removed { 200 } else { step.status },
                 "{phase} {} {path}",
                 step.method
             );
@@ -308,6 +311,11 @@ impl Projects {
             }
             let mut expected =
                 serde_json::from_str::<Value>(&self.expand(&step.body.to_string(), false)).unwrap();
+            if removed {
+                let id = actual["undo"].as_str().unwrap();
+                assert!(id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()));
+                expected = json!({"undo":id});
+            }
             normalize(&mut actual);
             normalize(&mut expected);
             assert_eq!(actual, expected, "{phase} {} {path}", step.method);
@@ -879,6 +887,80 @@ fn recorded_integration_project_package_edits() {
     drop(release);
     drop(worker);
     test.replay.check_budget(READS);
+}
+
+#[test]
+fn project_removals_undo_in_either_order_and_restore_server_logins() {
+    let Some(mut test) = Projects::setup(false, gateway_db) else { return };
+    let work = test.packages();
+    login_credentials(&mut test, "127.0.0.1:1".parse().unwrap());
+    let mut command = test.command();
+    command.arg("serve-browser");
+    let (_server, address) = serve(command);
+    let call = |method, path, mut input: Value, status| {
+        input["directory"] = json!(work);
+        let reply = app_call(address, method, path, &input.to_string());
+        assert_eq!(reply.status, status, "{method} {path}: {}", String::from_utf8_lossy(&reply.body));
+        serde_json::from_slice::<Value>(&reply.body).unwrap_or_default()
+    };
+    let files = || ["agentpack.toml", "pack.lock"].map(|name| fs::read(work.join(name)).unwrap());
+    let remove = |name| call("DELETE", "/api/packages", json!({"module":name}), 200)["undo"].clone();
+    let undo = |id: &Value, status| call("POST", "/api/packages/undo", json!({"undo":id}), status);
+    call("PUT", "/api/projects/settings", json!({"add":["./first", "./second"]}), 204);
+    assert_eq!(call("POST", "/api/packages/latest", json!({"refresh":false}), 200), json!({"packages":[]}));
+    let path = work.join("agentpack.toml");
+    let text = fs::read_to_string(&path).unwrap();
+    fs::write(&path, format!("{text}\n[modes.review]\nbase = 'none' # keep this\nenable = ['package:first', 'package:second']\n")).unwrap();
+    let original = files();
+    call("PATCH", "/api/packages", json!({"modules":[{"module":"first","pin":"short"}]}), 400);
+    undo(&json!("missing"),409);
+    assert_eq!(files(), original);
+    for reverse in [true, false] {
+        let first = remove("FIRST");
+        let second = remove("second");
+        assert_ne!(first,second);
+        let (a,b) = if reverse {(&second,&first)} else {(&first,&second)};
+        assert_eq!(undo(a,200)["installed"],true);
+        test.pins(&[if reverse {"second"} else {"first"}]);
+        undo(b,200);
+        test.pins(&["first","second"]);
+        if reverse { assert_eq!(files(), original); }
+        let now = files();
+        assert_eq!(now[1], original[1]);
+        let doc = fs::read_to_string(&path).unwrap().parse::<toml_edit::DocumentMut>().unwrap();
+        assert_eq!(doc["modes"]["review"]["enable"].as_array().unwrap().len(),2);
+        undo(a,409);
+        assert_eq!(files(),now);
+    }
+    let id = remove("first");
+    call("POST", "/api/packages", json!({"spec":"./first"}), 200);
+    let now = files();
+    undo(&id,409);
+    assert_eq!(files(), now);
+
+    let url = "http://127.0.0.1:1/docs";
+    let binding = test.package_state().join("mcp-logins.json");
+    call("PUT", "/api/projects/settings", json!({"servers":[{"name":"docs","url":url,"type":"http"},{"name":"other","url":url,"type":"http"},{"name":"cli","command":"fixture"}],"logins":{(url):"fixture-owner-mcp"}}),204);
+    let manifest = fs::read_to_string(&path).unwrap();
+    fs::write(&path, format!("{manifest}\n[modes.tools]\ndisable = ['mcp:docs']\n")).unwrap();
+    let bound = fs::read(&binding).unwrap();
+    let drop_servers = |names: &[&str]| call("PUT", "/api/projects/settings", json!({"remove_mcp":names}),200)["undo"].clone();
+    let shared = drop_servers(&["other"]);
+    assert_eq!(fs::read(&binding).unwrap(),bound);
+    let before = files();
+    let both = drop_servers(&["docs","cli"]);
+    assert!(!binding.exists());
+    assert!(!fs::read_to_string(&path).unwrap().contains("mcp:docs"));
+    undo(&both,200);
+    assert_eq!(files(),before);
+    assert_eq!(fs::read(&binding).unwrap(),bound);
+    undo(&shared,200);
+    let one = drop_servers(&["docs"]);
+    let two = drop_servers(&["other"]);
+    undo(&one,200);
+    assert!(fs::read_to_string(&path).unwrap().contains("mcp:docs"));
+    assert_eq!(fs::read(&binding).unwrap(),bound);
+    undo(&two,200);
 }
 
 #[test]
