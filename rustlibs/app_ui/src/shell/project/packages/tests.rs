@@ -116,6 +116,34 @@ fn a_completed_check_leaves_omitted_rows_unmarked() {
 }
 
 #[test]
+fn installing_a_specific_revision_waits_for_a_check_before_showing_latest() {
+    for revision in ["@dev", "@v1", "@abcd123", ""] {
+        let mut page = super::super::ProjectPage::fixture();
+        page.sync(&crate::parse("/sessions/project/desk/%2Fcheckout").unwrap());
+        let target = page.target.clone().unwrap();
+        let mut old = sample();
+        let module = old.packages.as_mut().unwrap().pop().unwrap().module;
+        page.details.row = Some(old);
+        let p = &mut page.packages;
+        p.updates.take().unwrap();
+        if revision != "@dev" { p.updates.receive(Ok(Vec::new())); }
+        p.install(Pick::Spec(format!("{module}{revision}").into()));
+        p.take_install().unwrap();
+        page.replace(&target, super::super::Reply::Package(PackageReply::Installed(Ok(Some(sample())))));
+        let updates = &mut page.packages.updates;
+        if revision.is_empty() {
+            assert!(updates.latest(&module).is_some_and(|p| p.state == State::Current));
+        } else {
+            if revision == "@dev" { updates.receive(Ok(Vec::new())); }
+            assert!(updates.latest(&module).is_none());
+            assert!(matches!(updates.take(), Some(PackageAction::Latest(false))));
+            updates.receive(Ok(Vec::new()));
+        }
+        assert!(updates.take().is_none());
+    }
+}
+
+#[test]
 fn idle_rows_request_no_frames() {
     let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
     let mut p = Packages { drafts_asked: true, ..Default::default() };

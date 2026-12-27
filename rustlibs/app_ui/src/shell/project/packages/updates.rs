@@ -24,6 +24,14 @@ impl Updates {
         }
     }
 
+    pub fn recheck(&mut self, spec: &str) {
+        if !self.unsupported {
+            self.latest.retain(|p| !module_of(&p.module).eq_ignore_ascii_case(module_of(spec)));
+            // A check already in flight predates the install.
+            self.refresh.get_or_insert(false);
+        }
+    }
+
     pub fn take(&mut self) -> Option<PackageAction> {
         if self.sent != 0 || self.checking {
             return None;
@@ -58,6 +66,7 @@ impl Updates {
             }
             Err(e) if matches!(e.kind, ErrorKind::NeedsUpdate | ErrorKind::Status(404)) => {
                 self.unsupported = true;
+                self.refresh = None;
                 self.latest.clear();
                 self.errors.clear();
             }

@@ -242,6 +242,16 @@ impl Packages {
         }.add(row);
     }
 
+    pub fn install_status(&mut self, row: Option<&Project>) {
+        let Some(Pick::Spec(spec)) = self.installs.iter().find(|i| i.sent).map(|i| &i.pick) else { return; };
+        if spec.contains('@') {
+            self.updates.recheck(spec);
+        } else if let Some(pack) = row.into_iter().flat_map(|r| r.packages.iter().flatten())
+            .find(|p| p.direct && module_of(&p.module).eq_ignore_ascii_case(module_of(spec))) {
+            self.updates.current(pack);
+        }
+    }
+
     pub fn installed(&mut self, refused: Option<Refused>) {
         let Some(at) = self.installs.iter().position(|install| install.sent) else { return; };
         let key = pick_key(&self.installs[at].pick);

@@ -434,14 +434,12 @@ impl ProjectPage {
                 }
                 Reply::Package(PackageReply::Installed(result)) => {
                     let held = self.packages.held.take();
-                    self.reload |= matches!(result, Ok(None));
+                    if let Ok(row) = &result {
+                        self.reload |= row.is_none();
+                        self.packages.install_status(row.as_ref());
+                    }
                     match result {
                         Ok(Some(row)) => {
-                            for pack in row.packages.iter().flatten().filter(|p| p.direct) {
-                                if !self.details.row.iter().flat_map(|r| r.packages.iter().flatten()).any(|p| p.module.eq_ignore_ascii_case(&pack.module)) {
-                                    self.packages.updates.current(pack);
-                                }
-                            }
                             self.details.row = Some(row);
                             self.packages.installed(None);
                         }
