@@ -6,11 +6,22 @@ use std::{collections::VecDeque, sync::Mutex};
 type Cache = Mutex<VecDeque<(String, Instant, String)>>;
 static CACHE: Cache = Mutex::new(VecDeque::new());
 
-pub(crate) fn check(home: &Path, lock: &Lock, project: &Value, refresh: bool) -> Vec<Value> {
+pub(crate) fn check(
+    home: &Path,
+    lock: &Lock,
+    project: &Value,
+    refresh: bool,
+) -> (Vec<Value>, bool) {
     let mut client = Client::with_timeout(home, Duration::from_secs(5));
-    batch(lock, project, refresh, &CACHE, |endpoint| {
-        client.json(endpoint)
-    })
+    let deadline = Instant::now() + Duration::from_secs(20);
+    batch(
+        lock,
+        project,
+        refresh,
+        &CACHE,
+        || Instant::now() >= deadline,
+        |endpoint| client.json(endpoint),
+    )
 }
 
 fn batch(
@@ -18,9 +29,10 @@ fn batch(
     project: &Value,
     refresh: bool,
     cache: &Cache,
+    expired: impl Fn() -> bool,
     mut get: impl FnMut(&str) -> Result<Value, String>,
-) -> Vec<Value> {
-    let deadline = Instant::now() + Duration::from_secs(20);
+) -> (Vec<Value>, bool) {
+    let mut failed = false;
     let mut seen = BTreeMap::new();
     let mut lookup = |endpoint: String, parse: fn(&Value) -> Option<String>| {
         seen.entry(endpoint.clone())
@@ -33,10 +45,12 @@ fn batch(
                         return Some(value.clone());
                     }
                 }
-                if Instant::now() >= deadline {
+                if expired() {
+                    failed = true;
                     return None;
                 }
-                let value = parse(&get(&endpoint).ok()?)?;
+                let response = get(&endpoint).inspect_err(|_| failed = true).ok()?;
+                let value = parse(&response)?;
                 let mut saved = cache.lock().unwrap();
                 if saved.len() == 512 {
                     saved.pop_front();
@@ -108,7 +122,7 @@ fn batch(
         })();
         rows.push(state.unwrap_or_else(|| json!({"module":pkg.module,"state":"unknown"})));
     }
-    rows
+    (rows, failed)
 }
 
 #[test]
@@ -141,7 +155,7 @@ fn package_latest_checks_each_head_once_and_never_treats_errors_as_updates() {
     let cache = Cache::default();
     let mut heads = 0;
     for refresh in [false, false, true] {
-        let rows = batch(&lock, &project, refresh, &cache, |endpoint| {
+        let get = |endpoint: &str| {
             if endpoint == "/repos/o/r/commits/dev" {
                 heads += 1;
                 return Ok(json!({"sha":head}));
@@ -163,7 +177,9 @@ fn package_latest_checks_each_head_once_and_never_treats_errors_as_updates() {
                 folder.clone()
             };
             Ok(json!([{"sha":last}]))
-        });
+        };
+        let (rows, failed) = batch(&lock, &project, refresh, &cache, || false, get);
+        assert!(failed);
         assert_eq!(rows.len(), 4);
         assert_eq!(rows[0]["state"], "current");
         assert_eq!(rows[1]["state"], "behind");
@@ -174,4 +190,49 @@ fn package_latest_checks_each_head_once_and_never_treats_errors_as_updates() {
         }
     }
     assert_eq!(heads, 2);
+}
+
+#[test]
+fn package_latest_checks_resume_after_deadline_and_divergence_is_normal() {
+    let mut lock = Lock::default();
+    let mut project = json!({"dependencies":{}});
+    for i in 0..20 {
+        let module = format!("github.com/o/repo{i}");
+        project["dependencies"][&module] = json!({"table":{}});
+        lock.packages.push(Package {
+            module,
+            direct: true,
+            commit: "a".repeat(40),
+            ..Default::default()
+        });
+    }
+    let cache = Cache::default();
+    // Expire between the head and the comparison of the thirteenth repository.
+    for (limit, expected, refresh) in [(25, 25, false), (40, 15, false), (40, 40, true)] {
+        let calls = std::cell::Cell::new(0);
+        let (rows, failed) = batch(
+            &lock,
+            &project,
+            refresh,
+            &cache,
+            || calls.get() >= limit,
+            |endpoint| {
+                calls.set(calls.get() + 1);
+                if endpoint.contains("/commits/") {
+                    Ok(json!({"sha":"b".repeat(40)}))
+                } else {
+                    Ok(
+                        json!({"status":if endpoint.starts_with("/repos/o/repo0/") {"diverged"} else {"behind"}}),
+                    )
+                }
+            },
+        );
+        assert_eq!(calls.get(), expected);
+        assert_eq!(failed, limit == 25);
+        assert_eq!(rows.len(), 20);
+        assert_eq!(rows[0]["state"], "unknown");
+        assert_eq!(rows[11]["state"], "behind");
+        assert_eq!(rows[12]["state"], if failed { "unknown" } else { "behind" });
+        assert_eq!(rows[19]["state"], if failed { "unknown" } else { "behind" });
+    }
 }
