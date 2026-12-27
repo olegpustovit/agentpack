@@ -108,7 +108,7 @@ impl AppPane {
             });
         } else {
             super::adder(ui, S[3], |ui| {
-if !write && apps.apps.is_empty() { ui.label("No apps", *META); }
+                if !write && apps.apps.is_empty() { ui.label("No apps", *META); }
                 if write && kit::word(ui, "add-app", "Add app").clicked { self.intent = Some(Intent::Edit(None)); }
             });
         }

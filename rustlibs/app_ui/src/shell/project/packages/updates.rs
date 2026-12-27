@@ -13,6 +13,7 @@ pub(in crate::shell::project) struct Updates {
     unsupported: bool,
     pending: Vec<Pin>,
     sent: usize,
+    focus_summary: bool,
     errors: Vec<(Box<str>, Refused)>,
 }
 
@@ -39,9 +40,18 @@ impl Updates {
     pub fn receive(&mut self, result: Result<Vec<Latest>, Error>) {
         self.checking = false;
         match result {
-            Ok(latest) => {
+            Ok(mut latest) => {
                 self.failed = latest.iter().any(|p| p.state == State::Unknown);
-                self.checked = Some(Instant::now());
+                if self.failed {
+                    for p in latest.iter_mut().filter(|p| p.state == State::Unknown) {
+                        if let Some(old) = self.latest(&p.module) {
+                            p.state = old.state;
+                            p.pin.clone_from(&old.pin);
+                        }
+                    }
+                } else {
+                    self.checked = Some(Instant::now());
+                }
                 self.latest = latest;
                 self.errors
                     .retain(|(module, _)| self.latest.iter().any(|p| p.module.eq_ignore_ascii_case(module) && p.state == State::Behind));
@@ -64,9 +74,10 @@ impl Updates {
     }
 
     pub fn finish(&mut self, result: Result<Edit, Refused>, row: &mut Option<Project>) {
-        let pending = self.pending.drain(..std::mem::take(&mut self.sent)).collect::<Vec<_>>();
+        let sent = std::mem::take(&mut self.sent);
         match result {
             Ok(edit) => {
+                self.pending.drain(..sent);
                 if edit.project.is_some() {
                     *row = edit.project;
                 }
@@ -84,7 +95,7 @@ impl Updates {
                     self.check(true);
                 }
             }
-            Err(error) => self.errors.extend(pending.into_iter().map(|pin| (pin.module, error.clone()))),
+            Err(error) => self.errors.extend(self.pending.drain(..sent).map(|pin| (pin.module, error.clone()))),
         }
     }
 
@@ -186,12 +197,26 @@ impl Updates {
             }
         }
         ui.row(Node::row().h_px(*CTL).align(Align::Center).gap(12.), |ui| {
-            ui.label(&label, kit::SMALL.color(kit::TEXT2).ellipsis());
-            if enabled && all && entry::word(ui, "all", if bad == n { "Retry all" } else { "Update all" }, "") {
+            let focus = self.focus_summary || ui.box_of_key("summary").is_some_and(|h| ui.focused(&h));
+            let summary = ui.node(
+                "summary",
+                kit::FIT.shrink(1.).role(pxui::Role::Label).flags(if focus { pxui::Flags::FOCUSABLE } else { pxui::Flags::NONE }),
+            );
+            ui.a11y_name(&summary, &label);
+            ui.within(&summary, &mut |ui| {
+                let style = kit::SMALL.color(kit::TEXT2).role(pxui::Role::Unknown);
+                ui.label(&label, if kit::phone() && self.failed { style.wrap().line_height(20.) } else { style.ellipsis() });
+            });
+            if std::mem::take(&mut self.focus_summary) {
+                ui.focus_box(&summary);
+            }
+            if enabled && all && entry::word(ui, "all", if bad == n { "Retry all" } else { "Update all" }, "").clicked {
+                self.focus_summary = true;
                 self.start(packs.clone());
             }
             if let Some(word) = check {
-                if entry::word(ui, "check", word, "") {
+                if entry::word(ui, "check", word, "").clicked {
+                    self.focus_summary = true;
                     self.check(true);
                 }
             }

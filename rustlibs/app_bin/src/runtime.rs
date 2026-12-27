@@ -3366,7 +3366,7 @@ fn retry_prompt_waits_for_a_successful_stop() {
 #[test]
 fn project_packages_draw_without_allocations() {
     mem_sys::set_peer(pxui::library_counter);
-    let store = app_core::fixtures::store();
+    let store = Store::default();
     let mut shell = Shell::new(app_ui::parse("/sessions/project/desk/%2Fcheckout").unwrap());
     shell.project.perf_fixture(app_ui::shell::project::Section::Packages);
     let mut ui = pxui::Ui::new(&app_ui::Theme::ui_desc()).unwrap();
@@ -3376,4 +3376,5 @@ fn project_packages_draw_without_allocations() {
         ui.frame(&pxui::FrameIn::new(1264., 807.).time(i as f64 / 30.), &mut |ui| { shell.frame(ui, &store); }).unwrap();
         if i >= 60 { assert_eq!(mem_sys::local_alloc_count(), 0); }
     }
+    assert!(ui.repaint_at().is_none(), "idle repaint {:?}", ui.repaint_at());
 }

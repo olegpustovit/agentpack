@@ -137,15 +137,16 @@ impl PartStatus {
     fn visible(&self) -> bool { self.loading && !self.cached && !self.live || self.error.is_some() }
 
     fn heading(&self, ui: &mut Ui, section: &str, reload: &mut bool) {
-        let line = kit::FIT.h_px(if section == "project" { if kit::phone() {21.} else {17.4} } else {*CTL}).gap(S[2]).align(Align::Center);
+        let line = kit::FIT.h_px(if section == "project" { if kit::phone() {21.} else {17.4} } else if kit::phone() {20.} else {*CTL}).gap(S[2]).align(Align::Center);
         let margin = section != "project" && ledger::wide(ui);
         ui.row(if margin { line.at(0., *CTL) } else { line }, |ui| {
             let Some(error) = &self.error else { return; };
             if error.kind == ErrorKind::NeedsUpdate { ui.label("Needs update", *META); return; }
             let label = if self.cached || self.live { "Couldn’t refresh" } else if section == "project" { "Couldn’t load project" } else { "Couldn’t load" };
             ui.label(label, META.color(kit::DANGER));
-            let retry = kit::word(ui, "retry-part", "Retry");
-            ui.a11y_name(&retry.handle, &text!("Retry {section}"));
+            let retry = kit::press(ui, "retry-part", &text!("Retry {section}"), kit::FIT.h_px(*CTL).min_w(*CTL).align(Align::Center), &pxui::Pressable::DEFAULT.look(&kit::WASH), |ui, _| {
+                ui.label("Retry", kit::SMALL.weight(700));
+            });
             *reload |= retry.clicked;
         });
     }
@@ -282,7 +283,7 @@ impl ProjectPage {
             self.find_len = 0;
             self.install_focus = *install;
             if *install || find.is_some() {
-                self.packages.seed(find.as_deref().unwrap_or(""), *install);
+                self.packages.search.seed(find.as_deref().unwrap_or(""), *install);
             }
             if let Some(find) = find {
                 let bytes = find.as_bytes();
@@ -445,13 +446,16 @@ impl ProjectPage {
                             self.packages.installed(None);
                         }
                         Ok(None) => {
+                            // A held read may predate the write. Prefer any new rows (including a marketplace's actual modules).
+                            let changed = held.as_ref().and_then(Option::as_ref).zip(self.details.row.as_ref())
+                                .is_some_and(|(new, old)| new.packages != old.packages || new.mcp != old.mcp);
                             if let Some(Some(row)) = held { self.details.row = Some(row); }
-                            else if let Some(row) = &mut self.details.row { self.packages.show_install(row); }
+                            if !changed { if let Some(row) = &mut self.details.row { self.packages.show_install(row); } }
                             self.packages.installed(None);
                         }
-                        other => {
+                        Err(error) => {
                             if let Some(row) = held { self.details.row = row; }
-                            self.packages.installed(other.err());
+                            self.packages.installed(Some(error));
                         }
                     }
                     return;
@@ -871,6 +875,32 @@ mod tests {
         assert!(draw(&mut page)[1].is_some());
         for section in ["project", "Apps", "Global packages"] { assert!(testing::find(&ui, Role::Button, &format!("Retry {section}")).is_some()); }
         for label in ["Couldn’t load project", "Couldn’t load"] { assert!(testing::find(&ui, Role::Label, label).is_some()); }
+    }
+
+    #[test]
+    fn phone_section_errors_fit_and_a_project_write_disables_new_chat() {
+        let mut page = ProjectPage::fixture();
+        page.sync(&crate::parse("/sessions/project/desk/%2Fcheckout").unwrap());
+        page.perf_fixture(Section::Packages);
+        let target = page.target.clone().unwrap();
+        let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
+        ui.set_a11y(true);
+        let draw = |ui: &mut Ui, page: &mut ProjectPage| {
+            ui.frame(&pxui::FrameIn::new(390., 1500.), &mut |ui| { kit::fit(ui); page.draw(ui, &Store::default()); }).unwrap();
+            testing::find(ui, Role::Group, "Environment").unwrap()
+        };
+        let before = draw(&mut ui, &mut page);
+        page.busy = true;
+        page.package_busy = true;
+        for part in [ProjectPart::Apps, ProjectPart::Vault] { page.finish_part(&target, part, Err(ErrorKind::Unreachable.into())); }
+        assert_eq!(before, draw(&mut ui, &mut page));
+        assert!(testing::find(&ui, Role::Label, "Saving change").is_none());
+        assert!(ui.a11y_nodes().iter().any(|n| n.is_role(Role::Button) && ui.a11y_name_of(n) == "New chat here" && n.states & pxui::A11yStates::ENABLED.bits() == 0));
+        for section in ["Apps", "Environment"] {
+            let retry = testing::find(&ui, Role::Button, &format!("Retry {section}")).unwrap();
+            assert!(retry.x + retry.w <= 390. && retry.w >= 44. && retry.h >= 44., "{retry:?}");
+        }
+        for n in ui.a11y_nodes().iter().filter(|n| ui.a11y_name_of(n) == "Couldn’t refresh") { assert!(n.rect.h <= 22.); }
     }
 
     #[test]

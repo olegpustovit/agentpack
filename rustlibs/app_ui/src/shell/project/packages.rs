@@ -36,6 +36,7 @@ pub(super) struct Packages {
     sessions_loading: crate::LoadingRows,
     logins: Logins,
     signing: Option<Box<str>>,
+    login_error: Option<(Box<str>, Box<str>)>,
     /// What this project loads from Settings, and its changes under way.
     pub globals: GlobalsState,
     /// The own row whose "Use elsewhere" list is open, and the word it hangs from.
@@ -45,7 +46,7 @@ pub(super) struct Packages {
     /// Settings' Global packages was asked for.
     pub to_settings: bool,
     intent: Option<Intent>,
-    remove: Option<Removal>,
+    remove: Option<Own>,
     editor: Option<ServerEditor>,
     drafts: Option<Vec<Draft>>,
     draft_review: Option<Review>,
@@ -93,12 +94,6 @@ struct Install {
     refused: Option<Refused>,
 }
 
-#[derive(Clone, Copy)]
-enum Removal {
-    Package(usize),
-    Server(usize),
-}
-
 /// One of the project's own rows.
 #[derive(Clone, Copy, PartialEq)]
 enum Own {
@@ -111,7 +106,7 @@ enum Intent {
     Enable(usize),
     SignIn(usize),
     UseLogin(usize, usize),
-    Remove(Removal),
+    Remove(Own),
     Undo(usize),
     EditServer(usize),
     ReadServer,
@@ -147,15 +142,27 @@ impl ServerEditor {
 }
 
 impl Packages {
-    pub fn begin_login(&mut self, server: Server, login: McpLogin) { self.signing = Some(server.name.clone()); self.logins.begin(server, login); }
+    pub fn begin_login(&mut self, server: Server, login: McpLogin) {
+        self.signing = Some(server.name.clone());
+        self.login_error = None;
+        self.logins.begin(server, login);
+    }
 
-    pub fn refuse_login(&mut self, server: &Server, refused: &Refused) { self.signing = None; self.logins.refuse(&server.name, refused); }
+    pub fn refuse_login(&mut self, server: &Server, refused: &Refused) {
+        self.signing = None;
+        let reason = format!("Couldn't sign in to {}. {} {}", server.name, catalog::reason(refused), refused.error.trace.as_deref().unwrap_or(""));
+        self.login_error = Some((server.name.clone(), reason.trim_end().into()));
+    }
 
-    pub fn finish_login(&mut self, status: McpLoginState) { if status != McpLoginState::Pending { self.signing = None; } self.logins.finish(status); }
+    pub fn finish_login(&mut self, status: McpLoginState) {
+        if status != McpLoginState::Pending {
+            self.login_error = self.signing.take().filter(|_| status == McpLoginState::Failed).map(|name| (name, "Sign-in didn’t finish".into()));
+        }
+        self.logins.finish(status);
+    }
 
     pub fn failed(&mut self) {
-        self.logins.fail();
-        self.signing = None;
+        if self.signing.is_some() { self.finish_login(McpLoginState::Failed); }
         self.restoring = None;
         if let Some(key) = self.deleting.take() { self.removed.retain(|r| r.key != key); }
         if let Some(editor) = &mut self.editor { editor.failed = true; }
@@ -197,10 +204,6 @@ impl Packages {
         }
     }
 
-    pub fn seed(&mut self, text: &str, focus: bool) {
-        self.search.seed(text, focus);
-    }
-
     fn install(&mut self, pick: Pick) {
         let name = match &pick {
             Pick::Spec(spec) => catalog::spec_name(spec).into(),
@@ -211,7 +214,10 @@ impl Packages {
             (Pick::Server(a), Pick::Server(b)) => a.name == b.name,
             _ => false,
         };
-        if let Some(other) = self.installs.iter_mut().find(|other| same(other)) { other.refused = None; return; }
+        if let Some(other) = self.installs.iter_mut().find(|other| same(other)) {
+            if other.refused.take().is_some() { other.pick = pick; other.name = name; }
+            return;
+        }
         self.installs.push(Install { name, pick, sent: false, refused: None });
     }
 
@@ -256,7 +262,8 @@ impl Packages {
         vault: &[Connection],
         enabled: bool,
     ) -> bool {
-        let write = enabled && row.available && row.error.is_empty();
+        let write = enabled && row.available && row.error.is_empty() && !self.offline;
+        self.menu.offline = self.offline;
         let mut redraw = false;
         if !row.error.is_empty() { ui.label(&row.error, META.grow().wrap()); }
         if !self.offline {
@@ -274,6 +281,7 @@ impl Packages {
             }
             redraw |= again;
         }
+        if !self.offline { ui.row(Node::row().h_px(S[3]), |_| {}); }
         redraw |= self.draw_rows(ui, row, vault, write);
         redraw |= self.draw_share(ui, row);
         if enabled && !self.offline && !self.drafts_asked && !self.logins.busy() && self.intent.is_none() && self.search.is_empty() {
@@ -329,7 +337,7 @@ impl Packages {
                 });
                 ui.row(Node::row().gap(8.0), |ui| {
                     if ui.button("remove-edit-mcp", "Remove", &Button::DEFAULT.disabled(!write)).clicked {
-                        self.remove = row.mcp.iter().flatten().position(|server| server.name == editor.previous).map(Removal::Server);
+                        self.remove = row.mcp.iter().flatten().position(|server| server.name == editor.previous).map(Own::Server);
                         cancel = true;
                     }
                     cancel |= ui.button("cancel-edit-mcp", "Cancel", &Button::DEFAULT).clicked;
@@ -422,16 +430,15 @@ impl Packages {
                 Row::Removed(i) => {
                     let removed = &self.removed[i];
                     let verb = if removed.expired { "Install" } else { "Undo" };
-                    let error = removed.retry.as_ref().map(catalog::reason);
+                    let error = removed.retry.as_ref().map(|e| if removed.expired { "Undo expired" } else { catalog::reason(e) });
                     let entry = Entry { index, account: false, key: removed.key, name: &removed.name, value: "", dim: true, failed: error.is_some(), meta: error.unwrap_or("Removed") };
-                    let mut pressed = false;
-                    entry.draw(ui, &mut self.menu, &[], |ui| {
-                        if self.restoring == Some(removed.key) { entry::busy(ui, "Installing", &text!("Restoring {}", removed.name)); }
-                        else if removed.undo.is_some() || removed.expired {
-                            pressed = entry::word(ui, "state", verb, &text!("{verb} removing {}", removed.name));
-                        }
+                    let (pressed, _) = entry.draw(ui, &mut self.menu, &[], |ui| {
+                        if self.restoring == Some(removed.key) { return Some(entry::busy(ui, "Installing", &text!("Restoring {}", removed.name))); }
+                        if self.offline { return None; }
+                        if removed.undo.is_none() { return Some(entry::busy(ui, "Removing", &text!("Removing {}", removed.name))); }
+                        Some(entry::word(ui, "state", verb, &text!("{verb} removing {}", removed.name)))
                     });
-                    if pressed && write {
+                    if pressed && write && self.restoring.is_none() {
                         if removed.expired {
                             match &removed.previous {
                                 Previous::Server(s) if s.url.is_none() => self.search.seed(&s.name, true),
@@ -456,17 +463,21 @@ impl Packages {
                         }
                         None => match &install.pick {
                             Pick::Server(s) => text!("MCP server · {}", s.url.as_deref().and_then(host).unwrap_or("Command")),
-                            Pick::Spec(spec) => text!("{}", short_source(module_of(spec))),
+                            Pick::Spec(spec) => {
+                                let path = module_of(spec);
+                                let kind = if path.contains("/skills/") { "Skill · " } else if path.contains("/plugins/") { "Plugin · " } else { "" };
+                                text!("{kind}{}", short_source(path))
+                            }
                         },
                     };
                     let entry = Entry { index, account: false, key, name: &install.name, meta: &meta, value: "", dim: false, failed };
                     let actions = [MenuItem::new("Retry"), MenuItem::new("Dismiss")];
-                    let mut retry = false;
-                    let action = entry.draw(ui, &mut self.menu, if failed {&actions} else {&[]}, |ui| {
-                        if failed { retry = entry::word(ui, "state", "Retry", &text!("Retry {}", install.name)); }
-                        else { entry::busy(ui, "Installing", &text!("Installing {}", install.name)); }
+                    let (retry, action) = entry.draw(ui, &mut self.menu, if failed && !self.offline {&actions} else {&[]}, |ui| {
+                        if self.offline { return None; }
+                        Some(if failed { entry::word(ui, "state", "Retry", &text!("Retry {}", install.name)) }
+                            else { entry::busy(ui, "Installing", &text!("Installing {}", install.name)) })
                     });
-                    if retry || action == Some(0) { install.refused = None; redraw = true; }
+                    if failed && (retry || action == Some(0)) { install.refused = None; redraw = true; }
                     if action == Some(1) { dismiss = Some(i); redraw = true; }
                 }
                 Row::Package(i) => {
@@ -503,15 +514,15 @@ impl Packages {
                     if github || copy.is_some() || share.is_some() { add(MenuItem::new("")); }
                     let remove = add(MenuItem::new("Remove").danger());
                     let entry = Entry { index, account: false, key: package_key(module), name, meta: &meta, value: &value, dim: false, failed: error.is_some() };
-                    let mut update = false;
-                    let action = entry.draw(ui, &mut self.menu, if write && !busy {&items[..count]} else {&[]}, |ui| {
-                        if self.offline { return; }
-                        if busy { entry::busy(ui, "Updating", &text!("Updating {name}")); }
-                        else if let Some(pin) = next {
-                            update = entry::word(ui, "state", label, &text!("{label} {name} to {}", short(pin)));
-                        } else if unknown { entry::status(ui, "Not checked"); }
+                    let (pressed, action) = entry.draw(ui, &mut self.menu, if write && !busy {&items[..count]} else {&[]}, |ui| {
+                        if self.offline || self.cached { return None; }
+                        if busy { return Some(entry::busy(ui, "Updating", &text!("Updating {name}"))); }
+                        if let Some(pin) = next { return Some(entry::word(ui, "state", label, &text!("{label} {name} to {}", short(pin)))); }
+                        if unknown { entry::status(ui, "Not checked"); }
                         else if latest.is_some() { entry::status(ui, "Latest"); }
+                        None
                     });
+                    let mut update = pressed && !busy;
                     if action.is_some() {
                         if action == check {
                             if next.is_some() { update = true; } else { self.updates.check(true); }
@@ -522,11 +533,11 @@ impl Packages {
                                 _ => format!("https://github.com/{source}"),
                             }.into());
                         } else if action == copy { let _ = ui.request_clipboard_write(&pack.commit); }
-                        else if action == share { self.share = Some((Own::Package(i), self.menu.anchor())); }
-                        else if action == Some(remove) { self.intent = Some(Intent::Remove(Removal::Package(i))); }
+                        else if action == share { self.share = Some((Own::Package(i), self.menu.anchor)); }
+                        else if action == Some(remove) { self.intent = Some(Intent::Remove(Own::Package(i))); }
                         redraw = true;
                     }
-                    if update && !self.cached { self.updates.start(std::iter::once(pack)); redraw = true; }
+                    if update { self.updates.start(std::iter::once(pack)); redraw = true; }
                 }
                 Row::Server(i) => {
                     let server = &servers[i];
@@ -538,7 +549,9 @@ impl Packages {
                     if let Some(shared) = self.shared(&same) { add_meta(&mut meta, &shared); }
                     let mut accounts = vault.iter().filter(|c| server.url.is_some() && c.server == server.url);
                     let login = accounts.clone().find(|c| Some(&c.id) == server.login.as_ref()).or_else(|| accounts.next());
-                    let entry = Entry { index, account: write, key: key_of(1, name), name, meta: &meta, value: login.filter(|_| on).map_or("", |c| &c.label), dim: !on, failed: false };
+                    let error = self.login_error.as_ref().filter(|(who, _)| &**who == name);
+                    let entry = Entry { index, account: write, key: key_of(1, name), name,
+                        meta: error.map_or(&*meta, |(_, why)| &**why), value: login.filter(|_| on).map_or("", |c| &c.label), dim: !on, failed: error.is_some() };
                     let mut items = [MenuItem::new(""); 5];
                     let mut count = 0;
                     let mut add = |item| { let at = count; items[at] = item; count += 1; at };
@@ -548,30 +561,33 @@ impl Packages {
                     let share = (&*server.source != "plugin" && self.offers(&same)).then(|| add(MenuItem::new("Use elsewhere…")));
                     let remove = (&*server.source == "manifest").then(|| add(MenuItem::new("Remove").danger()));
                     let signing = self.signing.as_deref() == Some(name);
-                    let action = entry.draw(ui, &mut self.menu, if write && !signing {&items[..count]} else {&[]}, |ui| {
-                        if signing {
-                            if entry::busy(ui, "Signing in", "Cancel sign-in") && self.logins.busy() {
-                                self.logins = Logins::default();
-                                self.signing = None;
-                            }
-                        } else if !write { entry::status(ui, if on {"On"} else {"Off"}); }
-                        else if on && server.url.is_some() && login.is_none() {
-                            if entry::word(ui, "state", "Sign in", &text!("Sign in to {name}")) && self.signing.is_none() { self.intent = Some(Intent::SignIn(i)); }
-                        } else if switch(ui, "switch-mcp", on, &text!("Use {name}")) { self.intent = Some(Intent::Enable(i)); }
+                    let sign_in = on && server.url.is_some() && login.is_none();
+                    let (pressed, action) = entry.draw(ui, &mut self.menu, if write && !signing {&items[..count]} else {&[]}, |ui| {
+                        if signing { return Some(entry::busy(ui, "Signing in", "Cancel sign-in")); }
+                        if !write { entry::status(ui, if on {"On"} else {"Off"}); return None; }
+                        Some(if sign_in { entry::word(ui, "state", "Sign in", &text!("Sign in to {name}")) }
+                            else { switch(ui, on, &text!("Use {name}")) })
                     });
+                    if pressed && signing && self.logins.busy() {
+                        self.logins = Logins::default();
+                        self.signing = None;
+                    } else if pressed && write && !signing {
+                        if !sign_in { self.intent = Some(Intent::Enable(i)); }
+                        else if self.signing.is_none() { self.intent = Some(Intent::SignIn(i)); }
+                    }
                     if action.is_some() {
                         if action == Some(0) { self.intent = Some(Intent::Enable(i)); }
-                        else if action == account { self.logins.open((i, self.menu.anchor())); }
+                        else if action == account { self.logins.open((i, self.menu.anchor)); }
                         else if action == edit { self.intent = Some(Intent::EditServer(i)); }
-                        else if action == share { self.share = Some((Own::Server(i), self.menu.anchor())); }
-                        else if action == remove { self.intent = Some(Intent::Remove(Removal::Server(i))); }
+                        else if action == share { self.share = Some((Own::Server(i), self.menu.anchor)); }
+                        else if action == remove { self.intent = Some(Intent::Remove(Own::Server(i))); }
                         redraw = true;
                     }
                 }
             }
         }
         self.order = order;
-        if let Some(i) = dismiss { self.installs.remove(i); }
+        if let Some(i) = dismiss { self.installs.remove(i); self.search.seed("", true); }
         let (chosen, closed) = self.logins.menu(ui, |i| servers.get(i).and_then(|server| server.url.as_deref()), vault);
         match chosen {
             Some(LoginPress::SignIn(i)) => self.intent = Some(Intent::SignIn(i)),
@@ -579,7 +595,8 @@ impl Packages {
             None => {}
         }
         redraw |= closed;
-        if self.logins.busy() { ui.repaint_after(1.); redraw } else { redraw | self.logins.status(ui) }
+        if self.logins.busy() { ui.repaint_after(1.); }
+        redraw
     }
 
     /// "also everywhere" on a project's own row that other projects load too.
@@ -664,10 +681,12 @@ impl Packages {
                 let on = item.loads(place);
                 let entry = Entry { index, account: false, key: key_of(100, &item.id), name: &item.name, meta: &item.inherited(place), value: "", dim: !on, failed: false };
                 let items = [MenuItem::new("Open Global packages")];
-                if entry.draw(ui, &mut self.menu, if write { &items } else { &[] }, |ui| {
-                    if !write || item.id.is_empty() { ui.label(if on { "On" } else { "Off" }, *kit::SMALL); }
-                    else if switch(ui, "switch-global", on, &text!("Use {} in this project", item.name)) { switched = Some(item.switch(place)); }
-                }).is_some() { self.to_settings = true; }
+                let (pressed, action) = entry.draw(ui, &mut self.menu, if write { &items } else { &[] }, |ui| {
+                    if !write || item.id.is_empty() { entry::status(ui, if on { "On" } else { "Off" }); return None; }
+                    Some(switch(ui, on, &text!("Use {} in this project", item.name)))
+                });
+                if pressed { switched = Some(item.switch(place)); }
+                if action.is_some() { self.to_settings = true; }
             }
         }
         if let Some(change) = switched { self.globals.change(change); redraw = true; }
@@ -746,7 +765,9 @@ impl Packages {
                 PackageAction::EnableServer(server.name.clone(), server.disabled)
             }
             Intent::SignIn(i) => {
+                if self.signing.is_some() { return None; }
                 let server = server(i)?;
+                self.login_error = None;
                 self.signing = Some(server.name.clone());
                 PackageAction::Connect(server.clone())
             }
@@ -760,11 +781,11 @@ impl Packages {
             }
             Intent::Remove(what) => {
                 let (name, key, previous, action) = match what {
-                    Removal::Package(i) => {
+                    Own::Package(i) => {
                         let pack = row.packages.as_ref()?.get(i)?;
                         (package_name(pack).into(), package_key(&pack.module), Previous::Package(pack.clone()), PackageAction::Remove(pack.module.clone()))
                     }
-                    Removal::Server(i) => {
+                    Own::Server(i) => {
                         let s = server(i)?;
                         (s.name.clone(), key_of(1, &s.name), Previous::Server(s.clone()), PackageAction::RemoveServer(s.name.clone()))
                     }
@@ -830,14 +851,14 @@ fn overridden(row: Option<&Project>, item: &Item) -> bool {
 }
 
 /// On or Off, read as a switch.
-fn switch(ui: &mut Ui, key: &'static str, on: bool, name: &str) -> bool {
+fn switch(ui: &mut Ui, on: bool, name: &str) -> pxui::Response {
     let style = if on { kit::SMALL.weight(700) } else { kit::SMALL.color(kit::TEXT2) };
-    let switch = kit::press(ui, key, name, kit::FIT.h_px(*CTL).min_w(*CTL).align(Align::Center).justify(pxui::ui::Justify::Center), &pxui::Pressable::DEFAULT.look(&kit::WASH), |ui, _| {
+    let switch = kit::press(ui, "state", name, kit::FIT.h_px(*CTL).min_w(*CTL).align(Align::Center).justify(if kit::phone() { pxui::ui::Justify::End } else { pxui::ui::Justify::Start }), &pxui::Pressable::DEFAULT.look(&kit::WASH), |ui, _| {
         ui.label(if on { "On" } else { "Off" }, style);
     });
     let states = pxui::A11yStates::CHECKABLE;
     ui.set_role(&switch.handle, pxui::Role::Toggle, if on { states.with(pxui::A11yStates::CHECKED) } else { states });
-    switch.clicked
+    switch
 }
 
 fn already_installed(row: &Project, globals: &GlobalsState, installs: &[Install], item: &CatalogItem) -> catalog::Availability {
@@ -901,6 +922,14 @@ fn project_install_holds_refresh_until_the_reply() {
     page.replace(&target, super::Reply::Package(PackageReply::Installed(Ok(Some(project)))));
     assert_eq!(before, draw(&mut page));
     assert!(page.packages.installs.is_empty());
+
+    page.packages.install(Pick::Spec("github.com/example/extra".into()));
+    page.packages.take_install().unwrap();
+    let stale = page.details.row.clone();
+    page.finish_part(&target, ProjectPart::Row, Ok(ProjectData::Row(stale)));
+    page.replace(&target, super::Reply::Package(PackageReply::Installed(Ok(None))));
+    assert!(page.details.row.unwrap().packages.unwrap().iter().any(|p| &*p.name == "extra"));
+    assert!(page.packages.installs.is_empty() && page.reload);
 }
 
 #[test]
@@ -916,7 +945,7 @@ fn project_packages_search_floats_and_turns_on_a_global_result() {
     let row = Project { available: true, packages: Some(vec![Package { direct: true, name: "own".into(),
         module: "github.com/owner/own".into(), ..Default::default() }]), ..Default::default() };
     let draw = |ui: &mut Ui, surface: &mut Packages| { surface.draw(ui, &row, &[], true); };
-    surface.seed("", true);
+    surface.search.seed("", true);
     let mut ui = doc::frames(2, &mut |ui| draw(ui, &mut surface));
     let saved = testing::find(&ui, Role::Label, "own").unwrap();
     let item = |name: &str| CatalogItem { name: name.into(), spec: Some(format!("github.com/OWNER/{name}@pin").into()), ..Default::default() };
@@ -937,7 +966,7 @@ fn project_packages_search_floats_and_turns_on_a_global_result() {
     }
     assert!(surface.take_install().is_none());
     assert!(matches!(surface.globals.take(), Some(Change::Scopes { id, .. }) if &*id == "g"));
-    surface.seed("imp", true);
+    surface.search.seed("imp", true);
     testing::frame(&mut ui, &[], &mut |ui| draw(ui, &mut surface));
     assert!(testing::find(&ui, Role::Label, "Global").is_some());
 }
@@ -952,7 +981,7 @@ fn project_packages_search_refuses_taken_names_without_guessing_a_command() {
     ]), ..Default::default() };
     for (query, expected) in [("npx -y TOOLS", "A server with this name exists. Choose another name."),
         ("https://api.alpha.dev/mcp", "Installed"), ("https://api.alpha.dev/other", "Install"), ("https://api.beta.dev/mcp", "Install")] {
-        surface.seed(query, true);
+        surface.search.seed(query, true);
         let ui = doc::frames(3, &mut |ui| { surface.draw(ui, &row, &[], true); });
         assert!(testing::find(&ui, Role::Label, expected).is_some(), "{expected}");
     }
@@ -972,7 +1001,7 @@ fn project_packages_accepts_github_sources_and_prevents_reinstalling_the_same_pi
     let mut row = Project { available: true, packages: Some(vec![Package {
         module: "github.com/owner/example".into(), commit: "fixture-pin".into(), ..Default::default()
     }]), ..Default::default() };
-    surface.seed("https://github.com/owner/example.git", false);
+    surface.search.seed("https://github.com/owner/example.git", false);
     surface.search.merge(Ok(Catalog { items: vec![CatalogItem {
         name: "Fixture package".into(), spec: Some("github.com/owner/example@fixture-pin".into()), ..Default::default()
     }], partial: false }));
@@ -991,7 +1020,7 @@ fn an_install_has_its_row_at_once_waits_for_no_other_request_and_says_why_it_was
     use pxui::{Role, doc, testing};
     let row = Project { available: true, ..Default::default() };
     let mut surface = Packages::default();
-    surface.seed("https://github.com/owner/repo/tree/dev/skills/lean-stack", false);
+    surface.search.seed("https://github.com/owner/repo/tree/dev/skills/lean-stack", false);
     // The page is busy with another request.
     let ui = doc::frames(2, &mut |ui| { surface.draw(ui, &row, &[], false); });
     assert!(testing::find(&ui, Role::Button, "Install lean-stack").is_some());
@@ -1054,10 +1083,17 @@ fn project_packages_tracks_browser_sign_in_for_the_selected_server() {
     packages.begin_login(server, McpLogin { login: "login-1".into(), authorize_url: "https://fixture.invalid/authorize".into() });
     let ui = doc::frames(2, &mut |ui| { packages.draw(ui, &row, &[], true); });
     assert!(testing::find(&ui, Role::Button, "Cancel sign-in").is_some());
+    assert!(testing::find(&ui, Role::Label, "Signing in").is_some());
     packages.logins.make_due();
     assert!(matches!(packages.take(&row, &[]), Some(PackageAction::CheckLogin(server, id)) if server.name.as_ref() == "Fixture MCP" && id.as_ref() == "login-1"));
     packages.finish_login(McpLoginState::Connected);
     assert!(packages.take(&row, &[]).is_none());
+    packages.intent = Some(Intent::SignIn(0));
+    packages.take(&row, &[]).unwrap();
+    packages.finish_login(McpLoginState::Failed);
+    let failed = doc::frames(2, &mut |ui| { packages.draw(ui, &row, &[], true); });
+    assert_eq!(testing::find(&ui, Role::Label, "Fixture MCP"), testing::find(&failed, Role::Label, "Fixture MCP"));
+    assert!(testing::find(&failed, Role::Label, "Sign-in didn’t finish").is_some());
 }
 
 #[test]

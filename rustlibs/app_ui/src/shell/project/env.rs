@@ -74,7 +74,7 @@ impl Env {
             if let Some(issue) = self.issue { ui.label(issue, META.color(kit::DANGER).grow().wrap()); }
         } else {
             super::adder(ui, S[4], |ui| {
-if !write && apps.env.is_empty() { ui.label("No variables", *META); }
+                if !write && apps.env.is_empty() { ui.label("No variables", *META); }
                 if apps.read_only() { ui.label("Read-only", *META); }
                 if !write { return; }
                 if kit::word(ui, "add-var", "Add variable").clicked { self.intent = Some(Intent::Add); }
