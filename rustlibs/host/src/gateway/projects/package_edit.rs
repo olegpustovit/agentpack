@@ -1,3 +1,5 @@
+mod undo;
+
 use super::{checkout, library::capture, mcp_bindings, pack, packages, snapshot::Snapshot, *};
 use crate::{cli::definition::mcp::settings as mcp_settings, state::obs};
 use crate::cli::definition::{github, package::update};
@@ -24,6 +26,7 @@ struct Install {
 pub(in crate::gateway) enum Edit<'a> {
     Add(&'a [String], &'a str, Option<&'a Settings>),
     Remove(&'a str),
+    Undo(&'a str, Option<&'a str>),
     Update(&'a [update::Target]),
 }
 
@@ -31,6 +34,7 @@ pub(in crate::gateway) enum Edit<'a> {
 pub(in crate::gateway) struct Edited {
     pub definition: Option<PathBuf>,
     updated: Vec<Value>,
+    undo: Option<String>,
 }
 
 type Change = Result<Edited, Failure>;
@@ -70,18 +74,24 @@ pub(in crate::gateway) fn install(g: &mut Gateway, mut request: Request, call: &
         Err(failure) => return call.finish(request, Err(failure)),
     };
     let restart = input.restart.unwrap_or(true);
+    let known = project_access(g, call);
     off_loop(
         g,
         request,
         call,
-        move |db, home, events| edit(db, home, events, &input.directory, Edit::Add(&[input.spec], &input.preview_digest, None)),
+        move |db, home, events| {
+            if !known(db, home, Path::new(&input.directory))? {
+                return Err((400, "choose a recent folder and package"));
+            }
+            edit(db, home, events, &input.directory, Edit::Add(&[input.spec], &input.preview_digest, None))
+        },
         move |g, change| installed(g, change, library, restart),
     );
 }
 
 fn prepare_install(g: &mut Gateway, request: &mut Request, call: &Call) -> Result<(Install, bool), Failure> {
     let input: Install = read(request)?;
-    if input.spec.is_empty() || !known_project_directory(g, call, Path::new(&input.directory))? {
+    if input.spec.is_empty() {
         return Err((400, "choose a recent folder and package"));
     }
     let library = input.spec.trim().starts_with("library/");
@@ -129,27 +139,57 @@ pub(in crate::gateway) fn update(g: &mut Gateway, mut request: Request, call: &C
     }, |g, change| installed(g, change, false, true));
 }
 
-pub(in crate::gateway) fn remove(
-    g: &mut Gateway,
-    request: &mut Request,
-    call: &Call,
-) -> Result<Reply, Failure> {
+pub(in crate::gateway) fn remove(g: &mut Gateway, mut request: Request, call: &Call) {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Remove {
         directory: String,
         module: String,
     }
-    let input: Remove = read(request)?;
-    if !known_project_directory(g, call, Path::new(&input.directory))? {
-        return Err((404, "project folder not found"));
-    }
+    let input: Remove = match read(&mut request) {
+        Ok(input) => input,
+        Err(error) => return call.finish(request, Err(error)),
+    };
     if input.module.trim().is_empty() {
-        return Err((400, "choose a direct package dependency"));
+        return call.finish(request, Err((400, "choose a direct package dependency")));
     }
-    let change = edit(g.db, g.archive.home, &g.events, &input.directory, Edit::Remove(&input.module))?;
+    let known = project_access(g, call);
+    off_loop(g, request, call, move |db, home, events| {
+        if !known(db, home, Path::new(&input.directory))? {
+            return Err((404, "project folder not found"));
+        }
+        edit(db, home, events, &input.directory, Edit::Remove(&input.module))
+    }, saved);
+}
+
+fn saved(g: &mut Gateway, change: Change) -> Result<Reply, Failure> {
+    let change = change?;
     reload(g, change.definition)?;
-    Ok(Response::from_data(Vec::new()).with_status_code(204))
+    match change.undo {
+        Some(id) => super::json(serde_json::json!({"undo":id})),
+        None => Ok(Response::from_data(Vec::new()).with_status_code(204)),
+    }
+}
+
+pub(in crate::gateway) fn undo(g: &mut Gateway, mut request: Request, call: &Call) {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Undo {
+        directory: String,
+        undo: String,
+    }
+    let input: Undo = match read(&mut request) {
+        Ok(input) => input,
+        Err(error) => return call.finish(request, Err(error)),
+    };
+    let known = project_access(g, call);
+    let owner = account(g.db, call).ok().filter(|a| a.owner).map(|a| a.email);
+    off_loop(g, request, call, move |db, home, events| {
+        if !known(db, home, Path::new(&input.directory))? {
+            return Err((404, "project folder not found"));
+        }
+        edit(db, home, events, &input.directory, Edit::Undo(&input.undo, owner.as_deref()))
+    }, |g, change| installed(g, change, false, true));
 }
 
 #[derive(Default, Deserialize)]
@@ -184,11 +224,17 @@ pub(in crate::gateway) fn settings(g: &mut Gateway, mut request: Request, call: 
         Ok(input) => input,
         Err(failure) => return call.finish(request, Err(failure)),
     };
+    let browser = matches!(call.caller, Caller::Browser | Caller::Peer { forwarded: true, account: true });
+    let known = project_access(g, call);
     off_loop(
         g,
         request,
         call,
         move |db, home, events| {
+            let directory = Path::new(&input.directory);
+            if !directory.is_absolute() || !directory.is_dir() || !browser && !known(db, home, directory)? {
+                return Err((400, "choose an available project folder"));
+            }
             let settings = (!input.servers.is_empty()
                 || !input.remove_mcp.is_empty()
                 || !input.rename_mcp.is_empty()
@@ -198,30 +244,12 @@ pub(in crate::gateway) fn settings(g: &mut Gateway, mut request: Request, call: 
             .then_some(&input);
             edit(db, home, events, &input.directory, Edit::Add(&input.add, "", settings))
         },
-        |g, change| {
-            reload(g, change?.definition)?;
-            Ok(Response::from_data(Vec::new()).with_status_code(204))
-        },
+        saved,
     );
 }
 
 fn prepare_settings(g: &mut Gateway, request: &mut Request, call: &Call) -> Result<Settings, Failure> {
     let mut input: Settings = read(request)?;
-    let directory = Path::new(&input.directory);
-    let browser = matches!(
-        call.caller,
-        Caller::Browser
-            | Caller::Peer {
-                forwarded: true,
-                account: true
-            }
-    );
-    if !directory.is_absolute()
-        || !directory.is_dir()
-        || !browser && !known_project_directory(g, call, directory)?
-    {
-        return Err((400, "choose an available project folder"));
-    }
     for server in &input.servers {
         server.validate()?;
     }
@@ -309,7 +337,9 @@ pub(in crate::gateway) fn edit(
         .transpose()?;
     let mut result = Edited::default();
     let saved = (|| {
+        let mut bindings = Vec::new();
         match edit {
+            Edit::Undo(id, owner) => bindings = undo::restore(db, home, &workspace, &definition, id, owner)?,
             Edit::Update(targets) => {
                 let mut pm = libraries::load_pinned("pm").and_then(|lib| lib.allocate()).map_err(|_| FAILED)?;
                 result.updated = update::apply(&mut pm, home, &workspace, &definition, targets, &mut github::Client::new(home))?;
@@ -333,9 +363,9 @@ pub(in crate::gateway) fn edit(
             )?;
         }
         let after = Snapshot::read(&definition)?;
-        let mut bindings = Vec::new();
+        let mut urls = settings.and_then(|s| s.logins.clone()).unwrap_or_default();
+        let removal = undo::removed(&edit, home, &workspace, &original, &after, &mut urls)?;
         if let Some(settings) = settings {
-            let urls = settings.logins.as_ref().unwrap();
             let mut plugins = settings.plugin_logins.as_ref().unwrap().clone();
             if let Some(before) = &before_mcp {
                 plugins.extend(mcp_bindings::for_started_plugins(
@@ -344,13 +374,13 @@ pub(in crate::gateway) fn edit(
             }
             if !urls.is_empty() || !plugins.is_empty() {
                 super::super::credentials::mcp::write_index(db, home)?;
-                bindings = mcp_bindings::prepare(home, &definition, urls, &plugins)?;
-                mcp_bindings::apply(&bindings)?;
+                bindings = mcp_bindings::prepare(home, &definition, &urls, &plugins)?;
             }
         }
-        Ok((after, bindings))
+        mcp_bindings::apply(&bindings)?;
+        Ok((after, bindings, removal))
     })();
-    let (after, bindings) = match saved {
+    let (after, bindings, removal) = match saved {
         Ok(saved) => saved,
         Err(failure) => {
             if !Snapshot::read(&definition).is_ok_and(|now| now.manifest == original.manifest && now.lock == original.lock) {
@@ -412,6 +442,8 @@ pub(in crate::gateway) fn edit(
     if changed {
         events.emit(events::Message::topic("projects"));
     }
+    if let Some(removed) = removal { result.undo = Some(removed.remember(original)); }
+    if let Edit::Undo(id, _) = edit { undo::forget(&definition, id); }
     // A previous request may have saved the definition and failed before reloading.
     result.definition = Some(definition);
     Ok(result)
@@ -515,7 +547,7 @@ pub(in crate::gateway) fn reload(g: &mut Gateway, definition: Option<PathBuf>) -
             }
             let preparation = (|| {
                 if !moved
-                    && environment_current(&home, &id, &definition, &workspace, &mode, &target)?
+                    && environment_current(home, &id, &definition, &workspace, &mode, &target)?
                 {
                     return Ok(false);
                 }

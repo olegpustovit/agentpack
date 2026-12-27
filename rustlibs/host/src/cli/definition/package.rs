@@ -1,3 +1,4 @@
+pub(crate) mod undo;
 pub(crate) mod update;
 use super::{
     Failure, Handle, Invocation, LOCK, MANIFEST, Path, PathBuf, Roots, Sha256, Value, atomic, base,
@@ -305,8 +306,8 @@ pub(super) fn lock_changes(before: &[Package], after: &[Package], membership: bo
 
 fn select(root: &Path, project: &Value, spec: &str) -> Result<String, String> {
     let deps = &project["dependencies"];
-    if deps.get(spec).is_some() {
-        return Ok(spec.to_owned());
+    if let Some((key, _)) = document::table(deps).find(|(key,_)| key.eq_ignore_ascii_case(spec)) {
+        return Ok(key.to_owned());
     }
     let spec = spec.trim();
     if spec.is_empty() {

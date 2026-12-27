@@ -205,6 +205,7 @@ POST /api/node/update
 POST /api/packages
 POST /api/packages/global
 POST /api/packages/latest
+POST /api/packages/undo
 POST /api/projects/apps/{name}/start
 POST /api/projects/apps/{name}/stop
 POST /api/projects/artifacts/extract
