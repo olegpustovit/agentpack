@@ -139,6 +139,7 @@ static ROUTES: &[Route] = &[
     route!("POST /api/packages/latest", Stream(projects::package_latest), peer: Read, timeout: Timeout::Slow),
     route!("GET /api/packages", Serve(projects::packages), peer: Read),
     route!("POST /api/packages", Stream(projects::package_edit::install), peer: Write),
+    route!("PATCH /api/packages", Stream(projects::package_edit::update), peer: Write, timeout: Long),
     route!("DELETE /api/packages", Serve(projects::package_edit::remove), peer: Write),
     route!("GET /api/packages/global", Serve(projects::global::list), peer: Read, timeout: Timeout::Minute),
     route!("POST /api/packages/global", Stream(projects::global::create), peer: Write, timeout: Long),

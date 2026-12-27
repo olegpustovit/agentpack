@@ -146,7 +146,7 @@ impl Source {
         output
     }
 
-    fn tree_url(&self, reference: &str) -> String {
+    pub(super) fn tree_url(&self, reference: &str) -> String {
         let mut output = format!(
             "https://github.com/{}/{}/tree/{reference}",
             self.owner, self.repo

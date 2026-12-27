@@ -1,3 +1,4 @@
+pub(crate) mod update;
 use super::{
     Failure, Handle, Invocation, LOCK, MANIFEST, Path, PathBuf, Roots, Sha256, Value, atomic, base,
     decode_manifest, document, ensure_home, env, fs, github, hex, io_detail,
