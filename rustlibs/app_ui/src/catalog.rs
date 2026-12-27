@@ -1063,3 +1063,27 @@ fn short_queries_filter_in_memory_without_live_requests_and_long_queries_append_
     }));
     assert_eq!(search.live.len(), 1);
 }
+
+#[test]
+fn catalog_popup_keeps_typing_in_the_field() {
+    use pxui::{doc, testing, Event, ui::Overlay};
+    let mut value = String::new();
+    let mut grab = true;
+    let mut draw = |ui: &mut Ui| {
+        let field = kit::field(ui, "find", &value, &kit::Field { grab, ..Default::default() });
+        grab = false;
+        if let Some(text) = field.changed { value = text; }
+        if !value.is_empty() {
+            assert!(field.focused);
+            let popup = kit::popup(ui, "results", &Overlay::DEFAULT.at(pxui::Point::new(0.0, 40.0)).w_px(300.0).attached(), false, |ui| {
+                kit::word(ui, "install", "Install");
+            });
+            assert!(popup.open);
+        }
+    };
+    let mut ui = doc::frames(2, &mut draw);
+    for letter in ["a", "q", "u"] {
+        testing::frame(&mut ui, &[Event { kind: Event::TEXT_INPUT, text: pxui::Str::from(letter), ..Default::default() }], &mut draw);
+    }
+    assert_eq!(value, "aqu");
+}
