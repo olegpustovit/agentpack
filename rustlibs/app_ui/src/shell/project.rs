@@ -572,6 +572,8 @@ impl ProjectPage {
         }
         if section == Section::Packages {
             use app_core::readers::project::packages::{Catalog, CatalogItem, ServerSpec};
+            self.packages.updates.take();
+            self.packages.updates.receive(Ok(Vec::new()));
             self.packages.search.merge(Ok(Catalog { items: vec![CatalogItem {
                 name: "Fixture command server".into(), description: Some("MCP on another machine".into()), spec: None,
                 server: Some(ServerSpec { name: "fixture-command".into(), command: Some("fixture-launcher".into()), ..Default::default() }),
@@ -864,7 +866,7 @@ mod tests {
             let rect = testing::find(&ui, role, name).unwrap_or_else(|| panic!("missing {name}"));
             rect.y + rect.h / 2.
         };
-        let delta = [("Packages", "Checking for updates"), ("Apps", "Add app"), ("Environment", "Add variable"), ("Folders", "/checkout"), ("Chats", "A chat")]
+        let delta = [("Packages", "Checked just now"), ("Apps", "Add app"), ("Environment", "Add variable"), ("Folders", "/checkout"), ("Chats", "A chat")]
             .map(|(heading, first)| centre(Role::Heading, heading) - centre(Role::Label, first));
         assert!(delta.iter().all(|d| d.abs() <= 1.), "{delta:?}");
     }

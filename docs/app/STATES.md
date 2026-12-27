@@ -49,6 +49,6 @@ A visited project shows its saved project, apps, environment, Git and global pac
 
 Project packages appear alphabetically, then MCP servers alphabetically. Installing occupies the same row as the result. A server’s On, Off or Sign in follows its name. The ⋯ menu holds account, edit, sharing and removal actions.
 
-Opening the page checks commits once. Check again asks for fresh results. A failed check keeps the last comparison and its age. Update all sends one edit. Keep old → new until the reply, then use the recorded commit. A failed update shows its reason and Retry. Changed pins trigger a fresh project read. Older peers show the commit alone.
+Opening the page checks commits once. Installing a specific revision checks again before showing Latest. Ahead or diverged history shows the commit alone unless ancestry confirms the package is current. Check again asks for fresh results. A failed check keeps the last comparison and its age. A visible age schedules one repaint when the minute changes. Update all sends one edit. Keep old → new until the reply, then use the recorded commit. A failed update shows its reason and Retry. Changed pins trigger a fresh project read. Older peers show the commit alone.
 
 Remove sends the change immediately. Each removed row keeps its own Undo until restored or reinstalled. An expired Undo offers Install. A successful write stays visible if reading the result fails.

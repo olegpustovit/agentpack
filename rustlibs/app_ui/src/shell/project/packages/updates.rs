@@ -196,7 +196,9 @@ impl Updates {
                 check = Some("Check again");
             }
             if let Some(checked) = self.checked.filter(|_| self.failed || n == 0) {
-                let m = checked.elapsed().as_secs() / 60;
+                let elapsed = checked.elapsed().as_secs();
+                ui.repaint_after((60 - elapsed % 60) as f64);
+                let m = elapsed / 60;
                 label.push_str(if self.failed { " · last checked " } else { "Checked " });
                 if m == 0 {
                     label.push_str("just now");
@@ -231,4 +233,15 @@ impl Updates {
             }
         });
     }
+}
+
+#[test]
+fn a_visible_age_wakes_at_the_next_minute_of_the_check() {
+    let mut updates = Updates { checked: Some(Instant::now() - std::time::Duration::from_secs(142)), ..Default::default() };
+    let row = Project { packages: Some(vec![Package { direct: true, ..Default::default() }]), ..Default::default() };
+    let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
+    ui.set_a11y(true);
+    ui.frame(&pxui::FrameIn::new(900., 500.).time(5.), &mut |ui| updates.summary(ui, &row, false, true)).unwrap();
+    assert!(pxui::testing::find(&ui, pxui::Role::Label, "Checked 2 min ago").is_some());
+    assert_eq!(ui.repaint_at(), Some(5. + 38.));
 }

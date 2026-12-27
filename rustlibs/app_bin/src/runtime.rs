@@ -3376,5 +3376,5 @@ fn project_packages_draw_without_allocations() {
         ui.frame(&pxui::FrameIn::new(1264., 807.).time(i as f64 / 30.), &mut |ui| { shell.frame(ui, &store); }).unwrap();
         if i >= 60 { assert_eq!(mem_sys::local_alloc_count(), 0); }
     }
-    assert!(ui.repaint_at().is_none(), "idle repaint {:?}", ui.repaint_at());
+    assert_eq!(ui.repaint_at(), Some(ui.now() + 60.));
 }

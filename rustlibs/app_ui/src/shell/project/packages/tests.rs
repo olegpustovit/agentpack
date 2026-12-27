@@ -144,13 +144,18 @@ fn installing_a_specific_revision_waits_for_a_check_before_showing_latest() {
 }
 
 #[test]
-fn idle_rows_request_no_frames() {
+fn idle_rows_only_wake_for_a_visible_check_age() {
     let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
     let mut p = Packages { drafts_asked: true, ..Default::default() };
     let row = sample();
     p.updates.receive(Ok(Vec::new()));
     for i in 0..10 {
         ui.frame(&FrameIn::new(900., 600.).time(i as f64), &mut |ui| assert!(!p.draw(ui, &row, &[], true))).unwrap();
+    }
+    assert_eq!(ui.repaint_at(), Some(60.));
+    p.updates.receive(Ok(vec![Latest { module: "github.com/owner/one".into(), state: State::Behind, pin: "b".repeat(40).into() }]));
+    for i in 60..70 {
+        ui.frame(&FrameIn::new(900., 600.).time(i as f64), &mut |ui| { p.draw(ui, &row, &[], true); }).unwrap();
     }
     assert!(ui.repaint_at().is_none());
 }
