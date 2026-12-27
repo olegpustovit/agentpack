@@ -79,7 +79,7 @@ pub(crate) fn apply(
         &project,
         &lock,
         false,
-        false,
+        Refresh::Cached,
         false,
         true,
         &[],

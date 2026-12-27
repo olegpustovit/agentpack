@@ -163,6 +163,13 @@ impl Source {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Refresh {
+    Cached,
+    PreferFresh,
+    RequireFresh,
+}
+
 pub(crate) struct Client<'a> {
     home: &'a Path,
     network: Option<ureq::Agent>,
@@ -323,7 +330,7 @@ impl<'a> Client<'a> {
         if source.owner != pin.owner || source.repo != pin.repo || source.path != pin.path {
             return Err(format!("invalid locked source for {}", pin.module));
         }
-        let resolved = self.package(pm, source, &pin.commit, Some(pin), false, replace).map_err(String::from)?;
+        let resolved = self.package(pm, source, &pin.commit, Some(pin), Refresh::Cached, replace).map_err(String::from)?;
         if resolved.cache_key != pin.cache_key || !pin.content_hash.is_empty() && resolved.content_hash != pin.content_hash {
             return Err(format!("restored package disagrees with the lock for {}", pin.module));
         }
@@ -588,7 +595,7 @@ impl<'a> Client<'a> {
         pm: &mut Handle,
         source: &Source,
         reference: &str,
-        refresh: bool,
+        refresh: Refresh,
     ) -> Result<String, String> {
         if full_sha(reference) {
             return Ok(reference.to_ascii_lowercase());
@@ -596,12 +603,12 @@ impl<'a> Client<'a> {
         let key = format!("{}\0{reference}", source.repo_key());
         let bucket = "github_ref_cache";
         // A marketplace can name many folders on the same branch. Resolve it once per edit.
-        if refresh {
+        if refresh != Refresh::Cached {
             if let Some(head) = self.refreshed.get(&key) { return Ok(head.clone()); }
         }
-        let cached = if refresh { None } else { self.cached(bucket, &key)? };
+        let cached = if refresh == Refresh::RequireFresh { None } else { self.cached(bucket, &key)? };
         let now = now_ms()? / 1000;
-        if !refresh {
+        if refresh == Refresh::Cached {
             if let Some(cached) = cached.as_ref().filter(|entry| fresh(entry, now, 900)) {
                 if let Some(sha) = sha(&cached["sha"]) {
                     return Ok(sha);
@@ -636,7 +643,7 @@ impl<'a> Client<'a> {
         match result {
             Ok(sha) => {
                 self.record(bucket, &key, &json!({"sha":sha,"checked_at_unix": now}))?;
-                if refresh { self.refreshed.insert(key, sha.clone()); }
+                if refresh != Refresh::Cached { self.refreshed.insert(key, sha.clone()); }
                 Ok(sha)
             }
             Err(error) => cached
@@ -646,14 +653,14 @@ impl<'a> Client<'a> {
         }
     }
 
-    fn tags(&mut self, pm: &mut Handle, source: &Source, refresh: bool) -> Result<Value, String> {
+    fn tags(&mut self, pm: &mut Handle, source: &Source, refresh: Refresh) -> Result<Value, String> {
         let bucket = "github_tag_cache";
         let key = source.repo_key();
-        let cached = self.cached(bucket, &key)?;
+        let cached = if refresh == Refresh::RequireFresh { None } else { self.cached(bucket, &key)? };
         let now = now_ms()? / 1000;
         if let Some(entry) = cached
             .as_ref()
-            .filter(|entry| !refresh && fresh(entry, now, 3600))
+            .filter(|entry| refresh == Refresh::Cached && fresh(entry, now, 3600))
         {
             return Ok(entry["tags"].clone());
         }
@@ -718,19 +725,19 @@ impl<'a> Client<'a> {
         tag: &str,
         branch: &str,
         previous: Option<&Package>,
-        refresh: bool,
+        refresh: Refresh,
     ) -> Result<String, String> {
         if !commit.is_empty() {
             return Ok(commit.into());
         }
-        if let Some(previous) = previous.filter(|_| !refresh) {
+        if let Some(previous) = previous.filter(|_| refresh == Refresh::Cached) {
             let version_tag = tag.strip_prefix('v').unwrap_or(tag).split(['-', '+']).next().is_some_and(|core| {
                 core.contains('.') && core.split('.').all(|field| !field.is_empty() && field.bytes().all(|b| b.is_ascii_digit()))
             });
             if versions.is_empty() && !version_tag {
                 return Ok(previous.commit.clone());
             }
-            if let Ok(tags) = self.tags(pm, source, false) {
+            if let Ok(tags) = self.tags(pm, source, Refresh::Cached) {
                 let selected = if versions.is_empty() {
                     Ok(tag.to_owned())
                 } else {
@@ -908,7 +915,8 @@ impl<'a> Client<'a> {
                 format!("--plugin needs a marketplace repository as owner/repo[@ref], got {spec:?}")
             }
         })?;
-        let commit = self.commit(pm, &source, &source.reference, true)?;
+        // Catalog discovery can fall back. The selected package resolves its own ref below.
+        let commit = self.commit(pm, &source, &source.reference, Refresh::PreferFresh)?;
         let archive = self.archive(&source, &commit)?;
         catalog::select(archive, &source, plugin)
             .map_err(|error| format!("{}/{}: {error}", source.owner, source.repo))
@@ -923,17 +931,18 @@ impl<'a> Client<'a> {
         let reference = source.reference.clone();
         let module = source.module();
         let old = previous.iter().find(|p| p.module == module);
-        let pkg = self.package(pm, source, &reference, old, old.is_none(), false)?;
+        let refresh = if old.is_none() { Refresh::RequireFresh } else { Refresh::Cached };
+        let pkg = self.package(pm, source, &reference, old, refresh, false)?;
         Ok((reference, pkg))
     }
 
-    pub fn package(
+    pub(super) fn package(
         &mut self,
         pm: &mut Handle,
         mut source: Source,
         reference: &str,
         previous: Option<&Package>,
-        refresh: bool,
+        refresh: Refresh,
         repair: bool,
     ) -> Result<Package, FetchError> {
         let commit = self.commit(pm, &source, reference, refresh)?;
