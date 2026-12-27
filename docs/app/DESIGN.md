@@ -50,6 +50,9 @@ Switching views sets the new list in; a chat shown casts its last three items, n
 
 Use pxui motion and respect the system’s reduced-motion preference. Keep hover still. Continuous motion is reserved for progress and visible characters.
 
+## Package search
+Keep the 44-point field above project and global packages. The results float four points below the field at its width, with a two-point ink edge. Show up to seven two-line rows (48 points, 64 on a phone). Highlight the first available action in ink. Append later answers below existing rows and put progress or Retry last. Keep the keyboard in the field while the highlight moves.
+
 ## Context menus
 Right-click, Shift+F10, the ContextMenu key or a 500ms touch hold. Moving or scrolling cancels the hold.
 - **Declared items only.** A surface offers its own existing commands and Copy. Nothing exists only in a menu's handler.
