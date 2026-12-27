@@ -99,6 +99,23 @@ fn removals_keep_their_own_undo_until_restored_or_reinstalled() {
 }
 
 #[test]
+fn a_completed_check_leaves_omitted_rows_unmarked() {
+    let mut p = Packages { drafts_asked: true, ..Default::default() };
+    let row = sample();
+    let draw = |p: &mut Packages| pxui::doc::frames(2, &mut |ui| { p.draw(ui, &row, &[], true); });
+    p.updates.receive(Ok(Vec::new()));
+    let ui = draw(&mut p);
+    assert!(testing::find(&ui, Role::Label, "Checked just now").is_some());
+    assert!(ui.a11y_nodes().iter().any(|n| ui.a11y_name_of(n).starts_with("aaaaaaa")));
+    for state in ["Latest", "Not checked"] {
+        assert!(testing::find(&ui, Role::Label, state).is_none());
+    }
+    p.updates.receive(Ok(vec![Latest { module: "github.com/owner/two".into(), state: State::Unknown, pin: "".into() }]));
+    let ui = draw(&mut p);
+    assert_eq!(ui.a11y_nodes().iter().filter(|n| ui.a11y_name_of(n) == "Not checked").count(), 1);
+}
+
+#[test]
 fn idle_rows_request_no_frames() {
     let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
     let mut p = Packages { drafts_asked: true, ..Default::default() };

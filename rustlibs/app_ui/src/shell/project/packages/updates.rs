@@ -133,8 +133,8 @@ impl Updates {
         self.sent != 0
     }
 
-    pub fn failed(&self) -> bool {
-        self.failed
+    pub fn unchecked(&self) -> bool {
+        self.failed && self.checked.is_none() && self.latest.is_empty()
     }
 
     pub fn supported(&self) -> bool {

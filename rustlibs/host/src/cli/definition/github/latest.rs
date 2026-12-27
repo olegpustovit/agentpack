@@ -46,10 +46,9 @@ fn batch(
                     }
                 }
                 if expired() {
-                    failed = true;
                     return None;
                 }
-                let response = get(&endpoint).inspect_err(|_| failed = true).ok()?;
+                let response = get(&endpoint).ok()?;
                 let value = parse(&response)?;
                 let mut saved = cache.lock().unwrap();
                 if saved.len() == 512 {
@@ -72,10 +71,10 @@ fn batch(
             continue;
         };
         let repo = format!("/repos/{}/{}", source.owner, source.repo);
-        let state = (|| {
-            if !full_sha(&pkg.commit) {
-                return None;
-            }
+        if !full_sha(&pkg.commit) {
+            continue;
+        }
+        let checked = (|| {
             let reference = percent_encoding::utf8_percent_encode(
                 &source.reference,
                 percent_encoding::NON_ALPHANUMERIC,
@@ -110,17 +109,21 @@ fn batch(
                                     Some(v["status"].as_str()?.to_owned())
                                 })?;
                             if ancestry != "behind" {
-                                return None;
+                                return Some(());
                             }
                             "current"
                         }
-                        _ => return None,
+                        _ => return Some(()),
                     }
                 }
             };
-            Some(json!({"module":pkg.module,"state":state,"pin":head}))
+            rows.push(json!({"module":pkg.module,"state":state,"pin":head}));
+            Some(())
         })();
-        rows.push(state.unwrap_or_else(|| json!({"module":pkg.module,"state":"unknown"})));
+        if checked.is_none() {
+            failed = true;
+            rows.push(json!({"module":pkg.module,"state":"unknown"}));
+        }
     }
     (rows, failed)
 }
@@ -180,14 +183,11 @@ fn package_latest_checks_each_head_once_and_never_treats_errors_as_updates() {
         };
         let (rows, failed) = batch(&lock, &project, refresh, &cache, || false, get);
         assert!(failed);
-        assert_eq!(rows.len(), 4);
+        assert_eq!(rows.len(), 3);
         assert_eq!(rows[0]["state"], "current");
         assert_eq!(rows[1]["state"], "behind");
         assert_eq!(rows[1]["pin"], head);
-        for row in &rows[2..] {
-            assert_eq!(row["state"], "unknown");
-            assert!(row.get("pin").is_none());
-        }
+        assert_eq!(rows[2], json!({"module":"github.com/o/r/denied", "state":"unknown"}));
     }
     assert_eq!(heads, 2);
 }
@@ -221,18 +221,23 @@ fn package_latest_checks_resume_after_deadline_and_divergence_is_normal() {
                 if endpoint.contains("/commits/") {
                     Ok(json!({"sha":"b".repeat(40)}))
                 } else {
-                    Ok(
-                        json!({"status":if endpoint.starts_with("/repos/o/repo0/") {"diverged"} else {"behind"}}),
-                    )
+                    let status = if endpoint.starts_with("/repos/o/repo0/") {
+                        "diverged"
+                    } else if endpoint.starts_with("/repos/o/repo1/") {
+                        "ahead"
+                    } else {
+                        "behind"
+                    };
+                    Ok(json!({"status":status}))
                 }
             },
         );
         assert_eq!(calls.get(), expected);
         assert_eq!(failed, limit == 25);
-        assert_eq!(rows.len(), 20);
-        assert_eq!(rows[0]["state"], "unknown");
-        assert_eq!(rows[11]["state"], "behind");
-        assert_eq!(rows[12]["state"], if failed { "unknown" } else { "behind" });
-        assert_eq!(rows[19]["state"], if failed { "unknown" } else { "behind" });
+        assert_eq!(rows.len(), 18);
+        for (i, row) in rows.iter().enumerate() {
+            assert_eq!(row["module"], format!("github.com/o/repo{}", i + 2));
+            assert_eq!(row["state"], if failed && i >= 10 { "unknown" } else { "behind" });
+        }
     }
 }

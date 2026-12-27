@@ -492,7 +492,7 @@ impl Packages {
                     let next = self.updates.pin(pack).filter(|_| !self.offline);
                     let error = self.updates.error(module);
                     let latest = self.updates.latest(module);
-                    let unknown = latest.is_some_and(|p| p.state == State::Unknown) || latest.is_none() && self.updates.failed();
+                    let unknown = latest.map_or_else(|| self.updates.unchecked(), |p| p.state == State::Unknown);
                     let value = match next {
                         Some(pin) => text!("{} → {}", short(&pack.commit), short(pin)),
                         None => text!("{}", short(&pack.commit)),
