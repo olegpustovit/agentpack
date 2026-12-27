@@ -1077,12 +1077,14 @@ fn native_project_saves_installs_syncs_and_removes_a_library_skill() {
         String::from_utf8_lossy(&sync.stderr)
     );
     assert_eq!(std::fs::read(&lock).unwrap(), installed);
-    let PackageReply::Project(Some(project)) = client
+    let PackageReply::Removed(removed) = client
         .project_package_action(&place, PackageAction::Remove(module.clone()))
         .unwrap()
     else {
         panic!("expected updated package list")
     };
+    assert!(removed.undo.is_some_and(|id| !id.is_empty()));
+    let project = removed.project.expect("row after removal");
     assert!(!project
         .packages
         .unwrap_or_default()

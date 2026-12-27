@@ -89,7 +89,41 @@ pub struct CatalogItem {
     pub server: Option<ServerSpec>,
 }
 
+#[derive(Clone, Deserialize, Serialize)]
+pub struct Pin {
+    pub module: Box<str>,
+    pub pin: Box<str>,
+}
+
+#[derive(Clone, Copy, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum State { Current, Behind, Unknown }
+
+#[derive(Deserialize)]
+pub struct Latest {
+    pub module: Box<str>,
+    pub state: State,
+    #[serde(default)] pub pin: Box<str>,
+}
+
+#[derive(Deserialize)]
+pub struct Updated {
+    pub module: Box<str>,
+    pub commit: Box<str>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct Edit {
+    pub updated: Vec<Updated>,
+    #[serde(skip)] pub project: Option<Project>,
+    pub undo: Option<Box<str>>,
+}
+
 pub enum PackageAction {
+    Latest(bool),
+    Update(Vec<Pin>),
+    Undo(Box<str>),
     Install(Box<str>),
     InstallServer(ServerSpec),
     Remove(Box<str>),
@@ -104,6 +138,10 @@ pub enum PackageAction {
 }
 
 pub enum PackageReply {
+    Latest(Result<Vec<Latest>, Error>),
+    Updated(Result<Edit, Refused>),
+    Removed(Edit),
+    Restored(Result<Edit, Refused>),
     /// An install that finished, or why it was refused.
     Installed(Result<Option<Project>, Refused>),
     Project(Option<Project>),
@@ -122,7 +160,27 @@ impl Client {
         action: PackageAction,
     ) -> Result<PackageReply, Error> {
         let directory = &place.directory;
+        let removing = matches!(action, PackageAction::Remove(_) | PackageAction::RemoveServer(_));
         let (method, path, body) = match action {
+            PackageAction::Latest(refresh) => {
+                #[derive(Deserialize)]
+                struct Check { packages: Vec<Latest> }
+                let result = self.project_request(place, Method::POST, "/api/packages/latest", json!({"directory":directory, "refresh":refresh}))
+                    .and_then(decode::<Check>).map(|check| check.packages);
+                return match result {
+                    Err(error) if error.kind == ErrorKind::SignedOut => Err(error),
+                    result => Ok(PackageReply::Latest(result)),
+                };
+            }
+            PackageAction::Update(modules) => {
+                let body = json!({"directory":directory, "modules":modules});
+                let result = self.package_edit(place, Method::PATCH, "/api/packages", body);
+                return edit_reply(result, PackageReply::Updated);
+            }
+            PackageAction::Undo(undo) => {
+                let result = self.package_edit(place, Method::POST, "/api/packages/undo", json!({"directory":directory, "undo":undo}));
+                return edit_reply(result, PackageReply::Restored);
+            }
             PackageAction::Install(spec) => {
                 let body = json!({"directory":directory,"spec":spec,"restart":true});
                 return self.install(place, Method::POST, "/api/packages", body);
@@ -191,16 +249,32 @@ impl Client {
                 (Method::PUT, "/api/projects/settings", body)
             }
         };
+        if removing {
+            let result = self.package_edit(place, method, path, body);
+            return result.map(PackageReply::Removed).map_err(|refused| refused.error);
+        }
         self.project_write(place, method, path, body)?;
         self.project(place).map(PackageReply::Project)
     }
 
+    fn package_edit(&mut self, place: &Target, method: Method, path: &str, body: serde_json::Value) -> Result<Edit, Refused> {
+        let bytes = self.refusable(Some(&place.machine), method, path, Some(body))?;
+        let mut edit: Edit = if bytes.is_empty() { Edit::default() } else {
+            serde_json::from_slice(&bytes).map_err(|_| ErrorKind::InvalidResponse)?
+        };
+        edit.project = self.project(place).ok().flatten();
+        Ok(edit)
+    }
+
     fn install(&mut self, place: &Target, method: Method, path: &str, body: serde_json::Value) -> Result<PackageReply, Error> {
-        match self.refusable(Some(&place.machine), method, path, Some(body)) {
-            Err(refused) if refused.error.kind == ErrorKind::SignedOut => Err(refused.error),
-            // It is installed even when the page cannot be read again now.
-            result => Ok(PackageReply::Installed(result.map(|_| self.project(place).ok().flatten()))),
-        }
+        edit_reply(self.package_edit(place, method, path, body), |result| PackageReply::Installed(result.map(|edit| edit.project)))
+    }
+}
+
+fn edit_reply(result: Result<Edit, Refused>, reply: impl FnOnce(Result<Edit, Refused>) -> PackageReply) -> Result<PackageReply, Error> {
+    match result {
+        Err(refused) if refused.error.kind == ErrorKind::SignedOut => Err(refused.error),
+        result => Ok(reply(result)),
     }
 }
 
@@ -343,6 +417,13 @@ fn project_catalog_reads_the_remote_manifest_and_writes_the_selected_checkout() 
     let gateway = Gateway::new(&format!("http://{}", server.local_addr().unwrap()), "", "test").unwrap();
     let net = std::thread::spawn(move || {
         for (request, reply) in [
+            ("POST /api/packages/latest?node=destination", r#"{"packages":[{"module":"a","state":"unknown"}]}"#),
+            ("PATCH /api/packages?node=destination", r#"{"installed":true,"updated":[{"module":"a","commit":"actual"}]}"#),
+            ("GET /api/projects?directory=%2Fselected&view=selected&node=destination", "invalid"),
+            ("DELETE /api/packages?node=destination", ""),
+            ("GET /api/projects?directory=%2Fselected&view=selected&node=destination", r#"[{"directory":"/selected"}]"#),
+            ("POST /api/packages/undo?node=destination", r#"{"installed":true}"#),
+            ("GET /api/projects?directory=%2Fselected&view=selected&node=destination", r#"[{"directory":"/selected"}]"#),
             ("GET /api/library/catalog?q=", r#"{"items":[],"sources":[{"name":"MCP Registry","count":0}]}"#),
             ("GET /api/library/catalog?q=fixture&live=1", r#"{"items":[],"sources":[{"name":"MCP Registry","count":0,"error":"down"}]}"#),
             ("GET /api/mcp/credentials", r#"{"credentials":[{"id":"login-1","label":"My Aquifer","kind":"oauth","match":"https://backup.example.invalid/mcp","status":"connected"},{"id":"key","label":"A key","kind":"env","match":"","status":"connected"}],"callback_url":""}"#),
@@ -364,22 +445,36 @@ fn project_catalog_reads_the_remote_manifest_and_writes_the_selected_checkout() 
             }
             let headers = std::str::from_utf8(&headers).unwrap();
             assert_eq!(headers.lines().next().unwrap(), format!("{request} HTTP/1.1"));
-            if request.starts_with("PUT") {
+            if !request.starts_with("GET") {
                 let len = headers.lines().filter_map(|line| line.split_once(':'))
                     .find(|(key, _)| key.eq_ignore_ascii_case("content-length")).unwrap().1.trim().parse().unwrap();
                 let mut body = vec![0; len];
                 socket.read_exact(&mut body).unwrap();
-                assert_eq!(serde_json::from_slice::<serde_json::Value>(&body).unwrap(), json!({
+                let expected = match request.split_whitespace().next().unwrap() {
+                    "DELETE" => json!({"directory":"/selected","module":"a"}),
+                    "POST" if request.contains("undo") => json!({"directory":"/selected","undo":"token"}),
+                    "POST" => json!({"directory":"/selected","refresh":true}),
+                    "PATCH" => json!({"directory":"/selected","modules":[{"module":"a","pin":"a".repeat(40)}]}),
+                    _ => json!({
                     "directory":"/selected","servers":[{"name":"fixture","command":"fixture-launcher","args":["one value"],"cwd":"./tools"}],
-                }));
+                }),
+                };
+                assert_eq!(serde_json::from_slice::<serde_json::Value>(&body).unwrap(), expected);
             }
-            write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len()).unwrap();
+            let status = if reply.is_empty() { "204 No Content" } else { "200 OK" };
+            write!(socket, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len()).unwrap();
         }
     });
     let mut client = Client::new(gateway, TokenStorage {
         save: |_, _| Ok(()), load: |_| Ok(Some(format!("app-{}", "a".repeat(64)))),
     }).unwrap();
     let place = Target { machine: "destination".into(), directory: "/selected".into() };
+    let mut run = |action| client.project_package_action(&place, action).unwrap();
+    assert!(matches!(run(PackageAction::Latest(true)), PackageReply::Latest(Ok(rows)) if rows[0].state == State::Unknown));
+    let pin = Pin { module: "a".into(), pin: "a".repeat(40).into() };
+    assert!(matches!(run(PackageAction::Update(vec![pin])), PackageReply::Updated(Ok(edit)) if edit.project.is_none() && &*edit.updated[0].commit == "actual"));
+    assert!(matches!(run(PackageAction::Remove("a".into())), PackageReply::Removed(edit) if edit.undo.is_none() && edit.project.is_some()));
+    assert!(matches!(run(PackageAction::Undo("token".into())), PackageReply::Restored(Ok(edit)) if edit.project.is_some()));
     let cached = client.public_catalog("").unwrap();
     assert!(!cached.partial && cached.items.is_empty());
     let public = client.public_catalog("fixture").unwrap();
