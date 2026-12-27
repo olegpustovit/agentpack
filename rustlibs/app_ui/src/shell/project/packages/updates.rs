@@ -1,0 +1,200 @@
+use super::*;
+use app_core::client::ErrorKind;
+use app_core::readers::project::packages::{Edit, Latest, Pin, State};
+use std::time::Instant;
+
+#[derive(Default)]
+pub(in crate::shell::project) struct Updates {
+    latest: Vec<Latest>,
+    checked: Option<Instant>,
+    checking: bool,
+    refresh: Option<bool>,
+    failed: bool,
+    unsupported: bool,
+    pending: Vec<Pin>,
+    sent: usize,
+    errors: Vec<(Box<str>, Refused)>,
+}
+
+impl Updates {
+    pub fn check(&mut self, refresh: bool) {
+        if !self.checking && !self.unsupported {
+            self.refresh = Some(refresh);
+        }
+    }
+
+    pub fn take(&mut self) -> Option<PackageAction> {
+        if self.sent != 0 || self.checking {
+            return None;
+        }
+        if !self.pending.is_empty() {
+            self.sent = self.pending.len();
+            return Some(PackageAction::Update(self.pending.clone()));
+        }
+        let refresh = self.refresh.take()?;
+        self.checking = true;
+        Some(PackageAction::Latest(refresh))
+    }
+
+    pub fn receive(&mut self, result: Result<Vec<Latest>, Error>) {
+        self.checking = false;
+        match result {
+            Ok(latest) => {
+                self.failed = latest.iter().any(|p| p.state == State::Unknown);
+                self.checked = Some(Instant::now());
+                self.latest = latest;
+                self.errors
+                    .retain(|(module, _)| self.latest.iter().any(|p| p.module.eq_ignore_ascii_case(module) && p.state == State::Behind));
+            }
+            Err(e) if matches!(e.kind, ErrorKind::NeedsUpdate | ErrorKind::Status(404)) => {
+                self.unsupported = true;
+                self.latest.clear();
+                self.errors.clear();
+            }
+            Err(_) => self.failed = true,
+        }
+    }
+
+    pub fn current(&mut self, pack: &Package) {
+        if self.unsupported || !pack.module.starts_with("github.com/") || pack.commit.is_empty() {
+            return;
+        }
+        self.latest.retain(|p| !p.module.eq_ignore_ascii_case(&pack.module));
+        self.latest.push(Latest { module: pack.module.clone(), state: State::Current, pin: pack.commit.clone() });
+    }
+
+    pub fn finish(&mut self, result: Result<Edit, Refused>, row: &mut Option<Project>) {
+        let pending = self.pending.drain(..std::mem::take(&mut self.sent)).collect::<Vec<_>>();
+        match result {
+            Ok(edit) => {
+                if edit.project.is_some() {
+                    *row = edit.project;
+                }
+                for updated in edit.updated {
+                    if let Some(pack) = row
+                        .iter_mut()
+                        .flat_map(|r| r.packages.iter_mut().flatten())
+                        .find(|p| p.module.eq_ignore_ascii_case(&updated.module))
+                    {
+                        pack.commit = updated.commit;
+                        self.current(pack);
+                    }
+                }
+                if self.failed {
+                    self.check(true);
+                }
+            }
+            Err(error) => self.errors.extend(pending.into_iter().map(|pin| (pin.module, error.clone()))),
+        }
+    }
+
+    pub fn latest(&self, module: &str) -> Option<&Latest> {
+        self.latest.iter().find(|p| p.module.eq_ignore_ascii_case(module))
+    }
+
+    pub fn error(&self, module: &str) -> Option<&Refused> {
+        self.errors.iter().find(|(m, _)| m.eq_ignore_ascii_case(module)).map(|(_, e)| e)
+    }
+
+    pub fn pin(&self, pack: &Package) -> Option<&str> {
+        let p = self.latest(&pack.module)?;
+        (p.state == State::Behind && p.pin.len() == 40 && p.pin.bytes().all(|b| b.is_ascii_hexdigit()) && pack.commit != p.pin)
+            .then_some(&p.pin)
+    }
+
+    pub fn busy(&self, module: &str) -> bool {
+        self.pending.iter().any(|p| p.module.eq_ignore_ascii_case(module))
+    }
+
+    pub fn start<'a>(&mut self, packs: impl Iterator<Item = &'a Package>) {
+        for p in packs {
+            if self.busy(&p.module) {
+                continue;
+            }
+            if let Some(pin) = self.pin(p) {
+                self.pending.push(Pin { module: p.module.clone(), pin: pin.into() });
+            }
+        }
+        self.errors.retain(|(m, _)| !self.pending.iter().any(|p| p.module.eq_ignore_ascii_case(m)));
+    }
+
+    pub fn updating(&self) -> bool {
+        self.sent != 0
+    }
+
+    pub fn failed(&self) -> bool {
+        self.failed
+    }
+
+    pub fn supported(&self) -> bool {
+        !self.unsupported
+    }
+
+    pub fn summary(&mut self, ui: &mut Ui, row: &Project, installing: bool, enabled: bool) {
+        if self.unsupported {
+            ui.row(Node::row().h_px(*CTL), |_| {});
+            return;
+        }
+        let packs = row.packages.iter().flatten().filter(|p| p.direct);
+        let behind = packs.clone().filter(|p| self.pin(p).is_some() && !self.busy(&p.module));
+        let n = behind.clone().count();
+        let bad = behind.filter(|p| self.error(&p.module).is_some()).count();
+        let busy = self.pending.len();
+        let mut label = text!("");
+        let mut all = false;
+        let mut check = None;
+        if packs.clone().next().is_none() {
+            label.push_str(if installing || row.mcp.iter().flatten().any(|s| &*s.source != "global") {
+                "Nothing to update"
+            } else {
+                "No packages yet"
+            });
+        } else if busy > 0 {
+            label = text!("Updating {busy} package{}", if busy == 1 { "" } else { "s" });
+            if n > 0 {
+                add_meta(&mut label, &text!("{n} update{} left", if n == 1 { "" } else { "s" }));
+            }
+        } else if self.checking || self.refresh.is_some() {
+            label.push_str("Checking for updates");
+        } else {
+            if n > 0 {
+                label = text!("{n} update{}", if n == 1 { "" } else { "s" });
+                if bad == n {
+                    label.push_str(" failed");
+                } else if bad > 0 {
+                    label.push_str(&text!(", {bad} failed"));
+                }
+                all = n > 1;
+            }
+            if self.failed {
+                if n > 0 {
+                    label.push_str(" · ");
+                }
+                label.push_str("Couldn’t check for updates");
+                check = Some("Try again");
+            } else if n == 0 {
+                check = Some("Check again");
+            }
+            if let Some(checked) = self.checked.filter(|_| self.failed || n == 0) {
+                let m = checked.elapsed().as_secs() / 60;
+                label.push_str(if self.failed { " · last checked " } else { "Checked " });
+                if m == 0 {
+                    label.push_str("just now");
+                } else {
+                    label.push_str(&text!("{m} min ago"));
+                }
+            }
+        }
+        ui.row(Node::row().h_px(*CTL).align(Align::Center).gap(12.), |ui| {
+            ui.label(&label, kit::SMALL.color(kit::TEXT2).ellipsis());
+            if enabled && all && entry::word(ui, "all", if bad == n { "Retry all" } else { "Update all" }, "") {
+                self.start(packs.clone());
+            }
+            if let Some(word) = check {
+                if entry::word(ui, "check", word, "") {
+                    self.check(true);
+                }
+            }
+        });
+    }
+}

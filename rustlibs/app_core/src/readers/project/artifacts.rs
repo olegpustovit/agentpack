@@ -10,7 +10,6 @@ pub struct Artifacts {
     pub items: Vec<Item>,
     pub extracted: Vec<Receipt>,
     pub extraction: Extraction,
-    pub duplicate_check: Option<Box<str>>,
 }
 
 #[derive(Default, Deserialize)]

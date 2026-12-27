@@ -3,16 +3,63 @@ use crate::shell::build_list::{MenuAt, press_point};
 use pxui::ui::{Justify, Size};
 
 #[derive(Default)]
-pub(super) struct Menu(Option<(i64, MenuAt)>, Rect);
-impl Menu { pub fn anchor(&self) -> Rect { self.1 } }
+pub(super) struct Menu(Option<(i64, MenuAt)>, Rect, Option<i64>);
+impl Menu {
+    pub fn anchor(&self) -> Rect {
+        self.1
+    }
+}
 
 pub(super) struct Entry<'a> {
+    pub index: usize,
     pub key: i64,
     pub name: &'a str,
     pub meta: &'a str,
     pub value: &'a str,
+    pub account: bool,
     pub dim: bool,
     pub failed: bool,
+}
+
+pub(super) fn word(ui: &mut Ui, key: &'static str, label: &str, name: &str) -> bool {
+    let press = kit::press(
+        ui,
+        key,
+        if name.is_empty() { label } else { name },
+        kit::FIT.h_px(*CTL).min_w(*CTL).align(Align::Center).justify(Justify::Center),
+        &pxui::Pressable::DEFAULT.look(&kit::WASH),
+        |ui, _| {
+            crate::motion::live(ui, key_of(0, label), crate::motion::Move::Set, crate::motion::news(ui), |ui| {
+                ui.label(label, kit::SMALL.weight(700));
+            });
+        },
+    );
+    let stamp = key_of(0, label) as u32;
+    let was = ui.state(&press.handle, 0) as u64;
+    let now = (ui.now() * 1000.) as u32;
+    let changed = was as u32 != stamp;
+    let first = was == 0 && key == "state";
+    if changed {
+        ui.set_state(&press.handle, (i64::from(if first { now.wrapping_sub(400) } else { now }) << 32) | i64::from(stamp));
+    }
+    press.clicked && (first || press.activated || label == "Undo" || (!changed && now.wrapping_sub((was >> 32) as u32) >= 400))
+}
+
+pub(super) fn status(ui: &mut Ui, label: &str) {
+    crate::motion::live(ui, key_of(0, label), crate::motion::Move::Set, crate::motion::news(ui), |ui| {
+        ui.label(label, kit::SMALL.color(kit::TEXT2));
+    });
+}
+
+pub(super) fn busy(ui: &mut Ui, label: &str, name: &str) -> bool {
+    let press = kit::press(ui, "state", name, kit::FIT.h_px(*CTL).align(Align::Center), &pxui::Pressable::DEFAULT, |ui, _| {
+        ui.column(Node::column().w(Size::Fit), |ui| {
+            status(ui, label);
+            kit::working_line(ui);
+        });
+    });
+    ui.set_state(&press.handle, -1);
+    press.clicked
 }
 
 impl Entry<'_> {
@@ -20,42 +67,115 @@ impl Entry<'_> {
         let mut chosen = None;
         let wide = crate::system::ledger::wide(ui);
         let phone = kit::phone();
+        let height = if phone { 64. } else { 48. };
         ui.id(self.key, |ui| {
-            let row = ui.node("entry", Node::row().w(Size::Grow).h_px(if phone {64.} else {48.})
-                .gap(if phone {8.} else {12.}).align(Align::Center).flags(crate::chat::CONTEXT_HIT));
-            let mut at = menu.0.filter(|(key, _)| *key == self.key).map(|(_, at)| at);
-            let hot = phone || ui.hovered(&row, true) || at.is_some();
-            ui.within(&row, &mut |ui| {
-                ui.column(Node::column().w(Size::Grow), |ui| {
-                    ui.label(self.name, kit::BODY.color(if self.dim {kit::TEXT2} else {kit::TEXT}).grow().ellipsis());
-                    let style = META.color(if self.failed {kit::DANGER} else {kit::TEXT2}).grow().ellipsis();
-                    if wide || self.failed || self.value.is_empty() { ui.label(self.meta, style); }
-                    else if self.value.contains('→') { ui.label(self.value, style); }
-                    else { ui.label_fmt(format_args!("{} · {}", self.value, self.meta), style); }
+            let view = crate::motion::group(ui, "position", |ui| {
+                let row = ui.node(
+                    "entry",
+                    Node::row()
+                        .w(Size::Grow)
+                        .h_px(height)
+                        .gap(if phone { 8. } else { 12. })
+                        .align(Align::Center)
+                        .flags(crate::chat::CONTEXT_HIT),
+                );
+                let focused = |ui: &Ui, key: &'static str| ui.box_of_key(key).is_some_and(|h| ui.focused(&h));
+                let was_focused = ui.state(&row, 0) != 0;
+                let mut at = menu.0.filter(|(key, _)| *key == self.key).map(|(_, at)| at);
+                let hot = phone || ui.hovered(&row, true) || at.is_some();
+                ui.within(&row, &mut |ui| {
+                    ui.column(Node::column().w(Size::Grow), |ui| {
+                        ui.label(self.name, kit::BODY.color(if self.dim { kit::TEXT2 } else { kit::TEXT }).grow().ellipsis());
+                        let style = META.color(if self.failed { kit::DANGER } else { kit::TEXT2 }).grow().ellipsis();
+                        if wide || self.failed || self.value.is_empty() {
+                            ui.label(self.meta, style);
+                        } else if self.value.contains('→') {
+                            ui.label(self.value, style);
+                        } else {
+                            ui.label_fmt(format_args!("{} · {}", self.value, self.meta), style);
+                        }
+                    });
+                    let cell = Node::row().align(Align::Center).h_px(*CTL);
+                    if wide {
+                        ui.row(cell.w_px(140.), |ui| {
+                            if self.account && !self.value.is_empty() {
+                                let account = kit::value(ui, "account", self.value, kit::SMALL.color(kit::TEXT2), *CTL);
+                                ui.a11y_name(&account.handle, &text!("{} account: {}", self.name, self.value));
+                                if account.clicked {
+                                    menu.1 = ui.rect(&account.handle);
+                                    chosen = items.iter().position(|item| item.text == "Account…");
+                                }
+                            } else if let Some((old, new)) = self.value.split_once(" → ") {
+                                let font = META.font(kit::MONO).size(13.);
+                                ui.label_fmt(format_args!("{old} → "), font);
+                                ui.label(new, font.color(kit::TEXT));
+                            } else {
+                                ui.label(self.value, META.font(kit::MONO).size(13.).grow().ellipsis());
+                            }
+                        });
+                    }
+                    ui.row(if phone { cell.w_px(68.).justify(Justify::End) } else { cell.w_px(76.) }, |ui| state(ui));
+                    ui.row(cell.w_px(*CTL), |ui| {
+                        if items.is_empty() {
+                            return;
+                        }
+                        let seen = hot || ui.box_of_key("more").is_some_and(|h| ui.focused(&h));
+                        let more = kit::press(
+                            ui,
+                            "more",
+                            &text!("More for {}", self.name),
+                            cell.w_px(*CTL).justify(Justify::Center),
+                            &pxui::Pressable::DEFAULT.look(&kit::WASH),
+                            |ui, _| {
+                                if seen {
+                                    ui.label("⋯", *kit::BODY);
+                                }
+                            },
+                        );
+                        if was_focused && ui.box_of_key("state").is_none() && !more.focused {
+                            ui.focus_box(&more.handle);
+                        }
+                        if more.clicked || (more.focused || focused(ui, "state")) && ui.key_pressed(pxui::KeyCode::F10, pxui::Mods::SHIFT) {
+                            at = Some(MenuAt::Under(ui.rect(&more.handle)));
+                        }
+                        if more.secondary {
+                            at = Some(MenuAt::Point(press_point(ui, &more.handle)));
+                        }
+                    });
                 });
-                let cell = Node::row().align(Align::Center).h_px(*CTL);
-                if wide { ui.row(cell.w_px(140.), |ui| { ui.label(self.value, META.font(kit::MONO).size(12.).grow().ellipsis()); }); }
-                ui.row(if phone {cell.min_w(68.).w(Size::Fit).justify(Justify::End)} else {cell.w_px(76.)}, |ui| state(ui));
-                ui.row(cell.w_px(*CTL), |ui| {
-                    if items.is_empty() { return; }
-                    let seen = hot || ui.box_of_key("more").is_some_and(|h| ui.focused(&h));
-                    let more = kit::press(ui, "more", &text!("More for {}", self.name), cell.w_px(*CTL).justify(Justify::Center), &pxui::Pressable::DEFAULT.look(&kit::WASH), |ui, _| if seen { ui.label("⋯", *kit::BODY); });
-                    if more.clicked { at = Some(MenuAt::Under(ui.rect(&more.handle))); }
-                    if more.secondary { at = Some(MenuAt::Point(press_point(ui, &more.handle))); }
-                });
+                let from_menu = menu.2 == Some(self.key);
+                if from_menu {
+                    menu.2 = None;
+                }
+                if items.is_empty() {
+                    if was_focused || from_menu {
+                        if let Some(handle) = ui.box_of_key("state") {
+                            ui.focus_box(&handle);
+                        }
+                    }
+                }
+                ui.set_state(&row, i64::from(focused(ui, "state") || focused(ui, "more")));
+                if items.is_empty() {
+                    return;
+                }
+                if pxui::ui::context_clicked(&ui.signal(&row)) || ui.gesture(&row, &pxui::GestureOpts::DEFAULT.long_press()).long_pressed {
+                    at = Some(MenuAt::Point(press_point(ui, &row)));
+                }
+                let Some(at) = at else {
+                    return;
+                };
+                let result = match at {
+                    MenuAt::Point(point) => kit::menu(ui, "actions", point, self.name, items),
+                    MenuAt::Under(rect) => kit::menu_under(ui, "actions", rect, true, self.name, items),
+                };
+                menu.1 = ui.rect(&row);
+                chosen = result.chosen;
+                if chosen.is_some() {
+                    menu.2 = Some(self.key);
+                }
+                menu.0 = (!result.dismissed && chosen.is_none()).then_some((self.key, at));
             });
-            if items.is_empty() { return; }
-            if pxui::ui::context_clicked(&ui.signal(&row)) || ui.gesture(&row, &pxui::GestureOpts::DEFAULT.long_press()).long_pressed {
-                at = Some(MenuAt::Point(press_point(ui, &row)));
-            }
-            let Some(at) = at else { return; };
-            let result = match at {
-                MenuAt::Point(point) => kit::menu(ui, "actions", point, self.name, items),
-                MenuAt::Under(rect) => kit::menu_under(ui, "actions", rect, true, self.name, items),
-            };
-            menu.1 = ui.rect(&row);
-            chosen = result.chosen;
-            menu.0 = (!result.dismissed && chosen.is_none()).then_some((self.key, at));
+            crate::motion::slide(ui, &view, self.index as f32 * height);
         });
         chosen
     }

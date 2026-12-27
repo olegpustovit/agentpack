@@ -906,6 +906,10 @@ impl Runtime {
             while let Some((target, action)) = shell.project.take_beside() {
                 let failed = match &action {
                     ProjectAction::Globals(action) => Reply::Globals(action.failed(ErrorKind::Unreachable)),
+                    ProjectAction::Package(app_core::readers::project::packages::PackageAction::Latest(_)) =>
+                        Reply::Package(app_core::readers::project::packages::PackageReply::Latest(Err(ErrorKind::Unreachable.into()))),
+                    ProjectAction::Package(app_core::readers::project::packages::PackageAction::Update(_)) =>
+                        Reply::Package(app_core::readers::project::packages::PackageReply::Updated(Err(ErrorKind::Unreachable.into()))),
                     _ => Reply::Package(app_core::readers::project::packages::PackageReply::Installed(
                         Err(app_core::client::Error::from(ErrorKind::Unreachable).into()))),
                 };
@@ -915,7 +919,6 @@ impl Runtime {
             }
             if let Some((target, change)) = shell.project.take_action() {
                 if let app_ui::shell::project::Action::OpenApp(url) = change {
-                    shell.project.failed(&target, ErrorKind::Unreachable);
                     if platform.open_url(&url).is_err() {
                         self.show_error(
                             ErrorKind::Unreachable.into(),
@@ -1439,6 +1442,11 @@ impl Runtime {
                 self.show_system_error(error, "Saved. Couldn't refresh local items", Some(Box::new(request)));
             }
             SystemData::Project(target, Ok(reply @ (app_ui::shell::project::Reply::Chats(_)
+                | app_ui::shell::project::Reply::Package(app_core::readers::project::packages::PackageReply::Latest(_)
+                    | app_core::readers::project::packages::PackageReply::Installed(_)
+                    | app_core::readers::project::packages::PackageReply::Updated(_)
+                    | app_core::readers::project::packages::PackageReply::Removed(_)
+                    | app_core::readers::project::packages::PackageReply::Restored(_))
                 | app_ui::shell::project::Reply::Globals(_)
                 | app_ui::shell::project::Reply::CheckoutsRemoved(_))), _) => {
                 shell.project.replace(&target, reply);
@@ -3352,4 +3360,20 @@ fn retry_prompt_waits_for_a_successful_stop() {
     assert!(send.finish(None, Err(ErrorKind::Status(409).into())).is_err());
     assert!(matches!(send.finish(None, Ok(())).ok().flatten().as_deref(), Some(Operation::Prompt { text, .. }) if text.as_ref() == "try again"));
     assert!(matches!(send.finish(None, Ok(())), Ok(None)));
+}
+
+#[cfg(all(test, feature = "counting", target_os = "linux"))]
+#[test]
+fn project_packages_draw_without_allocations() {
+    mem_sys::set_peer(pxui::library_counter);
+    let store = app_core::fixtures::store();
+    let mut shell = Shell::new(app_ui::parse("/sessions/project/desk/%2Fcheckout").unwrap());
+    shell.project.perf_fixture(app_ui::shell::project::Section::Packages);
+    let mut ui = pxui::Ui::new(&app_ui::Theme::ui_desc()).unwrap();
+    app_ui::Theme::open(false).unwrap().apply(&mut ui).unwrap();
+    for i in 0..80 {
+        mem_sys::local_reset();
+        ui.frame(&pxui::FrameIn::new(1264., 807.).time(i as f64 / 30.), &mut |ui| { shell.frame(ui, &store); }).unwrap();
+        if i >= 60 { assert_eq!(mem_sys::local_alloc_count(), 0); }
+    }
 }

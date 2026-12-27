@@ -136,12 +136,17 @@ impl Default for PartStatus {
 impl PartStatus {
     fn visible(&self) -> bool { self.loading && !self.cached && !self.live || self.error.is_some() }
 
-    fn heading(&self, ui: &mut Ui, reload: &mut bool) {
-        ui.row(Node::row().h_px(*CTL).align(Align::Center), |ui| {
-            if let Some(error) = &self.error {
-                if error.kind == ErrorKind::NeedsUpdate { ui.label("Needs update", *META); }
-                else if ledger::danger_word(ui, "retry-part", "Retry") { *reload = true; }
-            }
+    fn heading(&self, ui: &mut Ui, section: &str, reload: &mut bool) {
+        let line = kit::FIT.h_px(if section == "project" { if kit::phone() {21.} else {17.4} } else {*CTL}).gap(S[2]).align(Align::Center);
+        let margin = section != "project" && ledger::wide(ui);
+        ui.row(if margin { line.at(0., *CTL) } else { line }, |ui| {
+            let Some(error) = &self.error else { return; };
+            if error.kind == ErrorKind::NeedsUpdate { ui.label("Needs update", *META); return; }
+            let label = if self.cached || self.live { "Couldn’t refresh" } else if section == "project" { "Couldn’t load project" } else { "Couldn’t load" };
+            ui.label(label, META.color(kit::DANGER));
+            let retry = kit::word(ui, "retry-part", "Retry");
+            ui.a11y_name(&retry.handle, &text!("Retry {section}"));
+            *reload |= retry.clicked;
         });
     }
 
@@ -273,6 +278,7 @@ impl ProjectPage {
             } else {
                 self.request_chats();
             }
+            self.packages.updates.check(false);
             self.find_len = 0;
             self.install_focus = *install;
             if *install || find.is_some() {
@@ -291,6 +297,7 @@ impl ProjectPage {
         self.connected = true;
         self.apps = apps::AppPane::default();
         self.packages = packages::Packages::default();
+        self.packages.updates.check(false);
         self.artifacts = artifacts::LocalItems::default();
         self.snapshots = snapshots::Snapshots::default();
         self.details = Details::default();
@@ -324,6 +331,7 @@ impl ProjectPage {
             .or_else(|| packages.search.take())
             .or_else(|| packages.globals.take().map(global_packages::Action::Change))
             .map(Action::Globals)
+            .or_else(|| (!packages.installing()).then(|| packages.updates.take()).flatten().map(Action::Package))
             .or_else(|| packages.take_install().map(Action::Package))?;
         Some((target.clone(), action))
     }
@@ -350,7 +358,7 @@ impl ProjectPage {
 
     fn apply_part(&mut self, data: ProjectData) {
         match data {
-            ProjectData::Row(row) if self.packages.installing() => self.packages.held = Some(row),
+            ProjectData::Row(row) if self.packages.installing() || self.packages.updates.updating() => self.packages.held = Some(row),
             ProjectData::Row(row) => self.details.row = row,
             ProjectData::Apps(apps) => self.details.apps = Some(apps),
             ProjectData::Vault(vault) => self.details.vault = vault,
@@ -405,11 +413,42 @@ impl ProjectPage {
                 }
 
                 Reply::Artifact(reply) => self.artifacts.replace(reply),
+                Reply::Package(PackageReply::Latest(result)) => {
+                    self.packages.updates.receive(result);
+                    return;
+                }
+                Reply::Package(PackageReply::Updated(result)) => {
+                    self.reload |= match &result { Ok(edit) => edit.project.is_none(), Err(e) => e.error.kind == ErrorKind::Status(409) };
+                    if let Some(row) = self.packages.held.take().flatten() { self.details.row = Some(row); }
+                    self.packages.updates.finish(result, &mut self.details.row);
+                    return;
+                }
+                Reply::Package(PackageReply::Removed(result)) => {
+                    self.reload |= result.project.is_none();
+                    self.packages.removed(result, &mut self.details.row);
+                }
+                Reply::Package(PackageReply::Restored(result)) => {
+                    self.reload |= result.as_ref().is_ok_and(|edit| edit.project.is_none());
+                    self.packages.restored(result, &mut self.details.row);
+                }
                 Reply::Package(PackageReply::Installed(result)) => {
                     let held = self.packages.held.take();
-                    self.reload |= matches!(result, Ok(None)) && held.is_none();
+                    self.reload |= matches!(result, Ok(None));
                     match result {
-                        Ok(Some(row)) => { self.details.row = Some(row); self.packages.installed(None); }
+                        Ok(Some(row)) => {
+                            for pack in row.packages.iter().flatten().filter(|p| p.direct) {
+                                if !self.details.row.iter().flat_map(|r| r.packages.iter().flatten()).any(|p| p.module.eq_ignore_ascii_case(&pack.module)) {
+                                    self.packages.updates.current(pack);
+                                }
+                            }
+                            self.details.row = Some(row);
+                            self.packages.installed(None);
+                        }
+                        Ok(None) => {
+                            if let Some(Some(row)) = held { self.details.row = Some(row); }
+                            else if let Some(row) = &mut self.details.row { self.packages.show_install(row); }
+                            self.packages.installed(None);
+                        }
                         other => {
                             if let Some(row) = held { self.details.row = row; }
                             self.packages.installed(other.err());
@@ -464,6 +503,7 @@ impl ProjectPage {
         }
         let target = self.target.as_ref()?;
         if std::mem::take(&mut self.reload) { return Some((target.clone(), Action::Reload)); }
+        if let Some(url) = self.packages.open_url.take() { return Some((target.clone(), Action::OpenApp(url))); }
         let details = &self.details;
         let ready = details.row.as_ref().filter(|row| row.available);
         let env = ready.zip(details.apps.as_ref()).and_then(|(_, apps)| self.env.take(apps, &details.vault)).map(Action::Env);
@@ -478,7 +518,7 @@ impl ProjectPage {
             .or_else(|| self.artifacts.take().map(Action::Artifact))
             .or_else(|| self.snapshots.take().map(Action::Snapshot))?;
         self.package_busy = matches!(action, Action::Package(_));
-        self.busy = true;
+        self.busy = !matches!(action, Action::OpenApp(_));
         Some((target.clone(), action))
     }
 
@@ -617,21 +657,30 @@ impl ProjectPage {
         let peer = store.gateways.iter().find(|peer| peer.id == target.machine);
         let machine = peer.map(|peer| &*peer.name).or_else(|| store.status.as_ref().and_then(|status| status.node_name.as_deref())).filter(|name| !name.is_empty()).unwrap_or(&target.machine);
         let ready = row.is_some_and(|row| row.available && row.error.is_empty());
-        let enabled = ready && !self.busy && peer.is_none_or(|peer| peer.online);
+        let offline = store.offline() || peer.is_some_and(|peer| !peer.online);
+        self.packages.offline = offline;
+        self.packages.cached = !project_status.live;
+        let enabled = ready && !self.busy && !offline;
         let write = enabled && project_status.live;
+        let saved_write = write || self.busy && self.package_busy && ready && project_status.live && !offline;
 
         let chat_rows = self.chat_rows.as_deref().unwrap_or(&store.sessions);
         self.places.chats(store, chat_rows, target, row, &mut self.chat_order);
         let (mut dirty, mut open) = (false, None);
-        ui.column(Node::column().w(Size::Grow).gap(S[2]).margin(Edges::ZERO.t(if kit::phone() { -S[4] } else { 0.0 })).padding(Edges::ZERO.b(11.0)), |ui| {
-            ui.row(kit::FIT.gap(S[3]), |ui| {
-                kit::headline(ui, name, false);
-                project_status.heading(ui, &mut self.reload);
+        let header = if kit::phone() { Node::column().gap(12.).margin(Edges::ZERO.t(-S[4])) } else { Node::row().gap(S[3]) };
+        let header = ui.node("project-header", header.w(Size::Grow));
+        ui.within(&header, &mut |ui| {
+            ui.column(Node::column().w(Size::Grow), |ui| {
+                kit::headline(ui, name, true);
+                if project_status.error.is_none() { ui.label_fmt(format_args!("{machine} · {}", target.directory), META.grow().ellipsis()); }
+                if offline { ui.label("Offline. Saved project, read only.", *BODY); }
+                if project_status.error.is_some() { project_status.heading(ui, "project", &mut self.reload); }
             });
-            ui.label_fmt(format_args!("{machine} · {}", target.directory), META.grow().wrap());
-            if let Some(row) = row { self.snapshots.draw_pack(ui, row, self.busy); }
-            if ready && peer.is_none_or(|peer| peer.online) {
-                ui.row(kit::FIT.padding(Edges::ZERO.t(S[2])), |ui| if kit::primary(ui, "new-chat-here", "New chat here", false).clicked { open = Some(Open::NewChat(target.directory.clone())); });
+            if ready && !offline {
+                ui.row(kit::FIT.gap(S[3]), |ui| {
+                    if let Some(row) = row { self.snapshots.draw_pack(ui, row, self.busy); }
+                    if kit::primary(ui, "new-chat-here", "New chat here", self.busy).clicked { open = Some(Open::NewChat(target.directory.clone())); }
+                });
             }
         });
         project_status.loading(ui, "Refreshing project");
@@ -645,7 +694,7 @@ impl ProjectPage {
         }
         if self.busy && !self.package_busy && !self.artifacts.draw_activity(ui) { ui.label("Saving change", *META); }
         if let Some(row) = row.filter(|_| ready) {
-            ledger::group(ui, "Packages", Line::Item, |ui| {
+            ledger::group(ui, "Packages", Line::Plain, |ui| {
                 self.snapshots.draw_banner(ui, row, self.busy);
                 self.artifacts.draw_moving_package(ui);
                 dirty |= self.packages.draw(ui, row, &details.vault, write);
@@ -660,21 +709,21 @@ impl ProjectPage {
             }
         }
         if globals_status.visible() || self.packages.has_globals(row) {
-            ledger::group_with(ui, "Global packages", Line::Item, |ui| globals_status.heading(ui, &mut self.reload), |ui| {
+            ledger::group_with(ui, "Global packages", Line::Item, |ui| globals_status.heading(ui, "Global packages", &mut self.reload), |ui| {
                 globals_status.loading(ui, "Refreshing global packages");
                 dirty |= self.packages.draw_globals(ui, row, write && globals_status.live);
             });
         }
-        if details.apps.is_some() || apps_status.visible() {
-            ledger::group_with(ui, "Apps", Line::Item, |ui| apps_status.heading(ui, &mut self.reload), |ui| {
+        if !offline && (details.apps.is_some() || apps_status.visible()) {
+            ledger::group_with(ui, "Apps", Line::Item, |ui| apps_status.heading(ui, "Apps", &mut self.reload), |ui| {
                 apps_status.loading(ui, "Refreshing apps and environment");
-                if let Some(apps) = &details.apps { dirty |= self.apps.draw(ui, apps, write && apps_status.live); }
+                if let Some(apps) = &details.apps { dirty |= self.apps.draw(ui, apps, saved_write && apps_status.live); }
             });
         }
-        if details.apps.is_some() || vault_status.visible() {
-            ledger::group_with(ui, "Environment", Line::Item, |ui| vault_status.heading(ui, &mut self.reload), |ui| {
+        if !offline && (details.apps.is_some() || vault_status.visible()) {
+            ledger::group_with(ui, "Environment", Line::Item, |ui| vault_status.heading(ui, "Environment", &mut self.reload), |ui| {
                 vault_status.loading(ui, "Refreshing Vault");
-                if let Some(apps) = &details.apps { dirty |= self.env.draw(ui, apps, &details.vault, write && apps_status.live && vault_status.live, apps_status.cached && !apps_status.live); }
+                if let Some(apps) = &details.apps { dirty |= self.env.draw(ui, apps, &details.vault, saved_write && apps_status.live && vault_status.live, apps_status.cached && !apps_status.live); }
             });
         }
         if let Some(row) = row {
@@ -686,7 +735,7 @@ impl ProjectPage {
             }
         }
         if details.git.is_some() || git_status.visible() {
-            ledger::group_with(ui, "Git", Line::Fact, |ui| git_status.heading(ui, &mut self.reload), |ui| {
+            ledger::group_with(ui, "Git", Line::Fact, |ui| git_status.heading(ui, "Git", &mut self.reload), |ui| {
                 git_status.loading(ui, "Refreshing Git identity");
                 if let Some(git) = &details.git { self.places.draw_git(ui, git, machine, write && git_status.live); }
             });
@@ -794,7 +843,13 @@ mod tests {
         let mut page = ProjectPage::fixture();
         page.sync(&crate::parse("/sessions/project/desk/%2Fcheckout").unwrap());
         page.perf_fixture(Section::Packages);
+        use app_core::readers::global_packages::{Globals, Item, Place};
         let target = page.target.clone().unwrap();
+        page.details.git = Some(Default::default());
+        page.packages.globals.loaded(Ok(Globals {
+            packages: vec![Item { id: "global".into(), name: "other".into(), kind: "plugin".into(), spec: "owner/other".into(), scopes: [("*".into(), true)].into(), ..Default::default() }],
+            owners: Vec::new(), project: Some(Place { key: "here".into(), owner: None }),
+        }));
         let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
         ui.set_a11y(true);
         let mut draw = |page: &mut ProjectPage| {
@@ -802,13 +857,20 @@ mod tests {
             ["Packages", "Global packages", "Apps", "Environment", "Git", "Chats"].map(|name| testing::find(&ui, Role::Group, name))
         };
         let before = draw(&mut page);
-        assert!(before[0].unwrap().y < before[2].unwrap().y && before[1].is_none());
+        assert!(before.iter().all(Option::is_some));
+        assert!(before[0].unwrap().y < before[2].unwrap().y);
         for part in ProjectPart::ALL { page.begin_part(&target, part); }
         assert_eq!(before, draw(&mut page));
         page.finish_part(&target, ProjectPart::Apps, Err(ErrorKind::Unreachable.into()));
         assert_eq!(before, draw(&mut page));
         page.finish_part(&target, ProjectPart::Globals, Err(ErrorKind::Unreachable.into()));
+        assert_eq!(before, draw(&mut page));
+        page.connect();
+        page.finish_part(&target, ProjectPart::Globals, Err(ErrorKind::Unreachable.into()));
+        for part in [ProjectPart::Row, ProjectPart::Apps] { page.finish_part(&target, part, Err(ErrorKind::Unreachable.into())); }
         assert!(draw(&mut page)[1].is_some());
+        for section in ["project", "Apps", "Global packages"] { assert!(testing::find(&ui, Role::Button, &format!("Retry {section}")).is_some()); }
+        for label in ["Couldn’t load project", "Couldn’t load"] { assert!(testing::find(&ui, Role::Label, label).is_some()); }
     }
 
     #[test]
@@ -874,7 +936,8 @@ mod tests {
         ui.frame(&frame, &mut |ui| { page.draw(ui, &store); }).unwrap();
         assert!(testing::find(&ui, Role::Heading, "Live project").is_some());
         assert!(testing::find(&ui, Role::Label, "saved-app").is_some());
-        assert!(testing::find(&ui, Role::Button, "Retry").is_some());
+        assert!(testing::find(&ui, Role::Button, "Retry Apps").is_some());
+        assert!(testing::find(&ui, Role::Label, "Couldn’t refresh").is_some());
         assert!(testing::find(&ui, Role::Label, "Refreshing Git identity").is_some());
     }
 
@@ -897,7 +960,9 @@ mod tests {
         assert!(matches!(page.take_beside(), Some((target, Action::Globals(Ask::Own))) if &*target.directory == "/checkout"));
         assert!(matches!(page.take_beside(), Some((_, Action::Globals(Ask::Catalog)))));
         assert!(matches!(page.take_beside(), Some((_, Action::Globals(Ask::Mesh)))));
-        assert!(page.take_beside().is_none(), "the catalogs are read once");
+        assert!(matches!(page.take_beside(), Some((_, Action::Package(PackageAction::Latest(false))))));
+        page.begin_part(&target, ProjectPart::Row);
+        assert!(page.take_beside().is_none(), "the catalogs and latest pins are read once");
     }
 
     #[test]
