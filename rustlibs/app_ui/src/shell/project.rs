@@ -28,8 +28,7 @@ use pxui::ui::{Align, Node, Size, int_key};
 
 /// The row under a section's lines that adds one.
 fn adder(ui: &mut Ui, gap: f32, f: impl FnMut(&mut Ui)) {
-    let node = Node::row().w(Size::Grow).min_h(*kit::ROW_LIST).gap(gap);
-    ui.row(if ledger::wide(ui) { node.padding(Edges::ZERO.t(1.0)) } else { node.align(Align::Center) }, f);
+    ui.row(Node::row().w(Size::Grow).min_h(*CTL).gap(gap).align(Align::Center), f);
 }
 
 /// A line's rarer word: seen while the pointer is on the line or the word holds the keyboard.
@@ -711,19 +710,21 @@ impl ProjectPage {
             }
         }
         if globals_status.visible() || self.packages.has_globals(row) {
-            ledger::group_with(ui, "Global packages", Line::Item, |ui| globals_status.heading(ui, "Global packages", &mut self.reload), |ui| {
+            ledger::group_with(ui, "Global packages", Line::Fact, |ui| globals_status.heading(ui, "Global packages", &mut self.reload), |ui| {
                 globals_status.loading(ui, "Refreshing global packages");
                 dirty |= self.packages.draw_globals(ui, row, write && globals_status.live);
             });
         }
         if !offline && (details.apps.is_some() || apps_status.visible()) {
-            ledger::group_with(ui, "Apps", Line::Item, |ui| apps_status.heading(ui, "Apps", &mut self.reload), |ui| {
+            let first = if details.apps.as_ref().is_some_and(|a| !a.apps.is_empty()) { Line::Item } else { Line::Plain };
+            ledger::group_with(ui, "Apps", first, |ui| apps_status.heading(ui, "Apps", &mut self.reload), |ui| {
                 apps_status.loading(ui, "Refreshing apps and environment");
                 if let Some(apps) = &details.apps { dirty |= self.apps.draw(ui, apps, saved_write && apps_status.live); }
             });
         }
         if !offline && (details.apps.is_some() || vault_status.visible()) {
-            ledger::group_with(ui, "Environment", Line::Item, |ui| vault_status.heading(ui, "Environment", &mut self.reload), |ui| {
+            let first = if details.apps.as_ref().is_some_and(|a| !a.env.is_empty()) { Line::Item } else { Line::Plain };
+            ledger::group_with(ui, "Environment", first, |ui| vault_status.heading(ui, "Environment", &mut self.reload), |ui| {
                 vault_status.loading(ui, "Refreshing Vault");
                 if let Some(apps) = &details.apps { dirty |= self.env.draw(ui, apps, &details.vault, saved_write && apps_status.live && vault_status.live, apps_status.cached && !apps_status.live); }
             });
@@ -839,6 +840,34 @@ mod tests {
     use crate::route::Route;
     use pxui::ui::Role;
     use pxui::{doc, testing};
+
+    #[test]
+    fn desktop_section_headings_align_with_the_first_line() {
+        use app_core::readers::sessions::Checkout;
+        let mut page = ProjectPage::fixture();
+        page.sync(&crate::parse("/sessions/project/desk/%2Fcheckout").unwrap());
+        page.perf_fixture(Section::Packages);
+        page.details.apps = Some(Apps::default());
+        page.details.row.as_mut().unwrap().checkouts = Some(vec![
+            Checkout { directory: "/checkout".into(), branch: Some("dev".into()), ..Default::default() },
+            Checkout { directory: "/next".into(), kind: "worktree".into(), ..Default::default() },
+        ]);
+        let mut store = Store::default();
+        store.sessions.push(SessionRow { id: "chat".into(), title: "A chat".into(), directory: "/checkout".into(), ..Default::default() });
+        let mut ui = Ui::new(&crate::Theme::ui_desc()).unwrap();
+        crate::Theme::open(false).unwrap().apply(&mut ui).unwrap();
+        ui.set_a11y(true);
+        for _ in 0..3 {
+            ui.frame(&pxui::FrameIn::new(1264., 1100.), &mut |ui| { kit::fit(ui); page.draw(ui, &store); }).unwrap();
+        }
+        let centre = |role, name: &str| {
+            let rect = testing::find(&ui, role, name).unwrap_or_else(|| panic!("missing {name}"));
+            rect.y + rect.h / 2.
+        };
+        let delta = [("Packages", "Checking for updates"), ("Apps", "Add app"), ("Environment", "Add variable"), ("Folders", "/checkout"), ("Chats", "A chat")]
+            .map(|(heading, first)| centre(Role::Heading, heading) - centre(Role::Label, first));
+        assert!(delta.iter().all(|d| d.abs() <= 1.), "{delta:?}");
+    }
 
     #[test]
     fn project_refresh_preserves_every_section() {
