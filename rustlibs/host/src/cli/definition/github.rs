@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod edits;
 mod catalog;
 mod git;
 pub(crate) mod latest;
@@ -167,6 +169,7 @@ pub(crate) struct Client<'a> {
     token: Option<String>,
     index: Option<(Handle, bool)>,
     archives: BTreeMap<String, fs::File>,
+    refreshed: BTreeMap<String, String>,
 }
 
 pub(super) enum FetchError {
@@ -244,6 +247,7 @@ impl<'a> Client<'a> {
             token: None,
             index: None,
             archives: BTreeMap::new(),
+            refreshed: BTreeMap::new(),
         }
     }
 
@@ -591,7 +595,11 @@ impl<'a> Client<'a> {
         }
         let key = format!("{}\0{reference}", source.repo_key());
         let bucket = "github_ref_cache";
-        let cached = self.cached(bucket, &key)?;
+        // A marketplace can name many folders on the same branch. Resolve it once per edit.
+        if refresh {
+            if let Some(head) = self.refreshed.get(&key) { return Ok(head.clone()); }
+        }
+        let cached = if refresh { None } else { self.cached(bucket, &key)? };
         let now = now_ms()? / 1000;
         if !refresh {
             if let Some(cached) = cached.as_ref().filter(|entry| fresh(entry, now, 900)) {
@@ -628,6 +636,7 @@ impl<'a> Client<'a> {
         match result {
             Ok(sha) => {
                 self.record(bucket, &key, &json!({"sha":sha,"checked_at_unix": now}))?;
+                if refresh { self.refreshed.insert(key, sha.clone()); }
                 Ok(sha)
             }
             Err(error) => cached
@@ -899,10 +908,23 @@ impl<'a> Client<'a> {
                 format!("--plugin needs a marketplace repository as owner/repo[@ref], got {spec:?}")
             }
         })?;
-        let commit = self.commit(pm, &source, &source.reference, false)?;
+        let commit = self.commit(pm, &source, &source.reference, true)?;
         let archive = self.archive(&source, &commit)?;
         catalog::select(archive, &source, plugin)
             .map_err(|error| format!("{}/{}: {error}", source.owner, source.repo))
+    }
+
+    pub(super) fn add_package(
+        &mut self,
+        pm: &mut Handle,
+        source: Source,
+        previous: &[Package],
+    ) -> Result<(String, Package), FetchError> {
+        let reference = source.reference.clone();
+        let module = source.module();
+        let old = previous.iter().find(|p| p.module == module);
+        let pkg = self.package(pm, source, &reference, old, old.is_none(), false)?;
+        Ok((reference, pkg))
     }
 
     pub fn package(

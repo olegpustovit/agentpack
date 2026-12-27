@@ -141,23 +141,14 @@ pub(super) fn run(
                 Some(plugin) => remote.catalog_plugin(pm, args[0], plugin)?,
                 None => github::Source::from_spec(args[0])?,
             };
-            let reference = source.reference.clone();
-            let module = source.module();
-            let old = previous.packages.iter().find(|p| p.module == module);
-            let incoming = match remote.package(pm, source, &reference, old, false, false) {
-                Ok(pkg) => vec![(reference, pkg)],
+            let incoming = match remote.add_package(pm, source, &previous.packages) {
+                Ok(entry) => vec![entry],
                 Err(github::FetchError::Marketplace(entries)) if plugin.is_none() => {
                     let mut selected = Vec::with_capacity(entries.len());
                     for (name, source) in entries {
-                        let module = source.module();
-                        let reference = source.reference.clone();
-                        let old = previous.packages.iter().find(|p| p.module == module);
-                        let pkg = remote.package(pm, source, &reference, old, false, false).map_err(
-                            |error| {
-                                format!("plugin {name} of {}: {}", args[0], String::from(error))
-                            },
-                        )?;
-                        selected.push((reference, pkg));
+                        selected.push(remote.add_package(pm, source, &previous.packages).map_err(|error| {
+                            format!("plugin {name} of {}: {}", args[0], String::from(error))
+                        })?);
                     }
                     selected
                 }

@@ -329,22 +329,11 @@ fn prefetch(home: PathBuf, locks: Vec<Value>) {
 }
 
 /// The `pack.lock` `ap add SPEC` writes, resolved in a throwaway folder so no project is touched.
-fn resolve(home: &Path, spec: &str, update: bool) -> Result<Lock, Failure> {
+fn resolve(home: &Path, spec: &str) -> Result<Lock, Failure> {
     let folder = tempfile::tempdir().map_err(|_| FAILED)?;
     let root = checkout::canonical(folder.path()).map_err(|_| FAILED)?;
-    let edit = |action: &str, spec: &str| {
-        definition::edit_dependency(home, &root, &root, action, spec)
-            .map_err(|failure| if spec.starts_with(LIBRARY) { UNREPLICATED } else { failure })
-    };
-    edit("add", spec)?;
-    let lock = read_lock(&root)?;
-    if !update {
-        return Ok(lock);
-    }
-    // `add` may answer a branch from cached metadata; `update` asks GitHub again.
-    for package in lock.packages.iter().filter(|package| package.direct) {
-        edit("update", &package.module)?;
-    }
+    definition::edit_dependency(home, &root, &root, "add", spec)
+        .map_err(|failure| if spec.starts_with(LIBRARY) { UNREPLICATED } else { failure })?;
     read_lock(&root)
 }
 
@@ -405,7 +394,7 @@ fn pin(home: &Path, name: &str, server: &Value) -> Option<Value> {
 }
 
 /// Resolves an item's pins from its spec or server definition. Slow: it asks GitHub or a registry.
-fn pin_item(home: &Path, item: &mut Item, update: bool) -> Result<(), Failure> {
+fn pin_item(home: &Path, item: &mut Item) -> Result<(), Failure> {
     if item.spec.is_empty() {
         // An unreachable registry keeps the previous pin, and a new server goes without one.
         if let Some(lock) = pin(home, &item.name, &item.server) {
@@ -413,7 +402,7 @@ fn pin_item(home: &Path, item: &mut Item, update: bool) -> Result<(), Failure> {
         }
         return Ok(());
     }
-    let lock = resolve(home, &item.spec, update)?;
+    let lock = resolve(home, &item.spec)?;
     let direct: Vec<_> = lock
         .packages
         .iter()
@@ -790,7 +779,7 @@ fn prepare_create(g: &mut Gateway, request: &mut Request, call: &Call) -> Result
                 Err(message) => return Ok(crate::gateway::error(400, &message)),
             }
         }
-        pin_item(home, &mut item, false)?;
+        pin_item(home, &mut item)?;
         transaction(db, true, |db| {
             if load(db, &email)?.iter().any(|other| item.duplicates(other)) {
                 return Err(DUPLICATE);
@@ -855,7 +844,7 @@ fn prepare_update(g: &mut Gateway, request: &mut Request, call: &Call) -> Result
     }
     Ok(Box::new(move |db, home| {
         if input.update {
-            pin_item(home, &mut pinned, true)?;
+            pin_item(home, &mut pinned)?;
         }
         let item = transaction(db, true, |db| {
             // Another request may have changed the item while this one resolved.
