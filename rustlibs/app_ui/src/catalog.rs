@@ -52,6 +52,8 @@ struct LiveEntry {
 #[derive(Default)]
 pub(crate) struct Search {
     find: String,
+    field: Option<i64>,
+    variables: String,
     /// Lowercase trimmed `find`, reused in place across keystrokes.
     folded: String,
     source: Option<Box<str>>,
@@ -122,18 +124,27 @@ impl Search {
 
     fn set(&mut self, text: &str) {
         self.find.clear();
-        self.find.push_str(text);
+        self.variables.clear();
+        let command = strip_assignments(text, &mut self.variables);
+        if !self.variables.is_empty() {
+            for name in self.variables.split(", ") {
+                self.find.push_str(name);
+                self.find.push_str("=… ");
+            }
+            if command.is_empty() && !text.ends_with(char::is_whitespace) { self.find.pop(); }
+        }
+        self.find.push_str(command);
         self.folded.clear();
-        let trimmed = self.find.trim();
+        let trimmed = command.trim();
         for c in trimmed.chars() {
             self.folded.extend(c.to_lowercase());
         }
         self.name = None;
-        self.source = source_path(&self.find).map(source_spec);
+        self.source = source_path(command).map(source_spec);
         self.pasted = self
             .source
             .is_none()
-            .then(|| pasted_server(&self.find))
+            .then(|| pasted_server(command))
             .flatten()
             .map(|server| CatalogItem {
                 server: Some(server),
@@ -143,7 +154,7 @@ impl Search {
         self.live.clear();
         self.live_loading = false;
         self.live_failed = false;
-        self.at = (self.source.is_none()
+        self.at = (self.variables.is_empty() && self.source.is_none()
             && self.pasted.is_none()
             && trimmed.chars().count() >= LIVE_MIN_CHARS)
             .then(|| Instant::now() + SETTLE);
@@ -276,6 +287,9 @@ impl Search {
         ui.row(
             Node::row().w(Size::Grow).padding(Edges::ZERO.t(S[2])),
             |ui| {
+                // The native editor paints an edit before returning it. Mask assignments even on the paste frame.
+                let secure = ui.routed_input(self.field).is_ok_and(|input| input.events().any(|e|
+                    matches!(e.kind, pxui::Event::PASTE | pxui::Event::TEXT_INPUT | pxui::Event::TEXT_EDITING) && (pxui::event_text(e).contains('=') || !self.variables.is_empty())));
                 let search = kit::field(
                     ui,
                     "catalog-search",
@@ -284,15 +298,17 @@ impl Search {
                         name: "Add a package or MCP server",
                         placeholder: "Add a package or MCP server",
                         literal: true,
-                        near: true,
+                        secure,
                         h: Some(*kit::ROW_LIST),
                         grab: self.focus,
                         ..Default::default()
                     },
                 );
+                self.field = Some(search.handle.box_key);
                 self.focus = false;
                 if let Some(text) = search.changed {
                     self.set(&text);
+                    if secure { ui.request_frame(); }
                 }
                 if search.focused
                     && !self.find.is_empty()
@@ -323,7 +339,7 @@ impl Search {
             }
         }
         let mut pressed = None;
-        if !self.folded.is_empty() {
+        if !self.folded.is_empty() || !self.variables.is_empty() {
             self.results(ui, write, install, taken, &mut pressed);
         }
         let redraw = pressed.is_some() || self.asks.len() > queued;
@@ -339,6 +355,9 @@ impl Search {
         taken: impl Fn(&CatalogItem) -> bool,
         pressed: &mut Option<Found>,
     ) {
+        if !self.variables.is_empty() {
+            ui.label(&text!("Values for {} weren’t saved. Set them in Vault and link the secret with the server’s credential in agentpack.toml.", self.variables), META.grow().wrap());
+        }
         let mut refused = None;
         let mut renamed = None;
         if let Some(item) = self.pasted.as_ref().filter(|_| write) {
@@ -757,7 +776,8 @@ pub(crate) fn pasted_server(input: &str) -> Option<ServerSpec> {
         .split([':', '@'])
         .next()?
         .trim_start_matches("www.")
-        .trim_start_matches("mcp.");
+        .trim_start_matches("mcp.")
+        .trim_start_matches("api.");
     let name = server_name(site.split('.').next()?);
     (!name.is_empty()).then(|| ServerSpec::remote(name, url.into()))
 }
@@ -818,6 +838,21 @@ fn source_spec(path: &str) -> Box<str> {
     text!("github.com/{path}").into()
 }
 
+/// Keep variable names only. An unfinished quoted assignment must never become a registry query.
+fn strip_assignments<'a>(input: &'a str, names: &mut String) -> &'a str {
+    let mut rest = input.trim_start();
+    if let Some(after) = rest.strip_prefix("env").filter(|s| s.starts_with(char::is_whitespace)) {
+        rest = after.trim_start();
+    }
+    while let Some((name, value)) = rest.split_once('=') {
+        if name.is_empty() || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') { break; }
+        if !names.is_empty() { names.push_str(", "); }
+        names.push_str(name);
+        rest = next_word(value, None).unwrap_or_default();
+    }
+    if names.is_empty() { input } else { rest }
+}
+
 /// A pasted launcher line is a server, named for the package it runs.
 fn pasted_command(input: &str) -> Option<ServerSpec> {
     let mut words = words(input)?.into_iter();
@@ -826,6 +861,7 @@ fn pasted_command(input: &str) -> Option<ServerSpec> {
         &*command,
         "npx"
             | "bunx"
+            | "uv"
             | "uvx"
             | "docker"
             | "node"
@@ -836,7 +872,7 @@ fn pasted_command(input: &str) -> Option<ServerSpec> {
             | "pnpm"
             | "yarn"
             | "bun"
-    ) {
+    ) && !command.starts_with('/') && !command.starts_with("./") && !command.starts_with("~/") {
         return None;
     }
     let args: Vec<Box<str>> = words.collect();
@@ -853,30 +889,31 @@ fn pasted_command(input: &str) -> Option<ServerSpec> {
     })
 }
 
-/// Splits on spaces outside quotes; none when a quote is left open.
-fn words(input: &str) -> Option<Vec<Box<str>>> {
-    let (mut words, mut word, mut quote, mut started) = (Vec::new(), String::new(), None, false);
-    for c in input.chars() {
-        match quote {
-            Some(open) if c == open => quote = None,
-            Some(_) => word.push(c),
-            None if c == '"' || c == '\'' => (quote, started) = (Some(c), true),
-            None if c.is_whitespace() => {
-                if started {
-                    words.push(std::mem::take(&mut word).into_boxed_str());
-                }
-                started = false;
-            }
-            None => {
-                word.push(c);
-                started = true;
-            }
-        }
+/// Split one shell word. Skip over assignment values without copying them.
+fn next_word<'a>(input: &'a str, mut out: Option<&mut String>) -> Option<&'a str> {
+    let mut quote = None;
+    let mut chars = input.char_indices();
+    while let Some((i, c)) = chars.next() {
+        let c = match quote {
+            Some(open) if c == open => { quote = None; continue; }
+            _ if out.is_none() && c == '\\' && quote != Some('\'') => chars.next()?.1,
+            None if c == '"' || c == '\'' => { quote = Some(c); continue; }
+            None if c.is_whitespace() => return Some(input[i..].trim_start()),
+            _ => c,
+        };
+        if let Some(word) = &mut out { word.push(c); }
     }
-    if started {
+    quote.is_none().then_some("")
+}
+
+fn words(mut input: &str) -> Option<Vec<Box<str>>> {
+    let mut words = Vec::new();
+    while !input.is_empty() {
+        let mut word = String::new();
+        input = next_word(input, Some(&mut word))?;
         words.push(word.into_boxed_str());
     }
-    quote.is_none().then_some(words)
+    Some(words)
 }
 
 #[test]
@@ -1086,4 +1123,26 @@ fn catalog_popup_keeps_typing_in_the_field() {
         testing::frame(&mut ui, &[Event { kind: Event::TEXT_INPUT, text: pxui::Str::from(letter), ..Default::default() }], &mut draw);
     }
     assert_eq!(value, "aqu");
+}
+
+#[test]
+fn catalog_paste_discards_environment_values_before_display_and_install() {
+    use pxui::{doc, testing, Event};
+    let mut search = Search::default();
+    search.seed("", true);
+    let mut draw = |ui: &mut Ui| { search.draw(ui, true, "", |_| false); };
+    let mut ui = doc::frames(2, &mut draw);
+    let paste = Event { kind: Event::PASTE, text: pxui::Str::from("env KEY=hidden TOKEN='hidden value' uv run server.py"), ..Default::default() };
+    for events in [&[paste][..], &[]] {
+        testing::frame(&mut ui, events, &mut draw);
+        if !events.is_empty() { assert!(ui.secure_text_input()); }
+        assert!(ui.a11y_nodes().iter().all(|node| !ui.a11y_name_of(node).contains("hidden") && !ui.a11y_value_of(node).unwrap_or_default().contains("hidden")));
+    }
+    assert!(testing::find(&ui, pxui::Role::Label, "Values for KEY, TOKEN weren’t saved. Set them in Vault and link the secret with the server’s credential in agentpack.toml.").is_some());
+    assert_eq!(search.find, "KEY=… TOKEN=… uv run server.py");
+    assert_eq!(search.variables, "KEY, TOKEN");
+    assert!(search.at.is_none());
+    assert!(matches!(search.pick(Found::Pasted), Some(Pick::Server(server)) if server == ServerSpec {
+        name: "server".into(), command: Some("uv".into()), args: Some(vec!["run".into(), "server.py".into()]), ..Default::default()
+    }));
 }
