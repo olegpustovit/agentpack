@@ -487,6 +487,19 @@ impl Constraints {
     }
 }
 
+pub(super) fn update_source(module: &str, value: &Value) -> Option<github::Source> {
+    if !module.starts_with("github.com/") || value.is_null() || value["table"]["tag"].is_string() {
+        return None;
+    }
+    let mut source = github::Source::from_spec(module).ok()?;
+    let pins = Constraints::parse(module, value, Some(&source)).ok()?;
+    if !pins.versions.is_empty() {
+        return None;
+    }
+    source.reference = [pins.branch, pins.tag].into_iter().find(|s| !s.is_empty()).unwrap_or_else(|| "HEAD".into());
+    Some(source)
+}
+
 struct Dependency {
     source: Option<github::Source>,
     pins: Constraints,

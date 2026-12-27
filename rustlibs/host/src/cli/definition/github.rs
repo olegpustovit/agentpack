@@ -1,5 +1,6 @@
 mod catalog;
 mod git;
+pub(crate) mod latest;
 
 use super::{
     Handle, MANIFEST, Path, Value, base, decode_manifest, env, fs, io, io_detail, libraries,

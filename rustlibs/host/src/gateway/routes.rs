@@ -136,6 +136,7 @@ static ROUTES: &[Route] = &[
     route!("POST /api/projects/artifacts/put-back", Serve(projects::artifacts::moves::put_back), peer: Write, timeout: Long),
     route!("POST /api/library/packages", Serve(projects::save_package), peer: Write, timeout: Timeout::Minute),
     route!("GET /api/projects/mcp-command", Serve(projects::mcp_command), policy: Owner, peer: Write, no_etag: true),
+    route!("POST /api/packages/latest", Stream(projects::package_latest), peer: Read, timeout: Timeout::Slow),
     route!("GET /api/packages", Serve(projects::packages), peer: Read),
     route!("POST /api/packages", Stream(projects::package_edit::install), peer: Write),
     route!("DELETE /api/packages", Serve(projects::package_edit::remove), peer: Write),
