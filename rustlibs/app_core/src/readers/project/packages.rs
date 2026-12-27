@@ -8,6 +8,7 @@ use ureq::http::Method;
 #[derive(Serialize, Clone, Default, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Package {
+    pub kind: Box<str>,
     pub name: Box<str>,
     pub module: Box<str>,
     pub commit: Box<str>,

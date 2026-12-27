@@ -85,3 +85,5 @@ Buttons have three levels: ink fill (primary), 2px edge, plain word.
 - **Loading:** `RowSkeleton` and `Spinner` draw the progress line.
 
 Project packages and inherited packages precede Apps and Environment. Keep refresh feedback in the section heading at a fixed height. Hide inherited packages after a successful empty read.
+
+Package rows share a flexible name column, 140 points for a commit or login, 76 for state, and 28 for ⋯, with 12-point gaps. Rows are 48 points high. Stack narrow headings and move the commit to the second line. On phones use 64-point rows and 44-point controls.

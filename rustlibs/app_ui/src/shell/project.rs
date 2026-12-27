@@ -350,6 +350,7 @@ impl ProjectPage {
 
     fn apply_part(&mut self, data: ProjectData) {
         match data {
+            ProjectData::Row(row) if self.packages.installing() => self.packages.held = Some(row),
             ProjectData::Row(row) => self.details.row = row,
             ProjectData::Apps(apps) => self.details.apps = Some(apps),
             ProjectData::Vault(vault) => self.details.vault = vault,
@@ -405,12 +406,15 @@ impl ProjectPage {
 
                 Reply::Artifact(reply) => self.artifacts.replace(reply),
                 Reply::Package(PackageReply::Installed(result)) => {
-                    match &result {
-                        Ok(Some(row)) => self.details.row = Some(row.clone()),
-                        Ok(None) => self.reload = true,
-                        Err(_) => {}
+                    let held = self.packages.held.take();
+                    self.reload |= matches!(result, Ok(None)) && held.is_none();
+                    match result {
+                        Ok(Some(row)) => { self.details.row = Some(row); self.packages.installed(None); }
+                        other => {
+                            if let Some(row) = held { self.details.row = row; }
+                            self.packages.installed(other.err());
+                        }
                     }
-                    self.packages.installed(result.err());
                     return;
                 }
                 Reply::Package(PackageReply::Project(row)) => {
