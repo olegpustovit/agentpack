@@ -4,16 +4,18 @@ Install the standalone Agentpack CLI on macOS, Linux or Windows.
 
 ## Installer scripts
 
-On Apple Silicon Macs or Linux, download, checksum-verify, and install the latest binary with:
+These commands install the standalone 0.16.0-dev.1 candidate. If your gateway service still runs `ap`, use a separate `AGENTPACK_INSTALL_DIR` until you move the service to Autocode. Keep the combined executable, its libraries and a backup of the gateway home for rollback.
+
+On Apple Silicon Macs or Linux, download, checksum-verify, and install the standalone candidate with this command.
 
 ```sh
-curl --proto '=https' --tlsv1.2 -LsSf https://github.com/olegpustovit/agentpack/releases/latest/download/agentpack-installer.sh | sh
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/olegpustovit/agentpack/releases/download/v0.16.0-dev.1/agentpack-installer.sh | sh
 ```
 
 On Windows PowerShell:
 
 ```powershell
-irm https://github.com/olegpustovit/agentpack/releases/latest/download/agentpack-installer.ps1 | iex
+irm https://github.com/olegpustovit/agentpack/releases/download/v0.16.0-dev.1/agentpack-installer.ps1 | iex
 ```
 
 Both installers write the executable and pinned libraries to `$HOME/.local/bin` by default and
@@ -26,7 +28,7 @@ The canonical command is `agentpack`. `ap` is its short alias.
 
 Product releases ship CLI archives for Linux amd64, Linux arm64, macOS arm64, and Windows amd64. SHA-256 digests are in `checksums.txt`.
 
-Pick a specific version from the [releases page](https://github.com/olegpustovit/agentpack/releases) if you don't want `latest`.
+Pick a specific version from the [releases page](https://github.com/olegpustovit/agentpack/releases) for earlier versions.
 
 ## From source
 

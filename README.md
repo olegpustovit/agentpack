@@ -6,16 +6,18 @@ Pin skills, plugins, and MCP servers for your coding agents. Agentpack stages th
 
 ### Command line
 
+These commands install the standalone 0.16.0-dev.1 candidate. If your gateway service still runs `ap`, use a separate `AGENTPACK_INSTALL_DIR` until you move the service to Autocode. Keep the combined executable, its libraries and a backup of the gateway home for rollback.
+
 **macOS and Linux**
 
 ```sh
-curl --proto '=https' --tlsv1.2 -LsSf https://github.com/olegpustovit/agentpack/releases/latest/download/agentpack-installer.sh | sh
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/olegpustovit/agentpack/releases/download/v0.16.0-dev.1/agentpack-installer.sh | sh
 ```
 
 **Windows PowerShell**
 
 ```powershell
-irm https://github.com/olegpustovit/agentpack/releases/latest/download/agentpack-installer.ps1 | iex
+irm https://github.com/olegpustovit/agentpack/releases/download/v0.16.0-dev.1/agentpack-installer.ps1 | iex
 ```
 
 The scripts install the CLI under `~/.local/bin`. Add that directory to your PATH. `agentpack` is the canonical command and `ap` is its short alias. See the [installation guide](docs/src/getting-started/installation.md) for platform details and pinned releases.
