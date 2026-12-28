@@ -3,6 +3,23 @@
 The budgets are in [AGENTS.md](../../AGENTS.md). The release workflow checks them on Linux ARM64.
 Older measurements are in the Git history of this file.
 
+## Managed staging fixture on macOS ARM64 (2026-12-28)
+
+Two debug-profile runs at Agentpack `3a040f7f` measured the first verified managed
+staging at 166.253 and 333.875 ms. The median of five warm preparations in each
+run was 1.218 and 3.242 ms, respectively. The fixture uses one pinned package,
+authored guidance, a hook and MCP definitions. The Linux ARM64 release benchmark
+below uses a different workload and still needs to run for release qualification.
+
+From `rustlibs/`, build the matching PM library with `cargo build --locked -p ap_pm`.
+Run the fixture with the `autocode` feature on macOS.
+
+```sh
+AGENTPACK_RUST_PM="$PWD/target/debug/libap_pm.dylib" \
+  cargo test --locked -p ap-host --lib --features autocode \
+  managed_staging_reuses_a_verified_snapshot_and_keeps_its_lease -- --nocapture
+```
+
 ## Pre-split baseline (2026-12-28)
 
 Agentpack `5ba149a4` with pxui `e061d76`, built natively in release mode with
