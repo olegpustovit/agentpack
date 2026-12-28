@@ -1,4 +1,8 @@
 pub mod upgrade;
+#[cfg(feature = "autocode")]
+mod jcode_pin;
+#[cfg(feature = "autocode")]
+pub use jcode_pin::jcode_pin_sha256;
 
 mod db_borrowed;
 
@@ -387,9 +391,20 @@ pub fn open_test_lib(path: &Path, expected_name: &str) -> Result<VerifiedLibrary
 }
 
 pub fn load_pinned(name: &str) -> Result<VerifiedLibrary, String> {
-    if let Some(home) = agentpack_home() {
+    let (root, pin, upgraded) =
+        selected_pin(name, agentpack_home(), crate::install_roots, read_manifest)?;
+    open_pin(&root, &pin, upgraded)
+}
+
+fn selected_pin(
+    name: &str,
+    home: Option<PathBuf>,
+    roots: impl FnOnce() -> io::Result<Vec<PathBuf>>,
+    mut read: impl FnMut(&Path) -> io::Result<Value>,
+) -> Result<(PathBuf, Pin, bool), String> {
+    if let Some(home) = home {
         let lock = home.join(LIBRARY_LOCK);
-        match read_manifest(&lock) {
+        match read(&lock) {
             Ok(value) => {
                 let manifest = if name == "pm" {
                     has_pm_pin(&value).then_some(&value)
@@ -399,19 +414,19 @@ pub fn load_pinned(name: &str) -> Result<VerifiedLibrary, String> {
                 if let Some(manifest) = manifest {
                     let pin = upgrade_pin(manifest, name)
                         .map_err(|error| format!("{}: {error}", lock.display()))?;
-                    return open_pin(&home, &pin, true);
+                    return Ok((home, pin, true));
                 }
             }
             Err(error) if root_missing(&lock) && error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(format!("{}: {error}", lock.display())),
         }
     }
-    for root in crate::install_roots().map_err(|error| error.to_string())? {
+    for root in roots().map_err(|error| error.to_string())? {
         let manifest = root.join(PRODUCT_MANIFEST);
-        match read_pins(&manifest) {
+        match read(&manifest).and_then(|value| manifest_pins(&value)) {
             Ok(pins) => {
-                if let Some(pin) = pins.iter().find(|pin| pin.name == name) {
-                    return open_pin(&root, pin, false);
+                if let Some(pin) = pins.into_iter().find(|pin| pin.name == name) {
+                    return Ok((root, pin, false));
                 }
             }
             Err(error) if root_missing(&manifest) && error.kind() == io::ErrorKind::NotFound => {}

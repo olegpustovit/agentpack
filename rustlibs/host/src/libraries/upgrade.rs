@@ -1,14 +1,15 @@
 use super::{
     agentpack_home, open_pin, open_verified, read_manifest, release_target, root_missing,
-    upgrade_pin, Pin, LIBRARY_DIR, LIBRARY_LOCK,
+    upgrade_pin, Pin, VerifiedLibrary, JCODE, LIBRARY_DIR, LIBRARY_LOCK,
 };
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::Path;
 
+#[cfg(all(test, feature = "autocode"))]
+mod tests;
 mod transport;
 use transport::ReleaseClient;
 
@@ -17,6 +18,26 @@ const MANIFEST_LIMIT: u64 = 64 << 10;
 const LIBRARY_LIMIT: u64 = 32 << 20;
 
 pub fn run(args: &[OsString]) -> Result<(), String> {
+    run_upgrade(
+        args,
+        None::<fn(&VerifiedLibrary, &str) -> Result<(), String>>,
+    )
+}
+
+/// Probe the verified jcode candidate and return the exclusive turn admission guard.
+/// The guard stays held through durable pin publication. Other libraries skip the probe.
+#[cfg(feature = "autocode")]
+pub fn run_with_jcode_probe<G>(
+    args: &[OsString],
+    probe: impl FnOnce(&VerifiedLibrary, &str) -> Result<G, String>,
+) -> Result<(), String> {
+    run_upgrade(args, Some(probe))
+}
+
+fn run_upgrade<G>(
+    args: &[OsString],
+    probe: Option<impl FnOnce(&VerifiedLibrary, &str) -> Result<G, String>>,
+) -> Result<(), String> {
     let usage = if cfg!(feature = "autocode") {
         "usage: autocode lib upgrade LIBRARY VERSION"
     } else {
@@ -35,7 +56,9 @@ pub fn run(args: &[OsString]) -> Result<(), String> {
         #[cfg(feature = "autocode")]
         "secrets" | "codemode" => name.to_owned(),
         #[cfg(feature = "autocode")]
-        "harness_jcode" => "harness%2Fjcode".to_owned(),
+        JCODE if probe.is_some() => "harness%2Fjcode".to_owned(),
+        #[cfg(feature = "autocode")]
+        JCODE => return Err("jcode upgrade requires an Autocode engine probe".into()),
         "harness_agy" | "harness_omp" | "harness_grok" | "harness_cursor" | "harness_claude"
         | "harness_opencode" | "harness_codex" => {
             format!("harness%2F{}", &name[8..])
@@ -62,13 +85,12 @@ pub fn run(args: &[OsString]) -> Result<(), String> {
         std::env::consts::DLL_SUFFIX
     );
     // Go escapes the slash-separated release tag as one path segment.
-    let releases = if cfg!(feature = "autocode")
-        && matches!(name, "db" | "secrets" | "codemode" | "harness_jcode")
-    {
-        "https://github.com/olegpustovit/autocode/releases/download/"
-    } else {
-        RELEASES
-    };
+    let releases =
+        if cfg!(feature = "autocode") && matches!(name, "db" | "secrets" | "codemode" | JCODE) {
+            "https://github.com/olegpustovit/autocode/releases/download/"
+        } else {
+            RELEASES
+        };
     let release = format!("{releases}lib%2F{component}%2Fv{version}/");
     let client = ReleaseClient::new()?;
     let data = client.fetch(&release, "release-manifest.json", MANIFEST_LIMIT)?;
@@ -87,23 +109,21 @@ pub fn run(args: &[OsString]) -> Result<(), String> {
         &pin,
         &manifest,
         &client.fetch(&release, &asset, LIBRARY_LIMIT)?,
+        probe,
     )?;
     println!("Installed libap_{name} {version} for new processes");
     Ok(())
 }
 
-fn install(
+fn install<G>(
     home: &Path,
     filename: &str,
     pin: &Pin,
     manifest: &Value,
     bytes: &[u8],
+    probe: Option<impl FnOnce(&VerifiedLibrary, &str) -> Result<G, String>>,
 ) -> Result<(), String> {
-    let digest: String = Sha256::digest(bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    if digest != pin.sha256 {
+    if crate::pack::sha256(bytes) != pin.sha256 {
         return Err(format!(
             "{} release {} library SHA-256 mismatch",
             pin.name, pin.version
@@ -145,6 +165,12 @@ fn install(
     if !matches!(pin.name.as_str(), "pm" | "codemode") {
         library.allocate()?;
     }
+    let _admission = if pin.name == JCODE {
+        let probe = probe.ok_or("jcode upgrade requires an Autocode engine probe")?;
+        Some(probe(&library, &pin.sha256)?)
+    } else {
+        None
+    };
     drop(library);
 
     let lock_path = home.join(LIBRARY_LOCK);
