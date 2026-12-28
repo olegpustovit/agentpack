@@ -4,6 +4,8 @@ use serde_json::{json, Map, Value};
 use std::{
     fs,
     path::{Path, PathBuf},
+    process::Command,
+    time::Duration,
 };
 
 pub(super) fn event_name(name: &str) -> Option<&str> {
@@ -91,7 +93,9 @@ pub(super) fn run(
         let Ok(spec) = Spec::load(&path) else {
             continue;
         };
-        if spec.event != event || !matches(&spec.matcher, &candidates) {
+        if spec.event != event
+            || !compile(&spec.matcher).is_ok_and(|matcher| accepts(&matcher, &candidates))
+        {
             continue;
         }
         match spec.result(stdin, cwd) {
@@ -165,15 +169,120 @@ fn candidate_names(raw: &str) -> Vec<String> {
     names
 }
 
-fn matches(matcher: &str, names: &[String]) -> bool {
+fn compile(matcher: &str) -> std::result::Result<Option<Regex>, regex::Error> {
     let matcher = matcher.trim();
-    matcher.is_empty()
-        || Regex::new(&format!(r"\A(?:{matcher})\z"))
-            .is_ok_and(|matcher| names.iter().any(|name| matcher.is_match(name)))
+    (!matcher.is_empty())
+        .then(|| Regex::new(&format!(r"\A(?:{matcher})\z")))
+        .transpose()
+}
+
+fn accepts(matcher: &Option<Regex>, names: &[String]) -> bool {
+    matcher
+        .as_ref()
+        .is_none_or(|matcher| names.iter().any(|name| matcher.is_match(name)))
 }
 
 fn tool_gate(event: &str) -> bool {
     matches!(event, "PreToolUse" | "PermissionRequest")
+}
+
+/// A checked command plan. Its owner holds the staging lease and authorizes each invocation.
+pub struct ManagedHooks(Vec<(Spec, Option<Regex>, Duration)>);
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ManagedDecision {
+    Allow,
+    Deny,
+    Ask,
+    UpdatedInput,
+}
+
+impl ManagedHooks {
+    pub fn new(bundle: &Path, specs: Vec<Value>) -> std::result::Result<Self, &'static str> {
+        const INVALID: &str = "invalid managed hook plan";
+        let root = bundle.join("hooks/_packages");
+        let mut hooks = Vec::new();
+        for value in specs {
+            if value["target"] != "managed" {
+                return Err(INVALID);
+            }
+            let seconds = match value["handler"]["Command"].get("timeout_secs") {
+                Some(n) => n.as_u64().filter(|n| *n > 0).ok_or(INVALID)?.min(25),
+                None => 25,
+            };
+            let spec: Spec = serde_json::from_value(value).map_err(|_| INVALID)?;
+            let relative = spec.working_dir.strip_prefix(&root).map_err(|_| INVALID)?;
+            if !root.is_absolute()
+                || relative.file_name().is_none_or(|name| name != "package")
+                || relative
+                    .components()
+                    .any(|c| !matches!(c, std::path::Component::Normal(_)))
+                || !matches!(&spec.handler, super::spec::Handler::Command {command, ..} if !command.trim().is_empty())
+                || !matches!(
+                    spec.event.as_str(),
+                    "UserPromptSubmit"
+                        | "Stop"
+                        | "PreToolUse"
+                        | "PostToolUse"
+                        | "PostToolUseFailure"
+                )
+            {
+                return Err("unsupported managed hook");
+            }
+            let matcher = compile(&spec.matcher).map_err(|_| INVALID)?;
+            if matcher.is_some() && matches!(spec.event.as_str(), "UserPromptSubmit" | "Stop") {
+                return Err("unsupported managed lifecycle matcher");
+            }
+            hooks.push((spec, matcher, Duration::from_secs(seconds)));
+        }
+        Ok(Self(hooks))
+    }
+
+    /// The caller sets workspace and stdin. Only plugin roots are in the command environment.
+    pub fn run(
+        &self,
+        event: &str,
+        tool: &str,
+        mut run: impl FnMut(Command, Duration) -> std::result::Result<(i32, Vec<u8>), &'static str>,
+    ) -> std::result::Result<ManagedDecision, &'static str> {
+        let names = candidate_names(tool);
+        let mut merged = Result::default();
+        for (spec, matcher, timeout) in &self.0 {
+            if spec.event != event || !accepts(matcher, &names) {
+                continue;
+            }
+            let (_, command) = spec.process(true).map_err(|_| "invalid managed hook")?;
+            let (code, stdout) = run(command, *timeout)?;
+            match code {
+                2 => return Ok(ManagedDecision::Deny),
+                0 if stdout.trim_ascii().is_empty() => continue,
+                0 => (),
+                _ => return Err("managed hook command failed"),
+            }
+            let value = extract(&stdout).map_err(|_| "invalid managed hook output")?;
+            if !value.is_object() || value.get("hookSpecificOutput").is_some() {
+                return Err("unsupported managed hook output");
+            }
+            let mut result = Result::normalize(value);
+            if result.decision == "deny" {
+                return Ok(ManagedDecision::Deny);
+            }
+            if !result.updated_tool_output.is_null() || !result.additional_context.is_empty() {
+                return Err("unsupported managed hook output");
+            }
+            // The gateway consumes decisions only. Avoid retaining arbitrary command text.
+            result.metadata.clear();
+            result.message.clear();
+            merged.merge(result);
+        }
+        Ok(if merged.decision == "ask" {
+            ManagedDecision::Ask
+        } else if !merged.updated_input.is_null() {
+            ManagedDecision::UpdatedInput
+        } else {
+            ManagedDecision::Allow
+        })
+    }
 }
 
 pub(super) fn extract(bytes: &[u8]) -> std::result::Result<Value, String> {
@@ -408,5 +517,68 @@ fn nonempty(text: String) -> Value {
         Value::Null
     } else {
         json!(text)
+    }
+}
+
+#[test]
+fn managed_hooks_use_staged_order_aliases_and_fail_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("hooks/_packages/fixture/package");
+    let spec = |name: &str| {
+        json!({
+            "target":"managed", "event":"PreToolUse", "matcher":"Bash", "working_dir":root,
+            "handler":{"Command":{"command":name, "args":["${PLUGIN_ROOT}"], "timeout_secs":3}}
+        })
+    };
+    let hooks = ManagedHooks::new(
+        dir.path(),
+        vec![spec("first"), spec("second"), spec("third")],
+    )
+    .unwrap();
+    let mut order = Vec::new();
+    assert_eq!(
+        hooks.run("PreToolUse", "Shell", |cmd, limit| {
+            order.push(cmd.get_program().to_owned());
+            assert_eq!(cmd.get_args().next(), Some(root.as_os_str()));
+            assert_eq!(limit, Duration::from_secs(3));
+            assert_eq!(cmd.get_envs().count(), 4);
+            Ok((
+                if order.len() == 2 { 2 } else { 0 },
+                br#"{"decision":"ask"}"#.to_vec(),
+            ))
+        }),
+        Ok(ManagedDecision::Deny)
+    );
+    assert_eq!(order, ["first", "second"]);
+    assert_eq!(
+        hooks.run("PreToolUse", "Read", |_, _| unreachable!()),
+        Ok(ManagedDecision::Allow)
+    );
+    assert_eq!(
+        hooks.run("PreToolUse", "Bash", |_, _| Err("cancelled")),
+        Err("cancelled")
+    );
+    for (out, expected) in [
+        ("", ManagedDecision::Allow),
+        (r#"{"permission":"ask"}"#, ManagedDecision::Ask),
+        (r#"{"updatedInput":{}}"#, ManagedDecision::UpdatedInput),
+        (r#"{"continue":false}"#, ManagedDecision::Deny),
+    ] {
+        assert_eq!(
+            hooks.run("PreToolUse", "Bash", |_, _| Ok((0, out.into()))),
+            Ok(expected)
+        );
+    }
+    for (key, value) in [
+        ("handler", json!({"Prompt":{}})),
+        ("handler", json!({"Agent":{}})),
+        ("handler", json!({"Http":{}})),
+        ("event", json!("SessionEnd")),
+        ("working_dir", json!("/tmp")),
+        ("matcher", json!("[")),
+    ] {
+        let mut bad = spec("invalid");
+        bad[key] = value;
+        assert!(ManagedHooks::new(dir.path(), vec![bad]).is_err());
     }
 }

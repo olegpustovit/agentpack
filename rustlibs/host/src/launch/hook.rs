@@ -1,6 +1,8 @@
 mod dispatch;
 mod spec;
 
+pub use dispatch::{ManagedDecision, ManagedHooks};
+
 use serde_json::{json, Map, Value};
 use spec::Spec;
 use std::{

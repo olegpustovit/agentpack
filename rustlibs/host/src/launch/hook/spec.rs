@@ -14,7 +14,7 @@ use std::{
 pub(super) struct Spec {
     pub event: String,
     pub matcher: String,
-    working_dir: PathBuf,
+    pub working_dir: PathBuf,
     pub handler: Handler,
 }
 
@@ -73,7 +73,7 @@ impl Spec {
         serde_json::from_slice(&data).map_err(|error| format!("parse hook execution spec: {error}"))
     }
 
-    pub fn command(&self, input: &[u8], cwd: Option<&Path>) -> Result<Output, String> {
+    pub fn process(&self, managed: bool) -> Result<(&str, Command), String> {
         let Handler::Command { command, args } = &self.handler else {
             return Err("command executor received non-command hook".into());
         };
@@ -109,6 +109,9 @@ impl Spec {
             };
             process
         };
+        if managed {
+            process.env_clear();
+        }
         for name in [
             "CLAUDE_PLUGIN_ROOT",
             "CURSOR_PLUGIN_ROOT",
@@ -117,6 +120,11 @@ impl Spec {
         ] {
             process.env(name, &self.working_dir);
         }
+        Ok((command, process))
+    }
+
+    pub fn command(&self, input: &[u8], cwd: Option<&Path>) -> Result<Output, String> {
+        let (command, mut process) = self.process(false)?;
         if let Some(cwd) = cwd {
             process.current_dir(cwd);
         }
