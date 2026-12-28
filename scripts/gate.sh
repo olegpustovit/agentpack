@@ -7,7 +7,7 @@ dir=$(git rev-parse --path-format=absolute --git-common-dir)/ap-gate
 clean() {
     git update-index -q --refresh >/dev/null 2>&1 || true
     git diff-index --quiet HEAD -- &&
-        [ -z "$(git ls-files --others --exclude-standard -- rustlibs scripts testdata ui .githooks Makefile)" ]
+        [ -z "$(git ls-files --others --exclude-standard -- rustlibs scripts testdata .github .githooks Makefile)" ]
 }
 case ${1:-} in
 check)

@@ -1,9 +1,7 @@
 using System;
-using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
-using System.Net;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
@@ -19,22 +17,9 @@ public static class LauncherFixture
                 return TestInterrupt(args[1], uint.Parse(args[2]));
             if (Array.IndexOf(args, "--fixture-console-child") >= 0)
                 return AwaitInterrupt();
-            if (args.Length == 2 && args[0] == "--fixture-worker")
-                return TestWorker(args[1]);
-            if (args.Length == 2 && args[0] == "--fixture-tree")
-                return ProcessTree(args[1]);
-            if (args.Length == 1 && args[0] == "--fixture-leaf")
-            {
-                Thread.Sleep(FixtureTimeout);
-                return 99;
-            }
-            if (args.Length == 1 && args[0] == "acp")
-                return Agent();
         }
         catch (Exception error)
         {
-            if (args.Length == 1 && args[0] == "acp")
-                Publish("agent-fixture-error", error.ToString());
             Console.Error.WriteLine(error);
             return 98;
         }
@@ -163,8 +148,6 @@ public static class LauncherFixture
         var deadline = Stopwatch.StartNew();
         while (!File.Exists(path))
         {
-            if (File.Exists("agent-fixture-error"))
-                throw new Exception(File.ReadAllText("agent-fixture-error"));
             if (owner != null && owner.HasExited)
                 throw new Exception(path + ": fixture process exited " + ExitCode(owner));
             if (deadline.ElapsedMilliseconds >= FixtureTimeout) throw new TimeoutException(path);
@@ -201,125 +184,5 @@ public static class LauncherFixture
         // Force .NET to keep an OS handle before a signal or a job can end the process.
         if (process.Handle == IntPtr.Zero || process.HasExited)
             throw new Exception("PID " + process.Id + " exited prematurely");
-    }
-
-    private static int ProcessTree(string name)
-    {
-        using (var leaf = Process.Start(new ProcessStartInfo(Exe, "--fixture-leaf") { UseShellExecute = false }))
-        {
-            Publish(name, Process.GetCurrentProcess().Id + "," + leaf.Id);
-            Thread.Sleep(FixtureTimeout);
-            Kill(leaf);
-        }
-        return 99;
-    }
-
-    private static Process[] OpenTree(string name, Process worker)
-    {
-        string[] pids = WaitForFile(name, worker).Split(',');
-        var processes = Array.ConvertAll(pids, pid => Process.GetProcessById(int.Parse(pid)));
-        foreach (Process process in processes)
-            PinProcess(process);
-        return processes;
-    }
-
-    private static int TestWorker(string host)
-    {
-        // Process creates its stdin writer from Console.InputEncoding. The worker expects JSON without a BOM.
-        Console.InputEncoding = new UTF8Encoding(false);
-        var start = new ProcessStartInfo(host, "session-worker") {
-            UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true
-        };
-        start.EnvironmentVariables["OPENCODE_PATH"] = Exe;
-        var directory = Environment.CurrentDirectory;
-        using (var worker = Process.Start(start))
-        {
-            Process[] release = new Process[0], shutdown = new Process[0];
-            try
-            {
-                var spec = Json.Serialize(new {
-                    program = Exe, directory = directory, transport = "acp",
-                    session = new { harness = "opencode", directory = directory, definition_root = directory, transport = "acp",
-                        started_by = new { kind = "browser", node = "windows-job-fixture", user = "fixture@example.test", incarnation = "windows-fixture" } }
-                });
-                worker.StandardInput.WriteLine(spec);
-                worker.StandardInput.Close();
-                var ready = worker.StandardOutput.ReadLineAsync();
-                if (!ready.Wait(FixtureTimeout) || ready.Result == null || !ready.Result.StartsWith("session-"))
-                    throw new Exception("worker startup: " + (ready.IsCompleted ? ready.Result : "timed out"));
-                string record = Path.Combine(Environment.GetEnvironmentVariable("AGENTPACK_HOME"), "network", "sessions", ready.Result, "worker.json");
-                var endpoint = Json.Deserialize<Dictionary<string, object>>(File.ReadAllText(record));
-                release = OpenTree("release-tree", worker);
-                shutdown = OpenTree("shutdown-tree", worker);
-                Publish("release-now", "");
-                WaitForFile("release-ack", worker);
-                foreach (var process in release) ExpectExit(process, null);
-                foreach (var process in shutdown)
-                    if (process.HasExited) throw new Exception("release killed an unrelated terminal");
-                var request = (HttpWebRequest)WebRequest.Create("http://" + endpoint["address"] + "/stop");
-                request.Proxy = null;
-                request.Method = "POST";
-                request.ContentLength = 0;
-                request.Timeout = FixtureTimeout;
-                request.Headers["Authorization"] = "Bearer " + endpoint["secret"];
-                using (request.GetResponse()) { }
-                ExpectExit(worker, 0);
-                foreach (var process in shutdown) ExpectExit(process, null);
-                Console.WriteLine(Json.Serialize(new { released = release.Length, shutdown = shutdown.Length }));
-            }
-            finally
-            {
-                Kill(worker);
-                foreach (var tree in new[] { release, shutdown })
-                    foreach (var process in tree) { Kill(process); process.Dispose(); }
-            }
-        }
-        return 0;
-    }
-
-    private static void Rpc(object frame) { Console.WriteLine(Json.Serialize(frame)); }
-
-    private static StreamReader agentInput;
-
-    private static Dictionary<string, object> ReadFrame()
-    {
-        return Json.Deserialize<Dictionary<string, object>>(agentInput.ReadLine());
-    }
-
-    private static object AcpResult(object id)
-    {
-        while (true)
-        {
-            var frame = ReadFrame();
-            object actual;
-            if (!frame.TryGetValue("id", out actual) || !id.Equals(actual)) continue;
-            if (!frame.ContainsKey("result")) throw new Exception(Json.Serialize(frame));
-            return frame["result"];
-        }
-    }
-
-    private static string CreateTerminal(int id, string name)
-    {
-        Rpc(new { jsonrpc = "2.0", id = id, method = "terminal/create", @params = new {
-            sessionId = "fixture-session", command = Exe, args = new[] { "--fixture-tree", name }
-        } });
-        return (string)((Dictionary<string, object>)AcpResult(id))["terminalId"];
-    }
-
-    private static int Agent()
-    {
-        agentInput = new StreamReader(Console.OpenStandardInput(), new UTF8Encoding(false));
-        var init = ReadFrame();
-        Rpc(new { jsonrpc = "2.0", id = init["id"], result = new { protocolVersion = 1, agentCapabilities = new { }, authMethods = new object[0] } });
-        var session = ReadFrame();
-        Rpc(new { jsonrpc = "2.0", id = session["id"], result = new { sessionId = "fixture-session" } });
-        string release = CreateTerminal(100, "release-tree");
-        CreateTerminal(101, "shutdown-tree");
-        WaitForFile("release-now", null);
-        Rpc(new { jsonrpc = "2.0", id = 102, method = "terminal/release", @params = new { sessionId = "fixture-session", terminalId = release } });
-        AcpResult(102);
-        Publish("release-ack", "");
-        while (agentInput.ReadLine() != null) { }
-        return 0;
     }
 }

@@ -12,7 +12,6 @@
 
 - [Manifest (agentpack.toml)](./concepts/manifest.md)
 - [Lockfile (pack.lock)](./concepts/lockfile.md)
-- [Library Packages](./concepts/library.md)
 - [Dependency Resolution](./concepts/resolution.md)
 - [Package Cache](./concepts/cache.md)
 - [Integrity and Verification](./concepts/integrity.md)
@@ -20,8 +19,6 @@
 - [Staging and Bundles](./concepts/staging.md)
 - [Modes](./concepts/modes.md)
 - [MCP Servers](./concepts/mcp.md)
-- [Git Identities](./concepts/git-identities.md)
-- [Gateway State and Mesh Sync](./concepts/state.md)
 
 # Harness Guides
 
@@ -46,11 +43,6 @@
 
 - [Publishing Packages](./guides/publishing.md)
 - [Team Workflows](./guides/team-workflows.md)
-- [Public Gateway Deployment](./guides/gateway-deployment.md)
-- [ACP Chat Sessions](./guides/acp-sessions.md)
-- [Project Apps](./guides/project-apps.md)
-- [Diagnostics](./guides/diagnostics.md)
-- [Gateway Services and Tailscale](./guides/gateway-services.md)
 - [Overrides and Attribution](./guides/overrides.md)
 
 - [ICSE Evaluation and Demo](./guides/icse-evaluation.md)

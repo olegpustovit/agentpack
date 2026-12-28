@@ -74,26 +74,6 @@ input actions; hooks needing more time must be shortened or run asynchronously. 
 agent handlers use agentpack's shared Codex-based executor, so they require a
 working Codex installation and credentials.
 
-## Usage limits
-
-The gateway reads `omp usage --json --no-extensions` without inference calls.
-Provider/account windows stay separate; unavailable percentages remain unknown.
-Native OMP usage caches may be updated by this command.
-
-## Network-wide settings
-
-**System → Settings → Oh My Pi** in the Agentpack app edits OMP settings shared across the mesh. Each change is checked with `omp config set` in a
-throwaway agent directory, then stored in the replicated `omp_settings` table
-of state.db. Only changed keys are stored. Every gateway renders the table into
-`$AGENTPACK_HOME/omp/settings.yml`, and every OMP launch (terminal and chat)
-passes that file to `omp --config` ahead of your own arguments. Your own
-`--config` overlays still win. Resetting a key deletes its row, so the
-machine's own `~/.omp` value or OMP's default applies again. Agentpack never
-writes `~/.omp`.
-
-The pane shows the gateway's schema, local values and replicated overrides. The pinned schema is
-in `rustlibs/harness_omp/settings-ui.json`.
-
 ## Validation
 
 The integration targets OMP 18.14.0. From `rustlibs/` run the launcher replays

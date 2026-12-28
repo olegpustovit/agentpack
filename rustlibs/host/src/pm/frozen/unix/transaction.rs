@@ -14,25 +14,25 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub(crate) struct DefinitionBytes<'a> {
-    pub(crate) manifest: &'a [u8],
-    pub(crate) lock: &'a [u8],
+pub struct DefinitionBytes<'a> {
+    pub manifest: &'a [u8],
+    pub lock: &'a [u8],
 }
 
 /// The exact files covered by checkout recovery, in publication order.
 #[derive(Clone, serde::Deserialize, serde::Serialize)]
-pub(crate) struct PublicationFile {
-    pub(crate) path: PathBuf,
-    #[serde(with = "crate::gateway::credentials::secrets::opt_base64_bytes")]
-    pub(crate) before: Option<Vec<u8>>,
-    #[serde(with = "crate::gateway::credentials::secrets::base64_bytes")]
-    pub(crate) after: Vec<u8>,
-    pub(crate) mode: u32,
+pub struct PublicationFile {
+    pub path: PathBuf,
+    #[serde(with = "opt_base64_bytes")]
+    pub before: Option<Vec<u8>>,
+    #[serde(with = "base64_bytes")]
+    pub after: Vec<u8>,
+    pub mode: u32,
 }
 
 /// The caller holds the definition lock and keeps its guard journal until the
 /// checkout and the pointer writes have settled to the same side.
-pub(crate) fn recover_publication(
+pub fn recover_publication(
     definition: &Path,
     modes: &[String],
     files: &[PublicationFile],
@@ -126,18 +126,18 @@ impl PublicationFile {
     }
 }
 
-pub(crate) struct PreparedMode {
-    pub(crate) mode: String,
-    pub(crate) root: PathBuf,
-    pub(crate) inventory: Vec<u8>,
-    pub(crate) digest: String,
+pub struct PreparedMode {
+    pub mode: String,
+    pub root: PathBuf,
+    pub inventory: Vec<u8>,
+    pub digest: String,
     builder: Builder,
     reservation: Option<Reservation>,
     harnesses: Option<StagedHarnesses>,
 }
 
 impl PreparedMode {
-    pub(crate) fn roots(&self) -> &[(&'static str, PathBuf)] {
+    pub fn roots(&self) -> &[(&'static str, PathBuf)] {
         &self.harnesses.as_ref().unwrap().roots
     }
 
@@ -177,7 +177,7 @@ impl Drop for PreparedMode {
     }
 }
 
-pub(crate) struct PreparedPublication {
+pub struct PreparedPublication {
     definition_root: PathBuf,
     workspace: PathBuf,
     future: Option<FutureAuthored>,
@@ -187,7 +187,7 @@ pub(crate) struct PreparedPublication {
 
 /// Authored edits use workspace-relative skill files. Additions must keep the
 /// candidate inode when apply_checkout installs the new file.
-pub(crate) fn prepare_publication(
+pub fn prepare_publication(
     pm: &mut Handle,
     definition: &Path,
     workspace: &Path,
@@ -351,7 +351,7 @@ pub(super) fn recover_definition(definition: &Path, state: &Path) -> Result<(), 
 }
 
 impl PreparedPublication {
-    pub(crate) fn commit_definition(mut self, check: impl FnOnce(&[PublicationFile]) -> Result<(), String>) -> Result<(), String> {
+    pub fn commit_definition(mut self, check: impl FnOnce(&[PublicationFile]) -> Result<(), String>) -> Result<(), String> {
         let modes = self.modes.iter().map(|candidate| candidate.mode.clone()).collect();
         let path = self.modes[0].builder.state.join(DEFINITION_JOURNAL);
         let persisted = std::cell::Cell::new(false);
@@ -374,7 +374,7 @@ impl PreparedPublication {
         publication::write_document(&path, None, 0o600).map_err(launch_error)
     }
 
-    pub(crate) fn modes(&self) -> &[PreparedMode] {
+    pub fn modes(&self) -> &[PreparedMode] {
         &self.modes
     }
 
@@ -382,7 +382,7 @@ impl PreparedPublication {
     /// the before and after bytes for its durable undo journal. Both hooks run under the
     /// definition and mode locks. Rollback receives whether the host restored all its
     /// writes. The caller owns recovery of its journal after a process exit.
-    pub(crate) fn commit(
+    pub fn commit(
         mut self,
         apply_checkout: impl FnOnce(&[PublicationFile]) -> Result<(), String>,
         rollback_checkout: impl FnOnce(bool) -> Result<(), String>,
@@ -528,5 +528,50 @@ impl PreparedPublication {
             candidate.retain();
         }
         Ok(())
+    }
+}
+
+pub(crate) mod base64_bytes {
+    use base64::Engine;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub(crate) fn serialize<S: Serializer>(bytes: &[u8], s: S) -> Result<S::Ok, S::Error> {
+        let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+        s.serialize_str(&encoded)
+    }
+
+    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<u8>, D::Error> {
+        let text = String::deserialize(d)?;
+        base64::engine::general_purpose::STANDARD
+            .decode(text.as_bytes())
+            .map_err(serde::de::Error::custom)
+    }
+}
+
+pub(crate) mod opt_base64_bytes {
+    use base64::Engine;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub(crate) fn serialize<S: Serializer>(bytes: &Option<Vec<u8>>, s: S) -> Result<S::Ok, S::Error> {
+        match bytes {
+            Some(bytes) => {
+                let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+                s.serialize_str(&encoded)
+            }
+            None => s.serialize_none(),
+        }
+    }
+
+    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
+        d: D,
+    ) -> Result<Option<Vec<u8>>, D::Error> {
+        let opt = Option::<String>::deserialize(d)?;
+        match opt {
+            None => Ok(None),
+            Some(text) => base64::engine::general_purpose::STANDARD
+                .decode(text.as_bytes())
+                .map(Some)
+                .map_err(serde::de::Error::custom),
+        }
     }
 }

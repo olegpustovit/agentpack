@@ -1,3 +1,5 @@
+pub mod apps;
+
 use super::quoted;
 use serde_json::{json, Map, Value};
 use std::{ops::Range, path::Path};
@@ -28,7 +30,7 @@ fn parse(text: &str) -> Result<Document<&str>, String> {
     Document::parse(text).map_err(|error| format!("parse editable TOML: {}", error.message()))
 }
 
-pub(crate) fn decode_toml(text: &str) -> Result<Value, String> {
+pub fn decode_toml(text: &str) -> Result<Value, String> {
     Ok(json_table(parse(text)?.as_table()))
 }
 
@@ -93,7 +95,7 @@ pub(crate) fn decode_manifest(text: &str, directory: &str) -> Result<Value, Stri
         }
     }
     if value.get("apps").is_some() || value.get("env").is_some() {
-        crate::gateway::projects::apps_config::parse_manifest_config(text.as_bytes())
+        apps::parse_manifest_config(text.as_bytes())
             .map_err(|error| format!("parse agentpack.toml apps: {error}"))?;
     }
     Ok(value)

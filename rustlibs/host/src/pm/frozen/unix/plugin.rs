@@ -1,6 +1,6 @@
 pub(super) mod files;
 mod extras;
-pub(crate) mod named;
+pub mod named;
 pub(super) mod rules;
 
 use super::{

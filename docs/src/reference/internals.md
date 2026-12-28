@@ -8,21 +8,9 @@ This page holds the implementation reference that used to sit in `AGENTS.md`. Th
 | --- | --- |
 | **`$AGENTPACK_HOME/cache/<cache_key>/`** | Package trees (GitHub tarball, or **copies** from filesystem / `local/`). The key is the SHA-256 of the package identity (`github:<owner>/<repo>`, path, commit), **not** of the files; the lock's `content_hash` is what verifies them. |
 | **`$AGENTPACK_HOME/cache/index.db`** | Metadata + alias map for fast repeat **`add`**, plus cached GitHub ref/tag lookups to reduce API calls. |
-| **`$AGENTPACK_HOME/state.db`** | Gateway/worker SQLite state, including accounts, hashed app bearer and OAuth browser sessions, session metadata/names/recents, conversation events/progress, issue metadata/counts, settings, limits, Library records and OAuth. Raw Library credential bindings and peer approvals stay local. Native-stdio presence registers through the local gateway; foreground launchers never open this database. |
-| **`$AGENTPACK_HOME/archive.db`** | Main gateway only: private plain SQLite conversation archive (WAL, FULL). Back it up with its archived attachment directories; its contents are not replicated. |
-| **`$AGENTPACK_HOME/network/sessions/<id>/worker.json`** | Private running-process endpoint: ID, PID, loopback address and secret. Session metadata lives in the `sessions` table in state.db. `closed_at` records the Close timestamp and is zero when open. Endpoint files disappear when workers exit. |
-| **`$AGENTPACK_HOME/logs/YYYY-MM-DD.db`** | Private plain SQLite diagnostic events and deduplicated stacks, retained for five days. Ordinary events have a 256 MiB daily budget; error samples are preserved. |
-| **`$AGENTPACK_HOME/logs/spool/*.ndjson`** | Private CLI/worker diagnostics awaiting gateway ingestion; 16 MiB oldest-first budget. Successful foreground launches write no diagnostics. |
-| **`$AGENTPACK_HOME/mcp-credentials.json`** | Gateway-written list (ID, label, URL, approved plugins; never secrets) of the MCP connections of the account bound to this machine. Staging routes matching servers through `agentpack mcp-bridge`; the launch fingerprint includes it. |
-| **`$AGENTPACK_HOME/global-packages.json`** | Gateway-written list of the global packages of the account bound to this machine, which launches and `mcp list` read. It names this machine's node ID (a `local:` or `dir:` target matches only that node), and each entry holds its scopes, pins and the ID of its Vault login, never a secret. The source is the replicated `mesh_settings` table: `global_package/<email>/<id>` is the item (JSON), and `global_scope/<email>/<id>/<target>` is `1` or `0` for `*`, an owner such as `github.com/acme`, or a project key. |
-| **`$AGENTPACK_HOME/mcp-skills/<hash>.json`** | Gateway-written list of the skills a folder's MCP servers publish, with their cache keys and content hashes. Launches stage them below global packages. Safe to delete; the next chat reads them again. |
-| **`$AGENTPACK_HOME/global-skips/<hash>`** | One note per global item a launch had to leave out (reason, missing cache keys); it expires after ten minutes or when the missing entries arrive. Safe to delete. |
 | **`$AGENTPACK_HOME/staging/agentpack-<hash>/`** | macOS only: staged generations of a project, which macOS would delete from its temp directory. Rebuilt when missing. |
 | **`$AGENTPACK_HOME/projects/<hash>/environment.toml`** | Checkout-to-definition binding used by launchers. |
-| **`$AGENTPACK_HOME/environments/pack-<project-slug>-<hash>/`** | Local manifest, lock, and materialized revision stamp for a project pack. The Library holds its replicated history, and `project_packs` records the authoritative location. |
-| **`$AGENTPACK_HOME/projects/<hash>/mcp-logins.json`** | The login each remote MCP server uses in this project (canonical URL to connection ID); written by the gateway, read by staging, included in the launch fingerprint. Without a pick a server uses its first login. |
-| **`$AGENTPACK_HOME/projects/<hash>/mcp-plugin-logins.json`** | Project settings permission for a plugin's exact MCP server, module, and URL to use a selected login. The local file carries connection IDs and participates in the launch fingerprint. |
-| **`$AGENTPACK_HOME/omp/settings.yml`** | Gateway-written OMP `--config` overlay rendered from the replicated `omp_settings` table (network-wide OMP settings); every OMP launch adds it when present and never writes `~/.omp`. |
+| **`$AGENTPACK_HOME/environments/pack-<project-slug>-<hash>/`** | Local manifest, lock, and materialized revision stamp for a project pack. |
 | **`$AGENTPACK_HOME/verified/<cache_key>.json`** | Proof that an entry matched its content hash while its files had this metadata. Launches reuse it instead of reading the package again. Losing it costs one full check. |
 | **`$AGENTPACK_HOME/local/<owner>/<repo>/…`** | Optional offline mirror; same slash layout as **`owner/repo/…`** specs. |
 | **`$AGENTPACK_HOME/projects/<hash>/cursor-overlay.manifest`** | Per-project Cursor overlay bookkeeping (not stored in the repo). |
@@ -34,11 +22,10 @@ This page holds the implementation reference that used to sit in `AGENTS.md`. Th
 | **`$AGENTPACK_HOME/projects/<hash>/grok-homes/<mode>/<generation>/`** | Durable Grok configuration home for a project; refreshed for the selected mode while credentials and sessions survive rebuilds. |
 | **`<staged Claude bundle>/agentpack-settings.json`** | Per-project/mode attribution and MCP overlay, passed as inline JSON via **`--settings`**. **`CLAUDE_CONFIG_DIR`** stays unset for native keychain continuity. |
 
-The Rust host uses SQLite through the pinned DB library. State and archive writers use WAL with FULL synchronization. The release smoke test opens a disposable database in WAL mode and exchanges an origin log on all four release targets.
+The package metadata index uses the pinned DB library.
 
 **Default `AGENTPACK_HOME`:** if unset, **Windows** uses **`%LOCALAPPDATA%\agentpack`**; **Unix** uses **`$XDG_DATA_HOME/agentpack`** when **`XDG_DATA_HOME`** is set, otherwise **`$HOME/.local/share/agentpack`**.
 
-Saved package metadata, payloads, and Save operation receipts replicate through `registry_objects` and `registry_names`. Project artifact Move and Put back journals stay local under `$AGENTPACK_HOME/registry/transactions/artifacts/`. The enrolled gateways must advertise decoder support before Save can publish these objects.
 
 ### Module IDs
 
@@ -47,7 +34,6 @@ Dependency keys and lockfile **`module`** fields use a **repository path** (lowe
 - **`github.com/<owner>/<repo>`** — repository root (`path` empty).
 - **`github.com/<owner>/<repo>/<p1>/<p2>/...`** — subdirectory package inside the repo.
 
-- **`library/<id>`** is a saved package with a 32-hex ID. Its pin is the 64-hex payload object digest in the Registry. The cache key uses the full `agentpack-library:<id>@<commit>` URL.
 
 Optional **`@ref`** may appear in human input; identity and `cache_key` always use the **resolved commit SHA**, not branch or tag names.
 
@@ -101,7 +87,6 @@ OpenCode uses **`OPENCODE_CONFIG_DIR`**. Version 1 searches it in addition to na
 
 Codex uses a **home root override** instead of an additive plugin dir. Official docs and source use **`CODEX_HOME`** for the user config root (default **`~/.codex`**) and still auto-discover user skills from **`$CODEX_HOME/skills`**. Codex plugin marketplaces are repo- or home-rooted **`.agents/plugins/marketplace.json`** files, so this is **not** equivalent to Claude’s additive **`--plugin-dir`** model.
 
-OMP (`agentpack omp`, validated with Oh My Pi 18.14.0) uses additive **`--plugin-dir`**. Its staged plugin contains converted skills, commands, agents, native rules, MCP/LSP files and a generated hook extension. Leave `HOME`, `PI_CONFIG_DIR`, `PI_CODING_AGENT_DIR` and profile selection untouched: native credentials, settings and sessions stay owned by OMP. The normal launcher must retain native project discovery without copying `.agents/skills`. See [the OMP guide](../harnesses/omp.md) for hook timing, native device tools and conversion limits. Network-wide OMP settings live in the replicated `omp_settings` state.db table (sparse JSON rows); the gateway renders them to `$AGENTPACK_HOME/omp/settings.yml`, which launches pass as `--config` before the caller's own arguments. The schema is `rustlibs/harness_omp/settings-ui.json`.
 
 Grok uses a **home root override** via **`GROK_HOME`**. The installed `grok 0.2.14` rejects **`--plugin-dir`** and **`--settings`**, even after login, so agentpack uses a durable per-project **`$AGENTPACK_HOME/projects/<hash>/grok-homes/<mode>/<generation>`**, writes pack plugin paths into its **`config.toml`** under **`[plugins].paths`**, and launches with **`GROK_HOME`** pointed there. Credentials are synchronized through **`$AGENTPACK_HOME/shared/grok/`** across projects. Grok still reads Claude-compatible user sources from the real **`~/.claude`**, so duplicate handling must account for both **`~/.grok`** and **`~/.claude`**.
 
@@ -138,7 +123,7 @@ Antigravity (`agy`) has no config-root override in the installed CLI and shares 
    - **Overlay:** converted pack commands / agents / skills / rules written into OpenCode’s supported markdown locations.
    - **MCP and LSP:** generated config contains pack definitions that do not replace native names; a separate config is supplied as launch content when user files occupy the config root.
 6. **Codex home** — **`sync`** builds a verified, private home generation per project and mode, then atomically publishes its path under **`$AGENTPACK_HOME/projects/<hash>/codex-generations/`**:
-   - On Windows, the first publish establishes the mode's short temp directory. Later launches use that directory even if the gateway and the interactive shell inherit different temp paths.
+   - On Windows, the first publish establishes the mode's short temp directory. Later launches use that directory even if the temporary directory changes.
    - **Optional:** seeds from **`~/.codex/`** (`config.toml`, `skills`, `themes`) so user config still works when **`CODEX_HOME`** is redirected. The Codex CLI stores OAuth/API material in **`auth.json`**, a direct OS keyring entry, or an age-encrypted **`secrets/codex_auth.age`** file with its passphrase in the OS keyring; both keyring account names depend on the canonical **`CODEX_HOME`** path. On Windows, Codex's Rust keyring stores UTF-16LE passwords under **`<account>.<service>`** credential targets. Agentpack links each staged **`$STAGING/codex-home/auth.json`** to a shared source: it uses **`~/.codex/auth.json`** when present, otherwise materializes the native encrypted or direct keyring credential into **`$AGENTPACK_HOME/shared/codex/auth.json`**. The staged **`config.toml`** forces **`cli_auth_credentials_store = "file"`** so every project shares refresh-token updates through the same file.
    - **MCP OAuth:** staged **`.credentials.json`** is a hardlink to the project-scoped durable store when possible, or a regular copy when staging crosses filesystems. Codex rejects symlinks for this file. Agentpack records a baseline and reconciles additions, refreshes, and deletions under the shared **`mcp-oauth-locks/`** file lock after launch and before staging reset. Staged config forces **`mcp_oauth_credentials_store = "file"`** so authenticated MCP servers survive `add`, `sync`, staging rebuilds, and temp-directory cleanup without sharing credentials across projects.
    - **History:** staged **`sessions/`**, **`archived_sessions/`**, and **`history.jsonl`** link to the native **`~/.codex/`** paths; staged config defaults **`sqlite_home`** to **`~/.codex`** unless the user configured it explicitly.
@@ -215,41 +200,24 @@ For Cursor specifically, **`$STAGING/cursor-home/.cursor/cli-config.json`** is m
 
 **DefinitionRoot** holds **`agentpack.toml`** / **`pack.lock`**. **WorkspaceRoot** is the checkout (`.agents/`, overlays). Legacy **`--project-root`** alone keeps them equal. Prefer **`--env <name|path>`** or **`--definition-root`** + **`--workspace`**, or **`agentpack env use|bind <ref> --project <checkout>`** (binding under **`$AGENTPACK_HOME/projects/<hash>/environment.toml`**). Invalid **`--env`** fails (no fallthrough). Environments may live under **`$AGENTPACK_HOME/environments/<name>/`**. **`agentpack preflight`** is the pure offline check (no lock/cache/staging/repo writes); optional **`contract.json`**, ambient skill shadow findings, exit codes **`0/2/3/4/5`**. **`agentpack probe`** writes native observation receipts (Claude plugin/skill presence and Codex 0.159.2 static skill discovery; explicit controlled_projection scope, other supported Codex versions runtime-only). **`agentpack support export`** writes a redacted capsule. **`env restore`** is frozen (cache + staging, no lock rewrite); it publishes a new generation while a running launch keeps its original one. **`--strict-external`** refuses Cursor/Agy workspace overlays; Claude and OpenCode are the validated no-checkout-write adapters. See **`docs/src/concepts/environments.md`**.
 
-### Project package routes
-
-The gateway reads the project definition for the requested `directory`. Package writes use the same definition lock and mirror as installs, and reload affected agents when idle.
-
-| Request | Result |
-| --- | --- |
-| `POST /api/packages/latest` with `{directory, refresh}` | `{packages: [{module, state, pin}]}` for eligible direct GitHub dependencies. A check compares the installed commit with the last change to the package folder. Both `current` and `behind` report the branch head as `pin`. Only a failed lookup or an expired deadline yields `unknown` without a pin. Diverged or ahead commits are omitted unless ancestry confirms that the package is current. Explicit tags, version ranges, Library packages and local paths are omitted. The gateway stops starting requests after 20 seconds. It caches successful lookups in memory for 15 minutes, so another check can reuse completed work even after a timeout. Set `refresh` to bypass the cache. |
-| `PATCH /api/packages` with `{directory, modules: [{module, pin}]}` | Applies the selected 40-hex commits together. Exact commits change in the manifest and lock. Branch entries keep following their branch. Returns `{installed: true, updated: [{module, commit}]}` from the saved lock. |
-| `DELETE /api/packages` with `{directory, module}` | Returns `{undo}` after removing the dependency and its mode selectors. |
-| `PUT /api/projects/settings` with `{directory, remove_mcp: [name, ...]}` | Returns one `{undo}` for the removed servers and their sign-in bindings. A binding remains active while another server uses its URL. |
-| `POST /api/packages/undo` with `{directory, undo}` | Restores the removed entries and their pins. Returns `{installed: true}`. A missing or used ID, or an entry already back in the project, gives HTTP 409. |
-
-The gateway keeps the last 20 removals per project in memory. Restarting it clears Undo. After a successful write, the app reads the selected project row again. With an in-repo pack, commit the edited files yourself.
-
 ### Global CLI flags
 
 **`--project-root`**, **`--definition-root`**, **`--workspace`**, **`--strict-external`**, **`-q` / `--quiet`**, **`--no-progress`**.
 
 ### Commands (short)
 
-- **`git identity list|add|default|delete`** and **`git bind|unbind|which`** — manage [Git identities](../concepts/git-identities.md) for agent sessions.
 - **`init`** — write stub **`agentpack.toml`**, **v2** **`pack.lock`**, and ensure **`AGENTPACK_HOME`**. Fails if **`agentpack.toml`** already exists.
 - **`env`** — **`init`**, **`use`**, **`unuse`**, **`list`**, **`status`**, **`export`**, **`import`**, **`restore`** for external definitions.
 - **`preflight`** — pure offline environment report (`--agent`, `--json`, `--policy local|ci`, `--strict-external`).
 - **`lock [--update] [--allow-unpinned-mcp]`** — resolve **`agentpack.toml`** and overwrite **`pack.lock`** with all packages (direct + transitive), a content hash for each, and the MCP server records.
-- **`add <spec>`** — append module to **`[dependencies]`**, resolve, and save **`pack.lock`** (requires manifest; see golden rules). Staging is lazy: each launcher stages its own harness when the lock changed, running sessions affected by the change reload (a chat once idle with nothing queued or waiting, a terminal once its agent is idle; see `docs/src/guides/acp-sessions.md`), and **`sync`** stages every harness on request.
+- **`add <spec>`** — append module to **`[dependencies]`**, resolve, and save **`pack.lock`** (requires manifest; see golden rules). Staging is lazy: each launcher stages its own harness when the lock changed, **`sync`** stages every harness on request.
 - **`remove <spec>`** — remove matching **`[dependencies]`** key, prune any mode selectors that target that module, resolve, and save **`pack.lock`**; staging is lazy, as for **`add`**. Accepts the same shapes as **`add`** where sensible (module id, **`owner/repo/path`**, GitHub **`tree`/`blob`** URL); picks the **`[dependencies]`** entry by walking parent paths for blob file URLs, like **`add`**.
 - **`sync [--verify-only] [--repair]`** — verify the cache against **`pack.lock`**, fetch what is missing, and rebuild staging; recomputes **`pack.lock`** from the manifest when **`[dependencies]`** is non-empty. **`--repair`** re-fetches entries that fail verification.
 - **`mcp add <name> --command <cmd> [--env K=V]... [--allow-unpinned] [-- <args>...]`** — add an MCP server to **`[mcp.servers]`** in **`agentpack.toml`**, and record it in **`pack.lock`**; staging is lazy, as for **`add`**.
 - **`mcp remove <name>`** — remove an MCP server from **`[mcp.servers]`**; staging is lazy, as for **`add`**.
-- Launches add global packages and servers below the project's own, in memory: **`pack.lock`** is never written. Each is checked (pins, download, content hash, staging) on the cold path only; see **`launch::global`** and the **[behavior](../concepts/mcp.md#global-servers-and-packages)**.
 - **`mcp list`** — show all MCP servers (from manifest, plugins, **`.agents/mcp.json`** and global packages) with provenance.
-- **`add <spec> --global [--owner <owner>]...`**, **`mcp add <name> ... --global [--owner <owner>]...`**, **`remove <name> --global`**, **`mcp remove <name> --global`**, **`update --global [<name>]`** — edit the [global packages](../concepts/mcp.md#global-servers-and-packages) through the local gateway; no project is read or written.
 - **`extra sync-claude [--dry-run]`** — reconcile a project's **`.claude/skills`** and **`.agents/skills`** directories so a *local* skill authored under either one reaches both. Claude Code only discovers project-local skills under **`.claude/skills`**, while the dot-agents convention shares project-local content across every harness under **`.agents/skills`**; this command is unrelated to fetched pack content or **`$STAGING`**. A skill present on only one side is copied to the other; a skill present on both sides with differing content is reconciled toward whichever copy has the newer file modification time. **`--dry-run`** reports what would change without touching the filesystem.
-- **`claude`**, **`opencode`**, **`codex`**, **`grok`**, **`agent`**, **`agy`** — refresh staging via **`sync`** (fast path when nothing changed) then exec with the staged harness roots (see Launchers).
+- **`claude`**, **`opencode`**, **`codex`**, **`grok`**, **`agent`**, **`agy`**, **`omp`** — refresh staging via **`sync`** (fast path when nothing changed) then exec with the staged harness roots (see Launchers).
 
 ### `agentpack.toml` sketch
 

@@ -4,7 +4,7 @@ use std::{path::Path, process::ExitCode};
 mod windows;
 
 #[cfg(target_os = "linux")]
-pub(crate) fn verify_prepared(generation: &Path, owner: u32, required: bool) -> bool {
+pub fn verify_prepared(generation: &Path, owner: u32, required: bool) -> bool {
     unix::verify_prepared(generation, owner, required, false).is_ok()
 }
 

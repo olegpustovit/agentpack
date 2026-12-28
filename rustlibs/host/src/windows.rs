@@ -1,11 +1,8 @@
 use std::ffi::{c_char, c_void, CStr};
 use std::io;
 use std::os::windows::ffi::OsStrExt;
-use std::os::windows::process::CommandExt;
 use std::path::Path;
-use std::process::Command;
 use std::ptr;
-use windows_sys::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW};
 
 #[path = "windows/private.rs"]
 mod private;
@@ -15,14 +12,6 @@ pub(crate) use private::{
 };
 #[path = "windows/staging.rs"]
 pub(crate) mod staging;
-#[path = "windows/gateway.rs"]
-mod gateway;
-pub(crate) use gateway::{cancel_gateway, spawn_gateway, GatewayChild};
-
-pub(crate) fn detach(command: &mut Command) {
-    command.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
-}
-
 type Module = *mut c_void;
 const LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR: u32 = 0x100;
 const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x800;

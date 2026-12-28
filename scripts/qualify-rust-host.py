@@ -1,4 +1,4 @@
-"""Qualify a Rust host release archive on its native target."""
+"""Qualify an Agentpack CLI archive on its native target."""
 import argparse
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+import tomllib
 from threading import Thread
 import zipfile
 
@@ -56,7 +57,7 @@ def isolated_env(root):
 
 
 def binary_name(target):
-    return 'ap.exe' if target.startswith('windows/') else 'ap'
+    return 'agentpack.exe' if target.startswith('windows/') else 'agentpack'
 
 
 def valid_release_version(version):
@@ -68,7 +69,7 @@ def archive_path(output, target, version):
     return output / f"agentpack_{version}_{target.replace('/', '_')}{suffix}"
 
 
-def read_pins(root, expected_names, *, published=False):
+def read_pins(root, expected_names, *, targets=release['TARGETS'].keys(), published=False):
     path = root / 'release-manifest.json'
     if path.is_symlink() or not path.is_file():
         raise ValueError(f'missing regular manifest in {root}')
@@ -83,7 +84,6 @@ def read_pins(root, expected_names, *, published=False):
         component = name.replace('harness_', 'harness/') if name.startswith('harness_') else name
         if version.endswith('.') or release['release_selection'](f'lib/{component}/v{version}') != (name, version):
             raise ValueError(f'invalid library version for {name}')
-        targets = release['TARGETS'].keys()
         if (not targets <= hashes.keys() or (not published and hashes.keys() != targets)
                 or any(not re.fullmatch(r'[0-9a-f]{64}', hashes[target]) for target in targets)):
             raise ValueError(f'incomplete or invalid SHA-256 pins for {name}')
@@ -93,9 +93,9 @@ def read_pins(root, expected_names, *, published=False):
     return pins
 
 
-def independent_pin(root, name):
+def independent_pin(root, name, *, targets=release['TARGETS'].keys()):
     # Older immutable releases may have additional hashes. Ship only supported pins.
-    pin = read_pins(root, {name}, published=True)[name]
+    pin = read_pins(root, {name}, targets=targets, published=True)[name]
     for target, expected in pin['sha256'].items():
         path = release['asset'](root, target, name)
         if path.is_symlink() or not path.is_file() or release['digest'](path) != expected:
@@ -128,9 +128,6 @@ def package_candidate(host, libraries, pins, target, version, dist, signed=False
         subprocess.run(['bash', SCRIPTS / 'sign-macos-library.sh', binary], check=True)
     for name in ('LICENSE', 'README.md'):
         shutil.copyfile(ROOT / name, stage / name)
-    notices = libraries / 'codemode' / f"codemode-notices-{target.replace('/', '_')}.zip"
-    with zipfile.ZipFile(notices) as package:
-        package.extractall(stage / 'licenses/codemode')
     for name, pin in pins.items():
         source = release['asset'](libraries / name, target, name)
         destination = installed_library(stage, target, pin)
@@ -155,8 +152,9 @@ def extract_candidate(archive, target, output):
             package.extractall(output, filter='data')
 
 
-def validate_tree(root, target, inputs=None, signed=False):
-    pins = read_pins(root, release['LIBRARIES'])
+def validate_tree(root, target, inputs=None, signed=False, *, local=False):
+    targets = {target} if local else release['TARGETS'].keys()
+    pins = read_pins(root, release['LIBRARIES'], targets=targets)
     if inputs is not None and pins != inputs:
         raise ValueError('packaged library pins differ from the selected independent manifests')
     binary = root / binary_name(target)
@@ -164,14 +162,12 @@ def validate_tree(root, target, inputs=None, signed=False):
     for path, pin in zip(libraries, pins.values(), strict=True):
         if path.is_symlink() or not path.is_file() or release['digest'](path) != pin['sha256'][target]:
             raise ValueError(f'packaged library hash mismatch: {pin["name"]}')
-    notices = root / 'licenses/codemode'
-    if not (notices / 'THIRD_PARTY_NOTICES.txt').is_file():
-        raise ValueError('missing Code Mode third-party notices')
-    allowed = {binary, root / 'release-manifest.json', root / 'LICENSE', root / 'README.md',
-               *libraries, *(path for path in notices.rglob('*') if path.is_file())}
-    actual = {path for path in root.rglob('*') if not path.is_dir()}
+    allowed = {binary, root / 'release-manifest.json', root / 'LICENSE', root / 'README.md', *libraries}
+    actual = {path for path in root.rglob('*') if path.is_symlink() or not path.is_dir()}
     if actual != allowed:
-        raise ValueError('unexpected or missing files in Rust release layout')
+        raise ValueError('unexpected or missing files in Agentpack archive')
+    if not target.startswith('windows/') and os.name != 'nt' and not binary.lstat().st_mode & 0o111:
+        raise ValueError('the archive binary is missing execute permissions')
     for path in allowed:
         if path.is_symlink() or not path.is_file():
             raise ValueError(f'release member is not a regular file: {path.name}')
@@ -186,14 +182,14 @@ def validate_tree(root, target, inputs=None, signed=False):
     return pins
 
 
-def validate_archive(archive, target, inputs=None, signed=False):
+def validate_archive(archive, target, inputs=None, signed=False, *, local=False):
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         extract_candidate(archive, target, root)
-        validate_tree(root, target, inputs, signed)
+        return validate_tree(root, target, inputs, signed, local=local)
 
 
-def qualify_candidate(output, version, signed=False):
+def qualify_candidate(output, version, signed=False, *, local=False, notarize=False):
     target = native_target()
     archive = archive_path(output, target, version)
     expected_line = f"{release['digest'](archive)}  {archive.name}"
@@ -203,7 +199,7 @@ def qualify_candidate(output, version, signed=False):
         scratch = Path(directory)
         root = scratch / 'archive'
         extract_candidate(archive, target, root)
-        pins = validate_tree(root, target, signed=signed)
+        pins = validate_tree(root, target, signed=signed, local=local)
         env = isolated_env(scratch / 'env')
         home = Path(env['AGENTPACK_HOME'])
         destination = Path(env['HOME']) / '.local' / 'bin'
@@ -235,7 +231,8 @@ def qualify_candidate(output, version, signed=False):
         if profile.read_bytes() != b'keep profile intact\n':
             raise ValueError('installer modified the shell profile')
         binary = destination / binary_name(target)
-        if release['digest'](binary) != release['digest'](root / binary.name):
+        alias = destination / ('ap.exe' if target.startswith('windows/') else 'ap')
+        if any(release['digest'](path) != release['digest'](root / binary.name) for path in (binary, alias)):
             raise ValueError('installer changed the archive executable')
         for pin in pins.values():
             if release['digest'](installed_library(destination, target, pin)) != pin['sha256'][target]:
@@ -247,29 +244,56 @@ def qualify_candidate(output, version, signed=False):
             return subprocess.check_output([binary, *args], env=env, cwd=home, text=True, timeout=30).strip()
 
         if run('--version') != 'agentpack ' + version:
-            raise ValueError('wrong Rust host version')
+            raise ValueError('wrong Agentpack version')
         verified = run('verify-installed').splitlines()
         expected = [f"libap_{name} version={pin['version']} sha256={pin['sha256'][target]} abi_major={release['ABI_MAJOR']}"
                     for name, pin in pins.items()]
         if sorted(verified) != sorted(expected):
-            raise ValueError('Rust host did not verify every installed library')
-        if run('state-selfcheck') != 'ok':
-            raise ValueError('state exchange failed')
-        run('gateway', 'sharing', 'off')
-        with tempfile.TemporaryFile() as log:
-            release['smoke_gateway'](binary, home, env, log)
-        run('state', 'inspect')
-    print(f'{target} {version}: installers, {len(pins)} ABI pins, WAL state exchange, and managed gateway passed')
+            raise ValueError('Agentpack did not verify every installed library')
+        fixture = scratch / 'package'
+        fixture.mkdir()
+        (fixture / 'a.txt').write_bytes(b'top')
+        expected_digest = 'sha256-tree-v2:' + hashlib.sha256(b'f\x00a.txt\x003\x00top').hexdigest()
+        if run('pm', 'verify', fixture, expected_digest) != expected_digest:
+            raise ValueError('packaged PM returned an unexpected digest')
+        if notarize:
+            if target != 'darwin/arm64' or not signed:
+                raise ValueError('notarization requires the signed macOS archive')
+            notarize_tree(root, scratch)
+    print(f'{target} {version}: installers, {len(pins)} ABI pins, and PM verification passed')
 
 
-def build_host(target, version):
+def notarize_tree(root, scratch):
+    if 'ASC_KEY_PATH' in os.environ:
+        auth = ['--key', os.environ['ASC_KEY_PATH'], '--key-id', os.environ['ASC_KEY_ID'],
+                '--issuer', os.environ['ASC_ISSUER_ID']]
+    else:
+        auth = ['--keychain-profile', os.environ['MACOS_NOTARY_PROFILE']]
+        if 'MACOS_NOTARY_KEYCHAIN' in os.environ:
+            auth += ['--keychain', os.environ['MACOS_NOTARY_KEYCHAIN']]
+    # ditto preserves executable permissions and signatures in the notarization ZIP.
+    notarization = scratch / 'notarization.zip'
+    subprocess.run(['ditto', '-c', '-k', root, notarization], check=True)
+    submission = subprocess.run(['xcrun', 'notarytool', 'submit', notarization, *auth,
+                                 '--wait', '--timeout', '30m', '--output-format', 'json'],
+                                stdout=subprocess.PIPE, check=False)
+    receipt = json.loads(submission.stdout)
+    if submission.returncode or receipt.get('status') != 'Accepted':
+        if receipt.get('id'):
+            subprocess.run(['xcrun', 'notarytool', 'log', receipt['id'], *auth], check=False)
+        raise ValueError(f"notarization failed: {receipt.get('status')}")
+
+
+def build_host(target, version, local_libraries=None):
     if target not in release['TARGETS']:
         raise ValueError(f'Unsupported release target: {target}')
     system, arch = target.split('/')
     triple = {'arm64': 'aarch64', 'amd64': 'x86_64'}[arch] + {
         'linux': '-unknown-linux-gnu', 'darwin': '-apple-darwin', 'windows': '-pc-windows-msvc',
     }[system]
-    if system == 'linux':
+    if local_libraries is not None:
+        build = ['build', '--target', triple]
+    elif system == 'linux':
         build = ['zigbuild', '--target', triple + '.2.17']
     elif system == 'windows' and platform.system() != 'Windows':
         triple = 'x86_64-pc-windows-gnu'
@@ -277,99 +301,34 @@ def build_host(target, version):
     else:
         build = ['build', '--target', triple]
     workspace = ROOT / 'rustlibs'
-    subprocess.run(['cargo', *build, '--locked', '--release', '-p', 'ap-host', '--target-dir', 'target'],
+    target_dir = Path(os.environ.get('CARGO_TARGET_DIR', workspace / 'target')).resolve()
+    crates = ['-p', 'ap-host']
+    if local_libraries is not None:
+        for name in sorted(release['LIBRARIES']):
+            crates.extend(['-p', f'ap_{name}'])
+    subprocess.run(['cargo', *build, '--locked', '--release', '--target-dir', target_dir, *crates],
                    cwd=workspace, env=dict(os.environ, AGENTPACK_VERSION=version), check=True)
-    return workspace / 'target' / triple / 'release' / ('ap-host.exe' if system == 'windows' else 'ap-host')
-
-
-def package(host, payload, target, version, dist):
-    target_root = payload / target.replace('/', '_')
-    pm = release['library_path'](target_root, target)
-    if release['digest'](pm) != release['checksums'](payload)[target]:
-        raise ValueError('PM payload differs from the release manifest')
-    windows = target.startswith('windows/')
-    stage = dist / 'stage'
-    stage.mkdir()
-    shutil.copy2(host, stage / ('ap.exe' if windows else 'ap'))
-    for name in ('LICENSE', 'README.md'):
-        shutil.copyfile(ROOT / name, stage / name)
-    notices = stage / 'licenses/qjs'
-    notices.mkdir(parents=True)
-    for path in (ROOT / 'rustlibs/codemode/guest').glob('LICENSE*'):
-        shutil.copyfile(path, notices / path.name)
-    shutil.copyfile(payload / 'release-manifest.json', stage / 'release-manifest.json')
-    installed = release['library_path'](stage, target)
-    installed.parent.mkdir(parents=True)
-    shutil.copyfile(pm, installed)
-    name = f"agentpack_{version}_{target.replace('/', '_')}"
-    return Path(shutil.make_archive(str(dist / name), 'zip' if windows else 'gztar', stage))
-
-
-def qualify(payload, db, output, require_bootstrap):
-    target = native_target()
-    system = target.split('/')[0]
-    revision = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
-    subprocess.run(['git', 'diff', '--quiet', 'HEAD'], cwd=ROOT, check=True)
-    version = '0.0.0-dev.' + revision
-    host = build_host(target, version)
-    output.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=output) as directory:
-        scratch = Path(directory)
-        archive = package(host, payload, target, version, scratch)
-        root = scratch / 'install'
-        release['extract'](scratch, root, target)
-        binary = root / ('ap.exe' if system == 'windows' else 'ap')
-        if release['digest'](binary) != release['digest'](host):
-            raise ValueError('archive executable differs from the Rust build')
-        env = isolated_env(scratch / 'env')
-        home = Path(env['AGENTPACK_HOME'])
-
-        def run(*args):
-            return subprocess.check_output([binary, *args], env=env, cwd=home, text=True, timeout=30).strip()
-
-        if run('--version') != 'agentpack ' + version:
-            raise ValueError('wrong Rust host revision')
-        print(run('verify-installed'))
-        fixture = scratch / 'package'
-        fixture.mkdir()
-        (fixture / 'a.txt').write_bytes(b'top')
-        expected = 'sha256-tree-v2:' + hashlib.sha256(b'f\x00a.txt\x003\x00top').hexdigest()
-        if run('pm', 'verify', fixture, expected) != expected:
-            raise ValueError('packaged PM returned an unexpected digest')
-        manifest = json.loads((db / 'release-manifest.json').read_bytes())
-        pin, = manifest['libraries']
-        source = release['verified_independent_library'](db, target, 'lib/db/v' + pin['version'])
-        library = home / 'agentpack-libs' / 'db' / pin['version'] / pin['sha256'][target] / ('libap_db' + release['TARGETS'][target])
-        library.parent.mkdir(parents=True)
-        shutil.copyfile(source, library)
-        (home / 'libs.lock').write_text(json.dumps({'pins': {'db': manifest}}), encoding='utf-8')
-        print(run('verify-upgrade', home))
-        if run('state-selfcheck') != 'ok':
-            raise ValueError('state exchange failed')
-        if require_bootstrap:
-            with tempfile.TemporaryFile() as log:
-                release['smoke_gateway'](binary, home, env, log)
-            run('state', 'inspect')
-            print('Fresh managed gateway and state reopen passed')
-        archive.replace(output / archive.name)
-        print(release['digest'](output / archive.name), archive.name)
+    built = target_dir / triple / 'release'
+    if local_libraries is not None:
+        for name in sorted(release['LIBRARIES']):
+            source = built / (('ap_' if system == 'windows' else 'libap_') + name + release['TARGETS'][target])
+            output = local_libraries / name
+            output.mkdir(parents=True)
+            shutil.copyfile(source, release['asset'](output, target, name))
+            with (workspace / name / 'Cargo.toml').open('rb') as manifest:
+                library_version = tomllib.load(manifest)['package']['version']
+            release['pin'](output, name, library_version, (target,))
+    return built / binary_name(target)
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--candidate', type=Path, help='qualify a complete release assets directory')
-    parser.add_argument('--version', help='expected candidate version')
-    parser.add_argument('--signed', action='store_true', help='require Developer ID signatures on macOS')
-    parser.add_argument('payload', type=Path, nargs='?')
-    parser.add_argument('db', type=Path, nargs='?')
-    parser.add_argument('output', type=Path, nargs='?')
-    parser.add_argument('--require-bootstrap', action='store_true', help='require fresh managed gateway startup with DB op 39')
+    parser.add_argument('--candidate', type=Path, required=True)
+    parser.add_argument('--version', required=True)
+    parser.add_argument('--signed', action='store_true', help='require Developer ID signatures')
+    parser.add_argument('--local', action='store_true', help='expect pins only for this platform')
+    parser.add_argument('--notarize', action='store_true', help='submit the signed macOS binaries to Apple')
     args = parser.parse_args()
-    if args.candidate is not None:
-        if not args.version or not valid_release_version(args.version) or any((args.payload, args.db, args.output, args.require_bootstrap)):
-            parser.error('--candidate requires only a release --version without the v prefix')
-        qualify_candidate(args.candidate.resolve(), args.version, args.signed)
-    else:
-        if not all((args.payload, args.db, args.output)) or args.signed or args.version:
-            parser.error('provide legacy payload, db and output, or --candidate and --version')
-        qualify(args.payload.resolve(), args.db.resolve(), args.output.resolve(), args.require_bootstrap)
+    if not valid_release_version(args.version):
+        parser.error('version must be a release version without the v prefix')
+    qualify_candidate(args.candidate.resolve(), args.version, args.signed, local=args.local, notarize=args.notarize)

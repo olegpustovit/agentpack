@@ -47,7 +47,7 @@ pub(super) fn private_dir(path: &Path) -> Result<(), String> {
     crate::platform::private_directory(path)
 }
 
-pub(crate) struct LockedFile(pub(crate) File);
+pub struct LockedFile(pub(crate) File);
 
 impl Deref for LockedFile {
     type Target = File;
@@ -107,6 +107,10 @@ pub(crate) fn write_private(path: &Path, data: &[u8]) -> Result<(), String> {
 }
 
 pub(crate) fn read_regular(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    read_regular_up_to(path, 8 << 20)
+}
+
+pub(super) fn read_regular_up_to(path: &Path, max: u64) -> Result<Option<Vec<u8>>, String> {
     #[cfg(unix)]
     let opened = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path);
     #[cfg(windows)]
@@ -116,15 +120,14 @@ pub(crate) fn read_regular(path: &Path) -> Result<Option<Vec<u8>>, String> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(format!("read {}: {error}", path.display())),
     };
-    const MAX: u64 = 8 << 20;
-    if !file.metadata().is_ok_and(|info| info.is_file() && info.len() <= MAX) {
+    if !file.metadata().is_ok_and(|info| info.is_file() && info.len() <= max) {
         return Err(format!("{} must be a bounded regular file", path.display()));
     }
     let mut bytes = Vec::new();
-    file.take(MAX + 1)
+    file.take(max + 1)
         .read_to_end(&mut bytes)
         .map_err(|error| format!("read {}: {error}", path.display()))?;
-    if bytes.len() as u64 > MAX {
+    if bytes.len() as u64 > max {
         return Err(format!("{} exceeds the file size limit", path.display()));
     }
     Ok(Some(bytes))
@@ -156,4 +159,16 @@ pub(super) fn different_volume(error: &io::Error) -> bool {
     #[cfg(windows)]
     let code = windows_sys::Win32::Foundation::ERROR_NOT_SAME_DEVICE as i32;
     error.raw_os_error() == Some(code)
+}
+
+/// Like write_private, with a private parent directory for a new credential store.
+pub fn atomic_write_private(path: &Path, data: &[u8]) -> Result<(), String> {
+    let parent = path.parent().ok_or("missing parent directory")?;
+    std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+    }
+    write_private(path, data)
 }

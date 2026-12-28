@@ -1,4 +1,4 @@
-use super::super::{fs, recording, Deserialize, Replay};
+use crate::{fs, recording, Deserialize, Replay};
 use super::integration_staging::unpack;
 use super::pin::{pin_home, pin_home_file};
 use serde_json::Value;

@@ -1,6 +1,6 @@
-pub(crate) mod hook;
-pub(crate) mod mcp;
-pub(crate) mod registry;
+pub mod hook;
+pub mod mcp;
+pub mod registry;
 mod worker_credentials;
 
 pub(crate) const LSP_INPUT: &str = ".agentpack-lsp.json";
@@ -8,9 +8,11 @@ pub(crate) const LSP_INPUT: &str = ".agentpack-lsp.json";
 pub(crate) mod agy;
 pub(crate) mod claude;
 pub(crate) mod codex;
+pub mod credentials;
+pub mod environment;
 pub(crate) mod cursor;
-pub(crate) mod files;
-pub(crate) mod global;
+pub mod files;
+pub mod global;
 pub(crate) mod grok;
 pub(crate) mod omp;
 pub(crate) mod opencode;
@@ -32,25 +34,33 @@ use ureq::unversioned::{
     transport::{ConnectionDetails, Connector, DefaultConnector, Transport},
 };
 
-pub(crate) struct SelectedEnvironment {
-    pub(crate) digest: String,
-    pub(crate) items: Vec<String>,
+pub struct SelectedEnvironment {
+    pub digest: String,
+    pub items: Vec<String>,
 }
 
-pub(crate) struct PreparedLaunch {
-    pub(crate) staged: PathBuf,
-    pub(crate) plugin_dir: PathBuf,
-    pub(crate) harness_home: Option<PathBuf>,
-    pub(crate) environment: BTreeMap<OsString, OsString>,
-    pub(crate) stamp: String,
-    pub(crate) selected: SelectedEnvironment,
-        _generation: crate::pm::frozen::Prepared,
-        codex_home: Option<codex::LaunchHome>,
-        target: String,
-        finish: Option<worker_credentials::Finish>,
+/// A session ID that can safely serve as a directory name under network/sessions.
+pub fn valid_session_id(id: &str) -> bool {
+    id.starts_with("session-")
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
 }
 
-pub(crate) fn prepare_for_worker(
+pub struct PreparedLaunch {
+    pub staged: PathBuf,
+    pub plugin_dir: PathBuf,
+    pub harness_home: Option<PathBuf>,
+    pub environment: BTreeMap<OsString, OsString>,
+    pub stamp: String,
+    pub selected: SelectedEnvironment,
+    _generation: crate::pm::frozen::Prepared,
+    codex_home: Option<codex::LaunchHome>,
+    target: String,
+    finish: Option<worker_credentials::Finish>,
+}
+
+pub fn prepare_for_worker(
     definition: &Path,
     workspace: &Path,
     mode: &str,
@@ -60,7 +70,7 @@ pub(crate) fn prepare_for_worker(
     let (definition, workspace, mode) = worker_roots(definition, workspace, mode)?;
     // Only an outside definition keeps agents from writing their workspace files.
     let home = crate::libraries::agentpack_home().ok_or("cannot find the Agentpack home")?;
-    let strict = !crate::gateway::projects::pack::is_own(&home, &definition, &workspace);
+    let strict = !crate::pack::is_own(&home, &definition, &workspace);
     let mut library =
         crate::libraries::load_pinned(&format!("harness_{target}"))?.allocate()?;
     let mut codex_home = None;
@@ -164,7 +174,7 @@ pub(crate) fn prepare_for_worker(
     })
 }
 
-pub(crate) fn current_launch_stamp(
+pub fn current_launch_stamp(
     definition: &Path,
     workspace: &Path,
     mode: &str,
@@ -196,7 +206,7 @@ pub(crate) fn config_inputs(workspace: &Path, target: &str) -> Result<Vec<PathBu
     }
 }
 
-pub(crate) fn selected_environment(
+pub fn selected_environment(
     definition: &Path,
     workspace: &Path,
     mode: &str,
@@ -208,17 +218,14 @@ pub(crate) fn selected_environment(
 }
 
 fn worker_target(target: &str) -> Result<&'static str, String> {
-    use crate::gateway::credentials::harnesses::HarnessKind;
+    use crate::launch::registry::HarnessKind;
     HarnessKind::from_name(target)
         .map(HarnessKind::target_name)
         .ok_or_else(|| format!("unknown worker target {target}"))
 }
 
 pub(crate) fn user_home() -> Result<PathBuf, String> {
-    env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
-        .filter(|home| !home.is_empty())
-        .map(PathBuf::from)
-        .ok_or_else(|| "cannot find the user home".into())
+    credentials::user_home_dir().ok_or_else(|| "cannot find the user home".into())
 }
 
 fn worker_roots<'a>(
@@ -241,19 +248,19 @@ fn worker_roots<'a>(
     Ok((definition, workspace, mode))
 }
 
-pub(crate) struct Invocation {
-    pub(crate) target: &'static str,
-    pub(crate) definition: PathBuf,
-    pub(crate) workspace: PathBuf,
-    pub(crate) mode: String,
-    pub(crate) arguments: Vec<OsString>,
-    pub(crate) yolo: bool,
-    pub(crate) debug: bool,
-    pub(crate) proxy: bool,
-    pub(crate) strict_external: bool,
+pub struct Invocation {
+    pub target: &'static str,
+    pub definition: PathBuf,
+    pub workspace: PathBuf,
+    pub mode: String,
+    pub arguments: Vec<OsString>,
+    pub yolo: bool,
+    pub debug: bool,
+    pub proxy: bool,
+    pub strict_external: bool,
 }
 
-pub(crate) fn resolve_binary(override_var: &str, program: &str) -> Result<PathBuf, String> {
+pub fn resolve_binary(override_var: &str, program: &str) -> Result<PathBuf, String> {
     let specified = std::env::var(override_var).unwrap_or_default();
     let program = match specified.trim() {
         "" => program,
@@ -310,7 +317,7 @@ impl Invocation {
     }
 }
 
-pub(crate) fn dispatch(launch: Invocation) -> Option<ExitCode> {
+pub fn dispatch(launch: Invocation) -> Option<ExitCode> {
     let target = launch.target;
     if !matches!(
         target,
@@ -430,7 +437,7 @@ fn http_agent(timeout: Option<std::time::Duration>) -> ureq::Agent {
     native_http_agent(config)
 }
 
-pub(crate) fn native_http_agent(config: ureq::config::Config) -> ureq::Agent {
+pub fn native_http_agent(config: ureq::config::Config) -> ureq::Agent {
     ureq::Agent::with_parts(
         config,
         NativeRootsConnector::default(),

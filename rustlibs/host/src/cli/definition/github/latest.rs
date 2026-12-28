@@ -6,7 +6,7 @@ use std::{collections::VecDeque, sync::Mutex};
 type Cache = Mutex<VecDeque<(String, Instant, String)>>;
 static CACHE: Cache = Mutex::new(VecDeque::new());
 
-pub(crate) fn check(
+pub fn check(
     home: &Path,
     lock: &Lock,
     project: &Value,

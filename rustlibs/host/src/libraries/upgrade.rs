@@ -1,6 +1,6 @@
 use super::{
     agentpack_home, open_pin, open_verified, read_manifest, release_target, root_missing,
-    upgrade_pin, Pin, PRODUCT_MANIFEST,
+    upgrade_pin, Pin, LIBRARY_DIR, LIBRARY_LOCK,
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -16,17 +16,24 @@ const RELEASES: &str = "https://github.com/olegpustovit/agentpack/releases/downl
 const MANIFEST_LIMIT: u64 = 64 << 10;
 const LIBRARY_LIMIT: u64 = 32 << 20;
 
-pub(crate) fn run(args: &[OsString]) -> Result<(), String> {
+pub fn run(args: &[OsString]) -> Result<(), String> {
+    let usage = if cfg!(feature = "autocode") {
+        "usage: autocode lib upgrade LIBRARY VERSION"
+    } else {
+        "usage: agentpack lib upgrade LIBRARY VERSION"
+    };
     let [command, name, version] = args else {
-        return Err("usage: ap-host lib upgrade LIBRARY VERSION".into());
+        return Err(usage.into());
     };
     if command != "upgrade" {
-        return Err("usage: ap-host lib upgrade LIBRARY VERSION".into());
+        return Err(usage.into());
     }
     let name = name.to_str().ok_or("invalid library name")?;
     let version = version.to_str().ok_or("invalid library version")?;
     let component = match name {
-        "pm" | "db" | "secrets" | "codemode" => name.to_owned(),
+        "pm" | "db" => name.to_owned(),
+        #[cfg(feature = "autocode")]
+        "secrets" | "codemode" => name.to_owned(),
         "harness_agy" | "harness_omp" | "harness_grok" | "harness_cursor" | "harness_claude"
         | "harness_opencode" | "harness_codex" => {
             format!("harness%2F{}", &name[8..])
@@ -53,9 +60,14 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), String> {
         std::env::consts::DLL_SUFFIX
     );
     // Go escapes the slash-separated release tag as one path segment.
-    let release = format!("{RELEASES}lib%2F{component}%2Fv{version}/");
+    let releases = if cfg!(feature = "autocode") && matches!(name, "db" | "secrets" | "codemode") {
+        "https://github.com/olegpustovit/autocode/releases/download/"
+    } else {
+        RELEASES
+    };
+    let release = format!("{releases}lib%2F{component}%2Fv{version}/");
     let client = ReleaseClient::new()?;
-    let data = client.fetch(&release, PRODUCT_MANIFEST, MANIFEST_LIMIT)?;
+    let data = client.fetch(&release, "release-manifest.json", MANIFEST_LIMIT)?;
     let manifest: Value = serde_json::from_slice(&data)
         .map_err(|error| format!("parse native release manifest: {error}"))?;
     let pin = upgrade_pin(&manifest, name).map_err(|error| error.to_string())?;
@@ -96,7 +108,7 @@ fn install(
     fs::create_dir_all(home).map_err(|error| error.to_string())?;
     let home = home.canonicalize().map_err(|error| error.to_string())?;
     let mut version_dir = home.clone();
-    for segment in ["agentpack-libs", pin.name.as_str(), pin.version.as_str()] {
+    for segment in [LIBRARY_DIR, pin.name.as_str(), pin.version.as_str()] {
         let next = version_dir.join(segment);
         match fs::create_dir(&next) {
             Ok(()) => sync_dir(&version_dir).map_err(|error| error.to_string())?,
@@ -131,13 +143,13 @@ fn install(
     }
     drop(library);
 
-    let lock_path = home.join("libs.lock");
+    let lock_path = home.join(LIBRARY_LOCK);
     let guard = OpenOptions::new()
         .create(true)
         .truncate(false)
         .read(true)
         .write(true)
-        .open(home.join("libs.lock.guard"))
+        .open(home.join(format!("{LIBRARY_LOCK}.guard")))
         .map_err(|error| format!("open native library pin guard: {error}"))?;
     guard
         .lock()

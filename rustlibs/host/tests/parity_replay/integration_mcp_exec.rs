@@ -1,5 +1,5 @@
-use super::super::{fs, recording, Deserialize, Observation, Replay};
-use super::mesh::FakeServer;
+use super::fake_server::FakeServer;
+use crate::{fs, recording, Deserialize, Observation, Replay};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
 use std::os::unix::fs::PermissionsExt;

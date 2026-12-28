@@ -10,13 +10,13 @@ Agentpack can keep `agentpack.toml` and `pack.lock` **outside** a git checkout s
 | **DefinitionRoot** | Directory holding `agentpack.toml` and `pack.lock` (and definition-relative path deps). |
 | **Binding** | Machine-local map from a workspace path to a definition root, stored under `$AGENTPACK_HOME/projects/<hash>/environment.toml`. |
 
-By default, the workspace is the directory where you run `agentpack`. The definition is discovered by searching that directory and its parents for `agentpack.toml` or `pack.lock`. For example, running `agentpack claude` in `/work/project1` uses `/work/agentpack.toml` when present and launches Claude in `/work/project1`. Gateway sessions, recent folders, and fresh launches use that same project directory.
+By default, the workspace is the directory where you run `agentpack`. The definition is discovered by searching that directory and its parents for `agentpack.toml` or `pack.lock`. For example, running `agentpack claude` in `/work/project1` uses `/work/agentpack.toml` when present and launches Claude in `/work/project1`.
 
 `--workspace` overrides the working directory. Legacy `--project-root` alone sets both roots to the supplied path. Use `--definition-root` or `agentpack env use` to select a definition outside the workspace's parent directories.
 
 ## Project packs
 
-The first implicit package install in a Git checkout creates a folded pack. Agentpack keeps its revisions in the Library and materializes the active revision under `$AGENTPACK_HOME/environments/pack-<project-slug>-<hash>/`. Clones with the same normalized origin share that pack. A GitHub origin uses the repository's current name, so a clone made before a rename or transfer joins the same project: the gateway asks GitHub in the background, caches the answer in `index.db` for a day, and moves the pack and its own sessions to the new key. Launches only read that cache. A local repository shares it across its worktrees. Relative path dependencies in a folded pack resolve against the checkout root.
+The first implicit package install in a Git checkout creates a folded pack under `$AGENTPACK_HOME/environments/pack-<project-slug>-<hash>/`. Relative path dependencies resolve against the checkout root.
 
 An explicit `--definition-root` or `--env` takes precedence. Otherwise a manifest or lock found inside the checkout wins, followed by the checkout's binding. A branch without the ejected pack files can use the last captured Library revision through the same binding.
 

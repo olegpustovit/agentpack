@@ -5,17 +5,14 @@ use std::process::{Command, ExitCode, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-mod native_host;
-
 const CASE_LIMIT: Duration = Duration::from_secs(5);
 // The run limit covers the tests only; compiling after an edit can take minutes on a busy host.
 const RUN_LIMIT: Duration = Duration::from_secs(60);
 const BUILD_LIMIT: Duration = Duration::from_secs(30 * 60);
 // Native libraries the ap-host replays pin, by their AGENTPACK_RUST_* suffix.
-const REPLAY_LIBRARIES: [(&str, &str); 10] = [
+const REPLAY_LIBRARIES: [(&str, &str); 9] = [
     ("DB", "ap_db"),
     ("PM", "ap_pm"),
-    ("SECRETS", "ap_secrets"),
     ("AGY", "ap_harness_agy"),
     ("CLAUDE", "ap_harness_claude"),
     ("CODEX", "ap_harness_codex"),
@@ -25,7 +22,7 @@ const REPLAY_LIBRARIES: [(&str, &str); 10] = [
     ("OPENCODE", "ap_harness_opencode"),
 ];
 
-// Kill everything a test started. A gateway or worker it leaves behind keeps this runner's
+// Kill everything a test started. A child process it leaves behind keeps this runner's
 // output pipes open, so the caller (scripts/test-host.sh) would wait for it forever.
 fn kill_group(pid: u32) {
     #[cfg(unix)]
@@ -142,67 +139,6 @@ fn json_string(chars: &mut std::str::Chars) -> Option<String> {
     None
 }
 
-fn build_codemode(deadline: Instant) -> Result<PathBuf, String> {
-    // The top-level ap_codemode crate exports a zero-capability test fixture.
-    let target_os = match std::env::consts::OS {
-        "linux" => "unknown-linux-gnu",
-        "macos" => "apple-darwin",
-        "windows" => "pc-windows-msvc",
-        os => return Err(format!("unsupported Code Mode replay platform: {os}")),
-    };
-    let target = format!("{}-{target_os}", std::env::consts::ARCH);
-    let directory = std::path::absolute(PathBuf::from(
-        std::env::var_os("CARGO_TARGET_DIR").unwrap_or_else(|| "target".into()),
-    ))
-    .map_err(|error| error.to_string())?
-    .join("codemode-replay");
-    let aot = directory.join("aot");
-    std::fs::create_dir_all(&aot).map_err(|error| error.to_string())?;
-    let build = |command: &mut Command, step| {
-        let (status, _) = run_child(command, deadline, false, false)
-            .map_err(|error| format!("{step}: {error}"))?;
-        status
-            .success()
-            .then_some(())
-            .ok_or_else(|| format!("{step} failed ({status})"))
-    };
-    build(
-        cargo_command()
-            .args([
-                "run",
-                "--locked",
-                "--quiet",
-                "--manifest-path",
-                "codemode/qualification/Cargo.toml",
-                "--target-dir",
-            ])
-            .arg(&directory)
-            .args(["--", &target])
-            .arg(&aot),
-        "precompiling the Code Mode replay guest",
-    )?;
-    build(
-        cargo_command()
-            .args([
-                "build",
-                "--locked",
-                "--quiet",
-                "--lib",
-                "--manifest-path",
-                "codemode/runtime/Cargo.toml",
-                "--target-dir",
-            ])
-            .arg(&directory)
-            .env("AP_CODEMODE_AOT_DIR", aot),
-        "building the Code Mode replay library",
-    )?;
-    Ok(directory.join("debug").join(format!(
-        "{}ap_codemode{}",
-        std::env::consts::DLL_PREFIX,
-        std::env::consts::DLL_SUFFIX
-    )))
-}
-
 // Build the replay libraries from this workspace and point every unset AGENTPACK_RUST_* at them,
 // so a replay runs instead of passing early; AP_T_ALLOW_SKIP=1 keeps the old opt-in behavior.
 fn replay_environment(deadline: Instant) -> Result<Vec<(OsString, OsString)>, String> {
@@ -210,12 +146,6 @@ fn replay_environment(deadline: Instant) -> Result<Vec<(OsString, OsString)>, St
         return Ok(Vec::new());
     }
     let mut env = vec![("AGENTPACK_REQUIRE_PARITY_REPLAY".into(), "1".into())];
-    if std::env::var_os("AGENTPACK_RUST_CODEMODE").is_none() {
-        env.push((
-            "AGENTPACK_RUST_CODEMODE".into(),
-            build_codemode(deadline)?.into(),
-        ));
-    }
     let missing: Vec<_> = REPLAY_LIBRARIES
         .iter()
         .filter(|(suffix, _)| std::env::var_os(format!("AGENTPACK_RUST_{suffix}")).is_none())
@@ -419,7 +349,9 @@ fn run() -> Result<bool, String> {
     };
     let exact = filters.first().is_some_and(|arg| arg == "--exact");
     let filters = &filters[usize::from(exact)..];
-    if flag != "-p" || package.starts_with('-') || package.contains(['*', '?', '[', ']'])
+    if flag != "-p"
+        || package.starts_with('-')
+        || package.contains(['*', '?', '[', ']'])
         || filters.iter().any(|arg| arg.starts_with('-'))
     {
         return Err(usage());
@@ -448,7 +380,6 @@ fn run() -> Result<bool, String> {
     let home = TestHome::new().map_err(|error| format!("creating the test home: {error}"))?;
     let replay = match package.as_str() {
         "ap-host" => replay_environment(build_deadline)?,
-        "app_core" => native_host::environment(&home.0, build_deadline)?,
         _ => Vec::new(),
     };
     drop(slot);

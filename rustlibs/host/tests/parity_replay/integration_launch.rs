@@ -1,6 +1,6 @@
-use super::super::{Deserialize, Replay, fixture, fs, recording};
+use crate::{Deserialize, Replay, fixture, fs, recording};
 use super::integration_staging::{TreeFile, unpack};
-use super::pin_home;
+use super::pin::pin_home;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -10,40 +10,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 const NAME: &str = "TestRustLaunchGoParity";
-
-#[test]
-fn recorded_integration_launch_claude_worker_state() {
-    let mut replay = Replay::new();
-    if replay.pin("pm").is_none() || replay.pin("harness_claude").is_none() {
-        return;
-    }
-    let project = replay.root().join("project");
-    fs::create_dir(&project).unwrap();
-    fs::write(project.join("agentpack.toml"), "name = 'fixture'\n").unwrap();
-    let fake = replay.root().join("claude");
-    fs::write(&fake, b"#!/bin/sh\nprintf '%s\\0' \"$@\"\n").unwrap();
-    fs::set_permissions(&fake, fs::Permissions::from_mode(0o700)).unwrap();
-    let binary = replay.binary.canonicalize().unwrap();
-    let settings = |worker| {
-        let output = replay.command()
-            .env("CLAUDE_CODE_PATH", &fake)
-            .env("AGENTPACK_SESSION_WORKER", worker)
-            .env("AGENTPACK_SESSION_ID", "session-fixture'quoted")
-            .args(["claude", "--workspace"]).arg(&project)
-            .output().unwrap();
-        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-        let mut args = output.stdout.split(|byte| *byte == 0);
-        assert_eq!(args.next(), Some(b"--settings".as_slice()));
-        let data = std::str::from_utf8(args.next().unwrap()).unwrap()
-            .replace(binary.to_str().unwrap(), "agentpack")
-            .replace(replay.binary.to_str().unwrap(), "agentpack");
-        serde_json::from_str::<Value>(&data).unwrap()
-    };
-    let want = recording::<Value>(NAME, "claude_worker_state/worker-settings.json");
-    assert_eq!(settings("1"), want[0]);
-    assert!(settings("")["hooks"].is_null());
-    replay.check_budget(NAME);
-}
 
 #[derive(Deserialize)]
 struct Launch {

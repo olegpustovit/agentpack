@@ -1,21 +1,15 @@
 mod catalog;
 mod completion;
-pub(crate) mod definition;
+pub mod definition;
 mod help;
 mod parse;
 
-use std::{
-    ffi::OsString,
-    io::{self, IsTerminal},
-    path::Path,
-    process::ExitCode,
-};
+use std::{ffi::OsString, path::Path, process::ExitCode};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FlagKind {
     Bool,
     String,
-    Int,
     Array,
 }
 
@@ -71,7 +65,7 @@ impl Command {
             .rsplit(' ')
             .next()
             .filter(|s| !s.is_empty())
-            .unwrap_or("ap")
+            .unwrap_or("agentpack")
     }
 
     fn parent(&self) -> &str {
@@ -159,24 +153,14 @@ impl From<&str> for Failure {
     }
 }
 
-pub(crate) fn run(args: &[OsString]) -> ExitCode {
+pub fn run(args: &[OsString]) -> ExitCode {
     if let Some(first) = args.first() {
-        if matches!(
-            first.to_str(),
-            Some(
-                "verify-installed"
-                    | "verify-upgrade"
-                    | "serve-browser"
-                    | "serve-agent-defaults"
-                    | "state"
-                    | "pm"
-                    | "claude-acp"
-            )
-        ) || args.len() == 1
-            && first.to_str().is_none_or(|value| {
-                !value.starts_with('-') && catalog::COMMANDS[0].child(value).is_none()
-            })
-            && Path::new(first).is_dir()
+        if matches!(first.to_str(), Some("verify-installed" | "verify-upgrade" | "pm"))
+            || args.len() == 1
+                && first.to_str().is_none_or(|value| {
+                    !value.starts_with('-') && catalog::COMMANDS[0].child(value).is_none()
+                })
+                && Path::new(first).is_dir()
         {
             return crate::legacy(args);
         }
@@ -184,11 +168,13 @@ pub(crate) fn run(args: &[OsString]) -> ExitCode {
     match dispatch(args) {
         Ok(code) => code,
         Err((command, failure)) => {
-            crate::state::obs::command_failure(&[command
-                .split(' ')
-                .next()
-                .unwrap_or_default()
-                .into()]);
+            if command != "preflight" {
+                crate::state::obs::command_failure(&[command
+                    .split(' ')
+                    .next()
+                    .unwrap_or_default()
+                    .into()]);
+            }
             help::error(&failure);
             ExitCode::from(failure.code)
         }
@@ -242,7 +228,11 @@ fn dispatch(args: &[OsString]) -> Result<ExitCode, (&'static str, Failure)> {
         let roots = definition::Roots::resolve(&invoke).map_err(|error| (command.path, error))?;
         let strict_external = invoke.global("strict-external") == "true";
         if strict_external && matches!(command.path, "agent" | "agy") {
-            let target = if command.path == "agent" { "cursor" } else { "agy" };
+            let target = if command.path == "agent" {
+                "cursor"
+            } else {
+                "agy"
+            };
             return Err((command.path, format!("{target} requires a workspace overlay write; refuse under --strict-external (use claude/opencode, or omit --strict-external)").into()));
         }
         let launch = crate::launch::Invocation {
@@ -266,7 +256,7 @@ fn dispatch(args: &[OsString]) -> Result<ExitCode, (&'static str, Failure)> {
             return Err((
                 command.path,
                 Failure::invalid(format!(
-                    "unknown command {:?} for \"ap {}\"",
+                    "unknown command {:?} for \"agentpack {}\"",
                     extra.to_string_lossy(),
                     command.path
                 )),
@@ -275,7 +265,7 @@ fn dispatch(args: &[OsString]) -> Result<ExitCode, (&'static str, Failure)> {
         completion::script(command.name(), invoke.flag("no-descriptions") != "true");
         return Ok(ExitCode::SUCCESS);
     }
-    if command.path.is_empty() || command.path == "ap" {
+    if command.path.is_empty() {
         if let Some(argument) = invoke
             .positionals
             .first()
@@ -286,17 +276,10 @@ fn dispatch(args: &[OsString]) -> Result<ExitCode, (&'static str, Failure)> {
                 help::unknown(root, &argument.to_string_lossy()),
             ));
         }
-        if invoke.positionals.is_empty() && io::stdin().is_terminal() && io::stdout().is_terminal()
-        {
-            crate::gateway::entrypoint::open().map_err(|error| (command.path, error.into()))?;
-        } else {
-            help::show(command);
-        }
+        help::show(command);
         return Ok(ExitCode::SUCCESS);
     }
-    if !command.run
-        || matches!(command.path, "gateway" | "gateway user") && invoke.positionals.is_empty()
-    {
+    if !command.run {
         help::show(command);
         return Ok(ExitCode::SUCCESS);
     }
@@ -313,119 +296,9 @@ fn dispatch(args: &[OsString]) -> Result<ExitCode, (&'static str, Failure)> {
         definition::run(&invoke).map_err(|error| (command.path, error))?;
         return Ok(ExitCode::SUCCESS);
     }
-    if matches!(command.path, "gateway" | "gateway user") {
-        return Err((
-            command.path,
-            Failure::command(
-                2,
-                if command.path == "gateway" {
-                    "unknown gateway command"
-                } else {
-                    "unknown gateway user command"
-                },
-            ),
-        ));
-    }
-    let legacy = matches!(
-        command.path,
-        "gateway start"
-            | "gateway claim"
-            | "gateway compact"
-            | "gateway storage"
-            | "gateway push apns-key"
-            | "gateway join"
-            | "gateway main"
-            | "gateway main set"
-            | "gateway main archive-ready"
-            | "gateway sharing on"
-            | "gateway sharing off"
-            | "gateway sharing status"
-            | "gateway sharing allow"
-            | "gateway sharing revoke"
-            | "gateway stop"
-            | "gateway serve"
-            | "gateway status"
-            | "gateway stop-agents"
-            | "gateway restart"
-            | "gateway restart-after-update"
-            | "gateway install"
-            | "gateway uninstall"
-            | "gateway desktop-enable"
-            | "gateway desktop-url"
-            | "gateway whoami"
-            | "gateway reset-owner"
-            | "gateway user list"
-            | "gateway user add"
-            | "gateway user disable"
-            | "gateway passwd"
-            | "gateway vault-init"
-            | "gateway vault-finish-login"
-            | "gateway vault-finish-rotation"
-            | "gateway vault-seal-mcp"
-            | "service run"
-            | "session-worker"
-            | "session-signal"
-            | "hook-exec"
-            | "mcp-exec"
-            | "mcp-bridge"
-            | "mcp approve"
-            | "mcp connections"
-            | "mcp login"
-            | "mcp logout"
-            | "lib upgrade"
-            | "state-selfcheck"
-            | "state-cutover-status"
-    ) || ancestor("logs", command.path) || ancestor("git", command.path);
+    let legacy = matches!(command.path, "hook-exec" | "mcp-exec" | "lib upgrade");
     if legacy {
         return Ok(crate::legacy(&invoke.legacy_args()));
     }
     Err((command.path, unsupported()))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn app_command_describes_the_native_client() {
-        let command = catalog::COMMANDS[0].child("ap").unwrap();
-        assert_eq!(command.short, "Open the Agentpack app");
-    }
-
-    #[test]
-    fn go_command_inventory() {
-        let mut lines = Vec::new();
-        for c in catalog::COMMANDS
-            .iter()
-            .filter(|c| c.path != "help" && !c.path.starts_with("completion"))
-        {
-            let path = if c.path.is_empty() {
-                "ap".to_owned()
-            } else {
-                format!("ap {}", c.path)
-            };
-            lines.push(format!("{path}{}", if c.hidden { " (hidden)" } else { "" }));
-            for alias in c.aliases {
-                let parent = c.parent();
-                let prefix = if parent.is_empty() {
-                    "ap".to_owned()
-                } else {
-                    format!("ap {parent}")
-                };
-                lines.push(format!("{prefix} {alias} (alias)"));
-            }
-            for f in c.flags.iter().chain(if c.path.is_empty() {
-                catalog::GLOBAL
-            } else {
-                c.persistent
-            }) {
-                lines.push(format!("{path} --{}", f.name));
-            }
-        }
-        lines.sort_unstable();
-        assert_eq!(
-            lines.join("\n") + "\n",
-            include_str!("../../tests/commands.txt")
-        );
-    }
 }

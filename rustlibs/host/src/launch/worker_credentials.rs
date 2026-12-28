@@ -8,7 +8,7 @@ pub(super) enum Finish {
 
 impl PreparedLaunch {
     /// Call after authorization and before any adapter probe that consumes the staged sign-in.
-    pub(crate) fn before_spawn(
+    pub fn before_spawn(
         &mut self,
         agentpack_home: &Path,
         owner_authorized: bool,
@@ -44,7 +44,7 @@ impl PreparedLaunch {
             return Ok(());
         }
         if !owner_authorized
-            || !crate::gateway::credentials::owns_agent_credentials(agentpack_home)
+            || !super::credentials::owns_agent_credentials(agentpack_home)
         {
             return Err(format!(
                 "{} requires an account-isolated home for this worker",
@@ -98,7 +98,7 @@ impl PreparedLaunch {
     }
 
     /// Commit credential changes after the child has been reaped while both leases are still held.
-    pub(crate) fn after_exit(&mut self) -> Result<(), String> {
+    pub fn after_exit(&mut self) -> Result<(), String> {
         if let Some(finish) = self.finish.take() {
             return match finish {
                 Finish::Codex => self

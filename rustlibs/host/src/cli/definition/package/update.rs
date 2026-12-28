@@ -5,13 +5,13 @@ use serde_json::json;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Target {
+pub struct Target {
     pub module: String,
     pub pin: String,
 }
 
 /// The gateway holds the mutation lock and the rollback journal for both files.
-pub(crate) fn apply(
+pub fn apply(
     pm: &mut Handle,
     home: &Path,
     workspace: &Path,
@@ -29,7 +29,7 @@ pub(crate) fn apply(
     let document = toml_edit::Document::parse(text.as_str()).map_err(|_| FAILED)?;
     let mut replacements = Vec::new();
     let mut selected = BTreeMap::new();
-    let path_base = crate::gateway::projects::pack::path_base(home, root, workspace);
+    let path_base = crate::pack::path_base(home, root, workspace);
     for target in targets {
         if !github::full_sha(&target.pin) {
             return Err(INVALID);

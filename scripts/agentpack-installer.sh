@@ -19,7 +19,6 @@ Environment:
   AGENTPACK_INSTALL_ARCHIVES local directory containing the archive and checksums
   AGENTPACK_INSTALL_DIR      binary destination (default: $HOME/.local/bin)
   AGENTPACK_GITHUB_TOKEN     token for private GitHub/GHE downloads
-  AGENTPACK_RESTART_SERVICE=1 restarts an installed gateway after updating it
 EOF
 }
 
@@ -43,7 +42,7 @@ fail() {
     exit 1
 }
 
-for command in uname mktemp mkdir mv chmod awk cp rmdir; do
+for command in uname mktemp mkdir mv chmod awk cp readlink rm rmdir; do
     command -v "$command" >/dev/null 2>&1 || fail "required command not found: $command"
 done
 
@@ -91,7 +90,8 @@ else
 fi
 
 temporary=$(mktemp -d "${TMPDIR:-/tmp}/agentpack-install.XXXXXX")
-trap 'rm -rf "$temporary"' EXIT HUP INT TERM
+trap 'rm -rf "$temporary"' EXIT
+trap 'exit 1' HUP INT TERM
 
 download() {
     source_url=$1
@@ -144,36 +144,88 @@ actual=$(sha256 "$temporary/$archive")
 
 if [ "$archive_format" = zip ]; then
     unzip -q "$temporary/$archive" -d "$temporary/unpacked"
-    binary_name=ap.exe
+    binary_name=agentpack.exe
+    alias_name=ap.exe
 else
     mkdir -p "$temporary/unpacked"
     tar -xzf "$temporary/$archive" -C "$temporary/unpacked"
-    binary_name=ap
+    binary_name=agentpack
+    alias_name=ap
 fi
-[ -f "$temporary/unpacked/$binary_name" ] || fail "$binary_name is missing from $archive"
+check_dirs() {
+    case "$1" in ''|/) return ;; esac
+    if [ "$1" != "${1%/*}" ]; then
+        check_dirs "${1%/*}"
+    fi
+    # macOS spells these system paths both ways, including its default TMPDIR.
+    case "$os:$1" in
+        darwin:/var|darwin:/tmp) [ "$(readlink "$1")" != "private$1" ] || return 0 ;;
+    esac
+    if [ -L "$1" ] || { [ -e "$1" ] && [ ! -d "$1" ]; }; then
+        fail "refusing redirected or non-directory path $1"
+    fi
+}
+
+check_file() {
+    if [ -L "$1" ] || { [ -e "$1" ] && [ ! -f "$1" ]; }; then
+        fail "refusing redirected or non-file path $1"
+    fi
+}
+
+# Read the line-oriented manifest emitted by the release builders.
+read_pins() {
+    awk -F '"' -v target="$os/$arch" -v legacy="$2" '
+        { sub(/^[[:space:]]+/, ""); sub(/[[:space:]]+$/, "") }
+        $0 == "" { next }
+        !state && $0 == "{" { state = "abi"; next }
+        state == "abi" && $0 ~ /^"abi_major": *1,$/ { state = "libraries"; next }
+        state == "libraries" && $0 ~ /^"libraries": *\[$/ { state = "pin"; next }
+        state == "pin" && $0 == "{" { state = "name"; next }
+        state == "name" && $2 == "name" && $3 == ": " && $5 == "," && NF == 5 {
+            name = $4
+            if (name !~ /^(pm|db|harness_(agy|claude|codex|cursor|grok|omp|opencode))$/ &&
+                !(legacy && name ~ /^(secrets|codemode)$/)) exit 1
+            if (seen[name]++) exit 1
+            count++; state = "version"; next
+        }
+        state == "version" && $2 == "version" && $3 == ": " && $5 == "," && NF == 5 {
+            version = $4
+            if (version !~ /^[0-9][0-9A-Za-z.+-]*$/ || version ~ /\.$/) exit 1
+            state = "sha256"; next
+        }
+        state == "sha256" && $0 ~ /^"sha256": *\{$/ { hash = ""; state = "hash"; next }
+        state == "hash" && $2 ~ /^[A-Za-z0-9_]+\/[A-Za-z0-9_]+$/ && $3 == ": " && NF == 5 {
+            if (length($4) != 64 || $4 ~ /[^0-9a-f]/ || $1 != "" || $5 !~ /^,?$/) exit 1
+            if ($2 == target) {
+                if (hash != "") exit 1
+                hash = $4
+            }
+            if ($5 == "") state = "endhash"
+            next
+        }
+        state == "endhash" && $0 == "}" && hash != "" {
+            print name, version, hash
+            state = "endpin"; next
+        }
+        state == "endpin" && $0 == "}," { state = "pin"; next }
+        state == "endpin" && $0 == "}" { state = "endlist"; next }
+        state == "endlist" && $0 == "]" { state = "end"; next }
+        state == "end" && $0 == "}" { state = "done"; next }
+        { exit 1 }
+        END { if (state != "done" || !(count == 9 || (legacy && count == 11)) ||
+                  (count == 9 && (seen["secrets"] || seen["codemode"]))) exit 1 }
+    ' "$1"
+}
+
 unpacked=$temporary/unpacked
 manifest=$unpacked/release-manifest.json
-[ -f "$manifest" ] || fail "release-manifest.json is missing from $archive"
-# Both release generators emit one field per line, with name and version before hashes.
+binary=$unpacked/$binary_name
+for entry in "$binary" "$manifest"; do
+    check_file "$entry"
+    [ -f "$entry" ] || fail "${entry##*/} is missing from $archive"
+done
 pins=$temporary/pins
-awk -F '"' -v target="$os/$arch" '
-    $2 == "abi_major" { if ($3 !~ /^: *1, *$/) exit 1; abi++ }
-    $2 == "name" {
-        if (name != "" && hash == "") exit 1
-        name = $4; version = ""; hash = ""
-        if (name !~ /^(pm|db|secrets|codemode|harness_(agy|claude|codex|cursor|grok|omp|opencode))$/ || seen[name]++) exit 1
-    }
-    $2 == "version" {
-        if (name == "" || version != "" || $4 !~ /^[0-9][0-9A-Za-z.+-]*$/) exit 1
-        version = $4
-    }
-    $2 == target {
-        if (version == "" || hash != "" || length($4) != 64 || $4 ~ /[^0-9a-f]/) exit 1
-        hash = $4
-        print name, version, hash
-    }
-    END { if (abi != 1 || seen["pm"] != 1 || hash == "") exit 1 }
-' "$manifest" > "$pins" || fail "invalid release manifest for $os/$arch"
+read_pins "$manifest" 0 > "$pins" || fail "invalid release manifest for $os/$arch"
 case "$os" in
     darwin) library_suffix=dylib ;;
     linux) library_suffix=so ;;
@@ -181,37 +233,135 @@ case "$os" in
 esac
 while read -r name version expected; do
     relative=agentpack-libs/$name/$version/libap_$name.$library_suffix
-    [ -f "$unpacked/$relative" ] && [ ! -L "$unpacked/$relative" ] || fail "$relative is missing from $archive"
+    check_dirs "$unpacked/${relative%/*}"
+    check_file "$unpacked/$relative"
+    [ -f "$unpacked/$relative" ] || fail "$relative is missing from $archive"
     [ "$(sha256 "$unpacked/$relative")" = "$expected" ] || fail "checksum mismatch for $relative"
 done < "$pins"
 
+case "$os:$install_dir" in
+    windows:[A-Za-z]:*) install_dir=$(cygpath -au "$install_dir") ;;
+esac
+case "$install_dir" in /*) ;; *) install_dir=$PWD/$install_dir ;; esac
+check_dirs "$install_dir"
+mkdir -p "$install_dir"
+pending=$install_dir/.agentpack-install
+mkdir -m 700 "$pending" || fail "cannot reserve $pending"
+
+replace() {
+    # Treat the final component as a file even if a directory appears there.
+    case "$os" in
+        darwin) mv -fh "$1" "$2" ;;
+        *) mv -fT "$1" "$2" ;;
+    esac
+}
+
+attempted=
+created_dirs=
+cleanup() {
+    result=$?
+    trap '' HUP INT TERM
+    rollback_failed=0
+    if [ "$result" -ne 0 ]; then
+        for path in $attempted; do
+            [ ! -f "$pending/new/$path" ] || continue
+            if [ -f "$pending/old/$path" ]; then
+                replace "$pending/old/$path" "$install_dir/$path" || rollback_failed=1
+            else
+                rm -f "$install_dir/$path" || rollback_failed=1
+            fi
+        done
+        for path in $created_dirs; do
+            rmdir "$install_dir/$path" 2>/dev/null || true
+        done
+    fi
+    if [ "$rollback_failed" -eq 0 ]; then
+        rm -rf "$pending"
+    else
+        printf 'agentpack installer: rollback incomplete, backups retained in %s\n' "$pending" >&2
+    fi
+    rm -rf "$temporary"
+}
+trap cleanup EXIT
+mkdir "$pending/new" "$pending/old"
+
+owned=0
+keep_alias=0
+for entry in "$binary_name" "$alias_name"; do
+    destination="$install_dir/$entry"
+    if [ "$entry" = "$alias_name" ] && [ -L "$destination" ] && [ "$(readlink "$destination")" = "$binary_name" ]; then
+        keep_alias=1
+        continue
+    fi
+    check_file "$destination"
+    if [ -e "$destination" ]; then
+        if [ ! -x "$destination" ] || ! existing_version=$("$destination" --version 2>/dev/null); then
+            fail "refusing to replace unrelated $destination"
+        fi
+        case "$existing_version" in
+            agentpack\ [0-9]*) owned=1 ;;
+            *) fail "refusing to replace unrelated $destination" ;;
+        esac
+    fi
+done
+installed_manifest=$install_dir/release-manifest.json
+check_file "$installed_manifest"
+old_pins=$temporary/old-pins
+: > "$old_pins"
+if [ -f "$installed_manifest" ]; then
+    if [ "$owned" -ne 1 ] || ! read_pins "$installed_manifest" 1 > "$old_pins"; then
+        fail "refusing to replace unrelated $installed_manifest"
+    fi
+fi
+
+plan=
+stage() {
+    if [ "$2" != "${2%/*}" ]; then
+        mkdir -p "$pending/new/${2%/*}" "$pending/old/${2%/*}"
+    fi
+    cp -p "$1" "$pending/new/$2"
+    if [ -f "$install_dir/$2" ]; then
+        cp -p "$install_dir/$2" "$pending/old/$2"
+    fi
+    plan="$plan $2"
+}
+
 while read -r name version expected; do
     relative=agentpack-libs/$name/$version/libap_$name.$library_suffix
-    mkdir -p "$install_dir/${relative%/*}"
-    if [ ! -f "$install_dir/$relative" ] || [ "$(sha256 "$install_dir/$relative")" != "$expected" ]; then
-        mv "$unpacked/$relative" "$install_dir/$relative.new"
-        mv -f "$install_dir/$relative.new" "$install_dir/$relative"
+    destination=$install_dir/$relative
+    check_dirs "${destination%/*}"
+    check_file "$destination"
+    if [ -f "$destination" ]; then
+        installed_hash=$(sha256 "$destination")
+        [ "$installed_hash" != "$expected" ] || continue
+        old_hash=$(awk -v name="$name" -v version="$version" '$1 == name && $2 == version { print $3 }' "$old_pins")
+        [ -n "$old_hash" ] && [ "$installed_hash" = "$old_hash" ] || fail "refusing to replace unrelated $destination"
     fi
+    stage "$unpacked/$relative" "$relative"
 done < "$pins"
-mv "$manifest" "$install_dir/release-manifest.json.new"
-mv -f "$install_dir/release-manifest.json.new" "$install_dir/release-manifest.json"
-chmod 755 "$temporary/unpacked/$binary_name"
-mv "$temporary/unpacked/$binary_name" "$install_dir/$binary_name.new"
-mv "$install_dir/$binary_name.new" "$install_dir/$binary_name"
-
-# Keep an existing `agentpack` entry point (and gateway executable) on the same release.
-agentpack_binary="$install_dir/agentpack"
-if [ -f "$agentpack_binary" ] && [ ! -L "$agentpack_binary" ]; then
-    cp "$install_dir/$binary_name" "$agentpack_binary.new"
-    chmod 755 "$agentpack_binary.new"
-    mv -f "$agentpack_binary.new" "$agentpack_binary"
+chmod 755 "$binary"
+stage "$binary" "$binary_name"
+if [ "$keep_alias" -eq 0 ]; then
+    stage "$binary" "$alias_name"
 fi
+stage "$manifest" release-manifest.json
 
-if [ "${AGENTPACK_RESTART_SERVICE:-0}" = "1" ]; then
-    "$install_dir/$binary_name" gateway restart
-fi
-
-say "Installed agentpack ${APP_VERSION} to $install_dir/$binary_name"
-if [ "${AGENTPACK_RESTART_SERVICE:-0}" != "1" ]; then
-    say "To install and start the gateway user service, run: \"$install_dir/$binary_name\" gateway install"
-fi
+make_install_dirs() {
+    [ -d "$install_dir/$1" ] && return 0
+    if [ "$1" != "${1%/*}" ]; then
+        make_install_dirs "${1%/*}"
+    fi
+    mkdir "$install_dir/$1"
+    created_dirs="$1 $created_dirs"
+}
+for entry in $plan; do
+    destination=$install_dir/$entry
+    check_dirs "${destination%/*}"
+    check_file "$destination"
+    if [ "$entry" != "${entry%/*}" ]; then
+        make_install_dirs "${entry%/*}"
+    fi
+    attempted="$entry $attempted"
+    replace "$pending/new/$entry" "$destination"
+done
+say "Installed agentpack ${APP_VERSION} to $install_dir/$binary_name (alias: $alias_name)"

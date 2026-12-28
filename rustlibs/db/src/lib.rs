@@ -8,43 +8,12 @@
 //! op 1 optional open flags, op 3 exec (row ID and changes), op 4 prepare,
 //! op 5 bind (and optionally execute), op 6 step, op 7 reset, op 8 finalize,
 //! op 9 autocommit. Runtime errors prefix the SQLite extended code as i32.
-//! Capability bit 1 adds typed state and replication read statements (ops 10–18).
-//! Capability bit 2 adds typed replication writes (ops 19–31), inside a transaction.
-//! Capability bit 3 adds migration ranges (op 32) on the current transaction.
-//! Capability bit 4 adds capture installation (op 33) on the current transaction.
-//! Capability bit 5 adds the field conflict decision exported as ap_db_field_conflict.
-//! Capability bit 6 adds the owner handoff decision exported as ap_db_session_owner.
-//! Capability bit 7 adds ordered migration policy scripts (op 34) on the current transaction.
-//! Capability bit 8 adds archive journal apply (op 35).
-//! Capability bit 9 adds deferred replay completion (op 36).
-//! Capability bit 10 adds conversation event apply (op 37).
-//! Capability bit 11 adds atomic replicated field mutations (op 38).
-//! Capability bit 12 adds fresh bootstrap (op 39) on a writable handle.
-//! Capability bit 13 adds SQL-free conversation event apply (op 40).
-//! Capability bit 14 adds deferred replay queue and relay reconciliation (ops 41–42).
-//! Capability bit 15 adds persistence for a reserved incoming batch (op 43).
-//! Capability bit 16 adds replication page finalization (op 44).
-//! Capability bit 17 adds replication page transaction control (op 45).
-//! Capability bit 18 adds peer acknowledgement and tombstone collection (op 46).
-//! Capability bit 19 adds SQL-free archive journal apply (op 47).
-//! Capability bit 20 adds SQL-free replicated field mutations (op 48).
-//! Capability bit 21 adds stored field conflict arbitration (op 49).
-//! Capability bit 22 adds stored session ownership arbitration (op 50).
-//! Capability bit 23 adds stored Crew thread ownership arbitration (op 51).
-//! Capability bit 24 adds the legacy account incarnation lookup (op 52).
-//! Capability bit 25 adds archive replication reads (ops 53–55).
-//! Capability bit 26 adds Crew memory conflict arbitration (op 56).
-//! Capability bit 27 adds replication batch transaction control (op 57).
-//! Capability bit 28 adds the empty origin page probe (op 58).
 //! Capability bit 29 adds ap_db_call_borrowed, with results valid until the next
 //! call on the same handle. Copy what you need and do not call ap_db_free.
 //! Handles are used serially except for the atomic cancellation flag.
 
 #[cfg(test)]
 mod allocations;
-mod conflict;
-mod migrations;
-mod replication;
 
 use ap_abi::output::{publish, reclaim, Output};
 use ap_abi::{AbiInfo, ApBuf, ERR_FAILED, ERR_OK, ERR_UNSUPPORTED};
@@ -77,10 +46,9 @@ const SQLITE_NULL: u8 = 5;
 const SQLITE_ROW: c_int = 100;
 const SQLITE_DONE: c_int = 101;
 
-// Opaque SQLite objects. Their storage and the replica token's entropy belong to SQLite.
+// Opaque objects owned by SQLite.
 type Db = c_void;
 type Stmt = c_void;
-type Context = c_void;
 
 extern "C" {
     fn sqlite3_open_v2(
@@ -90,7 +58,6 @@ extern "C" {
         vfs: *const c_char,
     ) -> c_int;
     fn sqlite3_close(db: *mut Db) -> c_int;
-    fn sqlite3_db_readonly(db: *mut Db, name: *const c_char) -> c_int;
     fn sqlite3_busy_timeout(db: *mut Db, milliseconds: c_int) -> c_int;
     fn ap_sqlite_interruptible_busy(db: *mut Db);
     fn sqlite3_progress_handler(
@@ -142,41 +109,13 @@ extern "C" {
     fn sqlite3_column_blob(stmt: *mut Stmt, col: c_int) -> *const u8;
     fn sqlite3_column_text(stmt: *mut Stmt, col: c_int) -> *const u8;
     fn sqlite3_column_bytes(stmt: *mut Stmt, col: c_int) -> c_int;
-    fn sqlite3_create_function_v2(
-        db: *mut Db,
-        name: *const c_char,
-        nargs: c_int,
-        flags: c_int,
-        data: *mut c_void,
-        call: unsafe extern "C" fn(*mut Context, c_int, *mut *mut c_void),
-        step: *const c_void,
-        final_: *const c_void,
-        destroy: *const c_void,
-    ) -> c_int;
-    fn sqlite3_user_data(ctx: *mut Context) -> *mut c_void;
-    fn sqlite3_result_text(ctx: *mut Context, text: *const u8, len: c_int, drop: *const c_void);
-    fn sqlite3_randomness(len: c_int, out: *mut u8);
-    fn sqlite3_commit_hook(
-        db: *mut Db,
-        call: unsafe extern "C" fn(*mut c_void) -> c_int,
-        data: *mut c_void,
-    ) -> *mut c_void;
-    fn sqlite3_rollback_hook(
-        db: *mut Db,
-        call: unsafe extern "C" fn(*mut c_void),
-        data: *mut c_void,
-    ) -> *mut c_void;
 }
 
 struct Handle {
     db: *mut Db,
-    token: [u8; 32],
     canceled: AtomicBool,
-    field_reset_sql: Vec<u8>,
     result: Vec<u8>,
-    statements: Vec<Option<(Statement, bool)>>,
-    field_schemas: replication::FieldSchemas,
-    page: replication::PageTransaction,
+    statements: Vec<Option<Statement>>,
 }
 
 #[no_mangle]
@@ -190,29 +129,6 @@ unsafe extern "C" fn canceled(data: *mut c_void) -> c_int {
     (*data.cast::<AtomicBool>()).load(Ordering::Relaxed) as c_int
 }
 
-unsafe extern "C" fn replica_batch(ctx: *mut Context, _: c_int, _: *mut *mut c_void) {
-    let token = &mut *sqlite3_user_data(ctx).cast::<[u8; 32]>();
-    if token[0] == 0 {
-        let mut bytes = [0u8; 16];
-        sqlite3_randomness(16, bytes.as_mut_ptr());
-        let hex = b"0123456789abcdef";
-        for (pair, byte) in token.chunks_exact_mut(2).zip(bytes) {
-            pair[0] = hex[(byte >> 4) as usize];
-            pair[1] = hex[(byte & 15) as usize];
-        }
-    }
-    sqlite3_result_text(ctx, token.as_ptr(), 32, null());
-}
-
-unsafe extern "C" fn rollback(data: *mut c_void) {
-    *data.cast::<u8>() = 0;
-}
-
-unsafe extern "C" fn commit(data: *mut c_void) -> c_int {
-    rollback(data);
-    0
-}
-
 #[no_mangle]
 pub unsafe extern "C" fn ap_db_abi(out: *mut AbiInfo) -> i32 {
     if out.is_null() {
@@ -220,7 +136,7 @@ pub unsafe extern "C" fn ap_db_abi(out: *mut AbiInfo) -> i32 {
     }
     *out = ap_abi::info();
     (*out).abi_minor = 19;
-    (*out).caps = 0x3fffffff;
+    (*out).caps = 1 | (1 << 29);
     ERR_OK
 }
 
@@ -231,13 +147,9 @@ pub unsafe extern "C" fn ap_db_open(out: *mut *mut c_void) -> i32 {
     }
     *out = Box::into_raw(Box::new(Handle {
         db: null_mut(),
-        token: [0; 32],
         canceled: AtomicBool::new(false),
-        field_reset_sql: Vec::new(),
         result: Vec::new(),
         statements: Vec::new(),
-        field_schemas: replication::FieldSchemas::default(),
-        page: replication::PageTransaction::Idle,
     }))
     .cast();
     ERR_OK
@@ -277,8 +189,7 @@ unsafe fn call(
     nout: usize,
     borrowed: bool,
 ) -> i32 {
-    let typed_sql = replication::statement(op);
-    if !(1..=9).contains(&op) && !matches!(op, 32..=51 | 57) && typed_sql.is_none() {
+    if !(1..=9).contains(&op) {
         return ERR_UNSUPPORTED;
     }
     if h.is_null() || input.is_null() || nin == 0 || (nout != 0 && output.is_null()) || nout > 2 {
@@ -294,10 +205,6 @@ unsafe fn call(
     };
     result.fill(0);
     result.clear();
-    // Raw SQL can replace a schema and restore its version within a transaction.
-    if matches!(op, 2 | 3 | 32..=35 | 37..=39) {
-        (*handle).field_schemas.invalidate();
-    }
     if !db.is_null() {
         ap_sqlite_interruptible_busy(db);
     }
@@ -323,103 +230,11 @@ unsafe fn call(
         (4..=9, Some(payload)) if !db.is_null() => {
             statement_op(handle, op, payload, &input[1..], &mut result)
         }
-        (32, Some(version)) if !db.is_null() => migrations::apply(db, version, &input[1..]),
-        (33, Some([])) if !db.is_null() => migrations::capture(db, &input[1..]),
-        (34, Some([])) if !db.is_null() => migrations::policy(db, &input[1..]),
-        (35, Some(mode)) if !db.is_null() && nin == 5 => match buf_bytes(&input[1]) {
-            Some(insert) => archive_journal(db, mode, insert, &input[2..], &mut result),
-            None => Err(b"missing archive insert SQL".to_vec()),
-        },
-        (36, Some([])) if !db.is_null() => replication::complete_replay(db, &input[1..]),
-        (37, Some(decision)) if !db.is_null() => {
-            replication::apply_event(db, decision, &input[1..], &mut result)
-        }
-        (38, Some(sql)) if !db.is_null() && !sql.contains(&0) && nout == 2 => {
-            replication::apply_field(
-                db,
-                sql,
-                &input[1..],
-                &mut (*handle).field_reset_sql,
-                &mut result,
-            )
-        }
-        (39, Some([])) if !db.is_null() && nin == 1 && nout == 1 => {
-            migrations::bootstrap(db, migrations::BOOTSTRAP_POLICY)
-        }
-        (40, Some(mode)) if !db.is_null() && nout == 2 => {
-            replication::apply_typed_event(db, mode, &input[1..], &mut result)
-        }
-        (42, Some([])) if !db.is_null() && nout == 1 => {
-            replication::reconcile_replay(db, &input[1..])
-        }
-        (43, Some([])) if !db.is_null() && nout == 1 => replication::persist_batch(db, &input[1..]),
-        (44, Some([])) if !db.is_null() && nout == 1 => {
-            replication::finish_page(db, &mut (*handle).page, &input[1..])
-        }
-        (45, Some(action)) if !db.is_null() && nin == 1 && nout == 1 => {
-            if action == b"ROLLBACK" {
-                (*handle).field_schemas.invalidate();
-            }
-            (*handle).page.control(db, action)
-        }
-        (46, Some([])) if !db.is_null() && nout == 1 => {
-            replication::collect_tombstones(db, &input[1..])
-        }
-        (47, Some([])) if !db.is_null() && nin == 4 && nout == 2 => {
-            let args = &input[1..];
-            if args.iter().all(|arg| {
-                arg.len <= c_int::MAX as usize && matches!(buf_bytes(arg), Some([SQLITE_TEXT, ..]))
-            }) {
-                archive_journal(
-                    db,
-                    replication::statement(19).unwrap().as_bytes(),
-                    replication::ARCHIVE_JOURNAL_INSERT,
-                    args,
-                    &mut result,
-                )
-            } else {
-                Err(b"archive journal requires three text parameters".to_vec())
-            }
-        }
-        (48, Some(mode)) if !db.is_null() && nout == 2 => replication::apply_typed_field(
-            db,
-            mode,
-            &input[1..],
-            &(*handle).page,
-            &mut (*handle).field_schemas,
-            &mut (*handle).field_reset_sql,
-            &mut result,
-        ),
-        (49, Some([])) if !db.is_null() && nout == 2 => {
-            replication::resolve_field_conflict(db, &input[1..], &mut result)
-        }
-        (50, Some([])) if !db.is_null() && nout == 2 => {
-            replication::resolve_session_owner(db, &input[1..], &mut result)
-        }
-        (51, Some([])) if !db.is_null() && nout == 2 => {
-            replication::resolve_crew_thread_owner(db, &input[1..], &mut result)
-        }
-        (57, Some(action)) if !db.is_null() && nout == 1 => {
-            if action == b"ROLLBACK" {
-                (*handle).field_schemas.invalidate();
-            }
-            (*handle).page.control_batch(db, action, &input[1..])
-        }
-        (_, Some([])) if !db.is_null() && typed_sql.is_some() => {
-            if op >= 19 && op != 58 && sqlite3_get_autocommit(db) != 0 {
-                Err(b"typed apply requires a transaction".to_vec())
-            } else {
-                statement_op(handle, op, typed_sql.unwrap().as_bytes(), &[], &mut result)
-            }
-        }
         _ => Err(b"invalid database call".to_vec()),
     };
     let mut status_code = ERR_OK;
     if let Err(message) = status {
         status_code = ERR_FAILED;
-        if !db.is_null() && sqlite3_get_autocommit(db) != 0 {
-            (*handle).field_schemas.invalidate();
-        }
         result.fill(0);
         result.clear();
         if nout != 0 {
@@ -457,35 +272,6 @@ unsafe fn call(
     status_code
 }
 
-unsafe fn archive_journal(
-    db: *mut Db,
-    mode: &[u8],
-    insert: &[u8],
-    input: &[ApBuf],
-    result: &mut Vec<u8>,
-) -> Result<(), Vec<u8>> {
-    if sqlite3_get_autocommit(db) != 0 {
-        return Err(b"archive journal requires a transaction".to_vec());
-    }
-    let apply = |value: u8| {
-        let param = [SQLITE_INTEGER, value, 0, 0, 0, 0, 0, 0, 0];
-        run(
-            db,
-            mode,
-            &[ApBuf {
-                ptr: param.as_ptr() as *mut u8,
-                len: param.len(),
-            }],
-            None,
-        )
-    };
-    apply(0)?;
-    sqlite3_set_last_insert_rowid(db, 0);
-    run(db, insert, input, None)?;
-    exec_result(db, result);
-    apply(1)
-}
-
 unsafe fn exec_result(db: *mut Db, out: &mut Vec<u8>) {
     out.reserve_exact(16);
     out.extend(sqlite3_last_insert_rowid(db).to_le_bytes());
@@ -520,31 +306,13 @@ unsafe fn open_database(handle: *mut Handle, path: &[u8], flags: c_int) -> Resul
     let mut path_storage = PATH.with(Output::take);
     path_storage.extend_from_slice(path);
     path_storage.push(0);
-    // READWRITE | CREATE (the caller may also use :memory:).
     let mut db = null_mut();
     let rc = sqlite3_open_v2(path_storage.as_ptr().cast(), &mut db, flags, null());
     PATH.with(|slot| slot.recycle(path_storage));
     if rc == 0 && sqlite3_busy_timeout(db, 30_000) == 0 {
         sqlite3_progress_handler(db, 1000, canceled, (&raw mut (*handle).canceled).cast());
-        let token = (&raw mut (*handle).token).cast();
-        // SQLITE_UTF8 | SQLITE_INNOCUOUS, matching the runtime Go connection.
-        if sqlite3_create_function_v2(
-            db,
-            c"replica_batch".as_ptr(),
-            0,
-            1 | 0x20_0000,
-            token,
-            replica_batch,
-            null(),
-            null(),
-            null(),
-        ) == 0
-        {
-            sqlite3_commit_hook(db, commit, token);
-            sqlite3_rollback_hook(db, rollback, token);
-            (*handle).db = db;
-            return Ok(());
-        }
+        (*handle).db = db;
+        return Ok(());
     }
     let error = sqlite_error(db);
     sqlite3_close(db);
@@ -580,11 +348,7 @@ unsafe fn statement_op(
         return Ok(());
     }
     let statements = &mut (*handle).statements;
-    if op == 4 || op >= 10 {
-        let generic = op == 4;
-        if generic {
-            (*handle).field_schemas.invalidate();
-        }
+    if op == 4 {
         if payload.contains(&0) {
             return Err(b"NUL in SQL".to_vec());
         }
@@ -623,7 +387,7 @@ unsafe fn statement_op(
             let name = sqlite3_column_name(stmt, col);
             field(out, CStr::from_ptr(name).to_bytes());
         }
-        let prepared = Some((statement, generic));
+        let prepared = Some(statement);
         if slot == statements.len() {
             statements.push(prepared);
         } else {
@@ -639,11 +403,7 @@ unsafe fn statement_op(
         .get_mut(slot)
         .filter(|s| s.is_some())
         .ok_or_else(|| b"unknown statement ID".to_vec())?;
-    let (stmt, generic) = statement.as_ref().unwrap();
-    let stmt = stmt.0;
-    if *generic && (op == 6 || (op == 5 && payload.get(4) == Some(&1))) {
-        (*handle).field_schemas.invalidate();
-    }
+    let stmt = statement.as_ref().unwrap().0;
     match op {
         5 => {
             if args.len() != sqlite3_bind_parameter_count(stmt) as usize {
@@ -770,7 +530,7 @@ unsafe fn bind(
     let (kind, data) = buf_bytes(arg)
         .and_then(|b| b.split_first())
         .ok_or_else(|| b"missing SQL parameter type".to_vec())?;
-    // A prepared statement outlives the input buffers, which belong to Go.
+    // A prepared statement outlives the input buffers, which belong to the caller.
     let drop = if copy {
         usize::MAX as *const c_void
     } else {
@@ -868,15 +628,20 @@ mod tests {
             let mut abi = ap_abi::info();
             assert_eq!(ap_db_abi(&mut abi), ERR_OK);
             assert_eq!(abi.abi_major, 1);
+            assert_eq!(abi.caps, 1 | (1 << 29));
             let mut handle = null_mut();
             assert_eq!(ap_db_open(&mut handle), ERR_OK);
             let open = input(b":memory:");
             assert_eq!(ap_db_call(handle, 1, &open, 1, null_mut(), 0), ERR_OK);
-            let ddl = input(b"CREATE TABLE sample (body BLOB, token TEXT);");
+            assert_eq!(
+                ap_db_call(handle, 39, &input(&[]), 1, null_mut(), 0),
+                ERR_UNSUPPORTED
+            );
+            let ddl = input(b"CREATE TABLE sample (body BLOB);");
             assert_eq!(ap_db_call(handle, 2, &ddl, 1, null_mut(), 0), ERR_OK);
 
             let insert = [
-                input(b"INSERT INTO sample VALUES (?, replica_batch())"),
+                input(b"INSERT INTO sample VALUES (?)"),
                 input(&[SQLITE_BLOB, 0, 0xff]),
             ];
             assert_eq!(
@@ -891,7 +656,7 @@ mod tests {
             });
             assert_eq!((count, bytes), (0, 0));
 
-            let query = input(b"SELECT count(DISTINCT token) AS n, body FROM sample");
+            let query = input(b"SELECT count(*) AS n, body FROM sample");
             let mut output = [owned_buf(Vec::new()), owned_buf(Vec::new())];
             assert_eq!(
                 ap_db_call(handle, 2, &query, 1, output.as_mut_ptr(), 2),

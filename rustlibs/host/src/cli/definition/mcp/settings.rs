@@ -17,7 +17,7 @@ const CHANGED: Error = (
 
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-pub(crate) struct Server {
+pub struct Server {
     name: String,
     command: String,
     args: Vec<String>,
@@ -28,7 +28,7 @@ pub(crate) struct Server {
 }
 
 impl Server {
-    pub(crate) fn validate(&self) -> Result<(), Error> {
+    pub fn validate(&self) -> Result<(), Error> {
         if self.name.trim().is_empty()
             || self.command.trim().is_empty() == self.url.trim().is_empty()
         {
@@ -59,7 +59,7 @@ impl Server {
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct PluginLogin {
+pub struct PluginLogin {
     pub module: String,
     pub url: String,
     #[serde(default)]
@@ -82,7 +82,7 @@ fn verified_lock(
     Ok(lock)
 }
 
-pub(crate) fn project_entries(
+pub fn project_entries(
     home: &Path,
     workspace: &Path,
     root: &Path,
@@ -98,7 +98,7 @@ pub(crate) fn project_entries(
     Ok(entries(home, workspace, &lock, &project))
 }
 
-pub(crate) fn apply(
+pub fn apply(
     home: &Path,
     workspace: &Path,
     root: &Path,
@@ -128,7 +128,7 @@ pub(crate) fn apply(
     let text = original.unwrap_or_else(|| definition::stub(base(workspace), "0.0.1"));
     let mut document = text.parse::<DocumentMut>().map_err(|_| FAILED)?;
     let mut lock = verified_lock(&mut pm, home, root)?;
-    if lock.is_none() && crate::gateway::projects::pack::path_base(home, root, workspace) != root {
+    if lock.is_none() && crate::pack::path_base(home, root, workspace) != root {
         lock = Some(definition::lock::empty(base(workspace), "0.0.1"));
     }
     let project = definition::document::decode_toml(&text).map_err(|_| FAILED)?;
@@ -329,7 +329,7 @@ fn validate_plugin_logins(
     Ok(())
 }
 
-pub(crate) fn plugin_login_url(entry: &Entry) -> Option<String> {
+pub fn plugin_login_url(entry: &Entry) -> Option<String> {
     let server = &entry.server;
     if entry.source != "plugin"
         || present(&server["credential"])
@@ -347,7 +347,21 @@ pub(crate) fn plugin_login_url(entry: &Entry) -> Option<String> {
     {
         return None;
     }
-    crate::gateway::credentials::mcp::canonical_mcp_url(raw).ok()
+    canonical_mcp_url(raw).ok()
+}
+
+pub fn canonical_mcp_url(raw: &str) -> Result<String, String> {
+    let parsed = url::Url::parse(raw.trim()).map_err(|_| "invalid MCP server URL")?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err("MCP server URL must use http or https".into());
+    }
+    let host = parsed
+        .host_str()
+        .ok_or("MCP server URL requires a host")?
+        .to_ascii_lowercase();
+    let port = parsed.port().map(|p| format!(":{p}")).unwrap_or_default();
+    let path = parsed.path().trim_end_matches('/');
+    Ok(format!("{}://{host}{port}{path}", parsed.scheme()))
 }
 
 pub(in crate::cli::definition) fn table<'a>(parent: &'a mut dyn TableLike, name: &str) -> Result<&'a mut dyn TableLike, Error> {

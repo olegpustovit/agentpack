@@ -240,25 +240,33 @@ fn a_global_server_takes_the_vault_login_for_its_url() {
         if !login.is_empty() {
             server["credential"] = login.into();
         }
-        let entries = BTreeMap::from([(
-            "remote".to_owned(),
-            Entry {
-                source,
-                module: None,
-                server,
-            },
-        )]);
+        let entries = BTreeMap::from([
+            (
+                "local".to_owned(),
+                Entry {
+                    source: "manifest",
+                    module: None,
+                    server: json!({"command":"native-mcp"}),
+                },
+            ),
+            (
+                "remote".to_owned(),
+                Entry { source, module: None, server },
+            ),
+        ]);
         crate::launch::mcp::bindings::apply(home.path(), home.path(), entries, None)
             .unwrap()
             .unwrap()
     };
     // Without a login, as for a project's server; a deleted one counts as none.
     for (source, login) in [("global", ""), ("manifest", ""), ("global", "deleted")] {
-        assert_eq!(
-            apply(source, login)["servers"]["remote"]["args"][1],
-            "kept",
-            "{source} {login:?}"
-        );
+        let config = apply(source, login);
+        assert_eq!(config["servers"]["local"], json!({"command":"native-mcp"}));
+        let remote = &config["servers"]["remote"];
+        let bridge = Path::new(remote["command"].as_str().unwrap());
+        assert_eq!(bridge.file_stem().unwrap(), "autocode");
+        assert_eq!(remote["args"][0], "mcp-bridge");
+        assert_eq!(remote["args"][1], "kept", "{source} {login:?}");
     }
     assert_eq!(
         apply("manifest", "deleted")["servers"]["remote"]["url"],

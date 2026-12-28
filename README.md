@@ -1,12 +1,8 @@
 <h1><img src="assets/icon.svg" width="36" height="36" alt=""> Agentpack</h1>
 
-Pin skills, plugins, and MCP servers for your coding agents. Agentpack stages the same packages for your team from `pack.lock`. Its gateway lets you manage projects and run agent sessions across your machines.
+Pin skills, plugins, and MCP servers for your coding agents. Agentpack stages the same packages for your team from `pack.lock`.
 
 ## Install
-
-### macOS app
-
-[Download the Agentpack DMG from GitHub Releases](https://github.com/olegpustovit/agentpack/releases). The app requires Apple Silicon and macOS 15 or later. Drag **Agentpack** into **Applications**, open it, and click **Start Gateway**.
 
 ### Command line
 
@@ -22,47 +18,46 @@ curl --proto '=https' --tlsv1.2 -LsSf https://github.com/olegpustovit/agentpack/
 irm https://github.com/olegpustovit/agentpack/releases/latest/download/agentpack-installer.ps1 | iex
 ```
 
-**macOS Homebrew**
-
-```sh
-brew install --cask olegpustovit/tap/agentpack
-```
-
-The scripts install `ap` under `~/.local/bin`. Add that directory to your PATH to run `ap` by name. See the [installation guide](docs/src/getting-started/installation.md) for platform details and pinned releases.
+The scripts install the CLI under `~/.local/bin`. Add that directory to your PATH. `agentpack` is the canonical command and `ap` is its short alias. See the [installation guide](docs/src/getting-started/installation.md) for platform details and pinned releases.
 
 ## Get started
 
 In your project, initialize a manifest and add a skill from GitHub:
 
 ```sh
-ap init
-ap add anthropics/skills/skills/canvas-design
-ap sync
+agentpack init
+agentpack add anthropics/skills/skills/canvas-design
+agentpack sync
 ```
 
 Commit `agentpack.toml` and `pack.lock` to share the same pins with your team. Install and sign in to your coding agent separately, then launch it from the project:
 
 | Command | Agent |
 | --- | --- |
-| `ap claude` | Claude Code |
-| `ap agent` | Cursor Agent |
-| `ap opencode` | OpenCode |
-| `ap codex` | Codex |
-| `ap grok` | Grok |
-| `ap omp` | Oh My Pi |
-| `ap agy` | Antigravity |
+| `agentpack claude` | Claude Code |
+| `agentpack agent` | Cursor Agent |
+| `agentpack opencode` | OpenCode |
+| `agentpack codex` | Codex |
+| `agentpack grok` | Grok |
+| `agentpack omp` | Oh My Pi |
+| `agentpack agy` | Antigravity |
 
 Arguments after the launcher are passed to the agent. See the [quick start](docs/src/getting-started/quick-start.md) and [harness guides](docs/src/harnesses/claude.md) for details.
 
-## Control plane
+## Build and embed Agentpack
 
-Agentpack's gateway lets you view and control sessions and manage your package library. Open the macOS app and click **Start Gateway**, or install the service from the CLI.
+From a clean checkout, run `make release-check` and `make install`. To keep an existing installation, use `make install AGENTPACK_INSTALL_DIR="$PWD/bin"`. Run the [offline ICSE checks](docs/src/guides/icse-evaluation.md) against that installation with `python3 evaluation/icse/run.py --binary "$PWD/bin/agentpack"`. On Linux, add `--trace` with `strace` installed.
 
-```sh
-ap gateway install
+Rust callers can pin the same package operations as the CLI in Cargo.toml.
+
+```toml
+[dependencies]
+agentpack = { package = "ap-host", git = "https://github.com/olegpustovit/agentpack.git", tag = "lib/agentpack/v0.16.0-rc.1" }
 ```
 
-Open the Agentpack app and connect to the gateway address printed by the CLI. Claim the gateway with your email and a password, or sign in to your existing account. You can also claim locally with `ap gateway claim EMAIL`. See [gateway services](docs/src/guides/gateway-services.md) for startup and sharing, and [gateway deployment](docs/src/guides/gateway-deployment.md) for a public server.
+Commit the resolved revision in Cargo.lock. Ship the matching release manifest and native libraries beside the executable. Use `agentpack::cli::definition` for package edits under the definition lock and `agentpack::launch::prepare_for_worker` for staging. Hold the returned lease for the lifetime of the process. The CLI and library share lock validation, content verification and generation selection.
+
+Agentpack and Autocode share history through `5ba149a45dc6cf2e286cbdb755096832ff2a7f6e`. Autocode owns the gateway, sessions and apps. Use `autocode gateway` for service commands.
 
 ## Learn more
 
@@ -71,4 +66,8 @@ Open the Agentpack app and connect to the gateway address printed by the CLI. Cl
 - [ICSE evaluation](docs/src/guides/icse-evaluation.md) and [recorded results](evaluation/icse2027/README.md)
 - [Contributing guidance](AGENTS.md) · [MIT license](LICENSE)
 
-Agentpack is pre-release software: CLI behavior, lockfiles and staging layouts may change between versions. The experimental proxy credits [raine/claude-code-proxy](https://github.com/raine/claude-code-proxy).
+Agentpack is pre-release software: CLI behavior, lockfiles and staging layouts may change between versions.
+
+## ICSE 2027 artifact
+
+The [evaluation artifact](https://github.com/olegpustovit/agentpack/tree/icse2027-artifact/evaluation/icse2027), [Agentpack 0.7.6 release](https://github.com/olegpustovit/agentpack/releases/tag/v0.7.6), and [demonstration video](https://youtu.be/pB4OXBaNdCU) accompany the paper. The artifact records which results use earlier versions.

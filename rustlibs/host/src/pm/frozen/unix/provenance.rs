@@ -19,7 +19,7 @@ pub(super) struct Materialized {
     pub(super) digest: String,
 }
 
-pub(crate) fn verify_claude(
+pub fn verify_claude(
     home: &Path,
     definition: &Path,
     workspace: &Path,
@@ -635,6 +635,6 @@ pub(super) fn hash_file(file: &mut File, hash: &mut Sha256) -> io::Result<()> {
     }
 }
 
-pub(crate) fn hex(bytes: &[u8]) -> String {
+pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }

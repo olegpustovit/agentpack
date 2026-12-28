@@ -2,7 +2,7 @@
 mod edits;
 mod catalog;
 mod git;
-pub(crate) mod latest;
+pub mod latest;
 
 use super::{
     Handle, MANIFEST, Path, Value, base, decode_manifest, env, fs, io, io_detail, libraries,
@@ -23,7 +23,7 @@ use std::{
 };
 
 #[derive(Clone)]
-pub(crate) struct Source {
+pub struct Source {
     owner: String,
     repo: String,
     pub path: String,
@@ -170,7 +170,7 @@ pub(super) enum Refresh {
     RequireFresh,
 }
 
-pub(crate) struct Client<'a> {
+pub struct Client<'a> {
     home: &'a Path,
     network: Option<ureq::Agent>,
     token: Option<String>,
@@ -278,10 +278,7 @@ impl<'a> Client<'a> {
                 .open(&path)
                 .map_err(|error| format!("open cache index: {}", io_detail(&error)))?;
         }
-        let mut db = libraries::load_pinned("db")?.allocate()?;
-        let mode = if write { 2 } else { 1 };
-        execute(&mut db, 1, &[path.as_os_str().as_encoded_bytes(), &[mode]])?;
-        execute(&mut db, DB_EXEC, &[b"PRAGMA busy_timeout(5000);"])?;
+        let mut db = super::open_database(&path, write)?;
         if write {
             execute(&mut db, DB_EXEC, &[b"PRAGMA journal_mode(WAL); PRAGMA synchronous(NORMAL); CREATE TABLE IF NOT EXISTS cache_entries(cache_key TEXT PRIMARY KEY,body BLOB NOT NULL); CREATE TABLE IF NOT EXISTS aliases(alias TEXT PRIMARY KEY,cache_key TEXT NOT NULL); CREATE TABLE IF NOT EXISTS github_metadata(bucket BLOB NOT NULL,key BLOB NOT NULL,body BLOB NOT NULL,PRIMARY KEY(bucket,key));"])?;
         }
@@ -379,7 +376,7 @@ impl<'a> Client<'a> {
         bound_rows(self.index(true)?, DB_PREPARE, b"INSERT INTO github_metadata(bucket,key,body) VALUES(?,?,?) ON CONFLICT(bucket,key) DO UPDATE SET body=excluded.body", &[&blob(bucket.as_bytes()), &blob(key.as_bytes()), &blob(&encoded)], 0, |_| Err("unexpected GitHub index row".into()))
     }
 
-    pub(crate) fn with_timeout(home: &'a Path, timeout: Duration) -> Self {
+    pub fn with_timeout(home: &'a Path, timeout: Duration) -> Self {
         let mut client = Self::new(home);
         client.network = Some(https_client(timeout));
         client
@@ -410,7 +407,7 @@ impl<'a> Client<'a> {
         request.call().map_err(|_| format!("GitHub request failed for {url}"))
     }
 
-    pub(crate) fn refresh_repo_name(&mut self, owner: &str, repo: &str) -> Result<(), String> {
+    pub fn refresh_repo_name(&mut self, owner: &str, repo: &str) -> Result<(), String> {
         if !valid_repo_part(owner) || !valid_repo_part(repo) { return Err("invalid GitHub repository".into()); }
         let mut url = url::Url::parse(&format!("https://api.github.com/repos/{owner}/{repo}")).map_err(|_| "invalid GitHub repository")?;
         for _ in 0..5 {
@@ -470,7 +467,7 @@ impl<'a> Client<'a> {
         serde_json::from_slice(&bytes).map_err(|error| format!("GitHub API JSON: {error}"))
     }
 
-    pub(crate) fn repo_file(
+    pub fn repo_file(
         &mut self,
         source: &Source,
         file: &str,
@@ -522,7 +519,7 @@ impl<'a> Client<'a> {
         }
     }
 
-    pub(crate) fn latest(&mut self, source: &Source, pins: &[String]) -> Result<Value, String> {
+    pub fn latest(&mut self, source: &Source, pins: &[String]) -> Result<Value, String> {
         let repo = format!("/repos/{}/{}", source.owner, source.repo);
         let mut query = url::form_urlencoded::Serializer::new(String::new());
         query.append_pair("per_page", "1");
@@ -1066,7 +1063,7 @@ impl<'a> Client<'a> {
     }
 }
 
-pub(crate) fn https_client(timeout: Duration) -> ureq::Agent {
+pub fn https_client(timeout: Duration) -> ureq::Agent {
     ureq::Agent::new_with_config(
         ureq::Agent::config_builder()
             .tls_config(crate::launch::native_tls_config())
@@ -1077,7 +1074,7 @@ pub(crate) fn https_client(timeout: Duration) -> ureq::Agent {
     )
 }
 
-pub(crate) fn valid_repo_part(part: &str) -> bool {
+pub fn valid_repo_part(part: &str) -> bool {
     !matches!(part, "" | "." | "..")
         && part.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }

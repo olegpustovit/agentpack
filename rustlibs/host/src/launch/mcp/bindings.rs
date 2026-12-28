@@ -1,8 +1,5 @@
-use super::{CodeServer, LocalServer};
-use crate::{
-    cli::definition::mcp::{settings::PluginLogin, Entry},
-    gateway::credentials::mcp::login_url,
-};
+use super::{login_url, CodeServer, LocalServer};
+use crate::cli::definition::mcp::{settings::PluginLogin, Entry};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, path::Path};
@@ -32,7 +29,7 @@ fn read<T: serde::de::DeserializeOwned + Default>(path: &Path) -> Result<T, Stri
         .map_err(|_| format!("invalid MCP settings at {}", path.display()))
 }
 
-pub(crate) fn apply(
+pub fn apply(
     home: &Path,
     state: &Path,
     mut entries: BTreeMap<String, Entry>,
@@ -44,11 +41,10 @@ pub(crate) fn apply(
     let index: Index = read(&home.join("mcp-credentials.json"))?;
     let urls: BTreeMap<String, String> = read(&state.join("mcp-logins.json"))?;
     let plugins: BTreeMap<String, PluginLogin> = read(&state.join("mcp-plugin-logins.json"))?;
-    let executable =
-        crate::program().map_err(|_| "cannot locate agentpack for MCP bridge")?;
     let mut servers = BTreeMap::new();
     let mut bridges = BTreeMap::new();
     let mut modules = BTreeMap::new();
+    let mut executable = None;
     for (name, entry) in &mut entries {
         if let Some(module) = &entry.module {
             modules.insert(name.clone(), module.clone());
@@ -128,6 +124,12 @@ pub(crate) fn apply(
                 .as_ref()
                 .is_none_or(|module| scoped == Some(&row.id) || row.plugins.contains(module))
         }) {
+            let executable = executable.get_or_insert_with(|| {
+                super::BRIDGE_PROGRAM.get().cloned().unwrap_or_else(|| {
+                    crate::launch::resolve_binary("", "autocode")
+                        .unwrap_or_else(|_| "autocode".into())
+                })
+            });
             let mut args = vec!["mcp-bridge".to_owned(), row.id.clone()];
             if let Some(url) = url.filter(|_| row.kind != "env") {
                 // The bridge fetches the credential from the local gateway for the bound account.

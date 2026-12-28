@@ -5,7 +5,7 @@ use std::{fmt::Write, path::Path};
 
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
-pub(crate) struct Lock {
+pub struct Lock {
     pub meta: Meta,
     pub config: Value,
     pub packages: Vec<Package>,
@@ -15,14 +15,14 @@ pub(crate) struct Lock {
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
-pub(crate) struct Meta {
+pub struct Meta {
     pub name: String,
     pub version: String,
 }
 
 #[derive(Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
-pub(crate) struct Package {
+pub struct Package {
     pub module: String,
     pub direct: bool,
     pub kind: String,
@@ -38,7 +38,7 @@ pub(crate) struct Package {
     pub name: String,
 }
 
-pub(crate) struct Error {
+pub struct Error {
     pub message: String,
     pub hash: bool,
     malformed: Option<(String, String)>,
@@ -87,7 +87,7 @@ pub(super) fn load(pm: &mut Handle, root: &Path) -> Result<Option<Lock>, Error> 
     load_text(pm, &path, &text).map(Some)
 }
 
-pub(crate) fn load_text(pm: &mut Handle, path: &Path, text: &str) -> Result<Lock, Error> {
+pub fn load_text(pm: &mut Handle, path: &Path, text: &str) -> Result<Lock, Error> {
     let (status, [data]) = pm.invoke(OP_PM_DECODE_PROJECT_LOCK, &[text.as_bytes()], 32 << 20)?;
     let mut value: Value = if status == ERR_UNSUPPORTED {
         document::decode_lock(text, path)?

@@ -1,39 +1,11 @@
 #![cfg(any(unix, windows))]
 
-use std::path::Path;
 use std::process::Command;
-
-#[test]
-fn reports_every_missing_library() {
-    // The probe takes a directory; the crate's own holds no libraries.
-    let directory = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let output = Command::new(env!("CARGO_BIN_EXE_ap-host"))
-        .arg(directory)
-        .output()
-        .unwrap();
-    assert!(!output.status.success());
-
-    let stdout = String::from_utf8(output.stdout).unwrap();
-    let names = [
-        "libap_pm",
-        "libap_db",
-        "libap_secrets",
-        "libap_harness_agy",
-        "libap_codemode",
-    ];
-    assert_eq!(stdout.lines().count(), names.len());
-    for (line, name) in stdout.lines().zip(names) {
-        assert!(
-            line.starts_with(&format!("{name} abi_major=- error=")),
-            "{line}"
-        );
-    }
-}
 
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 struct Scratch(PathBuf);
@@ -44,7 +16,7 @@ impl Scratch {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let path = std::env::temp_dir().join(format!("ap-host-{}-{nonce}", std::process::id()));
+        let path = std::env::temp_dir().join(format!("agentpack-{}-{nonce}", std::process::id()));
         fs::create_dir(&path).unwrap();
         Self(path)
     }
@@ -86,18 +58,7 @@ pub extern "C" fn libap_harness_agy_abi(info: &mut Abi) -> i32 { ap_pm_abi(info)
 #[no_mangle] pub extern "C" fn libap_harness_agy_free() {}
 #[no_mangle] pub extern "C" fn libap_harness_agy_close() {}
 #[no_mangle]
-pub extern "C" fn ap_secrets_abi(info: &mut Abi) -> i32 { ap_pm_abi(info) }
-#[no_mangle]
-pub extern "C" fn libap_codemode_abi(info: &mut Abi) -> i32 {
-    ap_pm_abi(info);
-    info.capabilities = 1;
-    0
-}
-#[no_mangle] pub extern "C" fn libap_codemode_guest_open() {}
-#[no_mangle] pub extern "C" fn libap_codemode_guest_call() {}
-#[no_mangle] pub extern "C" fn libap_codemode_guest_memory() {}
-#[no_mangle] pub extern "C" fn libap_codemode_guest_cancel() {}
-#[no_mangle] pub extern "C" fn libap_codemode_guest_close() {}
+pub extern "C" fn ap_harness_codex_abi(info: &mut Abi) -> i32 { ap_pm_abi(info) }
 "#,
     )
     .unwrap();
@@ -161,8 +122,8 @@ fn verified_product_and_local_layouts() {
     let source = fixture(&root.0);
     let bin = root.0.join("bin");
     fs::create_dir(&bin).unwrap();
-    let host = bin.join(format!("ap-host{}", std::env::consts::EXE_SUFFIX));
-    fs::copy(env!("CARGO_BIN_EXE_ap-host"), &host).unwrap();
+    let host = bin.join(format!("agentpack{}", std::env::consts::EXE_SUFFIX));
+    fs::copy(env!("CARGO_BIN_EXE_agentpack"), &host).unwrap();
     let verify = || {
         Command::new(&host)
             .arg("verify-installed")
@@ -197,9 +158,9 @@ fn verified_product_and_local_layouts() {
     let (db, _) = pin(&source, &root.0, "db", false);
     install(vec![db]);
     assert_failure(verify(), "incompatible ABI");
-    let (secrets, _) = pin(&source, &root.0, "secrets", false);
-    install(vec![secrets]);
-    assert_failure(verify(), "missing ap_secrets_open");
+    let (codex, _) = pin(&source, &root.0, "harness_codex", false);
+    install(vec![codex]);
+    assert_failure(verify(), "missing ap_harness_codex_open");
     let mut escape = pm.clone();
     escape["version"] = "../bin".into();
     install(vec![escape]);
@@ -207,219 +168,150 @@ fn verified_product_and_local_layouts() {
 
     let (pm, _) = pin(&source, &root.0, "pm", true);
     let (agy, _) = pin(&source, &root.0, "harness_agy", true);
-    let (codemode, _) = pin(&source, &root.0, "codemode", true);
     let lock = root.0.join("libs.lock");
     let installed = json!({
         "abi_major": 1, "libraries": [pm],
         "pins": {
-            "harness_agy": {"abi_major": 1, "libraries": [agy.clone()]},
-            "codemode": {"abi_major": 1, "libraries": [codemode]}
+            "harness_agy": {"abi_major": 1, "libraries": [agy.clone()]}
         }
     });
     fs::write(&lock, installed.to_string()).unwrap();
-    let upgraded = || {
-        Command::new(&host)
-            .arg("verify-upgrade")
-            .arg(&root.0)
+    agentpack::libraries::verify_upgrade(&root.0).unwrap();
+    fs::write(&lock, json!({"abi_major":0,"libraries":null,"pins":{"harness_agy":{"abi_major":1,"libraries":[agy]}}}).to_string()).unwrap();
+    agentpack::libraries::verify_upgrade(&root.0).unwrap();
+}
+
+#[test]
+fn standalone_command_catalog() {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let mut catalog: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
+    for command in include_str!("commands.txt").lines() {
+        let (parent, name) = command.rsplit_once(' ').unwrap();
+        catalog.entry(parent).or_default().insert(name);
+    }
+    let scratch = tempfile::tempdir().unwrap();
+    for (parent, expected) in catalog {
+        let output = Command::new(env!("CARGO_BIN_EXE_agentpack"))
+            .env("AGENTPACK_HOME", scratch.path())
+            .current_dir(scratch.path())
+            .arg("__completeNoDesc")
+            .args(parent.split_whitespace().skip(1))
+            .arg("")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{parent}: {output:?}");
+        let stdout = std::str::from_utf8(&output.stdout).unwrap();
+        let names = stdout
+            .strip_suffix(
+                ":4
+",
+            )
+            .unwrap();
+        assert_eq!(names.lines().collect::<BTreeSet<_>>(), expected, "{parent}");
+    }
+}
+
+#[test]
+fn standalone_help_version_and_alias() {
+    let scratch = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_agentpack"))
+            .env("AGENTPACK_HOME", scratch.path())
+            .current_dir(scratch.path())
+            .args(args)
             .output()
             .unwrap()
     };
-    assert!(upgraded().status.success());
-    fs::write(&lock, json!({"abi_major":0,"libraries":null,"pins":{"harness_agy":{"abi_major":1,"libraries":[agy]}}}).to_string()).unwrap();
-    assert!(upgraded().status.success());
+    let help = run(&["--help"]);
+    assert!(help.status.success());
+    assert_eq!(run(&[]).stdout, help.stdout);
+    assert!(std::str::from_utf8(&help.stdout)
+        .unwrap()
+        .contains("agentpack [command]"));
+
+    let agent = run(&["agent", "--help"]);
+    assert!(agent.status.success());
+    assert_eq!(run(&["cursor-agent", "--help"]).stdout, agent.stdout);
+    assert!(std::str::from_utf8(&agent.stdout)
+        .unwrap()
+        .contains("agentpack agent"));
+
+    let version = run(&["--version"]);
+    assert!(version.status.success() && version.stdout.starts_with(b"agentpack "));
+    assert_eq!(run(&["-V"]).stdout, version.stdout);
+
+    for (args, diagnostic) in [
+        (&["--bogus"][..], "unknown flag: --bogus"),
+        (&["--project-root"][..], "needs an argument"),
+        (&["--quiet=maybe"][..], "invalid argument"),
+    ] {
+        let output = run(args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
+        let stderr = std::str::from_utf8(&output.stderr)
+            .unwrap()
+            .to_ascii_lowercase();
+        assert!(stderr.contains(diagnostic), "{args:?}: {stderr}");
+    }
 }
 
-#[cfg(unix)]
 #[test]
-fn claude_acp_dispatches_pinned_library_and_verified_adapter() {
-    use std::io::Write;
-    use std::process::Stdio;
-
-    let Some(library) = std::env::var_os("AGENTPACK_RUST_CLAUDE") else {
-        return;
-    };
-    let scratch = Scratch::new();
-    let home = &scratch.0;
-    let (entry, _) = pin(Path::new(&library), home, "harness_claude", true);
-    let active = |entry| json!({"pins":{"harness_claude":{"abi_major":1,"libraries":[entry]}}});
-    fs::write(home.join("libs.lock"), active(entry).to_string()).unwrap();
-
-    let name = "@agentclientprotocol/claude-agent-acp";
-    let version = "0.100.0";
-    let package = format!("node_modules/{name}");
-    let integrity = "sha512-fixture";
-    let sha256 = |bytes: &[u8]| -> String {
-        Sha256::digest(bytes)
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect()
-    };
-    let key = sha256(format!("{package}\0{version}\0{integrity}\n").as_bytes());
-    let tree_digest = format!("sha256-npm-tree-v1:{key}");
-    let slot = home.join("adapters/_agentclientprotocol_claude-agent-acp@0.100.0");
-    let tree = slot.join(&key);
-    let script_path = format!("{package}/index.cjs");
-    let script = br#"
-const readline = require('node:readline');
-for (const event of ['SIGINT', 'SIGTERM']) process.on(event, () => process.exit(1));
-if (process.env.AP_CLAUDE_FIXTURE_EARLY_EXIT) process.exit(0);
-readline.createInterface({input: process.stdin}).on('line', line => {
-    console.log(JSON.stringify({executable: process.env.CLAUDE_CODE_EXECUTABLE,
-        workflows: process.env.CLAUDE_CODE_DISABLE_WORKFLOWS, frame: JSON.parse(line)}));
-});
-"#;
-    fs::create_dir_all(tree.join(&package)).unwrap();
-    fs::write(tree.join(&script_path), script).unwrap();
-    let files_digest = sha256(format!("{script_path}\0false\0{}\n", sha256(script)).as_bytes());
-    fs::write(
-        tree.join(".agentpack-tree-complete"),
-        format!("{tree_digest}\nfiles-sha256:{files_digest}\n"),
-    )
-    .unwrap();
-    fs::write(slot.join(format!("{key}.lock")), "").unwrap();
-    fs::write(slot.join("adapter.json"), json!({
-        "server": format!("{name}@{version}"), "package": name, "version": version,
-        "registry": "https://registry.npmjs.org", "bin": "index.cjs", "tree_digest": tree_digest,
-        "tree": [{ "Path": package, "Version": version, "Integrity": integrity }],
-    }).to_string()).unwrap();
-
-    let plugins = home.join("staged plugins");
-    let bundle = plugins.join("agentpack-bundle");
-    let extra = plugins.join("other plugin");
-    for plugin in [&bundle, &extra] {
-        fs::create_dir_all(plugin.join(".claude-plugin")).unwrap();
-        fs::write(plugin.join(".claude-plugin/plugin.json"), "{}").unwrap();
+fn standalone_shell_completions_invoke_agentpack() {
+    let scratch = tempfile::tempdir().unwrap();
+    for (shell, registration) in [
+        ("bash", "-F __start_ap agentpack"),
+        ("fish", "for program in agentpack"),
+        ("powershell", "Register-ArgumentCompleter -CommandName 'agentpack'"),
+        ("zsh", "#compdef agentpack"),
+    ] {
+        for (flags, entrypoint) in [
+            (&[][..], " __complete "),
+            (&["--no-descriptions"][..], " __completeNoDesc "),
+        ] {
+            let output = Command::new(env!("CARGO_BIN_EXE_agentpack"))
+                .env("AGENTPACK_HOME", scratch.path())
+                .current_dir(scratch.path())
+                .args(["completion", shell])
+                .args(flags)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{shell}: {output:?}");
+            let script = std::str::from_utf8(&output.stdout).unwrap();
+            assert!(script.contains(registration), "{shell}");
+            assert!(script.contains(entrypoint), "{shell}");
+        }
     }
-    let settings = bundle.join("agentpack-settings.json");
-    fs::write(&settings, "{}").unwrap();
-    fs::write(
-        bundle.join("mcp-code-servers.json"),
-        r#"{"claude":{"test.server":{"command":"fixture"}}}"#,
-    )
-    .unwrap();
-    let binary = Path::new(env!("CARGO_BIN_EXE_ap-host"))
-        .canonicalize()
+}
+
+#[test]
+fn directory_probe_reports_all_standalone_libraries() {
+    use std::collections::BTreeSet;
+
+    let scratch = tempfile::tempdir().unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_agentpack"))
+        .env("AGENTPACK_HOME", scratch.path())
+        .arg(scratch.path())
+        .output()
         .unwrap();
-    let command = || {
-        let mut cmd = Command::new(&binary);
-        cmd.env_clear()
-            .env("PATH", std::env::var_os("PATH").unwrap())
-            .env("AGENTPACK_HOME", home)
-            .env("HOME", home)
-            .current_dir(home)
-            .arg("claude-acp")
-            .arg(&binary)
-            .arg(&plugins);
-        cmd
-    };
-    let resume = json!({"jsonrpc":"2.0","id":1,"method":"session/resume","params":{"sessionId":"fixture",
-        "_meta":{"claudeCode":{"options":{"plugins":[{"type":"local","path":extra,"keep":true}], "disallowedTools":["Existing"]}}}}});
-    let steering = json!({"jsonrpc":"2.0","id":2,"method":"_session/steering","params":{"sessionId":"fixture"}});
-    let launch = |with_code_mode| {
-        let mut command = command();
-        if with_code_mode {
-            command.args(["--code-mode", "--replace-subagents"]);
-        }
-        let mut child = command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut stdin = child.stdin.take().unwrap();
-        writeln!(stdin, "{resume}\n{steering}").unwrap();
-        drop(stdin);
-        child.wait_with_output().unwrap()
-    };
-    for with_code_mode in [false, true] {
-        let output = launch(with_code_mode);
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let rows: Vec<Value> = String::from_utf8(output.stdout)
-            .unwrap()
-            .lines()
-            .map(|line| serde_json::from_str(line).unwrap())
-            .collect();
-        assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0]["executable"], json!(binary));
-        assert_eq!(
-            rows[0]["workflows"],
-            if with_code_mode {
-                json!("1")
-            } else {
-                Value::Null
-            }
-        );
-        assert_eq!(rows[1]["frame"], steering);
-        let frame = &rows[0]["frame"];
-        assert_eq!(frame["params"]["sessionId"], "fixture");
-        assert_eq!(frame["id"], 1);
-        let options = &frame["params"]["_meta"]["claudeCode"]["options"];
-        assert_eq!(options["settings"], json!(settings));
-        assert_eq!(
-            options["plugins"],
-            json!([
-                {"type":"local","path":extra,"keep":true}, {"type":"local","path":bundle},
-            ])
-        );
-        assert_eq!(
-            options["disallowedTools"],
-            if with_code_mode {
-                json!([
-                    "Existing",
-                    "Agent",
-                    "Task",
-                    "Bash",
-                    "PowerShell",
-                    "Monitor",
-                    "Read",
-                    "Write",
-                    "Edit",
-                    "MultiEdit",
-                    "NotebookEdit",
-                    "Glob",
-                    "Grep",
-                    "mcp__plugin_agentpack-bundle_test_server",
-                ])
-            } else {
-                json!(["Existing"])
-            }
-        );
-    }
-
-    let mut exited = command()
-        .env("AP_CLAUDE_FIXTURE_EARLY_EXIT", "1")
-        .stdin(Stdio::piped())
-        .spawn()
-        .unwrap();
-    // Keep parent input open to prove the relay can finish when the adapter exits first.
-    let stdin = exited.stdin.take().unwrap();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    loop {
-        if let Some(status) = exited.try_wait().unwrap() {
-            assert!(status.success());
-            break;
-        }
-        if std::time::Instant::now() >= deadline {
-            let _ = exited.kill();
-            let _ = exited.wait();
-            panic!("the dispatcher remained alive after its adapter exited");
-        }
-        std::thread::sleep(std::time::Duration::from_millis(25));
-    }
-    drop(stdin);
-
-    fs::write(tree.join(&script_path), "throw 'changed adapter file'").unwrap();
-    assert_failure(command().output().unwrap(), "cached adapter files differ");
-    if let Some(legacy) = std::env::var_os("AGENTPACK_RUST_CLAUDE_LEGACY") {
-        let (entry, _) = pin(Path::new(&legacy), home, "harness_claude", true);
-        fs::write(home.join("libs.lock"), active(entry).to_string()).unwrap();
-        assert_failure(
-            command().output().unwrap(),
-            "requires a verified ABI 1.3 library",
-        );
-    }
+    assert!(!output.status.success());
+    let stdout = std::str::from_utf8(&output.stdout).unwrap();
+    let names = stdout
+        .lines()
+        .map(|line| line.split_once(" abi_major=- error=").unwrap().0)
+        .collect::<BTreeSet<_>>();
+    assert_eq!(
+        names,
+        BTreeSet::from([
+            "libap_pm",
+            "libap_db",
+            "libap_harness_agy",
+            "libap_harness_claude",
+            "libap_harness_codex",
+            "libap_harness_cursor",
+            "libap_harness_grok",
+            "libap_harness_omp",
+            "libap_harness_opencode",
+        ])
+    );
+    assert_eq!(stdout.lines().count(), names.len());
 }

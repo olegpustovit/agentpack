@@ -126,7 +126,7 @@ pub(super) fn environment(fake: &Path, home: &Path) -> BTreeMap<OsString, OsStri
         let roaming = fake.join("AppData/Roaming");
         let login = app_data(home).join("Cursor/auth.json");
         let native_login = read_regular(&login).ok().flatten().is_some_and(|bytes|
-            crate::gateway::credentials::harnesses::HarnessKind::Cursor.valid_credential(&bytes));
+            crate::launch::registry::HarnessKind::Cursor.valid_credential(&bytes));
         let roaming = if native_login { app_data(home) } else { roaming };
         variables.insert("USERPROFILE".into(), fake.as_os_str().to_owned());
         variables.insert("APPDATA".into(), roaming.into_os_string());
@@ -537,7 +537,7 @@ pub(super) fn prepare_sign_in(
     let Some(bytes) = read_regular(&source)? else {
         return Ok(false);
     };
-    if !crate::gateway::credentials::harnesses::HarnessKind::Cursor.valid_credential(&bytes) {
+    if !crate::launch::registry::HarnessKind::Cursor.valid_credential(&bytes) {
         return Ok(false);
     }
     let dest = fake.join(".cursor/auth.json");

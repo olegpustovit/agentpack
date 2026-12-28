@@ -22,15 +22,6 @@ security create-keychain -p "$keychain_password" "$MACOS_SIGNING_KEYCHAIN"
 security set-keychain-settings -l -u -t 2700 "$MACOS_SIGNING_KEYCHAIN"
 security unlock-keychain -p "$keychain_password" "$MACOS_SIGNING_KEYCHAIN"
 security import "$signing_private/signing.p12" -f pkcs12 -k "$MACOS_SIGNING_KEYCHAIN" -P "$MACOS_SIGNING_PASSWORD" -T /usr/bin/codesign
-# Optional Apple Distribution identity for App Store builds; it chains to Apple's WWDR G3 intermediate.
-if [[ -n ${MACOS_DISTRIBUTION_CERTIFICATE:-} ]]; then
-  printf '%s' "$MACOS_DISTRIBUTION_CERTIFICATE" | base64 --decode > "$signing_private/distribution.p12"
-  security import "$signing_private/distribution.p12" -f pkcs12 -k "$MACOS_SIGNING_KEYCHAIN" -P "${MACOS_DISTRIBUTION_PASSWORD:-}" -T /usr/bin/codesign
-  curl --proto '=https' --tlsv1.2 --retry 3 --retry-all-errors --connect-timeout 10 -fsSLo \
-      "$signing_private/AppleWWDRCAG3.cer" https://www.apple.com/certificateauthority/AppleWWDRCAG3.cer
-  printf '%s  %s\n' dcf21878c77f4198e4b4614f03d696d89c66c66008d4244e1b99161aac91601f "$signing_private/AppleWWDRCAG3.cer" | shasum -a 256 -c -
-  security import "$signing_private/AppleWWDRCAG3.cer" -k "$MACOS_SIGNING_KEYCHAIN" 2>/dev/null || true
-fi
 # The Developer ID Application certificate chains to Apple's G2 intermediate.
 curl --proto '=https' --tlsv1.2 --retry 3 --retry-all-errors --connect-timeout 10 -fsSLo \
     "$signing_private/DeveloperIDG2CA.cer" https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer
@@ -48,5 +39,5 @@ if [[ -z ${MACOS_SIGNING_IDENTITY:-} ]]; then
   export MACOS_SIGNING_IDENTITY
 fi
 security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$MACOS_SIGNING_KEYCHAIN"
-unset MACOS_SIGNING_CERTIFICATE MACOS_SIGNING_PASSWORD MACOS_DISTRIBUTION_CERTIFICATE MACOS_DISTRIBUTION_PASSWORD keychain_password identities
+unset MACOS_SIGNING_CERTIFICATE MACOS_SIGNING_PASSWORD keychain_password identities
 umask "$signing_umask"

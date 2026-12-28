@@ -1,5 +1,5 @@
-pub(crate) mod frozen;
-pub(crate) mod inventory;
+pub mod frozen;
+pub mod inventory;
 
 use crate::libraries::{self, Handle};
 use ap_abi::{ERR_OK, OP_PM_CACHE_VERIFY, OP_PM_DIGEST};
@@ -82,7 +82,7 @@ fn valid_digest_with_prefix(value: &str, prefix: &str) -> bool {
     })
 }
 
-pub(crate) fn digest(pm: &mut Handle, path: &[u8]) -> Result<String, String> {
+pub fn digest(pm: &mut Handle, path: &[u8]) -> Result<String, String> {
     let (status, [data]) = pm.invoke(OP_PM_DIGEST, &[path], DIGEST_LENGTH)?;
     if status != ERR_OK {
         return Err(format!("native PM status {status}"));
@@ -102,7 +102,7 @@ pub(crate) fn go_json_escapes(json: &str) -> String {
 }
 
 // Match strconv.Quote for valid UTF-8 paths, including Go's escaping of nonprinting space.
-pub(crate) fn go_quote(value: &str) -> String {
+pub fn go_quote(value: &str) -> String {
     static PRINT: LazyLock<regex::Regex> =
         LazyLock::new(|| regex::Regex::new(r"^[\pL\pM\pN\pP\pS ]$").unwrap());
     let mut out = String::from("\"");

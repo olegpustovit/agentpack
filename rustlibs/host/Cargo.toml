@@ -6,22 +6,24 @@ license.workspace = true
 publish.workspace = true
 rust-version.workspace = true
 
+[lib]
+name = "agentpack"
+
+[[bin]]
+name = "agentpack"
+path = "src/main.rs"
+
 [features]
-# Dedicated Windows parity builds substitute the scheduler process boundary.
-windows-scheduler-replay = []
+autocode = []
+test-libraries = []
 
 [dependencies]
-httparse = "1"
-chunked_transfer = "1"
 base64 = "0.23.1"
 regex-lite = "0.1"
 ap_abi = { path = "../ap_abi" }
-ap_thread = { path = "../ap_thread" }
 serde = { version = "1", features = ["derive"] }
-serde_core = "1"
 serde-saphyr = { version = "3.1", default-features = false, features = ["deserialize", "serialize"] }
 chrono = { version = "0.4", default-features = false, features = ["std", "serde"] }
-jiff = { version = "1", default-features = false, features = ["std", "tzdb-zoneinfo", "tzdb-bundle-platform"] }
 percent-encoding = "2"
 regex = "1"
 ring = "0.17"
@@ -37,18 +39,10 @@ url = "2.5"
 ipnet = "2.12"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-native-certs = "0.8"
-bcrypt = "0.19"
-email_address = { version = "0.2", default-features = false }
 getrandom = "0.4"
-hostname = "0.4"
-httpdate = "1"
-matchit = "0.8"
 flate2 = "1"
-rpassword = "=7.5.5"
 zeroize = "1.9"
 tungstenite = "0.28"
-vte = { version = "0.15", default-features = false }
-ctrlc = { version = "3.5.2", features = ["termination"] }
 subtle = "2.6.1"
 toml_edit = { version = "0.25", default-features = false, features = ["parse", "display", "serde"] }
 ignore = "0.4"
@@ -56,7 +50,6 @@ globset = "0.4"
 gix = { version = "0.90", default-features = false, features = ["sha1", "blocking-http-transport-reqwest"] }
 # Gitoxide's HTTPS transport uses the host's existing rustls provider.
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "http2"] }
-pulldown-cmark = { version = "0.13", default-features = false }
 
 age = { version = "0.12.1", default-features = false }
 
@@ -73,5 +66,4 @@ security-framework = "3.7"
 secret-service = { version = "5.2", default-features = false, features = ["rt-async-io-crypto-rust"] }
 
 [target.'cfg(windows)'.dependencies]
-portable-pty = "0.9"
 windows-sys = { version = "0.61.2", features = ["Wdk_Foundation", "Wdk_Storage_FileSystem", "Win32_Globalization", "Win32_Security_Authorization", "Win32_Security_Credentials", "Win32_Storage_FileSystem", "Win32_System_Threading", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Console", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_JobObjects", "Win32_System_Pipes", "Win32_System_SystemInformation", "Win32_System_SystemServices"] }

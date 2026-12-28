@@ -15,14 +15,14 @@ pub(super) struct Binding {
     folder_id: String,
 }
 
-pub(super) fn bound(home: &Path, workspace: &Path) -> Result<Option<PathBuf>, String> {
+pub(crate) fn bound(home: &Path, workspace: &Path) -> Result<Option<PathBuf>, String> {
     Ok(binding(home, workspace)?
         .filter(|b| b.folder_id.is_empty() || folder_matches(workspace, &b.folder_id))
         .map(|b| b.definition))
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) fn project_requires_user_access(
+pub fn project_requires_user_access(
     home: Option<&Path>,
     workspace: &Path,
     protected: impl Fn(&Path) -> bool,

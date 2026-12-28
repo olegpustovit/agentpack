@@ -1,7 +1,13 @@
 //! `--global`: the local gateway keeps the global packages, so these commands only call its API.
 use super::{document, mcp, Failure, Invocation, Value};
-use crate::gateway::credentials::vault_fence::local_gateway_call;
+use serde::Deserialize;
 use serde_json::json;
+use std::{
+    io::ErrorKind,
+    net::{Ipv4Addr, SocketAddr},
+    path::Path,
+    time::Duration,
+};
 
 const ROUTE: &str = "/api/packages/global";
 
@@ -142,6 +148,110 @@ pub(super) fn run(inv: &Invocation) -> Result<(), Failure> {
     Ok(())
 }
 
+/// Sends an authenticated request to the loopback gateway named by Agentpack home.
+pub fn local_gateway_call(
+    method: &str,
+    path: &str,
+    json_body: Option<&[u8]>,
+) -> Result<String, String> {
+    if !path.starts_with('/') {
+        return Err("gateway request requires an absolute path".into());
+    }
+    let home = crate::libraries::agentpack_home()
+        .ok_or("cannot resolve Agentpack home; set AGENTPACK_HOME")?;
+    let (address, secret) = load_gateway_record(&home)?;
+    let url = format!("http://{address}{path}");
+    let auth = format!("Bearer {secret}");
+    // Adding a global package can download it before the request returns.
+    let client = ureq::Agent::new_with_config(
+        ureq::Agent::config_builder()
+            .proxy(None)
+            .max_redirects(0)
+            .http_status_as_error(false)
+            .timeout_global(Some(Duration::from_secs(120)))
+            .build(),
+    );
+    let mut response = match method {
+        "GET" => client.get(&url).header("Authorization", &auth).call(),
+        "POST" => {
+            let req = client
+                .post(&url)
+                .header("Authorization", &auth)
+                .header("Content-Type", "application/json");
+            match json_body {
+                Some(b) => req.send(b),
+                None => req.send_empty(),
+            }
+        }
+        "PUT" => {
+            let req = client
+                .put(&url)
+                .header("Authorization", &auth)
+                .header("Content-Type", "application/json");
+            match json_body {
+                Some(b) => req.send(b),
+                None => req.send_empty(),
+            }
+        }
+        "PATCH" => {
+            let req = client
+                .patch(&url)
+                .header("Authorization", &auth)
+                .header("Content-Type", "application/json");
+            match json_body {
+                Some(b) => req.send(b),
+                None => req.send_empty(),
+            }
+        }
+        "DELETE" => {
+            let req = client.delete(&url).header("Authorization", &auth);
+            if let Some(b) = json_body {
+                req.header("Content-Type", "application/json")
+                    .force_send_body()
+                    .send(b)
+            } else {
+                req.call()
+            }
+        }
+        _ => return Err(format!("unsupported HTTP method {method}")),
+    }
+    .map_err(|e| format!("gateway request {method} {path}: {e}"))?;
+    let status = response.status().as_u16();
+    let text = response
+        .body_mut()
+        .read_to_string()
+        .map_err(|e| e.to_string())?;
+    if status >= 400 {
+        return Err(text.trim().to_owned());
+    }
+    Ok(text.trim_end().to_owned())
+}
+
+fn load_gateway_record(home: &Path) -> Result<(SocketAddr, String), String> {
+    #[derive(Deserialize)]
+    struct NodeRecord {
+        address: SocketAddr,
+        secret: String,
+    }
+
+    let data =
+        crate::pack::checkout::metadata(&home.join("network/node.json"), 4096).map_err(|error| {
+            match error.kind() {
+                ErrorKind::NotFound => "gateway is stopped".into(),
+                _ => format!("read gateway record: {error}"),
+            }
+        })?;
+    let node: NodeRecord = serde_json::from_slice(&data).map_err(|_| "invalid gateway record")?;
+    if node.address.ip() != Ipv4Addr::LOCALHOST
+        || node.address.port() == 0
+        || node.secret.len() != 64
+        || !node.secret.bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
+        return Err("invalid gateway record".into());
+    }
+    Ok((node.address, node.secret))
+}
+
 fn call(method: &str, path: &str, body: Option<Value>) -> Result<Value, String> {
     let body = body.map(|body| body.to_string());
     // The CLI ends an error with its own period.
@@ -189,4 +299,30 @@ fn kind(item: &Value) -> &str {
 
 fn text<'a>(value: &'a Value, key: &str) -> &'a str {
     value[key].as_str().unwrap_or_default()
+}
+
+#[cfg(test)]
+#[test]
+fn global_commands_use_a_bounded_loopback_record() {
+    let home = tempfile::tempdir().unwrap();
+    let network = home.path().join("network");
+    std::fs::create_dir(&network).unwrap();
+    let path = network.join("node.json");
+    let save = |address: &str, secret: &str| {
+        std::fs::write(
+            &path,
+            json!({"address": address, "secret": secret}).to_string(),
+        )
+        .unwrap();
+    };
+    let secret = "ab".repeat(32);
+    save("127.0.0.1:8080", &secret);
+    let (address, token) = load_gateway_record(home.path()).unwrap();
+    assert_eq!(address.to_string(), "127.0.0.1:8080");
+    assert_eq!(token, secret);
+
+    save("192.0.2.1:8080", &secret);
+    assert!(load_gateway_record(home.path()).is_err());
+    save("127.0.0.1:8080", &"a".repeat(4096));
+    assert!(load_gateway_record(home.path()).is_err());
 }

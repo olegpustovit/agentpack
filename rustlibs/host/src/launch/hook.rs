@@ -13,7 +13,7 @@ use std::{
     process::{Command, ExitCode, Stdio},
 };
 
-pub(crate) fn run(args: &[OsString]) -> ExitCode {
+pub fn run(args: &[OsString]) -> ExitCode {
     match execute(args) {
         Ok(status) => ExitCode::from(status),
         Err((code, message)) => {
@@ -340,7 +340,7 @@ fn report_state(id: &str, state: &str, agent_session: Option<&str>) -> Result<()
     Ok(())
 }
 
-pub(crate) fn code_command(
+pub fn code_command(
     specs: &Path,
     target: &str,
     event: &str,

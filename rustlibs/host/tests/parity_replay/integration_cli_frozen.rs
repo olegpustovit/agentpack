@@ -1,4 +1,4 @@
-use super::super::super::{fs, recording};
+use crate::{fs, recording};
 use super::{CLI, Cli, CliOutput, command, unpack};
 use base64::prelude::*;
 use serde_json::Value;
@@ -24,7 +24,7 @@ impl Frozen {
     fn new() -> Option<Self> {
         let mut cli = Cli::new()?;
         cli.set_home("go-stage-home");
-        super::super::integration_projects::all_harnesses(&cli.replay.home)?;
+        crate::pin::all_harnesses(&cli.replay.home)?;
         for tree in ["workspace", "source", "plugin-source", "rule-source"] {
             unpack(&cli.root, &fixture(tree));
         }
@@ -495,7 +495,7 @@ fn recorded_cli_frozen_verify_refresh() {
 
 #[test]
 fn recorded_cli_marketplace_add_all() {
-    use super::super::integration_update::{header, provider, tunnel};
+    use crate::tls::{header, provider, tunnel};
     use base64::Engine;
     use std::{
         io::{BufReader, Write},

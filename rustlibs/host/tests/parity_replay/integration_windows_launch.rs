@@ -1,4 +1,4 @@
-use super::{Replay, pin_home, recording};
+use super::{pin::pin_home, recording, Replay};
 use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -338,15 +338,4 @@ fn recorded_integration_windows_ctrl_c() {
 #[test]
 fn recorded_integration_windows_ctrl_break() {
     replay_windows_interrupt("ctrl-break", "1");
-}
-
-#[test]
-fn recorded_integration_windows_acp_job_teardown() {
-    replay_windows_process(
-        "TestRustWindowsACPJobGoParity",
-        "windows/process.json",
-        "--fixture-worker",
-        &[],
-        &["db", "pm", "harness_opencode"],
-    );
 }

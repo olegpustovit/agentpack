@@ -418,9 +418,9 @@ __start_ap()
 }
 
 if [[ $(type -t compopt) = "builtin" ]]; then
-    complete -o default -F __start_ap ap
+    complete -o default -F __start_ap agentpack ap
 else
-    complete -o default -o nospace -F __start_ap ap
+    complete -o default -o nospace -F __start_ap agentpack ap
 fi
 
 # ex: ts=4 sw=4 et filetype=sh

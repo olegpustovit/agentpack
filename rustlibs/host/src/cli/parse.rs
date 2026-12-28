@@ -1,4 +1,4 @@
-use super::{catalog, Command, Failure, Flag, FlagKind};
+use super::{Command, Failure, Flag, FlagKind, catalog};
 use std::ffi::OsString;
 
 pub(super) struct Invocation {
@@ -216,7 +216,9 @@ impl Invocation {
             format!("-{}, --{}", flag.short, flag.name)
         };
         let bad_value = |kind, error| {
-            Failure::invalid(format!("invalid argument {value:?} for {label:?} flag: strconv.Parse{kind}: parsing {value:?}: {error}"))
+            Failure::invalid(format!(
+                "invalid argument {value:?} for {label:?} flag: strconv.Parse{kind}: parsing {value:?}: {error}"
+            ))
         };
         let value = match flag.kind {
             FlagKind::Bool => match value {
@@ -224,33 +226,11 @@ impl Invocation {
                 "0" | "false" | "FALSE" | "False" | "f" | "F" => "false".to_owned(),
                 _ => return Err(bad_value("Bool", "invalid syntax")),
             },
-            FlagKind::Int => parse_int(value)
-                .map_err(|e| bad_value("Int", e))?
-                .to_string(),
             FlagKind::String | FlagKind::Array => value.to_owned(),
         };
         self.values.push((flag, value));
         Ok(())
     }
-}
-
-fn parse_int(value: &str) -> Result<i64, &'static str> {
-    let (digits, sign) = value
-        .strip_prefix('-')
-        .map_or((value.trim_start_matches('+'), ""), |s| (s, "-"));
-    let (radix, digits) = match digits.as_bytes() {
-        [b'0', b'x' | b'X', ..] => (16, &digits[2..]),
-        [b'0', b'o' | b'O', ..] => (8, &digits[2..]),
-        [b'0', b'b' | b'B', ..] => (2, &digits[2..]),
-        [b'0', _, ..] => (8, digits),
-        _ => (10, digits),
-    };
-    i64::from_str_radix(&format!("{sign}{digits}"), radix).map_err(|error| match error.kind() {
-        std::num::IntErrorKind::PosOverflow | std::num::IntErrorKind::NegOverflow => {
-            "value out of range"
-        }
-        _ => "invalid syntax",
-    })
 }
 
 fn shorthand(value: &str) -> (&str, &str) {
@@ -333,18 +313,20 @@ mod tests {
     fn existing_handlers_receive_switches_and_literal_arguments() {
         let cases = [
             (
-                &["gateway", "main", "archive-ready", "--empty=true"][..],
-                &["gateway", "main", "archive-ready", "--empty"][..],
+                &["lib", "upgrade", "fixture", "1"][..],
+                &["lib", "upgrade", "fixture", "1"][..],
             ),
             (
-                &["mcp-bridge", "fixture", "--", "server", "--help"][..],
-                &["mcp-bridge", "fixture", "--", "server", "--help"][..],
+                &["mcp-exec", "--", "server", "--help"][..],
+                &["mcp-exec", "--", "server", "--help"][..],
             ),
         ];
         for (input, expected) in cases {
             let args: Vec<OsString> = input.iter().map(OsString::from).collect();
             let selected = find(&catalog::COMMANDS[0], &args);
-            let invocation = parse(selected, &args).map_err(|error| error.message).unwrap();
+            let invocation = parse(selected, &args)
+                .map_err(|error| error.message)
+                .unwrap();
             assert_eq!(invocation.legacy_args(), expected);
         }
     }

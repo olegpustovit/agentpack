@@ -8,19 +8,12 @@ import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
-import zipfile
 
 
 SCRIPTS = Path(__file__).resolve().parent
 builder = runpy.run_path(str(SCRIPTS / 'rust-release.py'))
 qualifier = builder['qualifier']
 release = builder['release']
-
-
-def touch_linux_app_assets(output):
-    for arch in builder['LINUX_APP_ARCHES']:
-        (output / f'agentpack-app-linux-{arch}').write_bytes(b'app-' + arch.encode())
-        (output / f'libpxui.so.2-linux-{arch}').write_bytes(b'pxui-' + arch.encode())
 
 
 class RustReleaseTest(unittest.TestCase):
@@ -32,17 +25,15 @@ class RustReleaseTest(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
         self.libraries = self.root / 'libraries'
-        self.host = self.root / 'ap-host'
-        self.host.write_bytes(b'Rust host fixture')
+        self.host = self.root / 'agentpack'
+        self.host.write_bytes(b'Rust CLI fixture')
+        self.host.chmod(0o755)
         self.pins = {}
         for name in sorted(release['LIBRARIES']):
             root = self.libraries / name
             root.mkdir(parents=True)
             for target in release['TARGETS']:
                 release['asset'](root, target, name).write_bytes((name + target).encode())
-                if name == 'codemode':
-                    with zipfile.ZipFile(root / f"codemode-notices-{target.replace('/', '_')}.zip", 'w') as archive:
-                        archive.writestr('THIRD_PARTY_NOTICES.txt', 'fixture')
             release['pin'](root, name, '1.2.3')
             self.pins[name] = qualifier['independent_pin'](root, name)
 
@@ -52,20 +43,16 @@ class RustReleaseTest(unittest.TestCase):
         return qualifier['package_candidate'](self.host, self.libraries, self.pins, target, '1.2.3', output)
 
     @unittest.skipIf(os.name == 'nt', 'release target check uses Bash')
-    def test_release_target_check_allows_thinning_but_blocks_combining_slices(self):
+    def test_release_target_check_blocks_non_arm_macos_builds(self):
         subprocess.run(['git', 'init', '-q', self.root], check=True, timeout=5)
         scripts = self.root / 'scripts'
         scripts.mkdir()
         check = scripts / 'check-release-targets.sh'
         check.write_bytes((SCRIPTS / check.name).read_bytes())
-        dmg = scripts / 'build-macos-dmg.sh'
-        source = (SCRIPTS / dmg.name).read_bytes()
-        dmg.write_bytes(source)
         subprocess.run(['bash', check], check=True, timeout=5)
 
-        # Assemble the fixture in two parts so the repository check only scans real commands.
-        command = b'xcrun li' + b'po -create arm.bin intel.bin -output release.bin'
-        dmg.write_bytes(source + b'\n' + command + b'\n')
+        command = b'cargo build --target x86_64-' + b'apple-darwin'
+        (scripts / 'build.sh').write_bytes(command + b'\n')
         result = subprocess.run(['bash', check], capture_output=True, timeout=5)
         self.assertEqual(result.returncode, 1)
         self.assertIn(command, result.stdout)
@@ -78,78 +65,42 @@ class RustReleaseTest(unittest.TestCase):
                 archive = self.package(target)
                 qualifier['validate_archive'](archive, target, self.pins)
                 archive.replace(output / archive.name)
-        touch_linux_app_assets(output)
-        builder['write_release_assets'](output, '1.2.3', release['TARGETS'], include_linux_app=True)
-        cask = builder['homebrew_cask'](output, '1.2.3', 'example/agentpack')
+        builder['assemble_release'](output, '1.2.3', 'example/agentpack')
+        cask = (output / 'agentpack.rb').read_text()
         for target in ('darwin/arm64', 'linux/amd64', 'linux/arm64'):
             archive = qualifier['archive_path'](output, target, '1.2.3')
             self.assertIn(release['digest'](archive), cask)
             self.assertIn(archive.name.replace('1.2.3', '#{version}'), cask)
         self.assertIn('    depends_on arch: :arm64', cask)
-        self.assertIn('  binary "ap"', cask)
+        self.assertIn('  binary "agentpack"', cask)
+        self.assertIn('  binary "agentpack", target: "ap"', cask)
         lines = (output / 'checksums.txt').read_text(encoding='ascii').splitlines()
-        self.assertEqual(len(lines), 8)
+        self.assertEqual(len(lines), 4)
         for target in release['TARGETS']:
             archive = qualifier['archive_path'](output, target, '1.2.3')
             self.assertIn(f"{release['digest'](archive)}  {archive.name}", lines)
-        for path in builder['linux_app_asset_paths'](output):
-            self.assertIn(f"{release['digest'](path)}  {path.name}", lines)
         for suffix in ('sh', 'ps1'):
             installer = (output / f'agentpack-installer.{suffix}').read_bytes()
             self.assertNotIn(b'@AGENTPACK_VERSION@', installer)
             self.assertIn(b'1.2.3', installer)
 
-    @unittest.skipIf(os.name == 'nt', 'shell installer runs on macOS and Linux')
-    def test_shell_installer_accepts_native_archive(self):
-        target = qualifier['native_target']()
-        archive = self.package(target)
-        output = archive.parent
-        builder['write_release_assets'](output, '1.2.3', [target])
-        destination = self.root / 'install'
-        env = dict(os.environ, AGENTPACK_INSTALL_ARCHIVES=str(output), AGENTPACK_INSTALL_DIR=str(destination))
-        subprocess.run(['/bin/sh', output / 'agentpack-installer.sh', '--quiet'],
-                       env=env, cwd=self.root, check=True, timeout=5)
-        self.assertEqual((destination / 'ap').read_bytes(), self.host.read_bytes())
-        self.assertEqual(qualifier['read_pins'](destination, release['LIBRARIES']), self.pins)
-        self.assertEqual({entry.name for entry in destination.iterdir()},
-                         {'ap', 'agentpack-libs', 'release-manifest.json'})
-
-    @unittest.skipIf(os.name == 'nt', 'macOS bundles use POSIX symlinks')
-    def test_macos_bundle_keeps_data_out_of_executable_directories(self):
-        output = self.root / 'qualified'
+    def test_local_archive_has_only_the_native_pin_and_canonical_executable(self):
+        target = 'windows/amd64'
+        pins = {}
+        for name in self.pins:
+            root = self.libraries / name
+            release['pin'](root, name, '1.2.3', (target,))
+            pins[name] = qualifier['independent_pin'](root, name, targets={target})
+        output = self.root / 'local'
         output.mkdir()
-        archive = self.package('darwin/arm64')
-        archive.replace(output / archive.name)
-        contents = self.root.resolve() / 'Agentpack.app/Contents'
-        builder['bundle_macos'](output, contents, '1.2.3', signed=False)
-        self.assertEqual(list((contents / 'MacOS').iterdir()), [contents / 'MacOS/ap'])
-        self.assertEqual((contents / 'MacOS/ap').read_bytes(), self.host.read_bytes())
-        resources = contents / 'Resources'
-        self.assertEqual({entry.name for entry in resources.iterdir()}, {'agentpack-libs', 'licenses', 'release-manifest.json'})
-        self.assertEqual((contents / 'release-manifest.json').resolve(), resources / 'release-manifest.json')
-        pins = qualifier['read_pins'](resources, release['LIBRARIES'])
-        for name, pin in pins.items():
-            library = contents / 'Frameworks' / f'libap_{name}.dylib'
-            self.assertEqual(qualifier['installed_library'](contents, 'darwin/arm64', pin).resolve(), library)
-            self.assertEqual(release['digest'](library), self.pins[name]['sha256']['darwin/arm64'])
-
-    @unittest.skipIf(os.name == 'nt', 'shell installer runs on macOS and Linux')
-    def test_shell_installer_rejects_intel_macos_before_downloading(self):
-        shims = self.root / 'bin'
-        shims.mkdir()
-        uname = shims / 'uname'
-        uname.write_text('#!/bin/sh\ncase "$1" in -s) echo Darwin;; -m) echo x86_64;; esac\n', encoding='ascii')
-        marker = self.root / 'download-attempted'
-        curl = shims / 'curl'
-        curl.write_text('#!/bin/sh\ntouch "$DOWNLOAD_MARKER"\nexit 1\n', encoding='ascii')
-        for shim in (uname, curl):
-            shim.chmod(0o755)
-        env = dict(os.environ, PATH=f'{shims}{os.pathsep}{os.environ["PATH"]}', DOWNLOAD_MARKER=str(marker))
-        result = subprocess.run(['/bin/sh', SCRIPTS / 'agentpack-installer.sh'], env=env,
-                                capture_output=True, text=True, timeout=5)
-        self.assertEqual(result.returncode, 1)
-        self.assertIn('Intel Macs are not supported; agentpack requires Apple Silicon', result.stderr)
-        self.assertFalse(marker.exists())
+        archive = qualifier['package_candidate'](self.host, self.libraries, pins, target, '1.2.3', output)
+        extracted = self.root / 'extracted'
+        qualifier['extract_candidate'](archive, target, extracted)
+        self.assertEqual({entry.name for entry in extracted.iterdir()},
+                         {'agentpack.exe', 'agentpack-libs', 'release-manifest.json', 'LICENSE', 'README.md'})
+        self.assertEqual(qualifier['validate_archive'](archive, target, pins, local=True), pins)
+        with self.assertRaisesRegex(ValueError, 'incomplete or invalid SHA-256 pins'):
+            qualifier['validate_archive'](archive, target)
 
     def test_published_pins_project_onto_supported_targets(self):
         root = self.libraries / 'db'
@@ -166,102 +117,18 @@ class RustReleaseTest(unittest.TestCase):
         prefix = 'https://github.com/example/agentpack/releases/download/v1.2.3/'
         self.assertIn(prefix + 'agentpack-installer.sh | sh', notes)
         self.assertIn(prefix + 'agentpack-installer.ps1 | iex', notes)
-        self.assertIn(prefix + 'agentpack_1.2.3_darwin_arm64.dmg', notes)
-        for arch in ('amd64', 'arm64'):
-            self.assertIn(f'curl -fLo "$d/agentpack-app" {prefix}agentpack-app-linux-{arch}', notes)
-            self.assertIn(f'curl -fLo "$d/libpxui.so.2" {prefix}libpxui.so.2-linux-{arch}', notes)
-        self.assertIn('d=~/.local/share/agentpack-app', notes)
 
-    def test_publish_declares_installers_checksums_and_linux_desktop_assets(self):
+    def test_publish_uploads_both_installers_checksums_and_all_platform_archives(self):
         workflow = (SCRIPTS.parent / '.github/workflows/release.yml').read_text()
-        publish = workflow.split('      - name: Publish the qualified Rust archives and notarized disk image\n', 1)[1]
+        publish = workflow.split('      - name: Publish the qualified Agentpack assets\n', 1)[1]
         publish = publish.split('      - name: Update the stable Homebrew cask\n', 1)[0]
-        publish = publish.replace('dist/agentpack-installer.{sh,ps1}', 'dist/agentpack-installer.sh dist/agentpack-installer.ps1')
-        for name in ('checksums.txt', 'agentpack-installer.sh', 'agentpack-installer.ps1',
-                     'agentpack-app-linux-amd64', 'libpxui.so.2-linux-amd64',
-                     'agentpack-app-linux-arm64', 'libpxui.so.2-linux-arm64'):
-            self.assertRegex(publish, rf'(?m)^ +assets\+?=\([^\n]*\bdist/{re.escape(name)}(?: |\))')
+        local_publish = (SCRIPTS / 'publish-release.sh').read_text()
+        for name in ('checksums.txt', 'agentpack-installer.sh', 'agentpack-installer.ps1'):
+            self.assertRegex(publish, rf'(?m)^ +assets=\([^\n]*\bdist/{re.escape(name)}(?: |\))')
+            self.assertIn(f'"$dist/{name}"', local_publish.split('assets=(', 1)[1].split('options=', 1)[0])
+        self.assertIn('dist/agentpack_*.tar.gz dist/agentpack_*.zip', publish)
         self.assertIn('gh release create "$GITHUB_REF_NAME" "${assets[@]}"', publish)
-
-    def test_macos_dmg_checks_the_sparkle_build_before_bundling(self):
-        script = (SCRIPTS.parent / "scripts/build-macos-dmg.sh").read_text()
-        build = script.index("APP_PROFILE=app APP_FEATURES=sparkle")
-        check = script.index('CARGO_TARGET_DIR="$target_dir" bash "$root/scripts/check-app-deps.sh"')
-        bundle = script.index('cp "$target_dir/app/agentpack-app" "$app_binary"')
-        self.assertLess(build, check)
-        self.assertLess(check, bundle)
-
-    @unittest.skipIf(os.name == 'nt', 'The macOS hotfix uses Bash')
-    def test_macos_hotfix_stamps_three_part_bundle_versions(self):
-        scripts = self.root / 'scripts'
-        scripts.mkdir()
-        script = scripts / 'app-hotfix.sh'
-        script.write_bytes((SCRIPTS / script.name).read_bytes())
-        (scripts / 'build-version.sh').write_text('echo 0.15.49-dev.2+abcd.dirty\n')
-        (Path.home() / '.cache/agentpack/sparkle/Sparkle.framework').mkdir(parents=True)
-        for name, body in {
-            'uname': 'echo Darwin',
-            'make': 'exit 0',
-            'ditto': 'exit 0',
-            'plutil': 'if [ "$1" = -extract ]; then echo 14.0; else echo "$2 $4"; fi',
-            'cp': 'exit 42',  # Stop before signing or swapping the fixture.
-        }.items():
-            command = scripts / name
-            command.write_text(f'#!/bin/sh\n{body}\n')
-            command.chmod(0o755)
-        env = dict(os.environ, PATH=f'{scripts}{os.pathsep}{os.environ["PATH"]}')
-        for version, expected in (('v0.15.48', '0.15.48'), ('', '0.15.49'), ('0.15.45.1', None)):
-            with self.subTest(version=version):
-                result = subprocess.run(['bash', script], env=dict(env, VERSION=version),
-                                        capture_output=True, text=True)
-                if expected is None:
-                    self.assertEqual(result.returncode, 1)
-                    self.assertEqual(result.stdout, '')
-                    self.assertIn('Invalid release version: 0.15.45.1', result.stderr)
-                else:
-                    self.assertEqual(result.returncode, 42, result.stderr)
-                    self.assertEqual(result.stdout.splitlines()[1:], [
-                        f'CFBundleShortVersionString {expected}', f'CFBundleVersion {expected}',
-                    ])
-
-    def test_linux_desktop_release_notes_state_the_runtime_floor(self):
-        notes = builder['release_notes']('1.2.3', 'example/agentpack')
-        self.assertIn('glibc 2.39 or newer', notes)
-        for dependency in ('libvulkan.so.1', 'libwayland-client.so.0', 'libdbus-1.so.3', 'libfontconfig.so.1', 'libxkbcommon'):
-            self.assertIn(dependency, notes)
-
-    def test_linux_desktop_release_notes_register_a_user_local_handler(self):
-        notes = builder['release_notes']('1.2.3', 'example/agentpack')
-        name = 'space.microapps.agentpack.desktop'
-        template = (SCRIPTS.parent / 'linux' / name).read_text()
-        entry = template.replace('Exec=agentpack-app %u', 'Exec="$HOME/.local/share/agentpack-app/agentpack-app" %u')
-        self.assertIn('applications_dir="${XDG_DATA_HOME:-$HOME/.local/share}/applications"', notes)
-        self.assertIn('mkdir -p "$applications_dir" "${XDG_CONFIG_HOME:-$HOME/.config}"', notes)
-        self.assertIn(f'cat > "$applications_dir/{name}" <<EOF &&\n{entry}EOF\n', notes)
-        self.assertIn(f'xdg-mime default {name} x-scheme-handler/agentpack', notes)
-
-    def test_cli_build_can_write_checksums_without_desktop_assets(self):
-        output = self.root / 'cli-dist'
-        output.mkdir()
-        target = 'linux/arm64'
-        archive = qualifier['archive_path'](output, target, '1.2.3')
-        archive.write_bytes(b'host archive')
-        builder['write_release_assets'](output, '1.2.3', (target,))
-        self.assertIn(archive.name, (output / 'checksums.txt').read_text(encoding='ascii'))
-
-    def test_rejects_missing_linux_app_asset(self):
-        output = self.root / 'dist'
-        output.mkdir()
-        for target in release['TARGETS']:
-            archive = self.package(target)
-            archive.replace(output / archive.name)
-        touch_linux_app_assets(output)
-        for path in builder['linux_app_asset_paths'](output):
-            with self.subTest(asset=path.name):
-                path.unlink()
-                with self.assertRaisesRegex(ValueError, f'missing linux app asset {re.escape(path.name)}'):
-                    builder['write_release_assets'](output, '1.2.3', release['TARGETS'], include_linux_app=True)
-                path.touch()
+        self.assertIn('gh release create "$tag" "${assets[@]}"', local_publish)
 
     def test_rejects_go_build_info(self):
         target = 'linux/amd64'

@@ -1,6 +1,6 @@
 use super::generation::{open_lock, private_dir, Builder};
 use crate::{
-    gateway::sessions::paths::requires_user_access,
+    paths::requires_user_access,
     launch::{
         codex::generation as codex,
         files::{read_regular, write_private},

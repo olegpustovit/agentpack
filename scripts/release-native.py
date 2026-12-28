@@ -1,22 +1,13 @@
 #!/usr/bin/env python3
-"""Pin native libraries, stage the PM product payload, and smoke the packaged ABI."""
+"""Pin Agentpack native libraries and exercise the packaged ABI."""
 import ctypes
-from contextlib import contextmanager
-import errno
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
-import shutil
-import subprocess
 import sys
-import tarfile
 import tempfile
-import time
-import urllib.error
-import urllib.request
-import zipfile
 
 
 TARGETS = {
@@ -26,20 +17,17 @@ TARGETS = {
     "windows/amd64": ".dll",
 }
 ABI_MAJOR = 1
-PM_VERSION = Path(__file__).with_name("release-pm-version").read_text().strip()
 MANIFEST = "release-manifest.json"
 
 
 LIBRARIES = {
-    "pm", "db", "secrets", "codemode", "harness_agy", "harness_claude", "harness_codex", "harness_cursor",
+    "pm", "db", "harness_agy", "harness_claude", "harness_codex", "harness_cursor",
     "harness_grok", "harness_omp", "harness_opencode",
 }
 
 
 def release_selection(tag):
-    if not tag:
-        return "pm", PM_VERSION
-    match = re.fullmatch(r"lib/(pm|db|secrets|codemode|harness/[a-z]+)/v([0-9]+[.][0-9]+[.][0-9]+(?:[-+][0-9A-Za-z.+-]+)?)", tag)
+    match = re.fullmatch(r"lib/(pm|db|harness/[a-z]+)/v([0-9]+[.][0-9]+[.][0-9]+(?:[-+][0-9A-Za-z.+-]+)?)", tag)
     if not match:
         raise ValueError("unsupported native library release tag")
     component, version = match.groups()
@@ -70,71 +58,9 @@ def pin(root, name, version, targets=TARGETS):
     (root / MANIFEST).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
 
-def checksums(root):
-    manifest = json.loads((root / MANIFEST).read_text(encoding="utf-8"))
-    library, = manifest["libraries"]
-    if manifest["abi_major"] != ABI_MAJOR or library["name"] != "pm" or library["version"] != PM_VERSION:
-        raise ValueError("PM release pin has an incompatible ABI, name, or version")
-    return library["sha256"]
-
-
-def library_path(root, target):
-    return root / "agentpack-libs" / "pm" / PM_VERSION / ("libap_pm" + TARGETS[target])
-
-
-def stage(root, output):
-    hashes = checksums(root)
-    for target in TARGETS:
-        source = asset(root, target, "pm")
-        if digest(source) != hashes[target]:
-            raise ValueError(f"PM release hash mismatch: {target}")
-        destination = library_path(output / target.replace("/", "_"), target)
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(source, destination)
-    manifest = {"abi_major": ABI_MAJOR, "libraries": [{
-        "name": "pm", "version": PM_VERSION, "sha256": {target: hashes[target] for target in TARGETS},
-    }]}
-    (output / MANIFEST).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-
-
-def verified_library(root, target):
-    path = library_path(root, target)
-    if digest(path) != checksums(root)[target]:
-        raise ValueError(f"packaged PM hash mismatch: {target}")
-    return path
-
-
-def verified_independent_library(root, target, tag, installed=False):
-    name, version = release_selection(tag)
-    if installed:
-        lock = json.loads((root / "libs.lock").read_text(encoding="utf-8"))
-        manifest = lock if name == "pm" else lock["pins"][name]
-    else:
-        manifest = json.loads((root / MANIFEST).read_text(encoding="utf-8"))
-    library, = manifest["libraries"]
-    if manifest["abi_major"] != ABI_MAJOR or library["name"] != name or library["version"] != version:
-        raise ValueError(f"expected independent pin {tag}")
-    expected = library["sha256"][target]
-    if not re.fullmatch(r"[0-9a-f]{64}", expected):
-        raise ValueError(f"invalid independent library hash: {tag} {target}")
-    if installed:
-        path = root / "agentpack-libs" / name / version / expected / (f"libap_{name}" + TARGETS[target])
-    else:
-        path = asset(root, target, name)
-    if path.is_symlink() or digest(path) != expected:
-        raise ValueError(f"independent library hash mismatch: {tag} {target}")
-    return path.resolve()
-
-
-def smoke(root, target):
-    smoke_library(verified_library(root, target), target, "pm")
-
-
-def smoke_library(path, target, name, require_product_caps=False):
-    if name == "codemode" and path.stat().st_size > 32 << 20:
-        raise ValueError(f"Code Mode exceeds the host download limit: {target}")
+def smoke_library(path, target, name):
     library = ctypes.CDLL(str(path.resolve()))
-    prefix = "libap_" if name in ("secrets", "codemode") or name.startswith("harness_") else "ap_"
+    prefix = "libap_" if name.startswith("harness_") else "ap_"
     abi = getattr(library, f"{prefix}{name}_abi")
 
     class ABI(ctypes.Structure):
@@ -148,18 +74,6 @@ def smoke_library(path, target, name, require_product_caps=False):
     info = ABI()
     if abi(ctypes.byref(info)) or info.size != ctypes.sizeof(info) or info.major != ABI_MAJOR:
         raise ValueError(f"packaged {name} ABI mismatch: {target}")
-    if name == "codemode":
-        for symbol in ("open", "call", "memory", "cancel", "close"):
-            getattr(library, f"libap_codemode_guest_{symbol}")
-        if not info.caps & 1:
-            raise ValueError(f"packaged Code Mode lacks the guest capability: {target}")
-        fixture = library.libap_codemode_qualification_fixture
-        fixture.argtypes = [ctypes.c_uint32]
-        for operation in range(1, 6):
-            if fixture(operation):
-                raise ValueError(f"packaged Code Mode failed fixture {operation}: {target}")
-        print(f'{target} {name} sha256={digest(path)} ABI={info.major}.{info.minor} caps={info.caps:#x}')
-        return
     open_handle, call, free, close = (
         getattr(library, f"{prefix}{name}_{symbol}") for symbol in ("open", "call", "free", "close")
     )
@@ -205,39 +119,6 @@ def smoke_library(path, target, name, require_product_caps=False):
             rows, error = invoke(2, b"SELECT 1", outputs=2)
             if not rows or error:
                 raise ValueError(f"packaged DB returned no rows: {target}")
-            bootstrap = info.caps & (1 << 12)
-            if bootstrap or os.environ.get("AGENTPACK_REQUIRE_DB_BOOTSTRAP") == "1":
-                if info.minor < 2 or not bootstrap:
-                    raise ValueError(f"packaged DB lacks the fresh bootstrap capability: {target}")
-                expected = invoke(2, b"SELECT 1 AS bootstrap", outputs=2)
-                for _ in range(2):
-                    invoke(39, b"")
-                    actual = invoke(2, b"""SELECT (length(site) = 16
-                        AND (SELECT count(*) FROM schema_meta) = 1
-                        AND (SELECT node_id FROM local_node WHERE id = 1) = 'site:' || lower(hex(site))
-                        AND (SELECT count(*) FROM sqlite_schema
-                             WHERE name IN ('crew_memory_fts', 'crew_items_fts')) = 2) AS bootstrap
-                        FROM sync_meta WHERE id = 1""", outputs=2)
-                    if actual != expected:
-                        raise ValueError(f"packaged DB returned invalid fresh state: {target}")
-        elif name == "secrets":
-            message = b"agentpack release ABI smoke"
-            key = bytes(range(32))
-            nonce = bytes(range(24))
-            sealed, = invoke(1, message, key, nonce)
-            if not sealed.startswith(nonce) or len(sealed) != len(nonce) + len(message) + 16:
-                raise ValueError(f"packaged secrets returned an invalid sealed envelope: {target}")
-            opened, = invoke(2, sealed, key)
-            rejected, = invoke(2, sealed[:-1] + bytes([sealed[-1] ^ 1]), key, expected_status=2)
-            if opened != message or rejected:
-                raise ValueError(f"packaged secrets authentication failed: {target}")
-            if require_product_caps:
-                if not info.caps & 2:
-                    raise ValueError(f"packaged secrets lacks the Keychain metadata capability: {target}")
-                attributes = b'    "mdat"<timedate>=0x32303236313230383132333435365A00  "20261208123456Z\000"'
-                timestamp, = invoke(5, attributes)
-                if timestamp != b"20261208123456":
-                    raise ValueError(f"packaged secrets returned invalid Keychain metadata: {target}")
         else:
             result, = invoke(1)
             if not result:
@@ -247,97 +128,15 @@ def smoke_library(path, target, name, require_product_caps=False):
     print(f'{target} {name} sha256={digest(path)} ABI={info.major}.{info.minor} caps={info.caps:#x}')
 
 
-def extract(dist, output, target):
-    extension = 'zip' if target.startswith('windows/') else 'tar.gz'
-    archive, = dist.glob(f"agentpack_*_{target.replace('/', '_')}.{extension}")
-    with (zipfile.ZipFile(archive) if extension == 'zip' else tarfile.open(archive)) as package:
-        if extension == 'zip':
-            package.extractall(output)
-        else:
-            package.extractall(output, filter='data')
-    verified_library(output, target)
-
-
-@contextmanager
-def running_gateway(binary, home, env, log):
-    record = home / 'network' / 'node.json'
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    with subprocess.Popen([binary, 'gateway', 'serve', '--listen', '127.0.0.1:0'],
-                          cwd=home, env=env,
-                          stdout=log, stderr=log) as gateway:
-        try:
-            deadline = time.monotonic() + 15
-            while gateway.poll() is None and time.monotonic() < deadline:
-                try:
-                    address = json.loads(record.read_text(encoding='utf-8'))['address']
-                except (FileNotFoundError, json.JSONDecodeError):
-                    time.sleep(0.05)
-                    continue
-                if not re.fullmatch(r'127[.]0[.]0[.]1:[0-9]+', address):
-                    raise ValueError('packaged gateway did not bind to loopback')
-                base = 'http://' + address
-                try:
-                    with opener.open(base + '/healthz', timeout=1):
-                        break
-                except urllib.error.URLError:
-                    time.sleep(0.05)
-            else:
-                log.seek(0)
-                raise ValueError(f'packaged gateway failed to start: {log.read(4096)!r}')
-            yield base
-        finally:
-            if gateway.poll() is None:
-                gateway.terminate()
-                try:
-                    gateway.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    gateway.kill()
-
-
-def smoke_gateway(binary, home, env, log):
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    with running_gateway(binary, home, env, log) as base:
-        try:
-            with opener.open(base + '/', timeout=1):
-                raise ValueError('packaged gateway served a web interface')
-        except urllib.error.HTTPError as error:
-            with error:
-                if (error.code != 404 or error.headers.get_content_type() != 'text/plain'
-                        or error.read(256) != b'This gateway has no web interface. Use the Agentpack app.\n'):
-                    raise ValueError('packaged gateway returned an unexpected response at /') from error
-
-
 if __name__ == "__main__":
     match sys.argv[1:]:
-        case ["pin", root]:
-            pin(Path(root), "pm", PM_VERSION)
         case ["pin", root, tag]:
             pin(Path(root), *release_selection(tag))
         case ["select", tag]:
             name, version = release_selection(tag)
             print(f"library={name}\nversion={version}")
-        case ["stage", root, output]:
-            stage(Path(root), Path(output))
-        case ["smoke", root, target]:
-            smoke(Path(root), target)
-        case ["packaged-pm", root, target]:
-            print(verified_library(Path(root), target).resolve().as_posix())
-        case ["extract" | "archive" as mode, dist, output, target]:
-            extract(Path(dist), Path(output), target)
-            if mode == "archive":
-                smoke(Path(output), target)
-        case ["smoke-asset", root, target]:
-            smoke_library(asset(Path(root), target, "pm"), target, "pm")
         case ["smoke-asset", root, target, tag]:
             name, _ = release_selection(tag)
             smoke_library(asset(Path(root), target, name), target, name)
-        case ["independent-asset", root, target, tag]:
-            print(verified_independent_library(Path(root), target, tag).as_posix())
-        case ["installed-pin", root, target, tag]:
-            print(verified_independent_library(Path(root), target, tag, installed=True).as_posix())
-        case ["smoke-installed-pin", root, target, tag]:
-            path = verified_independent_library(Path(root), target, tag, installed=True)
-            name, _ = release_selection(tag)
-            smoke_library(path, target, name, require_product_caps=True)
         case _:
-            sys.exit("usage: release-native.py select TAG | pin ASSETS [TAG] | stage ASSETS OUTPUT | smoke ROOT TARGET | extract DIST ROOT TARGET | archive DIST ROOT TARGET | smoke-asset ASSETS TARGET [TAG]")
+            sys.exit("usage: release-native.py select TAG | pin ASSETS TAG | smoke-asset ASSETS TARGET TAG")

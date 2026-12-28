@@ -21,7 +21,7 @@ agentpack replaces the copy-paste with a dependency graph.
 | Shared, verified cache | Each package is fetched once into `$AGENTPACK_HOME/cache/<cache_key>/`, shared across projects, and checked against the lock before it is staged |
 | Per-harness staging | Artifacts are materialized into per-harness staging trees **outside** your repo — never committed, never symlinked into your real `~/.claude` or `~/.cursor` |
 | Cross-harness conversion | A skill, command, agent, or rule is re-rendered into each harness's native format, not blindly copied |
-| Six launchers | `claude`, `agent` (Cursor), `opencode`, `codex`, `grok`, `agy` (Antigravity) — sync then exec the real binary |
+| Seven launchers | `claude`, `agent` (Cursor), `opencode`, `codex`, `grok`, `omp`, `agy` (Antigravity) — sync then exec the real binary |
 
 ## A first taste
 

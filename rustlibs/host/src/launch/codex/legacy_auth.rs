@@ -68,7 +68,7 @@ fn materialize(
         return Ok(None);
     };
     if credential.len() as u64 > MAX_AUTH
-        || !crate::gateway::credentials::harnesses::HarnessKind::Codex.valid_credential(&credential)
+        || !crate::launch::registry::HarnessKind::Codex.valid_credential(&credential)
     {
         return Err("invalid legacy Codex auth".into());
     }

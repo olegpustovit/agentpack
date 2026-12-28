@@ -8,7 +8,7 @@ const CHANGED: Error = (409, "The project changed. Install the item again.");
 
 // A later edit must survive Undo. Merge only the removed entries and their selectors,
 // then let the normal resolver determine which transitive packages are still needed.
-pub(crate) fn merge(
+pub fn merge(
     home: &Path,
     workspace: &Path,
     root: &Path,
@@ -112,7 +112,7 @@ pub(crate) fn merge(
                     current.packages.push(old);
                 }
             }
-            let base = crate::gateway::projects::pack::path_base(home, root, workspace);
+            let base = crate::pack::path_base(home, root, workspace);
             let packages = resolve(
                 &mut pm,
                 home,

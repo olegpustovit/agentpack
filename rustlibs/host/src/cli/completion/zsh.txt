@@ -1,5 +1,5 @@
-#compdef ap
-compdef _ap ap
+#compdef agentpack ap
+compdef _ap agentpack ap
 
 # zsh completion for ap                                   -*- shell-script -*-
 

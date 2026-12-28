@@ -1,5 +1,5 @@
 mod npm;
-pub(crate) mod settings;
+pub mod settings;
 
 use super::{
     atomic, base, decode_manifest, document, env, fs, lock::Lock, no_args, quoted, Failure, Handle,
@@ -213,13 +213,13 @@ pub(super) fn cli_server(inv: &Invocation, args: &[&str]) -> Result<String, Stri
 }
 
 #[derive(Clone)]
-pub(crate) struct Entry {
-    pub(crate) source: &'static str,
-    pub(crate) module: Option<String>,
-    pub(crate) server: Value,
+pub struct Entry {
+    pub source: &'static str,
+    pub module: Option<String>,
+    pub server: Value,
 }
 
-pub(crate) fn entries(
+pub fn entries(
     home: &Path,
     root: &Path,
     lock: &Lock,
@@ -299,7 +299,7 @@ pub(crate) fn apply_enabled(output: &mut BTreeMap<String, Entry>, project_mcp: &
 }
 
 fn read_mcp_json(path: &Path) -> Option<Value> {
-    let data = crate::gateway::worker::conversation::cache::small_file(path, 1 << 20).ok()?;
+    let data = crate::pack::checkout::metadata(path, 1 << 20).ok()?;
     document::parse_jsonc(&data)
 }
 
@@ -572,7 +572,7 @@ pub(super) fn report_unpinned(lock: &Lock) {
     }
 }
 
-pub(crate) fn describe(name: &str, entry: &Entry) -> Value {
+pub fn describe(name: &str, entry: &Entry) -> Value {
     let server = &entry.server;
     let mut record =
         json!({"name": name, "source": entry.source, "definition": definition(server)});

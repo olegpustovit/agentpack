@@ -5,21 +5,25 @@ pub(crate) use unix::launch::Prepared;
 #[cfg(any(unix, windows))]
 pub(crate) use unix::worker::{launch_stamp, selected_environment};
 #[cfg(any(unix, windows))]
-pub(crate) use unix::{lease_published, sync_with_pm};
+pub use unix::lease_published;
+#[cfg(any(unix, windows))]
+pub(crate) use unix::sync_with_pm;
 #[cfg(unix)]
-pub(crate) use unix::plugin::named;
+pub use unix::plugin::named;
 #[cfg(any(unix, windows))]
 pub(crate) use unix::plugin::stage_mode_skills;
 #[cfg(target_os = "linux")]
-pub(crate) use unix::{lock_preflight_publication, lock_publication_reader};
+pub use unix::lock_publication_reader;
+#[cfg(target_os = "linux")]
+pub(crate) use unix::lock_preflight_publication;
 #[cfg(any(unix, windows))]
-pub(crate) use unix::provenance;
+pub use unix::provenance;
 #[cfg(any(unix, windows))]
 pub(crate) use unix::preflight::planned_artifacts;
 #[cfg(any(unix, windows))]
 pub(crate) use unix::sync::{restore_locked_cache, verify_selected_skills};
 #[cfg(any(unix, windows))]
-pub(crate) use unix::transaction::{DefinitionBytes, PreparedPublication, PublicationFile, prepare_publication, recover_publication};
+pub use unix::transaction::{DefinitionBytes, PreparedPublication, PublicationFile, prepare_publication, recover_publication};
 
 use std::{collections::BTreeSet, path::{Path, PathBuf}, process::ExitCode};
 
@@ -64,18 +68,18 @@ pub(crate) fn run(project: &Path, output: Output<'_>) -> ExitCode {
 }
 
 #[derive(Default)]
-pub(crate) struct SyncOptions {
-    pub(crate) strict_external: bool,
-    pub(crate) frozen: bool,
-    pub(crate) refresh: bool,
-    pub(crate) repair: bool,
-    pub(crate) reuse: bool,
-    pub(crate) count_cache_entries: bool,
-    pub(crate) allow_unverified: bool,
-    pub(crate) ejected_files: BTreeSet<PathBuf>,
+pub struct SyncOptions {
+    pub strict_external: bool,
+    pub frozen: bool,
+    pub refresh: bool,
+    pub repair: bool,
+    pub reuse: bool,
+    pub count_cache_entries: bool,
+    pub allow_unverified: bool,
+    pub ejected_files: BTreeSet<PathBuf>,
 }
 
-pub(crate) fn synchronize(
+pub fn synchronize(
     pm: &mut crate::libraries::Handle,
     definition: &Path,
     workspace: &Path,

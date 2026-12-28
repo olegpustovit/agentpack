@@ -7,10 +7,10 @@ use std::{collections::BTreeMap, fmt::Write};
 
 #[derive(Deserialize)]
 #[serde(default)]
-pub(crate) struct ModeDefinition {
-    pub(crate) base: String,
-    pub(crate) enable: Vec<String>,
-    pub(crate) disable: Vec<String>,
+pub struct ModeDefinition {
+    pub base: String,
+    pub enable: Vec<String>,
+    pub disable: Vec<String>,
 }
 
 impl Default for ModeDefinition {
@@ -238,14 +238,14 @@ pub(crate) fn validate_selectors(
     Ok(())
 }
 
-pub(crate) enum Selector {
+pub enum Selector {
     Package(String, Option<String>),
     Mcp(String),
     Authored(String),
 }
 
 impl Selector {
-    pub(crate) fn parse(raw: &str) -> Result<Self, String> {
+    pub fn parse(raw: &str) -> Result<Self, String> {
         let raw = raw.trim();
         let (kind, target) = raw.split_once(':').unwrap_or_default();
         let target = target.trim();
@@ -283,14 +283,14 @@ impl Selector {
     }
 }
 
-pub(crate) struct Selection {
+pub struct Selection {
     all: bool,
     enabled: Vec<Selector>,
     disabled: Vec<Selector>,
 }
 
 impl Selection {
-    pub(crate) fn new(mode: Option<&ModeDefinition>) -> Result<Self, String> {
+    pub fn new(mode: Option<&ModeDefinition>) -> Result<Self, String> {
         let parse = |values: &[String]| values.iter().map(|value| Selector::parse(value)).collect::<Result<Vec<_>, _>>();
         match mode {
             Some(mode) => {
@@ -313,7 +313,7 @@ impl Selection {
         if enabled.is_none() && disabled.is_none() { self.all } else { enabled > disabled }
     }
 
-    pub(crate) fn package(&self, module: &str, path: &str) -> bool {
+    pub fn package(&self, module: &str, path: &str) -> bool {
         self.allows(|selector| match selector {
             Selector::Package(name, None) if name == module => Some(1),
             Selector::Package(name, Some(prefix)) if name == module => specificity(prefix, path),
@@ -326,14 +326,14 @@ impl Selection {
             matches!(selector, Selector::Package(name, Some(path)) if name == module && self.package(module, path)))
     }
 
-    pub(crate) fn authored(&self, path: &str) -> bool {
+    pub fn authored(&self, path: &str) -> bool {
         self.allows(|selector| match selector {
             Selector::Authored(prefix) => specificity(prefix, path),
             _ => None,
         })
     }
 
-    pub(crate) fn mcp(&self, name: &str) -> bool {
+    pub fn mcp(&self, name: &str) -> bool {
         self.allows(|selector| matches!(selector, Selector::Mcp(selected) if selected == name).then_some(1))
     }
 

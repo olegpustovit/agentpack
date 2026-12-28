@@ -1,12 +1,13 @@
-//! Host diagnostics. Day files and state are separate libap_db handles.
-use super::*;
+//! Package command failure diagnostics.
+use crate::libraries;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use std::time::SystemTime;
 use std::{
-    collections::{BTreeMap, BTreeSet},
     fs, io,
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 mod redact;
 pub(crate) use redact::credential_key;
@@ -116,24 +117,13 @@ impl Event {
             kind: kind.into(),
             name: name.into(),
             level: "info".into(),
-            attrs: json!({"pid":std::process::id(),"version":crate::VERSION,"commit":option_env!("AGENTPACK_COMMIT").unwrap_or(""),"schema_version":SUPPORTED_SCHEMA,"os":os,"arch":arch}),
+            attrs: json!({"pid":std::process::id(),"version":crate::VERSION,"commit":option_env!("AGENTPACK_COMMIT").unwrap_or(""),"schema_version":78,"os":os,"arch":arch}),
             ..Self::default()
         }
     }
     pub(crate) fn fail(&mut self, message: &str) {
         self.level = "error".into();
         self.attrs["errors"] = json!([{"type":"*errors.errorString","message":message}]);
-    }
-    pub(crate) fn valid(&self) -> bool {
-        self.ts.timestamp() > 0 && valid_id(&self.trace_id, 32) && valid_id(&self.span_id, 16)
-    }
-    fn order(&self) -> (i64, &str, &str, &str) {
-        (
-            self.ts.timestamp_micros(),
-            &self.node_id,
-            &self.trace_id,
-            &self.span_id,
-        )
     }
     fn sanitized(mut self, limit: usize) -> Self {
         if !valid_id(&self.trace_id, 32) || !valid_id(&self.span_id, 16) {
@@ -208,24 +198,9 @@ impl Event {
     fn to_string_len(&self) -> usize {
         serde_json::to_vec(self).map_or(usize::MAX, |v| v.len())
     }
-    fn title(&self) -> String {
-        self.attrs["errors"][0]["message"]
-            .as_str()
-            .or_else(|| self.attrs["message"].as_str())
-            .map(|s| clean(s, 256))
-            .unwrap_or_else(|| clean(&format!("{} failed", self.name), 256))
-    }
 }
 
-pub(crate) mod store;
-use store::*;
-pub(crate) mod issues;
-pub(crate) mod spool;
-pub(crate) mod trace;
-use trace::Position;
-
-mod bundle;
-pub(crate) mod cli;
+mod spool;
 pub(crate) fn command_failure(args: &[std::ffi::OsString]) {
     let Some(home) = libraries::agentpack_home() else {
         return;
@@ -241,7 +216,11 @@ pub(crate) fn command_failure(args: &[std::ffi::OsString]) {
     event.fail("command exited with status 1");
     if let Err(e) = spool::write(&home, event) {
         use std::io::Write;
-        let _ = writeln!(std::io::stderr().lock(), "diagnostic spool is not saved: {}", clean(&e, 256));
+        let _ = writeln!(
+            std::io::stderr().lock(),
+            "diagnostic spool is not saved: {}",
+            clean(&e, 256)
+        );
     }
 }
 
@@ -250,10 +229,8 @@ mod tests {
     use super::*;
     #[test]
     fn go_redaction_fixture() {
-        let fixture: Value = serde_json::from_str(include_str!(
-            "../../../../testdata/obs/redaction.json"
-        ))
-        .unwrap();
+        let fixture: Value =
+            serde_json::from_str(include_str!("../../../../testdata/obs/redaction.json")).unwrap();
         let mut value = fixture["input"].clone();
         let mut budget = 16384;
         redact::redact(&mut value, 0, &mut budget);
@@ -273,5 +250,3 @@ mod tests {
         assert!(trace_parent("00-00000000000000000000000000000000-5555555555555555-01").is_none());
     }
 }
-
-pub(crate) mod runtime;

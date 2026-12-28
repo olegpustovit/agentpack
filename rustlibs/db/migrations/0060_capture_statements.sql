@@ -1,1 +1,0 @@
--- Refresh capture triggers with the current statement generator.

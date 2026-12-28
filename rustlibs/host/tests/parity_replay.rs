@@ -6,72 +6,50 @@ use std::fs;
 use std::io::Write;
 
 #[cfg(unix)]
-#[path = "parity_replay/agent_defaults.rs"]
-mod agent_defaults;
+#[path = "parity_replay/fake_server.rs"]
+mod fake_server;
 #[cfg(unix)]
-#[path = "parity_replay/bootstrap.rs"]
-mod bootstrap;
+#[path = "parity_replay/git.rs"]
+mod git;
 #[cfg(unix)]
-#[path = "parity_replay/claude_proxy.rs"]
-mod claude_proxy;
+#[path = "parity_replay/integration_cli.rs"]
+mod integration_cli;
 #[cfg(unix)]
-#[path = "parity_replay/conversation_resume.rs"]
-mod conversation_resume;
+#[path = "parity_replay/integration_frozen_sync.rs"]
+mod integration_frozen_sync;
 #[cfg(unix)]
-#[path = "parity_replay/crew.rs"]
-mod crew;
-#[path = "parity_replay/db.rs"]
-mod db;
-#[path = "parity_replay/gateway.rs"]
-mod gateway;
+#[path = "parity_replay/integration_hook_exec.rs"]
+mod integration_hook_exec;
 #[cfg(unix)]
-#[path = "parity_replay/gateway_conversation.rs"]
-mod gateway_conversation;
+#[path = "parity_replay/integration_launch.rs"]
+mod integration_launch;
 #[cfg(unix)]
-#[path = "parity_replay/github_start.rs"]
-mod github_start;
-#[path = "parity_replay/http.rs"]
-mod http;
-#[path = "parity_replay/logs.rs"]
-mod logs;
+#[path = "parity_replay/integration_library_upgrade.rs"]
+mod integration_library_upgrade;
+#[cfg(unix)]
+#[path = "parity_replay/integration_mcp_exec.rs"]
+mod integration_mcp_exec;
+#[cfg(unix)]
+#[path = "parity_replay/integration_staging.rs"]
+mod integration_staging;
+#[cfg(windows)]
+#[path = "parity_replay/integration_windows_launch.rs"]
+mod integration_windows_launch;
+#[path = "parity_replay/pin.rs"]
+mod pin;
 #[path = "parity_replay/pm.rs"]
 mod pm;
 #[cfg(unix)]
-#[path = "parity_replay/session_start.rs"]
-mod session_start;
-#[cfg(unix)]
-#[path = "parity_replay/session_lifecycle.rs"]
-mod session_lifecycle;
-#[path = "parity_replay/state.rs"]
-mod state;
-#[path = "parity_replay/usage.rs"]
-mod usage;
-#[path = "parity_replay/worker.rs"]
-mod worker;
-#[cfg(unix)]
-#[path = "parity_replay/worktree_cleanup.rs"]
-mod worktree_cleanup;
-#[cfg(unix)]
-#[path = "parity_replay/worktree_start.rs"]
-mod worktree_start;
+#[path = "parity_replay/tls.rs"]
+mod tls;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-#[allow(dead_code)]
-#[path = "../src"]
-mod binary {
-    pub(crate) mod libraries;
-}
-use binary::libraries;
+#[cfg(windows)]
 #[allow(dead_code, unused_imports)]
-#[cfg_attr(unix, path = "../src/unix.rs")]
-#[cfg_attr(windows, path = "../src/windows.rs")]
+#[path = "../src/windows.rs"]
 mod platform;
-
-fn install_roots() -> std::io::Result<Vec<PathBuf>> {
-    Ok(Vec::new())
-}
 
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -127,7 +105,7 @@ impl Replay {
         // A shared Cargo target can relink the default host while replays are running.
         let binary = std::env::var_os("AP_NATIVE_TEST_HOST")
             .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_ap-host")));
+            .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_agentpack")));
         Self {
             scratch,
             home,
@@ -172,7 +150,7 @@ impl Replay {
         };
         let binary = self
             .root()
-            .join(format!("ap{}", std::env::consts::EXE_SUFFIX));
+            .join(format!("agentpack{}", std::env::consts::EXE_SUFFIX));
         if self.binary != binary && fs::hard_link(&self.binary, &binary).is_err() {
             fs::copy(&self.binary, &binary).unwrap();
         }

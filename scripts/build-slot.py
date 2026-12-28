@@ -2,7 +2,7 @@
 """Run a command while holding one of AP_BUILD_SLOTS (default 2) machine-wide build slots.
 
 Several agents compiling at once on one machine make every build slower; heavy entry points
-(make gate, ci-full and the hotfix lane) take a slot first. Nested calls reuse their parent's slot.
+(make gate and ci-full) take a slot first. Nested calls reuse their parent's slot.
 """
 import fcntl
 import os

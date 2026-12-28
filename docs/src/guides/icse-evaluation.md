@@ -7,7 +7,7 @@ Agentpack's candidate contribution is an external locked environment with an exp
 From the repository root with a qualified Agentpack installation:
 
 ```sh
-python3 evaluation/icse/run.py --binary "$(command -v ap)"
+python3 evaluation/icse/run.py --binary "$(command -v agentpack)"
 ```
 
 On Linux with `strace`, add `--trace` to instrument process and network system calls. The runner rejects child execution, non-thread process creation and socket operations during every preflight case. File content, mode and symlink snapshots remain a separate check. This measurement covers the exercised fixtures on Linux; it does not imply measurements on other platforms.
@@ -83,3 +83,7 @@ Relevant comparison sources: [Vercel skills](https://github.com/vercel-labs/skil
 Only film commands that exist in the released artifact. The deterministic runner is runnable now; native fault/recovery scenes remain contingent on real validation. Do not replace an unavailable live observation with an unlabeled mock.
 
 The [ICSE 2027 Tool Demonstration call](https://conf.researchr.org/track/icse-2027/icse-2027-demonstrations) requires a usable public tool and a 3–5 minute video. Acceptance is not guaranteed by a completed checklist. A narrow truthful static contribution is preferable to unsupported native-observation claims.
+
+## ICSE 2027 artifact
+
+The [evaluation artifact](https://github.com/olegpustovit/agentpack/tree/icse2027-artifact/evaluation/icse2027), [Agentpack 0.7.6 release](https://github.com/olegpustovit/agentpack/releases/tag/v0.7.6), and [demonstration video](https://youtu.be/pB4OXBaNdCU) accompany the paper. The artifact records which results use earlier versions.

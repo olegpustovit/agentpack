@@ -11,12 +11,12 @@ use crate::launch::files::{
     create_private_directory, lock_file, private_dir, read_regular, validate_dir, write_private, LockedFile,
 };
 
-use crate::gateway::worker::conversation::can_retire_codex;
+use super::daemon::can_retire_codex;
 
 use super::Credentials;
 
 const MAX_SOCKET: usize = if cfg!(target_os = "macos") { 104 } else { 108 };
-const SOCKET: &str = "/app-server-control/app-server-control.sock";
+pub(super) const CONTROL_SOCKET: &str = "app-server-control/app-server-control.sock";
 const LEASE: &str = "lease";
 
 pub(crate) fn lease_for_observation(
@@ -72,7 +72,7 @@ impl Home {
         for _ in 0..8 {
             getrandom::fill(&mut random).map_err(|error| error.to_string())?;
             let root = dir.join(format!("g-{}", u32::from_ne_bytes(random)));
-            if root.as_os_str().len() + SOCKET.len() >= MAX_SOCKET {
+            if root.as_os_str().len() + 1 + CONTROL_SOCKET.len() >= MAX_SOCKET {
                 return Err("Codex home exceeds the local socket path limit".into());
             }
             match create_private_directory(&root) {
@@ -143,7 +143,7 @@ impl Home {
         }
     }
 
-    pub fn reclaim_alongside_launch(&self, credentials: Credentials) {
+    pub(super) fn reclaim_alongside_launch(&self, credentials: Credentials) {
         let pointer = self.pointer.clone();
         let directory = self.root.parent().unwrap().to_owned();
         if std::thread::Builder::new()
@@ -276,7 +276,7 @@ pub(crate) fn homes_base() -> Result<PathBuf, String> {
         .map(|root| root.join("ap-c"));
     Ok(match candidate {
         Some(base)
-            if base.as_os_str().len() + 1 + 16 + 1 + 10 + 1 + 12 + SOCKET.len() < MAX_SOCKET =>
+            if base.as_os_str().len() + 1 + 16 + 1 + 10 + 1 + 12 + 1 + CONTROL_SOCKET.len() < MAX_SOCKET =>
         {
             base
         }

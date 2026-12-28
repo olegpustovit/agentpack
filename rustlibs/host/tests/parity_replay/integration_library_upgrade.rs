@@ -1,6 +1,6 @@
-use super::super::{fs, recording, Duration, Observation, Replay};
-use super::integration_update::{certificates, header, tunnel};
-use super::pin_home;
+use super::pin::pin_home;
+use super::tls::{certificates, header, tunnel};
+use crate::{fs, recording, Duration, Observation, Replay};
 use flate2::{write::GzEncoder, Compression};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};

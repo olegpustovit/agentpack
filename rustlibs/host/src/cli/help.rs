@@ -38,7 +38,7 @@ fn title_word(text: &str) -> String {
 fn usage(command: &Command, complete: bool) -> String {
     let mut result = String::new();
     if complete && !command.path.is_empty() {
-        result.push_str("ap ");
+        result.push_str("agentpack ");
         if !command.parent().is_empty() {
             result.push_str(command.parent());
             result.push(' ');
@@ -201,7 +201,7 @@ pub(super) fn error(failure: &Failure) {
 }
 
 pub(super) fn unknown(command: &Command, value: &str) -> Failure {
-    let mut message = format!("unknown command {value:?} for \"ap\"");
+    let mut message = format!("unknown command {value:?} for \"agentpack\"");
     let suggestions: Vec<_> = command
         .children()
         .filter(|child| {
@@ -212,7 +212,7 @@ pub(super) fn unknown(command: &Command, value: &str) -> Failure {
     if !suggestions.is_empty() {
         message.push_str(" Did you mean this?");
         for name in suggestions {
-            message.push_str(&format!("\n\tap {name}"));
+            message.push_str(&format!("\n\tagentpack {name}"));
         }
         message.push(' ');
     }

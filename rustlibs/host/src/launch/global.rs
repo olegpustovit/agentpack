@@ -5,10 +5,10 @@
 //! one that failed to download, verify or stage stays out for a while instead of being retried.
 use crate::{
     cli::definition::lock::Package,
-    gateway::projects::{checkout, global::server},
+    pack::checkout,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use std::{
     cell::{Cell, RefCell},
@@ -20,7 +20,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-pub(crate) mod mcp_skills;
+pub mod mcp_skills;
 
 pub(crate) const FILE: &str = "global-packages.json";
 const SKIPS: &str = "global-skips";
@@ -202,7 +202,7 @@ struct Skip {
 static SKIPPED: Mutex<BTreeMap<(PathBuf, String), (Skip, SystemTime)>> =
     Mutex::new(BTreeMap::new());
 
-pub(crate) fn cached(home: &Path, cache_key: &str) -> bool {
+pub fn cached(home: &Path, cache_key: &str) -> bool {
     std::fs::read_dir(home.join("cache").join(cache_key))
         .is_ok_and(|mut entries| entries.next().is_some())
 }
@@ -216,13 +216,8 @@ pub(crate) fn skip(home: &Path, item: &Selected, reason: &str, missing: Vec<Stri
     };
     let directory = home.join(SKIPS);
     // Unwritable only costs another process its own attempt.
-    if std::fs::create_dir_all(&directory).is_ok() {
-        if let Ok(bytes) = serde_json::to_vec(&skip) {
-            let _ = crate::gateway::credentials::harnesses::atomic_write_private(
-                &directory.join(&item.key),
-                &bytes,
-            );
-        }
+    if let Ok(bytes) = serde_json::to_vec(&skip) {
+        let _ = super::files::atomic_write_private(&directory.join(&item.key), &bytes);
     }
     SKIPPED
         .lock()
@@ -346,7 +341,7 @@ pub(crate) fn names(home: &Path) -> Names {
 }
 
 /// The owner of a project key; a folder without a remote, or a bare `host/repo`, has none.
-pub(crate) fn owner(key: &str) -> Option<&str> {
+pub fn owner(key: &str) -> Option<&str> {
     if key.starts_with("local:") || key.starts_with("dir:") {
         return None;
     }
@@ -570,3 +565,82 @@ fn check(item: Item) -> Result<Parts, String> {
 
 #[cfg(test)]
 mod tests;
+
+const BAD_SERVER: &str = "a server needs a name of letters, numbers, hyphens or underscores and either a command or an http(s) URL";
+
+fn valid_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
+/// Checks a `[mcp.servers.NAME]` definition with its name and refuses literal secrets.
+pub fn server(mut server: Map<String, Value>) -> Result<(String, Value), String> {
+    let name = server.remove("name");
+    let name = name
+        .as_ref()
+        .and_then(Value::as_str)
+        .filter(|name| valid_name(name))
+        .ok_or(BAD_SERVER)?;
+    let reference =
+        regex_lite::Regex::new(r"^(?:(?:Bearer|Basic|Token) )?\$\{[A-Za-z_][A-Za-z0-9_]*\}$")
+            .map_err(|_| "gateway operation failed")?;
+    let is_reference = |value: &Value| value.as_str().is_some_and(|text| reference.is_match(text));
+    let remote = server.contains_key("url");
+    for (key, field) in &server {
+        let valid = match key.as_str() {
+            "command" | "cwd" => {
+                !remote && field.as_str().is_some_and(|text| !text.trim().is_empty())
+            }
+            "args" => {
+                !remote
+                    && field
+                        .as_array()
+                        .is_some_and(|args| args.iter().all(Value::is_string))
+            }
+            "type" => remote && matches!(field.as_str(), Some("" | "http" | "sse")),
+            "url" => {
+                let url = field
+                    .as_str()
+                    .and_then(|url| url::Url::parse(url).ok())
+                    .ok_or(BAD_SERVER)?;
+                if !url.username().is_empty() || url.password().is_some() {
+                    return Err(secret("The URL"));
+                }
+                matches!(url.scheme(), "http" | "https") && url.host_str().is_some()
+            }
+            "env" | "headers" => {
+                let values = field.as_object().ok_or(BAD_SERVER)?;
+                if let Some((name, _)) = values.iter().find(|(_, value)| !is_reference(value)) {
+                    let kind = if key == "env" { "Env" } else { "Header" };
+                    return Err(secret(&format!("{kind} {name}")));
+                }
+                remote == (key == "headers")
+            }
+            "oauth" => {
+                let values = field.as_object().ok_or(BAD_SERVER)?;
+                if let Some((name, _)) = values.iter().find(|(name, value)| {
+                    name.to_ascii_lowercase().contains("secret") && !is_reference(value)
+                }) {
+                    return Err(secret(&format!("OAuth {name}")));
+                }
+                remote
+            }
+            _ => false,
+        };
+        if !valid {
+            return Err(BAD_SERVER.into());
+        }
+    }
+    if !remote && !server.contains_key("command") {
+        return Err(BAD_SERVER.into());
+    }
+    Ok((name.to_owned(), server.into()))
+}
+
+fn secret(place: &str) -> String {
+    format!(
+        "{place} holds a secret. Save it in the Vault first, then use a ${{VAR}} reference or a Vault login."
+    )
+}

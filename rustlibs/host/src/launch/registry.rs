@@ -1,6 +1,76 @@
-use crate::gateway::credentials::harnesses::HarnessKind;
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum HarnessKind {
+    Claude,
+    Cursor,
+    Codex,
+    OpenCode,
+    Grok,
+    Agy,
+    Omp,
+}
 
-pub(crate) struct Harness {
+pub const ALL_HARNESSES: [HarnessKind; 7] = [
+    HarnessKind::Claude,
+    HarnessKind::Cursor,
+    HarnessKind::Codex,
+    HarnessKind::OpenCode,
+    HarnessKind::Grok,
+    HarnessKind::Agy,
+    HarnessKind::Omp,
+];
+
+impl HarnessKind {
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "claude" => Some(Self::Claude),
+            "cursor" | "agent" | "cursor-agent" => Some(Self::Cursor),
+            "codex" => Some(Self::Codex),
+            "opencode" => Some(Self::OpenCode),
+            "grok" => Some(Self::Grok),
+            "agy" => Some(Self::Agy),
+            "omp" => Some(Self::Omp),
+            _ => None,
+        }
+    }
+
+    pub fn target_name(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Cursor => "cursor",
+            Self::Codex => "codex",
+            Self::OpenCode => "opencode",
+            Self::Grok => "grok",
+            Self::Agy => "agy",
+            Self::Omp => "omp",
+        }
+    }
+
+    pub fn lib_name(self) -> &'static str {
+        match self {
+            Self::Claude => "harness_claude",
+            Self::Cursor => "harness_cursor",
+            Self::Codex => "harness_codex",
+            Self::OpenCode => "harness_opencode",
+            Self::Grok => "harness_grok",
+            Self::Agy => "harness_agy",
+            Self::Omp => "harness_omp",
+        }
+    }
+
+    pub fn cli_names(self) -> &'static [&'static str] {
+        match self {
+            Self::Claude => &["claude"],
+            Self::Cursor => &["cursor-agent", "agent"],
+            Self::Codex => &["codex"],
+            Self::OpenCode => &["opencode"],
+            Self::Grok => &["grok"],
+            Self::Agy => &["agy"],
+            Self::Omp => &["omp"],
+        }
+    }
+}
+
+pub struct Harness {
     kind: HarnessKind,
     pub(crate) bundle: &'static str,
     pub(crate) capability: &'static str,
@@ -11,7 +81,7 @@ pub(crate) struct Harness {
 }
 
 impl Harness {
-    pub(crate) fn target(&self) -> &'static str {
+    pub fn target(&self) -> &'static str {
         self.kind.target_name()
     }
 
@@ -24,7 +94,7 @@ impl Harness {
     }
 }
 
-pub(crate) static HARNESSES: [Harness; 7] = [
+pub static HARNESSES: [Harness; 7] = [
     Harness {
         kind: HarnessKind::Claude,
         bundle: "plugins/agentpack-bundle",

@@ -9,15 +9,15 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub(crate) struct Output {
-    pub(crate) path: PathBuf,
-    pub(crate) bytes: Vec<u8>,
-    pub(crate) executable: bool,
+pub struct Output {
+    pub path: PathBuf,
+    pub bytes: Vec<u8>,
+    pub executable: bool,
 }
 
-pub(crate) struct Projection {
-    pub(crate) files: Vec<Output>,
-    pub(crate) warning: bool,
+pub struct Projection {
+    pub files: Vec<Output>,
+    pub warning: bool,
     pub(in crate::pm::frozen::unix) dropped_fields: Vec<String>,
 }
 
@@ -26,7 +26,7 @@ pub(super) fn raw_tree(target: &str, component: &str) -> bool {
         || target == "agy" && component == "agents"
 }
 
-pub(crate) fn render(
+pub fn render(
     target: &str,
     source: &Path,
     bytes: &[u8],
@@ -109,7 +109,7 @@ pub(crate) fn render(
     Ok(Projection { files, warning, dropped_fields })
 }
 
-pub(crate) fn render_skill(target: &str, bytes: &[u8], folder: &str) -> Result<String, String> {
+pub fn render_skill(target: &str, bytes: &[u8], folder: &str) -> Result<String, String> {
     let markdown = Markdown::read(bytes, folder, "skill")?;
     let keys = if target == "agy" {
         &[][..]
@@ -206,7 +206,7 @@ impl<'a> Markdown<'a> {
     }
 }
 
-pub(crate) fn write(root: &Path, output: Output) -> Result<(), String> {
+pub fn write(root: &Path, output: Output) -> Result<(), String> {
     let path = root.join(output.path);
     let write = || -> std::io::Result<()> {
         fs::create_dir_all(path.parent().unwrap())?;

@@ -6,43 +6,43 @@ use super::*;
 /// One workspace's record. `servers` names what the skills were read from.
 #[derive(Default, Deserialize, Serialize, PartialEq)]
 #[serde(default)]
-pub(crate) struct Record {
+pub struct Record {
     /// `server_set` of the chat that wrote it; another set means the record is out of date.
-    pub(crate) set: String,
-    pub(crate) servers: BTreeMap<String, Server>,
+    pub set: String,
+    pub servers: BTreeMap<String, Server>,
 }
 
 #[derive(Default, Deserialize, Serialize, PartialEq, Clone)]
 #[serde(default)]
-pub(crate) struct Server {
+pub struct Server {
     /// Where the server is, so a name given to another server does not keep the old skills.
-    pub(crate) source: String,
-    pub(crate) skills: Vec<Skill>,
+    pub source: String,
+    pub skills: Vec<Skill>,
 }
 
 #[derive(Default, Deserialize, Serialize, PartialEq, Clone)]
 #[serde(default)]
-pub(crate) struct Skill {
-    pub(crate) name: String,
-    pub(crate) cache_key: String,
-    pub(crate) content_hash: String,
+pub struct Skill {
+    pub name: String,
+    pub cache_key: String,
+    pub content_hash: String,
 }
 
-pub(crate) fn path(home: &Path, workspace: &Path) -> PathBuf {
+pub fn path(home: &Path, workspace: &Path) -> PathBuf {
     let workspace = checkout::canonical(workspace).unwrap_or_else(|_| workspace.to_owned());
     let digest = Sha256::digest(workspace.as_os_str().as_encoded_bytes());
     home.join("mcp-skills")
         .join(crate::pm::frozen::provenance::hex(&digest) + ".json")
 }
 
-pub(crate) fn record(home: &Path, workspace: &Path) -> Option<Record> {
+pub fn record(home: &Path, workspace: &Path) -> Option<Record> {
     let bytes = crate::launch::files::read_regular(&path(home, workspace)).ok()??;
     serde_json::from_slice(&bytes).ok()
 }
 
 /// Identifies a chat's servers from its `mcp-code-servers.json`. Commands are left out: a
 /// package's own server runs from the staging generation, whose path changes on every rebuild.
-pub(crate) fn server_set(servers: &[u8]) -> String {
+pub fn server_set(servers: &[u8]) -> String {
     let servers: BTreeMap<String, Value> = serde_json::from_slice(servers).unwrap_or_default();
     if servers.is_empty() {
         return String::new();
@@ -55,7 +55,7 @@ pub(crate) fn server_set(servers: &[u8]) -> String {
 }
 
 /// A skill's name becomes a folder in every harness.
-pub(crate) fn valid_name(name: &str) -> bool {
+pub fn valid_name(name: &str) -> bool {
     (1..=64).contains(&name.len())
         && name.starts_with(|c: char| c.is_ascii_alphanumeric())
         && name
@@ -77,7 +77,7 @@ pub(super) fn load(home: &Path, workspace: &Path) -> Vec<Selected> {
 }
 
 /// Takes up a record written since the chat started; true when it brings other skills.
-pub(crate) fn reload(home: &Path, workspace: &Path) -> bool {
+pub fn reload(home: &Path, workspace: &Path) -> bool {
     let fresh = read(home, workspace);
     let mut started = STARTED.lock().unwrap_or_else(PoisonError::into_inner);
     let keys = |items: &[Selected]| items.iter().map(|item| item.key.clone()).collect::<Vec<_>>();

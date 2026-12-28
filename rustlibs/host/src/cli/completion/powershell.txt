@@ -267,4 +267,4 @@ filter __ap_escapeStringWithSpecialChars {
     }
 }
 
-Register-ArgumentCompleter -CommandName 'ap' -ScriptBlock ${__apCompleterBlock}
+Register-ArgumentCompleter -CommandName 'agentpack', 'ap' -ScriptBlock ${__apCompleterBlock}

@@ -1,4 +1,5 @@
 mod credentials;
+mod daemon;
 pub(crate) mod generation;
 pub(in crate::launch) mod legacy_auth;
 #[cfg(all(test, target_os = "linux"))]
@@ -73,13 +74,12 @@ pub(super) fn run(launch: super::Invocation) -> Result<ExitCode, String> {
         None
     };
     if let Some(session) = &session {
-        use crate::gateway::worker;
-        if !worker::valid_id(session) {
+        if !super::valid_session_id(session) {
             return Err("invalid session ID".into());
         }
         let dir = ap_home.join("network/sessions").join(session);
         let selected = super::selected_environment(&definition, &workspace, mode, "codex")?;
-        worker::conversation::record_launch_environment(&dir, &prepared.stamp, &selected)
+        super::environment::record_launch_environment(&dir, &prepared.stamp, &selected)
             .map_err(|error| error.to_string())?;
     }
     let mut fields = vec![if launch.yolo {

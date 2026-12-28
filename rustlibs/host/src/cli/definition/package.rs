@@ -1,5 +1,5 @@
-pub(crate) mod undo;
-pub(crate) mod update;
+pub mod undo;
+pub mod update;
 use super::{
     Failure, Handle, Invocation, LOCK, MANIFEST, Path, PathBuf, Roots, Sha256, Value, atomic, base,
     decode_manifest, document, ensure_home, env, fs, github, hex, io_detail,
@@ -84,10 +84,10 @@ pub(super) fn run(
     project: Option<Value>,
     previous: Option<Lock>,
     progress: bool,
-) -> Result<(), Failure> {
+) -> Result<Lock, Failure> {
     let action = inv.command.path;
     let root = &roots.definition;
-    let path_base = crate::gateway::projects::pack::path_base(home, root, &roots.workspace);
+    let path_base = crate::pack::path_base(home, root, &roots.workspace);
     let quiet = inv.global("quiet") == "true";
     ensure_home(home)?;
     let mut previous = previous.unwrap_or_default();
@@ -288,7 +288,7 @@ pub(super) fn run(
             _ => unreachable!(),
         }
     }
-    Ok(())
+    Ok(lock)
 }
 
 pub(super) fn lock_changes(before: &[Package], after: &[Package], membership: bool) -> Vec<String> {
@@ -660,8 +660,7 @@ pub(super) fn resolve(
 }
 
 pub(super) fn library_pin(pm: &mut Handle, home: &Path, spec: &str, live: bool) -> Result<Package, String> {
-    let value = crate::gateway::projects::library::saved::cache::pin(pm, home, spec, live)?;
-    serde_json::from_value(value).map_err(|_| "invalid Library package pin".into())
+    super::saved_cache::pin(pm, home, spec, live)
 }
 
 pub(crate) fn path_package_files(source: &Path) -> Result<Vec<PathBuf>, String> {
@@ -864,7 +863,7 @@ pub(super) fn prepare(
     Ok(data)
 }
 
-pub(crate) fn verify(pm: &mut Handle, home: &Path, pkg: &Package) -> Result<(), String> {
+pub fn verify(pm: &mut Handle, home: &Path, pkg: &Package) -> Result<(), String> {
     let Some(actual) = cache_mismatch(pm, home, pkg)? else {
         return Ok(());
     };

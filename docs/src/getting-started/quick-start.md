@@ -29,7 +29,7 @@ version = "0.0.1"
 agentpack add anthropics/skills/skills/canvas-design
 ```
 
-agentpack resolves the spec, appends it under `[dependencies]`, refreshes `pack.lock`, and runs a sync — all in one command:
+agentpack resolves the spec, appends it under `[dependencies]`, and refreshes `pack.lock`:
 
 ```toml
 [dependencies]
@@ -40,7 +40,7 @@ To pin a constraint, attach a `@ref` to the spec or edit the entry into table fo
 
 ## 3. Lock and sync explicitly (optional)
 
-`add` already locked and synced. You only run these by hand for CI, or after editing the manifest directly:
+`add` already updated the lock. You only run these by hand for CI, or after editing the manifest directly:
 
 ```sh
 agentpack lock    # re-resolve agentpack.toml → pack.lock (network)
@@ -59,6 +59,7 @@ agentpack agent      # Cursor Agent (alias: cursor-agent)
 agentpack opencode   # OpenCode
 agentpack codex      # Codex
 agentpack grok       # Grok
+agentpack omp        # Oh My Pi
 agentpack agy        # Antigravity
 ```
 

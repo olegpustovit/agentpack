@@ -328,7 +328,7 @@ fn lease_root(root: &Path, owner: u32) -> Result<Option<LockedFile>, Error> {
     }
 }
 
-pub(crate) fn lease_published(
+pub fn lease_published(
     modes: &Path,
     state: &Path,
     component: &str,
@@ -366,7 +366,7 @@ fn published(
 }
 
 #[cfg(any(target_os = "linux", test))]
-pub(crate) fn lock_publication_reader(
+pub fn lock_publication_reader(
     home: &Path,
     hash: &str,
     owner: u32,

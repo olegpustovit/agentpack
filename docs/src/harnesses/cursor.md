@@ -23,7 +23,7 @@ agentpack does not install pack content into your real `~/.cursor`. It may creat
 
 ## Shared sign-in
 
-Sign in once through Agentpack on any enrolled machine. Agentpack shares Cursor’s native credential file with the other gateways. On macOS, Agentpack sign-in uses Cursor’s file store so the login can travel across machines. An existing keychain-only login needs one sign-in through Agentpack before it can be shared. Expired access tokens and incomplete credential files are skipped.
+Sign in to Cursor on the machine where you launch it.
 
 ## Usage limits
 

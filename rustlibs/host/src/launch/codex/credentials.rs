@@ -208,7 +208,7 @@ impl Credentials {
             };
             data
         };
-        if !crate::gateway::credentials::harnesses::HarnessKind::Codex.valid_credential(&acquired) {
+        if !crate::launch::registry::HarnessKind::Codex.valid_credential(&acquired) {
             return Err(
                 "Codex produced invalid credentials; left the staged file for recovery".into(),
             );

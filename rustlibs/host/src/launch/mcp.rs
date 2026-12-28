@@ -22,7 +22,41 @@ pub(crate) fn take_native_config(root: &Path) -> Result<Option<serde_json::Value
     Ok(Some(config))
 }
 
-pub(crate) mod bindings;
+pub mod bindings;
+
+static BRIDGE_PROGRAM: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Use the host executable for authenticated MCP when staging from Autocode.
+pub fn register_bridge_program(program: PathBuf) -> Result<(), PathBuf> {
+    BRIDGE_PROGRAM.set(program)
+}
+
+pub fn login_url(raw: &str) -> Result<String, String> {
+    let url = url::Url::parse(raw.trim()).map_err(|_| "invalid MCP URL")?;
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("MCP URL must not embed credentials".into());
+    }
+    let mut canonical = canonical_mcp_url(raw)?;
+    if let Some(query) = url.query().filter(|query| !query.is_empty()) {
+        canonical.push('?');
+        canonical.push_str(query);
+    }
+    Ok(canonical)
+}
+
+pub fn canonical_mcp_url(raw: &str) -> Result<String, String> {
+    let parsed = url::Url::parse(raw.trim()).map_err(|_| "invalid MCP server URL")?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err("MCP server URL must use http or https".into());
+    }
+    let host = parsed
+        .host_str()
+        .ok_or("MCP server URL requires a host")?
+        .to_ascii_lowercase();
+    let port = parsed.port().map(|p| format!(":{p}")).unwrap_or_default();
+    let path = parsed.path().trim_end_matches('/');
+    Ok(format!("{}://{host}{port}{path}", parsed.scheme()))
+}
 
 const COMPLETE: &str = ".agentpack-tree-complete";
 const PREFIX: &str = "sha256-npm-tree-v1:";
@@ -146,13 +180,6 @@ impl OAuth {
     }
 }
 
-pub(super) fn warn_unsupported(agent: &str, name: &str, settings: &[(bool, &str)]) {
-    let missing = settings.iter().filter_map(|(set, field)| set.then_some(*field)).collect::<Vec<_>>();
-    if !missing.is_empty() {
-        let _ = writeln!(std::io::stderr().lock(), "warning: {}", omission_warning(agent, name, &missing));
-    }
-}
-
 pub(crate) fn omission_warning(agent: &str, name: &str, fields: &[&str]) -> String {
     let pronoun = if fields.len() == 1 { "it" } else { "them" };
     let fields = fields.join(", ");
@@ -225,7 +252,7 @@ pub(super) fn write_code_servers(
     )
 }
 
-pub(crate) fn run(args: &[OsString]) -> ExitCode {
+pub fn run(args: &[OsString]) -> ExitCode {
     let (path, args) = match parse(args) {
         Ok(args) => args,
         Err(error) => {

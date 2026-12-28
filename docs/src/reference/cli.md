@@ -25,7 +25,7 @@ When `--env`, `--definition-root`, or an `env use`/`env bind` binding is set, lo
 
 Help and errors use the terminal's native foreground and transparent background, with no semantic colors or theme detection. Contextual help is available at every level, for example `agentpack mcp add --help`.
 
-On a TTY, bare `agentpack` and the installed `ap` symlink print the gateway URL and open the Agentpack app when installed. Non-interactive invocations still print help. Chat workers use `transport: "acp"` on the gateway; see [ACP Chat Sessions](../guides/acp-sessions.md).
+Bare `agentpack` prints package command help. `ap` is a short alias for `agentpack`.
 
 ## Shell completion
 
@@ -84,7 +84,7 @@ agentpack remove github.com/acme/monorepo/packages/rules
 
 ### `agentpack lock`
 
-Resolve `agentpack.toml` and rewrite `pack.lock` (direct + transitive). Network calls for ref/tag resolution; no content download.
+Resolve `agentpack.toml` and rewrite `pack.lock` (direct + transitive). Resolves refs and downloads packages as needed to record content hashes.
 
 ```sh
 agentpack lock                        # keep commits and MCP versions already pinned
@@ -220,15 +220,6 @@ agentpack mcp remove retrieval
 agentpack mcp list      # all servers with provenance and lock status
 ```
 
-`login`, `logout`, `connections` and `approve` manage logins shared by every agent and mesh machine; see [Shared logins](../concepts/mcp.md#shared-logins-mcp-connections). They talk to the running gateway and need no project.
-
-```sh
-agentpack mcp login https://mcp.linear.app/mcp          # OAuth sign-in in the browser
-agentpack mcp login github --header Authorization       # token read from hidden input
-agentpack mcp connections
-agentpack mcp logout linear
-```
-
 `add` takes either `--command COMMAND [--env KEY=VALUE]... [-- ARGS...]` for a local server or `--url URL [--type TYPE] [--header KEY=VALUE...]` for a remote one (`--type` defaults to `http`); giving both, or neither, is an error. Headers may hold credentials and are never written to `pack.lock`.
 
 `add` resolves an npm server to an exact version and fails if the registry is unreachable; `--allow-unpinned` records it as unpinned instead. See [MCP Servers](../concepts/mcp.md#what-packlock-records).
@@ -264,59 +255,3 @@ differing content is reconciled toward whichever copy has the newer file modific
 agentpack extra sync-claude             # reconcile in place
 agentpack extra sync-claude --dry-run   # show what would change
 ```
-
-
-## Gateway accounts
-
-`agentpack gateway install|uninstall|start|stop|status|serve` controls the gateway.
-Install registers and starts the login service. Stop disables it and uninstall
-also removes the service definition. Before claiming, install, start and status
-print `UNCLAIMED: run ap gateway claim EMAIL or open the Agentpack app`. Use
-`ap gateway claim EMAIL` or choose Claim gateway in the app. A legacy gateway
-requires its current password, which claiming preserves.
-
-| Command | Action |
-|---|---|
-| `ap gateway claim EMAIL` | Claim the gateway, reading the owner password twice from the terminal |
-| `ap gateway push apns-key KEY_ID TEAM_ID BUNDLE_ID < AuthKey_KEYID.p8` | Replace the APNs signing key from stdin |
-| `agentpack gateway user add EMAIL` | Add a member, reading its password twice from the terminal |
-| `agentpack gateway user list` | List emails, roles and disabled state |
-| `agentpack gateway user disable EMAIL` | Disable an account and revoke its logins |
-| `agentpack gateway passwd EMAIL` | Change a password and revoke existing logins |
-| `agentpack gateway join NODE` | Close a new gateway's claim window so it inherits mesh accounts; type `trust`, then start it |
-| `agentpack gateway whoami EMAIL` | Bind local gateway actions to an enabled mesh account |
-| `agentpack gateway reset-owner` | Type `reset` to delete accounts and revoke all logins, then claim again |
-
-These account commands work with the gateway stopped. Passwords are never accepted
-in flags. See [Gateway deployment](../guides/gateway-deployment.md).
-
-## Gateway storage
-
-| Command | Action |
-|---|---|
-| `ap gateway storage` | Show file sizes, the largest tables and how fast the state database grows |
-| `ap gateway compact` | Stop the gateway, write and verify a smaller copy of `state.db`, swap it in and restart |
-| `ap gateway compact --confirm` | Delete `state.db.before-compact`, the file kept from the last compaction |
-
-Compaction needs free disk space of about one and a quarter times the data, and no
-other process with the database open: stop chats and terminals first
-(`ap gateway stop-agents`). A failure at any step leaves the original in use. To go
-back before confirming, stop the gateway and rename `state.db.before-compact` to
-`state.db`; anything written since the compaction is lost.
-
-## Main gateway
-
-| Command | Action |
-|---|---|
-| `ap gateway main` | Show the Main machine and archive readiness |
-| `ap gateway main set` | Select this machine; a switch requires typing `switch` and pauses the archive handover |
-| `ap gateway main archive-ready` | Validate the copied archive on Main and resume archived reads and archiving |
-| `ap gateway main archive-ready --empty` | Create a fresh archive only if missing; older chats are not recovered |
-
-Follow the [three-step handover](../concepts/state.md#main-gateway-and-archive)
-and back up `archive.db` separately. These commands also work while the gateway
-is stopped.
-
-### Library package specs
-
-Use `ap add library/<id>` to follow a saved package or `ap add library/<id>@<commit>` for an exact copy. `ap remove library/<id>` removes the project dependency. `ap update library/<id>` advances a following dependency when a newer revision has arrived. See [Library Packages](../concepts/library.md).

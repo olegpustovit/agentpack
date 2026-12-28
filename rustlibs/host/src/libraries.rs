@@ -1,4 +1,4 @@
-pub(crate) mod upgrade;
+pub mod upgrade;
 
 use crate::platform::Library;
 use serde_json::Value;
@@ -13,19 +13,20 @@ pub fn probe(directory: &Path) -> ExitCode {
     let directory = match std::path::absolute(directory) {
         Ok(path) => path,
         Err(error) => {
-            eprintln!("ap-host: {error}");
+            eprintln!("agentpack: {error}");
             return ExitCode::FAILURE;
         }
     };
 
     let mut status = ExitCode::SUCCESS;
-    for name in [
-        "libap_pm",
-        "libap_db",
-        "libap_secrets",
-        "libap_harness_agy",
-        "libap_codemode",
-    ] {
+    let harnesses = crate::launch::registry::ALL_HARNESSES.map(|kind| kind.lib_name());
+    let services = if cfg!(feature = "autocode") {
+        &["secrets", "codemode"][..]
+    } else {
+        &[]
+    };
+    for library in ["pm", "db"].into_iter().chain(harnesses).chain(services.iter().copied()) {
+        let name = format!("libap_{library}");
         let path = directory.join(format!("{name}{}", std::env::consts::DLL_SUFFIX));
         #[cfg(windows)]
         let path = if path.exists() {
@@ -34,7 +35,7 @@ pub fn probe(directory: &Path) -> ExitCode {
             directory.join(format!("{}.dll", name.trim_start_matches("lib")))
         };
         match Library::open(&path)
-            .and_then(|lib| check_abi(&lib, name, &[]).map(|(_, info)| info.abi_major))
+            .and_then(|lib| check_abi(&lib, &name, &[]).map(|(_, info)| info.abi_major))
         {
             Ok(major) => println!("{name} abi_major={major}"),
             Err(error) => {
@@ -83,7 +84,13 @@ fn check_abi<'a>(
     Err(format!("missing ABI symbol for {name}"))
 }
 
-const PRODUCT_MANIFEST: &str = "release-manifest.json";
+const PRODUCT_MANIFEST: &str = if cfg!(feature = "autocode") {
+    "autocode-libs.json"
+} else {
+    "release-manifest.json"
+};
+const LIBRARY_DIR: &str = if cfg!(feature = "autocode") { "autocode-libs" } else { "agentpack-libs" };
+const LIBRARY_LOCK: &str = if cfg!(feature = "autocode") { "autocode-libs.lock" } else { "libs.lock" };
 const MAX_MANIFEST: u64 = 256 << 10;
 
 pub fn verify_installed(root: Option<&Path>) -> Result<(), String> {
@@ -108,7 +115,7 @@ fn root_missing(path: &Path) -> bool {
 }
 
 pub fn verify_upgrade(home: &Path) -> Result<(), String> {
-    let lock = home.join("libs.lock");
+    let lock = home.join(LIBRARY_LOCK);
     let read = || -> io::Result<Vec<Pin>> {
         let manifest = read_manifest(&lock)?;
         let mut pins = Vec::new();
@@ -127,7 +134,7 @@ pub fn verify_upgrade(home: &Path) -> Result<(), String> {
             }
         }
         if pins.is_empty() {
-            return Err(invalid("libs.lock has no active pins"));
+            return Err(invalid(&format!("{LIBRARY_LOCK} has no active pins")));
         }
         Ok(pins)
     };
@@ -270,10 +277,10 @@ fn load_pins(root: &Path, pins: Vec<Pin>, upgraded: bool) -> Result<(), String> 
     Ok(())
 }
 
-pub(crate) struct VerifiedLibrary {
-    pub(crate) library: std::rc::Rc<Library>,
-    pub(crate) prefix: String,
-    pub(crate) info: ap_abi::AbiInfo,
+pub struct VerifiedLibrary {
+    pub library: std::rc::Rc<Library>,
+    pub prefix: String,
+    pub info: ap_abi::AbiInfo,
 }
 
 fn open_pin(root: &Path, pin: &Pin, upgraded: bool) -> Result<VerifiedLibrary, String> {
@@ -282,7 +289,7 @@ fn open_pin(root: &Path, pin: &Pin, upgraded: bool) -> Result<VerifiedLibrary, S
         .map_err(|error| format!("{}: {error}", root.display()))?;
     let name = format!("libap_{}", pin.name);
     let mut dir = root
-        .join("agentpack-libs")
+        .join(LIBRARY_DIR)
         .join(&pin.name)
         .join(&pin.version);
     if upgraded {
@@ -349,14 +356,14 @@ fn open_verified(path: &Path, name: &str) -> Result<VerifiedLibrary, String> {
     })
 }
 
-#[cfg(test)]
-pub(crate) fn open_test_lib(path: &Path, expected_name: &str) -> Result<VerifiedLibrary, String> {
+#[cfg(any(test, feature = "test-libraries"))]
+pub fn open_test_lib(path: &Path, expected_name: &str) -> Result<VerifiedLibrary, String> {
     open_verified(path, expected_name)
 }
 
-pub(crate) fn load_pinned(name: &str) -> Result<VerifiedLibrary, String> {
+pub fn load_pinned(name: &str) -> Result<VerifiedLibrary, String> {
     if let Some(home) = agentpack_home() {
-        let lock = home.join("libs.lock");
+        let lock = home.join(LIBRARY_LOCK);
         match read_manifest(&lock) {
             Ok(value) => {
                 let manifest = if name == "pm" {
@@ -387,18 +394,18 @@ pub(crate) fn load_pinned(name: &str) -> Result<VerifiedLibrary, String> {
         }
     }
     Err(format!(
-        "no verified {name} pin in libs.lock or release-manifest.json"
+        "no verified {name} pin in {LIBRARY_LOCK} or {PRODUCT_MANIFEST}"
     ))
 }
 
-pub(crate) fn agentpack_home() -> Option<PathBuf> {
+pub fn agentpack_home() -> Option<PathBuf> {
     trimmed_path("AGENTPACK_HOME").or_else(default_agentpack_home)
 }
 
 /// Where agents' files are staged unless AGENTPACK_STAGING_ROOT says otherwise.
 /// macOS deletes files unused for three days from its temp directory, also under a running agent.
 // shortcut: Linux cleans its temp directory after ten days or more; move it too when a chat there loses files.
-pub(crate) fn staging_parent() -> PathBuf {
+pub fn staging_parent() -> PathBuf {
     agentpack_home()
         .filter(|home| cfg!(target_os = "macos") && home.is_absolute())
         .map_or_else(std::env::temp_dir, |home| home.join("staging"))
@@ -413,7 +420,7 @@ fn trimmed_path(key: &str) -> Option<PathBuf> {
 }
 
 /// The home a gateway uses when AGENTPACK_HOME is unset.
-pub(crate) fn default_agentpack_home() -> Option<PathBuf> {
+pub fn default_agentpack_home() -> Option<PathBuf> {
     #[cfg(windows)]
     {
         trimmed_path("LOCALAPPDATA")
@@ -475,7 +482,7 @@ type Call = unsafe extern "C" fn(
 type Free = unsafe extern "C" fn(ap_abi::ApBuf);
 type Close = unsafe extern "C" fn(*mut std::ffi::c_void);
 
-pub(crate) struct Handle {
+pub struct Handle {
     _library: std::rc::Rc<Library>,
     raw: *mut std::ffi::c_void,
     call: Call,
@@ -484,7 +491,7 @@ pub(crate) struct Handle {
 }
 
 impl VerifiedLibrary {
-    pub(crate) fn allocate(&self) -> Result<Handle, String> {
+    pub fn allocate(&self) -> Result<Handle, String> {
         let load = |name| {
             let symbol = std::ffi::CString::new(format!("{}_{name}", self.prefix)).unwrap();
             let address = self.library.symbol(&symbol);
@@ -518,7 +525,7 @@ impl VerifiedLibrary {
 }
 
 impl Handle {
-    pub(crate) fn invoke<const N: usize>(
+    pub fn invoke<const N: usize>(
         &mut self,
         op: u32,
         input: &[&[u8]],

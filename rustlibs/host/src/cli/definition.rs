@@ -1,15 +1,16 @@
-pub(crate) mod document;
+pub mod document;
 mod eject;
-pub(crate) mod environment;
+pub mod environment;
 mod extra;
-pub(crate) mod github;
-mod global;
-pub(crate) mod lock;
-pub(crate) mod mcp;
-pub(crate) mod mode;
-pub(crate) mod package;
+pub mod github;
+pub mod global;
+pub mod lock;
+pub mod mcp;
+pub mod mode;
+pub mod package;
 pub(crate) mod preflight;
 mod receipts;
+mod saved_cache;
 
 use super::{parse::Invocation, Failure};
 use crate::libraries::{self, Handle};
@@ -23,7 +24,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub(crate) fn mode_component(mode: &str) -> String {
+pub fn mode_component(mode: &str) -> String {
     if mode == "default" {
         return mode.into();
     }
@@ -67,7 +68,7 @@ pub(super) fn run(inv: &Invocation) -> Result<(), Failure> {
     if matches!(inv.command.path, "pack" | "pack fold" | "pack eject") {
         no_args(&inv.args()?, 2)?;
         let action = inv.command.path.strip_prefix("pack ").unwrap_or_default();
-        crate::gateway::projects::pack::print_status(
+        crate::pack::print_status(
             &home()?,
             &selected_workspace(inv)?,
             action,
@@ -111,7 +112,7 @@ pub(super) fn run(inv: &Invocation) -> Result<(), Failure> {
         && inv.global("env").is_empty()
         && roots.definition == roots.workspace
     {
-        crate::gateway::projects::pack::InitialInstall::begin(&home, &roots.workspace)?
+        crate::pack::InitialInstall::begin(&home, &roots.workspace)?
     } else {
         None
     };
@@ -157,7 +158,7 @@ pub(super) fn run(inv: &Invocation) -> Result<(), Failure> {
         "sync" => package::sync(inv, &mut pm, &home, roots, project, lock),
         "lock" | "update" | "add" | "remove" => package::run(
             inv, &args, &mut pm, &home, &roots, manifest, project, lock, progress,
-        ),
+        ).map(drop),
         "mcp add" | "mcp remove" | "mcp list" => {
             mcp::run(inv, &args, &home, root, &mut pm, manifest, project, lock)
         }
@@ -169,14 +170,14 @@ pub(super) fn run(inv: &Invocation) -> Result<(), Failure> {
     Ok(())
 }
 
-/// Applies a single dependency change under the caller's definition lock.
-pub(crate) fn edit_dependency(
+/// Applies one change under the caller’s definition lock and returns the resulting pins.
+pub fn edit_dependency(
     home: &Path,
     workspace: &Path,
     definition: &Path,
     action: &str,
     spec: &str,
-) -> Result<(), (u16, &'static str)> {
+) -> Result<lock::Lock, (u16, &'static str)> {
     const FAILED: (u16, &str) = (500, "gateway operation failed");
     let command = super::catalog::COMMANDS
         .iter()
@@ -217,7 +218,7 @@ pub(crate) fn edit_dependency(
         false,
     )
     .map_err(|error| {
-        crate::gateway::projects::global::report(home, "gateway.package_edit", &error.message);
+        crate::state::obs::command_failure(&["gateway".into()]);
         if action == "remove" {
             FAILED
         } else if error.message.contains(" is not a package: ") {
@@ -230,7 +231,7 @@ pub(crate) fn edit_dependency(
 
 /// Build an artifact move's pinned definition without resolving any unrelated dependency.
 #[cfg(unix)]
-pub(crate) fn artifact_definition(
+pub fn artifact_definition(
     pm: &mut Handle,
     home: &Path,
     workspace: &Path,
@@ -274,7 +275,7 @@ fn missing<'a>(home: &Path, lock: &'a lock::Lock) -> impl Iterator<Item = &'a lo
 }
 
 /// Download the pinned packages this machine has never cached. Every pin stays as recorded.
-pub(crate) fn fetch_missing(pm: &mut Handle, home: &Path, lock: &lock::Lock) -> Result<(), String> {
+pub fn fetch_missing(pm: &mut Handle, home: &Path, lock: &lock::Lock) -> Result<(), String> {
     let mut client = github::Client::with_timeout(home, std::time::Duration::from_secs(60));
     for pin in missing(home, lock) {
         ensure_home(home)?;
@@ -287,7 +288,7 @@ pub(crate) fn fetch_missing(pm: &mut Handle, home: &Path, lock: &lock::Lock) -> 
     Ok(())
 }
 
-pub(crate) fn verify_restore(
+pub fn verify_restore(
     home: &Path,
     root: &Path,
     manifest: &str,
@@ -343,7 +344,7 @@ pub(crate) fn resolve_staging_dependencies(
     let next = package::resolve(
         pm,
         home,
-        crate::gateway::projects::pack::path_base(home, project, workspace),
+        crate::pack::path_base(home, project, workspace),
         &definition,
         &previous,
         false,
@@ -462,13 +463,13 @@ fn bound_definition(
         }
     }
     match checkout {
-        Some(checkout) => crate::gateway::projects::pack::discover_folded(home, checkout),
+        Some(checkout) => crate::pack::discover_folded(home, checkout),
         None => Ok(None),
     }
 }
 
 /// The definition a chat started in a folder uses: the one the commands above resolve there.
-pub(crate) fn launch_definition(home: &Path, folder: &Path) -> Result<PathBuf, String> {
+pub fn launch_definition(home: &Path, folder: &Path) -> Result<PathBuf, String> {
     let folder = canonical(folder)?;
     let (checkout, found) = checkout(&folder);
     let bound = bound_definition(home, &folder, checkout, found.is_some())?;
@@ -505,6 +506,21 @@ fn has_definition(path: &Path) -> bool {
 
 fn home() -> Result<PathBuf, String> {
     libraries::agentpack_home().ok_or_else(|| "cannot resolve Agentpack home".to_owned())
+}
+
+fn open_database(path: &Path, write: bool) -> Result<Handle, String> {
+    use crate::state::{DB_EXEC, execute};
+
+    const DB_OPEN: u32 = 1;
+    let library = libraries::load_pinned("db")?;
+    if !write {
+        return crate::state::open_plain_read_only(&library, path);
+    }
+    let mut db = library.allocate()?;
+    let mode = 2;
+    execute(&mut db, DB_OPEN, &[path.as_os_str().as_encoded_bytes(), &[mode]])?;
+    execute(&mut db, DB_EXEC, &[b"PRAGMA busy_timeout(5000);"])?;
+    Ok(db)
 }
 
 fn ensure_home(home: &Path) -> Result<(), String> {
@@ -562,7 +578,7 @@ pub(crate) fn base(path: &Path) -> &str {
         .unwrap_or("project")
 }
 
-pub(crate) fn state_dir(home: &Path, root: &Path) -> PathBuf {
+pub fn state_dir(home: &Path, root: &Path) -> PathBuf {
     home.join("projects")
         .join(hex(&Sha256::digest(root.as_os_str().as_encoded_bytes()))[..16].to_owned())
 }
@@ -584,12 +600,40 @@ fn mutation(home: &Path, root: &Path) -> Result<File, String> {
         .map_err(|error| format!("open project mutation lock: {}", io_detail(&error)))?;
     file.lock()
         .map_err(|error| format!("wait for project mutation: {}", io_detail(&error)))?;
-    if directory.join("staging-default.publish").exists() {
+    let pending = |path: &Path| {
+        !path
+            .symlink_metadata()
+            .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+    };
+    if pending(&crate::pack::checkout::journal_path(home, root)) {
+        return Err(
+            "recover the interrupted project pack move before changing this definition".into(),
+        );
+    }
+    if ["staging-default.publish", "staging-definition.publish"]
+        .into_iter()
+        .any(|name| pending(&directory.join(name)))
+    {
         return Err(
             "recover interrupted staging publication before changing this definition".into(),
         );
     }
     Ok(file)
+}
+
+#[cfg(test)]
+#[test]
+fn definition_mutation_rejects_pending_pack_move() {
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().join("project");
+    let journal = crate::pack::checkout::journal_path(home.path(), &root);
+    fs::create_dir_all(journal.parent().unwrap()).unwrap();
+    fs::write(&journal, "{}").unwrap();
+
+    let error = mutation(home.path(), &root).unwrap_err();
+    assert!(error.contains("interrupted project pack move"));
+    fs::remove_file(journal).unwrap();
+    assert!(mutation(home.path(), &root).is_ok());
 }
 
 fn atomic(path: &Path, contents: &str) -> Result<(), String> {
@@ -610,7 +654,7 @@ fn atomic(path: &Path, contents: &str) -> Result<(), String> {
     write().map_err(|error| format!("write {}: {}", path.display(), io_detail(&error)))
 }
 
-pub(crate) fn decode_manifest(
+pub fn decode_manifest(
     pm: &mut Handle,
     text: &str,
     directory: &str,
@@ -647,7 +691,7 @@ fn stub(name: &str, version: &str) -> String {
     )
 }
 
-pub(crate) fn write_empty_definition(root: &Path, name: &str) -> Result<(), String> {
+pub fn write_empty_definition(root: &Path, name: &str) -> Result<(), String> {
     atomic(&root.join(MANIFEST), &stub(name, "0.0.1"))?;
     lock::empty(name, "0.0.1").save(root)
 }

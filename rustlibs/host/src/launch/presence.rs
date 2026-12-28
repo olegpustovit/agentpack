@@ -1,15 +1,68 @@
 use std::{
     io::IsTerminal,
+    net::{Ipv4Addr, SocketAddrV4},
     path::Path,
     process::{Child, ExitStatus},
     time::Duration,
 };
 
+use serde::Deserialize;
 use serde_json::json;
 use subtle::ConstantTimeEq;
 use tiny_http::{Header, Method, Request, Response, Server};
 
-use crate::gateway::presence::GatewayClient;
+const RUNNING: &str = "{\"interactive\":false,\"running\":true,\"restarting\":false,\"rows\":0,\"columns\":0,\"exit_code\":-1}\n";
+
+struct GatewayClient {
+    origin: String,
+    authorization: String,
+}
+
+impl GatewayClient {
+    fn existing(home: &Path) -> Option<Self> {
+        #[derive(Deserialize)]
+        struct NodeRecord {
+            address: SocketAddrV4,
+            secret: String,
+        }
+        let data =
+            super::files::read_regular_up_to(&home.join("network/node.json"), 4096).ok()??;
+        let node: NodeRecord = serde_json::from_slice(&data).ok()?;
+        if *node.address.ip() != Ipv4Addr::LOCALHOST
+            || node.address.port() == 0
+            || node.secret.len() != 64
+            || !node.secret.bytes().all(|byte| byte.is_ascii_hexdigit())
+        {
+            return None;
+        }
+        Some(Self {
+            origin: format!("http://{}", node.address),
+            authorization: format!("Bearer {}", node.secret),
+        })
+    }
+
+    fn request(&self, method: &str, path: &str, body: &str) -> Result<(), String> {
+        let request = ureq::http::Request::builder()
+            .method(method)
+            .uri(format!("{}{path}", self.origin))
+            .header("Authorization", &self.authorization)
+            .body(body)
+            .map_err(|error| error.to_string())?;
+        let client: ureq::Agent = ureq::Agent::config_builder()
+            .proxy(None)
+            .max_redirects(0)
+            .http_status_as_error(false)
+            .timeout_global(Some(Duration::from_secs(2)))
+            .build()
+            .into();
+        let reply = client.run(request).map_err(|error| error.to_string())?;
+        if reply.status() == 200 {
+            Ok(())
+        } else {
+            Err(format!("gateway presence returned {}", reply.status()))
+        }
+    }
+}
 
 pub(super) fn wait(
     mut child: Child,
@@ -70,7 +123,8 @@ impl Presence {
             use std::os::unix::fs::PermissionsExt;
             builder.permissions(std::fs::Permissions::from_mode(0o700));
         }
-        let dir = builder.tempdir_in(&sessions)
+        let dir = builder
+            .tempdir_in(&sessions)
             .map_err(|error| error.to_string())?;
         let id = dir
             .path()
@@ -82,7 +136,10 @@ impl Presence {
         let secret: String = token.iter().map(|byte| format!("{byte:02x}")).collect();
         let server = Server::http("127.0.0.1:0").map_err(|error| error.to_string())?;
         let record = json!({"id":id,"pid":std::process::id(),"address":server.server_addr().to_string(),"secret":secret});
-        super::files::write_private(&dir.path().join("worker.json"), record.to_string().as_bytes())?;
+        super::files::write_private(
+            &dir.path().join("worker.json"),
+            record.to_string().as_bytes(),
+        )?;
         let path = format!("/api/local/sessions/{id}/presence");
         let info =
             json!({"directory":workspace,"definition_root":workspace,"harness":target,"mode":""});
@@ -140,9 +197,7 @@ impl Presence {
             )
         } else {
             match (request.method(), path) {
-                (Method::Get | Method::Head, "/state") => {
-                    (200, crate::gateway::presence::RUNNING, "application/json")
-                }
+                (Method::Get | Method::Head, "/state") => (200, RUNNING, "application/json"),
                 (Method::Get | Method::Head, "/attach") => (
                     409,
                     "this launch uses native stdio; browser input is unavailable\n",

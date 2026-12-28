@@ -7,9 +7,11 @@ mod generation;
 #[cfg(unix)]
 mod leftovers;
 mod hooks;
-pub(crate) use generation::lease_published;
+pub use generation::lease_published;
 #[cfg(target_os = "linux")]
-pub(crate) use generation::{lock_preflight_publication, lock_publication_reader};
+pub use generation::lock_publication_reader;
+#[cfg(target_os = "linux")]
+pub(crate) use generation::lock_preflight_publication;
 pub(super) mod launch;
 mod launch_state;
 mod lsp;
@@ -17,7 +19,7 @@ mod mcp;
 mod mcp_stage;
 pub(crate) mod plugin;
 pub(super) mod preflight;
-pub(crate) mod provenance;
+pub mod provenance;
 mod publication;
 pub(crate) mod transaction;
 pub(super) mod records;

@@ -2,15 +2,7 @@ use std::fs;
 use std::path::Path;
 use std::process::ExitCode;
 
-const LIBRARIES: &[&str] = &[
-    "pm",
-    "db",
-    "secrets",
-    "codemode",
-    "codemode/runtime",
-    "ap_abi",
-    "ap_mem",
-];
+const LIBRARIES: &[&str] = &["pm", "db", "ap_abi", "ap_mem"];
 
 fn fields(input: &str, delimiter: char) -> impl Iterator<Item = &str> {
     let mut quote = None;
@@ -63,40 +55,25 @@ fn dependency_table(name: &str) -> bool {
     )
 }
 
-// The only crypto exception is the pinned, zeroizing AEAD in the secrets runtime.
-const SECRETS_AEAD: &str =
-    r#"{ version = "=0.11.0", default-features = false, features = ["zeroize"] }"#;
-
-const SECRETS_REGEX: &str = r#"{ version = "=0.4.19", default-features = false, features = ["std", "syntax", "hybrid", "nfa-pikevm"] }"#;
-
-// Wasmtime AOT exception, confined to the locked runtime. See codemode/README.md.
-const CODEMODE_RUNTIME: &[&str] = &[
-    r#"wasmtime = { version = "=48.0.11", default-features = false, features = ["std", "runtime"] }"#,
-    r#"wasmtime-wasi = { version = "=48.0.11", default-features = false, features = ["p1"] }"#,
-    r#"wiggle = { version = "=48.0.11", default-features = false }"#,
-    r#"tokio = { version = "=1.54.2", default-features = false, features = ["sync"] }"#,
+const PM_DEPENDENCIES: &[(&str, &str)] = &[
+    (
+        "[dependencies]",
+        r#"toml_edit = { version = "0.25", default-features = false, features = ["parse"] }"#,
+    ),
+    (
+        "[target.'cfg(windows)'.dependencies]",
+        r#"windows-sys = { version = "0.61.2", features = ["Wdk_Storage_FileSystem", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_SystemServices"] }"#,
+    ),
 ];
 
 fn check_dependency(root: &Path, directory: &Path, table: &str, line: &str) -> Result<(), String> {
+    if directory == root.join("pm") && PM_DEPENDENCIES.contains(&(table, line)) {
+        return Ok(());
+    }
     let (name, spec) = line
         .split_once('=')
         .ok_or("expected a dependency assignment")?;
     let name = key(name);
-    if directory == root.join("secrets")
-        && table == "[dependencies]"
-        && matches!(
-            (name, spec.trim()),
-            ("chacha20poly1305", SECRETS_AEAD) | ("regex-automata", SECRETS_REGEX)
-        )
-    {
-        return Ok(());
-    }
-    if table == "[dependencies]"
-        && directory == root.join("codemode/runtime")
-        && CODEMODE_RUNTIME.contains(&line)
-    {
-        return Ok(());
-    }
     if !matches!(name, "ap_abi" | "ap_mem" | "cc") {
         return Err(format!("dependency {name} is outside the allowlist"));
     }
@@ -235,51 +212,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn limits_wasmtime_exception_to_runtime() {
+    fn limits_pm_dependencies_to_their_manifest_tables() {
         let root = Path::new("rustlibs");
-        let dir = root.join("codemode/runtime");
-        for dependency in CODEMODE_RUNTIME {
-            let approved = format!("[dependencies]\n{dependency}");
-            assert!(check_manifest(root, &dir, &approved).is_ok());
-            assert!(check_manifest(root, &root.join("pm"), &approved).is_err());
-            assert!(check_manifest(root, &dir, &approved.replace("false", "true")).is_err());
-            assert!(
-                check_manifest(root, &dir, &format!("[dev-dependencies]\n{dependency}")).is_err()
-            );
-        }
-    }
-
-    #[test]
-    fn limits_crypto_exception_to_secrets_runtime() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../..")
-            .canonicalize()
-            .unwrap();
-        let dir = root.join("secrets");
-        let dependency = format!("chacha20poly1305 = {SECRETS_AEAD}");
-        let approved = format!(
-            "[dependencies]
+        let pm = root.join("pm");
+        for (table, dependency) in PM_DEPENDENCIES {
+            let approved = format!(
+                "{table}
 {dependency}"
-        );
-        assert!(check_manifest(&root, &dir, &approved).is_ok());
-        assert!(check_manifest(&root, &root.join("pm"), &approved).is_err());
-        for table in ["[dev-dependencies]", "[target.'cfg(unix)'.dependencies]"] {
+            );
+            assert!(check_manifest(root, &pm, &approved).is_ok());
+            assert!(check_manifest(root, &root.join("db"), &approved).is_err());
             assert!(check_manifest(
-                &root,
-                &dir,
+                root,
+                &pm,
                 &format!(
-                    "{table}
+                    "[dev-dependencies]
 {dependency}"
                 )
             )
             .is_err());
-        }
-        for spec in ["'0.11'", "{ path = '../ap_mem' }", "{ git = 'fixture' }"] {
-            let manifest = format!(
-                "[dependencies]
-chacha20poly1305 = {spec}"
-            );
-            assert!(check_manifest(&root, &dir, &manifest).is_err());
         }
     }
 
