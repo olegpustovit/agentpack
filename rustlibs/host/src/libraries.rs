@@ -1,5 +1,7 @@
 pub mod upgrade;
 
+mod db_borrowed;
+
 use crate::platform::Library;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -286,6 +288,7 @@ pub struct VerifiedLibrary {
     pub library: std::rc::Rc<Library>,
     pub prefix: String,
     pub info: ap_abi::AbiInfo,
+    db_borrowed: Option<Call>,
 }
 
 fn open_pin(root: &Path, pin: &Pin, upgraded: bool) -> Result<VerifiedLibrary, String> {
@@ -366,6 +369,7 @@ fn open_verified(path: &Path, name: &str) -> Result<VerifiedLibrary, String> {
     {
         return Err("incompatible libap_harness_jcode streaming ABI".into());
     }
+    let db_borrowed = db_borrowed::load(&lib, name, prefix, info.caps)?;
     if name == "libap_codemode" && info.caps & 1 == 0 {
         return Err("incompatible libap_codemode guest ABI".into());
     }
@@ -373,6 +377,7 @@ fn open_verified(path: &Path, name: &str) -> Result<VerifiedLibrary, String> {
         library: std::rc::Rc::new(lib),
         prefix: prefix.into(),
         info,
+        db_borrowed,
     })
 }
 
@@ -527,6 +532,7 @@ pub struct Handle {
     free: Free,
     close: Close,
     managed: Option<Managed>,
+    db_borrowed: Option<Call>,
 }
 
 impl VerifiedLibrary {
@@ -568,6 +574,7 @@ impl VerifiedLibrary {
             free,
             close,
             managed,
+            db_borrowed: self.db_borrowed,
         })
     }
 }
