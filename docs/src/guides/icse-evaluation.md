@@ -32,6 +32,25 @@ Static fixture binary-presence checks point at the built Agentpack executable fo
 
 Probe tests use synthetic executable fixtures for invalid outputs, nonzero native exits, empty versions, bounded capture and cancellation. They prove adapter error handling, not native catalog discovery. Native versions outside recorded parser coverage return unknown. Default probes request no model inference, but agentpack does not monitor native network activity or every runtime write; receipts say those effects are unmeasured. Unix cancellation terminates the owned process group. Windows cancellation currently terminates the direct child; descendant-producing Windows probes are not validated.
 
+## Standalone package verification (2026-12-28)
+
+The `0.16.0-dev.1` candidates from `060c0d40` passed `icse-offline-contribution-fixtures-v4` on Apple Silicon and Linux ARM64. The Linux run used `--trace` for all 12 preflight checks. Both runs preserved the lock hash and portable source identity across relocation. Clean, unknown and unsupported-overlay cases exited 0, 4 and 3 with identical filesystem snapshots before and after each run. The incomplete receipt claiming complete coverage returned 5.
+
+The signed macOS CLI also ran the Figure 1 sequence with Playwright at `f359d43`, listed MCP servers in Claude and Codex, verified staging, ejected the Claude files, removed the eject and removed the package. Fresh npm resolution selected `@playwright/mcp@0.0.88`. For the paper’s recorded runs see [the ICSE 2027 archive](../../../evaluation/icse2027/README.md).
+
+| SHA-256 | Version | macOS ARM64 | Linux ARM64 |
+| --- | --- | --- | --- |
+| agentpack | 0.16.0-dev.1 | `d9b6779f69543064d71c17f2bf26d03e6f9263f1e6f7d24c158c5185816c033a` | `14bd2965f21d9598c294564478947b3c2a539c072428d611c7708cc46edb187e` |
+| db | 0.1.7 | `149190f28ebf48fc8767e4eecefa3d16c6d5f355a3de86cc77472cdac3ed767a` | `78955a0b55b82992184eb4b091488a9dd24d20c07e0309543a56099b8d2a5031` |
+| harness_agy | 0.1.3 | `2497b9891e2702b51bc068318201d373b861a6fe9bd997c4cb7a9d6abe69ada3` | `5f61af7f54dd7c1991f3c37adc954239a3b0d139c21fcbe5fdae5a42589796d2` |
+| harness_claude | 0.1.3 | `aef125264694f5d7965a381c9dc81d3c41cca7efa6eada783cb5ba09c6848184` | `4aac6d0f0fb10559a65937065152329669f32a2ea800e3fe315f84862f9ec3e7` |
+| harness_codex | 0.1.3 | `b435cbcfc36f1b3375050e87974772da03943652727019583bd8e36159f23f02` | `3607571eea47754bf2a2d90b85a41cbab8621a9c4b06694b9e462154bd7aaa50` |
+| harness_cursor | 0.1.3 | `be7fa55d2422ff9f01d167c2d7724174c5903ab022f42f787ce3f21ea94d63f1` | `01cb33b62566c6104ea6ecfff51e85ed661dfeafb7f4cd7293ab1787b207f564` |
+| harness_grok | 0.1.3 | `072d14de4ff821e1e9268c4027c29bf09f71314945760e388f6fff9d0856d3a4` | `74c8b6dad982909b952aebfc6183de0590976b230adac407abbe65ef865eb48b` |
+| harness_omp | 0.1.2 | `80ec5b1afae8e61fc4589d06fa7fe9f6662bd6c9b719cc2c9c4575d509e92f99` | `4dbef88b09bb279e4515c328290aa0ea21621ee8411e6ba24498d4ab41e325e4` |
+| harness_opencode | 0.1.3 | `5c60831cb27076eab99fe4bd4e5664f804718fbc4b677b8633109752cd2d2970` | `66c4ee6f0d7e10ac9e92e647c3e62b59639e3dc188fa9c03eea9905cd2d2d21f` |
+| pm | 0.1.11 | `cf1c277a1c997d71d45144ee835c875dddda50b5d3f273482b3ba064c1ec9141` | `82c580c0ea845327f6a92c7b196025be31936e20121b844d113a5f7092bed3ce` |
+
 ## Native evidence gate
 
 The Claude parser covers the recorded 2.1.295 inventory shape, with native runs on 2.1.296 and 2.1.312. Its accepted patch-version range is broader than those tested binaries. Plugin presence and names discovered in plugin details can be observed; source bytes/digests, ambient user skills and model use remain unknown. A malformed or truncated inventory cannot become an empty successful inventory. Skill inventory coverage remains partial, so it cannot prove complete skill absence.

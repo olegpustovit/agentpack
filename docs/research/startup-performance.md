@@ -3,6 +3,16 @@
 The budgets are in [AGENTS.md](../../AGENTS.md). The release workflow checks them on Linux ARM64.
 Older measurements are in the Git history of this file.
 
+## Standalone CLI (2026-12-28)
+
+Agentpack `0.16.0-dev.1` at `060c0d40`, built natively on the same Linux ARM64 VM. Run `make bench-startup` at the repository root. The release-mode benchmark uses a short tmpfs staging path and a 32 MiB history fixture. Load varied between the two runs.
+
+| Benchmark | Samples (ns/op) | Median (ms) | Budget (ms) |
+| --- | --- | ---: | ---: |
+| `BenchmarkMaterializationHome` | 142004, 162846, 146991, 143469, 149087 | 0.147 | <1 |
+| `BenchmarkCodexSetup/cold` | 6126586, 6120805, 6146685, 6135291, 7008403 | 6.135 | <20 |
+| `BenchmarkCodexSetup/warm` | 219739, 204995, 205442, 200722, 198569 | 0.205 | <1 |
+
 ## Pre-split baseline (2026-12-28)
 
 Agentpack `5ba149a4` with pxui `e061d76`, built natively in release mode with
