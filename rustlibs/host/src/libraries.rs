@@ -92,6 +92,10 @@ const PRODUCT_MANIFEST: &str = if cfg!(feature = "autocode") {
 const LIBRARY_DIR: &str = if cfg!(feature = "autocode") { "autocode-libs" } else { "agentpack-libs" };
 const LIBRARY_LOCK: &str = if cfg!(feature = "autocode") { "autocode-libs.lock" } else { "libs.lock" };
 const MAX_MANIFEST: u64 = 256 << 10;
+const JCODE: &str = "harness_jcode";
+const JCODE_PREFIX: &str = "ap_harness_jcode";
+const JCODE_CAP_STREAMING: u64 = 1;
+const JCODE_MAX_BYTES: u64 = 32 << 20;
 
 pub fn verify_installed(root: Option<&Path>) -> Result<(), String> {
     let roots = match root {
@@ -212,19 +216,20 @@ fn manifest_pins(manifest: &Value) -> io::Result<Vec<Pin>> {
         let name = entry["name"]
             .as_str()
             .filter(|name| {
-                matches!(
-                    *name,
-                    "pm" | "db"
-                        | "secrets"
-                        | "codemode"
-                        | "harness_agy"
-                        | "harness_omp"
-                        | "harness_grok"
-                        | "harness_cursor"
-                        | "harness_claude"
-                        | "harness_opencode"
-                        | "harness_codex"
-                )
+                cfg!(feature = "autocode") && *name == JCODE
+                    || matches!(
+                        *name,
+                        "pm" | "db"
+                            | "secrets"
+                            | "codemode"
+                            | "harness_agy"
+                            | "harness_omp"
+                            | "harness_grok"
+                            | "harness_cursor"
+                            | "harness_claude"
+                            | "harness_opencode"
+                            | "harness_codex"
+                    )
             })
             .ok_or_else(|| invalid("unknown manifest library name"))?;
         if !seen.insert(name) {
@@ -306,6 +311,14 @@ fn open_pin(root: &Path, pin: &Pin, upgraded: bool) -> Result<VerifiedLibrary, S
         ));
     }
     let mut file = File::open(&canonical).map_err(|e| format!("{}: {e}", path.display()))?;
+    if pin.name == JCODE
+        && !(1..=JCODE_MAX_BYTES).contains(&file.metadata().map_err(|e| e.to_string())?.len())
+    {
+        return Err(format!(
+            "{}: managed engine must be between 1 byte and 32 MiB",
+            path.display()
+        ));
+    }
     let mut digest = Sha256::new();
     let mut buffer = [0; 32 * 1024];
     loop {
@@ -334,7 +347,9 @@ fn open_pin(root: &Path, pin: &Pin, upgraded: bool) -> Result<VerifiedLibrary, S
 
 fn open_verified(path: &Path, name: &str) -> Result<VerifiedLibrary, String> {
     let lib = Library::open(path)?;
-    let required: &[&str] = if name == "libap_codemode" {
+    let required: &[&str] = if name == "libap_harness_jcode" {
+        &["open", "call", "free", "close", "poll", "set_waker"]
+    } else if name == "libap_codemode" {
         &[
             "guest_open",
             "guest_call",
@@ -346,6 +361,11 @@ fn open_verified(path: &Path, name: &str) -> Result<VerifiedLibrary, String> {
         &["open", "call", "free", "close"]
     };
     let (prefix, info) = check_abi(&lib, name, required)?;
+    if name == "libap_harness_jcode"
+        && (prefix != JCODE_PREFIX || info.caps & JCODE_CAP_STREAMING == 0)
+    {
+        return Err("incompatible libap_harness_jcode streaming ABI".into());
+    }
     if name == "libap_codemode" && info.caps & 1 == 0 {
         return Err("incompatible libap_codemode guest ABI".into());
     }
@@ -470,6 +490,15 @@ fn release_target_uses_manifest_keys() {
     assert_eq!(release_target("linux", "aarch64"), "linux/arm64");
 }
 
+#[test]
+fn jcode_pin_is_autocode_only() {
+    let target = release_target(std::env::consts::OS, std::env::consts::ARCH);
+    let pin = serde_json::json!({"abi_major":1,"libraries":[{
+        "name":JCODE,"version":"1.0.0","sha256":{target:"a".repeat(64)}
+    }]});
+    assert_eq!(manifest_pins(&pin).is_ok(), cfg!(feature = "autocode"));
+}
+
 type Open = unsafe extern "C" fn(*mut *mut std::ffi::c_void) -> i32;
 type Call = unsafe extern "C" fn(
     *mut std::ffi::c_void,
@@ -481,6 +510,15 @@ type Call = unsafe extern "C" fn(
 ) -> i32;
 type Free = unsafe extern "C" fn(ap_abi::ApBuf);
 type Close = unsafe extern "C" fn(*mut std::ffi::c_void);
+type Context = *mut std::ffi::c_void;
+type Poll = unsafe extern "C" fn(Context, *mut u8, usize, *mut usize) -> i32;
+pub type ManagedWake = unsafe extern "C" fn(Context);
+type SetWaker = unsafe extern "C" fn(Context, Option<ManagedWake>, Context) -> i32;
+
+struct Managed {
+    poll: Poll,
+    set_waker: SetWaker,
+}
 
 pub struct Handle {
     _library: std::rc::Rc<Library>,
@@ -488,6 +526,7 @@ pub struct Handle {
     call: Call,
     free: Free,
     close: Close,
+    managed: Option<Managed>,
 }
 
 impl VerifiedLibrary {
@@ -506,6 +545,14 @@ impl VerifiedLibrary {
         let call = unsafe { std::mem::transmute::<_, Call>(load("call")?) };
         let free = unsafe { std::mem::transmute::<_, Free>(load("free")?) };
         let close = unsafe { std::mem::transmute::<_, Close>(load("close")?) };
+        let managed = if self.prefix == JCODE_PREFIX && self.info.caps & JCODE_CAP_STREAMING != 0 {
+            Some(Managed {
+                poll: unsafe { std::mem::transmute::<_, Poll>(load("poll")?) },
+                set_waker: unsafe { std::mem::transmute::<_, SetWaker>(load("set_waker")?) },
+            })
+        } else {
+            None
+        };
         let mut raw = std::ptr::null_mut();
         let status = unsafe { open(&mut raw) };
         if status != ap_abi::ERR_OK || raw.is_null() {
@@ -520,11 +567,49 @@ impl VerifiedLibrary {
             call,
             free,
             close,
+            managed,
         })
     }
 }
 
 impl Handle {
+    /// Reads one frame into caller-owned space. A zero length means the queue is empty.
+    pub fn poll_managed(&mut self, frame: &mut [u8]) -> Result<usize, String> {
+        let poll = self
+            .managed
+            .as_ref()
+            .ok_or("library does not support managed streaming")?
+            .poll;
+        let mut size = 0;
+        let status = unsafe { poll(self.raw, frame.as_mut_ptr(), frame.len(), &mut size) };
+        if status != ap_abi::ERR_OK || size > frame.len() {
+            return Err(format!(
+                "managed engine poll failed: status {status}, length {size}"
+            ));
+        }
+        Ok(size)
+    }
+
+    /// # Safety
+    /// The callback may run on any producer thread and must never reenter this ABI.
+    /// Its context must be valid until replacement or handle close returns.
+    pub unsafe fn set_managed_waker(
+        &mut self,
+        wake: Option<ManagedWake>,
+        data: Context,
+    ) -> Result<(), String> {
+        let set_waker = self
+            .managed
+            .as_ref()
+            .ok_or("library does not support managed streaming")?
+            .set_waker;
+        let status = unsafe { set_waker(self.raw, wake, data) };
+        if status != ap_abi::ERR_OK {
+            return Err(format!("managed engine waker failed: status {status}"));
+        }
+        Ok(())
+    }
+
     pub fn invoke<const N: usize>(
         &mut self,
         op: u32,

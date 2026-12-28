@@ -34,6 +34,8 @@ pub fn run(args: &[OsString]) -> Result<(), String> {
         "pm" | "db" => name.to_owned(),
         #[cfg(feature = "autocode")]
         "secrets" | "codemode" => name.to_owned(),
+        #[cfg(feature = "autocode")]
+        "harness_jcode" => "harness%2Fjcode".to_owned(),
         "harness_agy" | "harness_omp" | "harness_grok" | "harness_cursor" | "harness_claude"
         | "harness_opencode" | "harness_codex" => {
             format!("harness%2F{}", &name[8..])
@@ -60,7 +62,9 @@ pub fn run(args: &[OsString]) -> Result<(), String> {
         std::env::consts::DLL_SUFFIX
     );
     // Go escapes the slash-separated release tag as one path segment.
-    let releases = if cfg!(feature = "autocode") && matches!(name, "db" | "secrets" | "codemode") {
+    let releases = if cfg!(feature = "autocode")
+        && matches!(name, "db" | "secrets" | "codemode" | "harness_jcode")
+    {
         "https://github.com/olegpustovit/autocode/releases/download/"
     } else {
         RELEASES
