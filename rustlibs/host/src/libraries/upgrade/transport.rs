@@ -6,7 +6,53 @@ use ureq::tls::{Certificate, RootCerts, TlsConfig};
 use ureq::{Agent, Proxy};
 use url::{Host, Url};
 
+#[cfg(feature = "autocode")]
+mod github_cli;
+
 const TIMEOUT: Duration = Duration::from_secs(45);
+
+pub(super) enum Release {
+    Https {
+        url: String,
+        client: ReleaseClient,
+    },
+    #[cfg(feature = "autocode")]
+    Jcode {
+        tag: String,
+    },
+}
+
+impl Release {
+    pub(super) fn new(name: &str, tag: String) -> Result<Self, String> {
+        #[cfg(feature = "autocode")]
+        if name == super::JCODE {
+            return Ok(Self::Jcode { tag });
+        }
+        let repo = if cfg!(feature = "autocode") && matches!(name, "db" | "secrets" | "codemode") {
+            "autocode"
+        } else {
+            "agentpack"
+        };
+        // The slash-separated release tag is a single URL path segment.
+        let tag = tag.replace('/', "%2F");
+        Ok(Self::Https {
+            url: format!("https://github.com/olegpustovit/{repo}/releases/download/{tag}/"),
+            client: ReleaseClient::new()?,
+        })
+    }
+
+    pub(super) fn fetch(&self, name: &str, limit: usize) -> Result<Vec<u8>, String> {
+        match self {
+            Self::Https { url, client } => {
+                client.fetch_with_timeout(url, name, limit as u64, TIMEOUT)
+            }
+            #[cfg(feature = "autocode")]
+            Self::Jcode { tag } => {
+                github_cli::fetch(std::process::Command::new("gh"), tag, name, limit, TIMEOUT)
+            }
+        }
+    }
+}
 
 pub(super) struct ReleaseClient {
     direct: Agent,
@@ -15,7 +61,7 @@ pub(super) struct ReleaseClient {
 }
 
 impl ReleaseClient {
-    pub(super) fn new() -> Result<Self, String> {
+    fn new() -> Result<Self, String> {
         let native = rustls_native_certs::load_native_certs();
         if native.certs.is_empty() {
             return Err("no system TLS root certificates available".into());
@@ -55,10 +101,6 @@ impl ReleaseClient {
             proxied,
             bypass: env("NO_PROXY", "no_proxy").unwrap_or_default(),
         })
-    }
-
-    pub(super) fn fetch(&self, release: &str, name: &str, limit: u64) -> Result<Vec<u8>, String> {
-        self.fetch_with_timeout(release, name, limit, TIMEOUT)
     }
 
     fn fetch_with_timeout(
@@ -223,6 +265,30 @@ fn split_host_port(rule: &str) -> (&str, &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn other_native_releases_keep_their_https_urls() {
+        for (name, component, product) in [
+            ("pm", "pm", false),
+            ("db", "db", true),
+            ("secrets", "secrets", true),
+            ("codemode", "codemode", true),
+            ("harness_codex", "harness/codex", false),
+        ] {
+            let url = match Release::new(name, format!("lib/{component}/v1.2.3")).unwrap() {
+                Release::Https { url, .. } => url,
+                #[cfg(feature = "autocode")]
+                Release::Jcode { .. } => panic!("expected HTTPS for {name}"),
+            };
+            let repo = if product && cfg!(feature = "autocode") {
+                "autocode"
+            } else {
+                "agentpack"
+            };
+            let component = component.replace('/', "%2F");
+            assert_eq!(url, format!("https://github.com/olegpustovit/{repo}/releases/download/lib%2F{component}%2Fv1.2.3/"));
+        }
+    }
 
     #[test]
     fn stalled_tls_connection_uses_the_asset_budget() {

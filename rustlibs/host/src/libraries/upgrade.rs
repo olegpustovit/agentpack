@@ -11,11 +11,10 @@ use std::path::Path;
 #[cfg(all(test, feature = "autocode"))]
 mod tests;
 mod transport;
-use transport::ReleaseClient;
+use transport::Release;
 
-const RELEASES: &str = "https://github.com/olegpustovit/agentpack/releases/download/";
-const MANIFEST_LIMIT: u64 = 64 << 10;
-const LIBRARY_LIMIT: u64 = 32 << 20;
+const MANIFEST_LIMIT: usize = 64 << 10;
+const LIBRARY_LIMIT: usize = 32 << 20;
 
 pub fn run(args: &[OsString]) -> Result<(), String> {
     run_upgrade(
@@ -56,12 +55,12 @@ fn run_upgrade<G>(
         #[cfg(feature = "autocode")]
         "secrets" | "codemode" => name.to_owned(),
         #[cfg(feature = "autocode")]
-        JCODE if probe.is_some() => "harness%2Fjcode".to_owned(),
+        JCODE if probe.is_some() => "harness/jcode".to_owned(),
         #[cfg(feature = "autocode")]
         JCODE => return Err("jcode upgrade requires an Autocode engine probe".into()),
         "harness_agy" | "harness_omp" | "harness_grok" | "harness_cursor" | "harness_claude"
         | "harness_opencode" | "harness_codex" => {
-            format!("harness%2F{}", &name[8..])
+            format!("harness/{}", &name[8..])
         }
         _ => return Err(format!("unknown native library {name:?}")),
     };
@@ -84,16 +83,8 @@ fn run_upgrade<G>(
         target.replace('/', "_"),
         std::env::consts::DLL_SUFFIX
     );
-    // Go escapes the slash-separated release tag as one path segment.
-    let releases =
-        if cfg!(feature = "autocode") && matches!(name, "db" | "secrets" | "codemode" | JCODE) {
-            "https://github.com/olegpustovit/autocode/releases/download/"
-        } else {
-            RELEASES
-        };
-    let release = format!("{releases}lib%2F{component}%2Fv{version}/");
-    let client = ReleaseClient::new()?;
-    let data = client.fetch(&release, "release-manifest.json", MANIFEST_LIMIT)?;
+    let release = Release::new(name, format!("lib/{component}/v{version}"))?;
+    let data = release.fetch("release-manifest.json", MANIFEST_LIMIT)?;
     let manifest: Value = serde_json::from_slice(&data)
         .map_err(|error| format!("parse native release manifest: {error}"))?;
     let pin = upgrade_pin(&manifest, name).map_err(|error| error.to_string())?;
@@ -108,7 +99,7 @@ fn run_upgrade<G>(
         &filename,
         &pin,
         &manifest,
-        &client.fetch(&release, &asset, LIBRARY_LIMIT)?,
+        &release.fetch(&asset, LIBRARY_LIMIT)?,
         probe,
     )?;
     println!("Installed libap_{name} {version} for new processes");
