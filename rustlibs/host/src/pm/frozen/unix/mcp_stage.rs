@@ -197,6 +197,7 @@ pub(super) fn write_native_config(
     state: &Path,
     entries: BTreeMap<String, Entry>,
     manifest: Option<&Value>,
+    managed: bool,
 ) -> Result<(), Error> {
     let Some(config) = crate::launch::mcp::bindings::apply(home, state, entries, manifest)? else {
         return Ok(());
@@ -207,5 +208,8 @@ pub(super) fn write_native_config(
         return Err(rejected("staged MCP configuration exceeds 1 MiB"));
     }
     crate::launch::files::write_private(&stage.join(crate::launch::mcp::NATIVE_INPUT), &data)?;
+    if managed {
+        crate::launch::mcp::write_managed_code_servers(stage, &config)?;
+    }
     Ok(())
 }

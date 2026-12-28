@@ -22,7 +22,7 @@ pub struct Projection {
 }
 
 pub(super) fn raw_tree(target: &str, component: &str) -> bool {
-    matches!(target, "claude" | "cursor" | "grok" | "omp")
+    matches!(target, "claude" | "cursor" | "grok" | "omp" | super::super::MANAGED)
         || target == "agy" && component == "agents"
 }
 
@@ -61,7 +61,7 @@ pub fn render(
             }
         }
         Path::new("skills").join(folder).join("SKILL.md")
-    } else if command || target == "opencode" {
+    } else if command || matches!(target, "opencode" | super::super::MANAGED) {
         source.into()
     } else {
         Path::new(component).join(Path::new(tail).file_name().unwrap())

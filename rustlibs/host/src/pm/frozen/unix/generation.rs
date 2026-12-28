@@ -438,7 +438,7 @@ fn reclaim(modes: &Path, state: &Path, home: &Path, owner: u32, component: &str)
             continue;
         }
         if (component == "default" && super::exists(&state.join(PUBLICATION_JOURNAL))?)
-            || read_pointer_file(&pointer, owner, component)? == name
+            || super::exists(&pointer)? && read_pointer_file(&pointer, owner, component)? == name
         {
             continue;
         }
@@ -476,7 +476,7 @@ fn can_reclaim(root: &Path) -> bool {
     };
     use crate::launch::registry::{by_target, HARNESSES};
     if roots.len() != 1 && roots.len() != HARNESSES.len()
-        || roots.keys().any(|target| by_target(target).is_none())
+        || roots.keys().any(|target| by_target(target).is_none() && target != crate::launch::managed::TARGET)
     {
         return false;
     }

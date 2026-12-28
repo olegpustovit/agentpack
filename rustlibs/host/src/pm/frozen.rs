@@ -3,6 +3,10 @@ mod unix;
 #[cfg(any(unix, windows))]
 pub(crate) use unix::launch::Prepared;
 #[cfg(any(unix, windows))]
+pub(crate) fn prepare_managed(project: &Path, workspace: &Path, mode: &str) -> Result<Prepared, String> {
+    unix::launch::prepare_managed(project, workspace, mode).map_err(launch_error)
+}
+#[cfg(any(unix, windows))]
 pub(crate) use unix::worker::{launch_stamp, selected_environment};
 #[cfg(any(unix, windows))]
 pub use unix::lease_published;

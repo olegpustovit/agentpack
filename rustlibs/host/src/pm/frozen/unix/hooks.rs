@@ -928,6 +928,12 @@ impl Hooks {
             }
             let [event_index, group_index, hook_index] = indices;
             let event_key = (layer, module.to_owned(), source.relative.clone(), indices);
+            if self.target == super::MANAGED {
+                let spec = self.execution_spec(event, payload, matcher.as_deref(), published_assets);
+                let spec = serde_json::to_value(spec).map_err(|_| rejected("encode managed hook"))?;
+                self.events.insert(event_key, (event.into(), spec));
+                continue;
+            }
             let note = |this: &mut Self, support, message: &str| {
                 if let Some(diagnostics) = &mut this.diagnostics {
                     diagnostics.add(this.target, &event_key, root, event, support, message);
@@ -1230,14 +1236,18 @@ impl Hooks {
             .ok_or_else(|| rejected(format!("pinned {} library cannot stage hooks", self.target)))
     }
 
-    fn spec(&self, event: &str, payload: Value, matcher: Option<&str>, assets: &Path) -> String {
-        pretty(&ExecutionSpec {
+    fn execution_spec<'a>(&self, event: &'a str, payload: Value, matcher: Option<&'a str>, assets: &Path) -> ExecutionSpec<'a> {
+        ExecutionSpec {
             target: self.target,
             event,
             handler: payload,
             working_dir: assets.join("package"),
             matcher,
-        })
+        }
+    }
+
+    fn spec(&self, event: &str, payload: Value, matcher: Option<&str>, assets: &Path) -> String {
+        pretty(&self.execution_spec(event, payload, matcher, assets))
     }
 
     fn agy(
@@ -1370,6 +1380,17 @@ impl Hooks {
         stage: &Path,
         mut emit: impl FnMut(&Path, String) -> Result<(), Error>,
     ) -> Result<(), Error> {
+        if self.target == super::MANAGED {
+            if self.events.is_empty() {
+                return Ok(());
+            }
+            let specs = self.events.into_values().map(|(_, spec)| spec).collect::<Vec<_>>();
+            let data = pretty(&specs);
+            if data.len() > 8 << 20 {
+                return Err(rejected("managed hook plan exceeds 8 MiB"));
+            }
+            return emit(&stage.join(crate::launch::managed::HOOKS), data);
+        }
         if matches!(self.target, "omp" | "opencode") {
             return self.write_extension(stage, emit);
         }

@@ -1,5 +1,6 @@
 use crate::cli::definition::{lock::Package, mode::{ModeDefinition, Selection, Selector}};
 use crate::launch::registry::{by_target, HARNESSES};
+use crate::launch::managed::TARGET as MANAGED;
 mod authored;
 mod claude;
 mod fsops;
@@ -467,6 +468,7 @@ fn render_packages(
                 }
             }
             Output::CodexLaunch(_, root) => hooks.push((hooks::Hooks::new("codex"), stage.clone(), root.to_owned())),
+            Output::LaunchOverlay(_, MANAGED) => hooks.push((hooks::Hooks::new(MANAGED), stage.clone(), destination.clone())),
             _ => if let Some(harness) = target.and_then(by_target).filter(|harness| harness.renders_hooks()) {
                 hooks.push((hooks::Hooks::new(harness.target()), stage.clone(), destination.clone()));
             },
@@ -503,7 +505,7 @@ fn render_packages(
                     }
                 }
                 if entry.package.kind == "plugin" {
-                    if supports_mcp {
+                    if supports_mcp && target != Some(MANAGED) {
                         language_servers.collect(pm, snapshot.path(), &lsp_roots, entry.package, &effective)?;
                     }
                     let layout = match output {
@@ -587,7 +589,7 @@ fn render_packages(
             mcp_stage::resolve_plugin_paths(pm, &mut servers, &lock, &effective, project, root)?;
             trees.write((target == Some("claude")).then_some(stage.as_path()))?;
             let (home, state, _) = generation::locations(project)?;
-            mcp_stage::write_native_config(&stage, &home, &state, servers, manifest.as_ref().and_then(|manifest| manifest.mcp.as_ref()))?;
+            mcp_stage::write_native_config(&stage, &home, &state, servers, manifest.as_ref().and_then(|manifest| manifest.mcp.as_ref()), target == Some(MANAGED))?;
         }
         validate()?;
         for (hooks, path, _) in hooks {
@@ -597,7 +599,7 @@ fn render_packages(
             let path = stage.join("hooks.json");
             crate::launch::codex::merge_seeded_hooks(harnesses.load("codex")?, &path, &seed, path.is_file())?;
         }
-        if matches!(target, Some("claude" | "codex" | "opencode" | "grok" | "omp")) || matches!(output, Output::ModeOverlay(..)) {
+        if matches!(target, Some("claude" | "codex" | "opencode" | "grok" | "omp" | MANAGED)) || matches!(output, Output::ModeOverlay(..)) {
             let initial;
             let empty = std::collections::BTreeSet::new();
             let (authored, ejected) = match authored_inputs {
@@ -607,8 +609,11 @@ fn render_packages(
                     (&initial, &empty)
                 }
             };
-            authored.add_guidance(&mut guidance, &effective, ejected)?;
-            let authored_agents = authored.agents_md().filter(|_| {
+            let authored_enabled = target != Some(MANAGED) || std::env::var_os("AGENTPACK_DOT_AGENTS").as_deref() != Some("0".as_ref());
+            if authored_enabled {
+                authored.add_guidance(&mut guidance, &effective, ejected)?;
+            }
+            let authored_agents = authored.agents_md().filter(|_| authored_enabled).filter(|_| {
                 effective.authored("AGENTS.md") && !ejected.contains(&workspace.join(".agents/AGENTS.md"))
             });
             match output {
@@ -626,6 +631,10 @@ fn render_packages(
                 Output::CodexLaunch(..) => guidance.write_markdown(&stage, authored_agents)?,
                 Output::LaunchOverlay(_, "opencode") => guidance.write_markdown(&stage, None)?,
                 Output::LaunchOverlay(_, "grok" | "omp") => guidance.write_input(&stage)?,
+                Output::LaunchOverlay(_, MANAGED) => {
+                    let workspace_agents = document(&workspace.join("AGENTS.md"))?;
+                    guidance.write_managed(&stage, workspace_agents.as_deref(), authored_agents)?;
+                }
                 _ => (),
             }
             authored.validate(pm, workspace)?;

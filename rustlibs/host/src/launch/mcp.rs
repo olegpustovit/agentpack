@@ -1,6 +1,7 @@
 use base64::{engine::general_purpose::STANDARD, Engine};
 use ring::digest::{Context, SHA256};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::{
     env,
     ffi::OsString,
@@ -233,6 +234,20 @@ pub(super) fn write_code_servers(
         }
         None => BTreeMap::new(),
     };
+    existing.insert(target.to_owned(), code_catalogue(servers, mcp)?);
+    let contents = serde_json::to_string(&existing)
+        .map_err(|_| "encode code-mode MCP config")?;
+    fs::create_dir_all(bundle).map_err(|error| format!("create MCP bundle: {error}"))?;
+    super::files::write_private(
+        &path,
+        crate::pm::go_json_escapes(&contents).as_bytes(),
+    )
+}
+
+fn code_catalogue(
+    servers: BTreeMap<&String, impl Into<CodeServer>>,
+    mcp: &Value,
+) -> Result<BTreeMap<String, CodeServer>, String> {
     let mut catalogue = BTreeMap::new();
     for (name, server) in servers {
         let mut server = match mcp["bridges"].get(name) {
@@ -242,14 +257,31 @@ pub(super) fn write_code_servers(
         server.module = mcp["modules"][name].as_str().map(str::to_owned);
         catalogue.insert(name.clone(), server);
     }
-    existing.insert(target.to_owned(), catalogue);
-    let contents = serde_json::to_string(&existing)
-        .map_err(|_| "encode code-mode MCP config")?;
-    fs::create_dir_all(bundle).map_err(|error| format!("create MCP bundle: {error}"))?;
-    super::files::write_private(
-        &path,
-        crate::pm::go_json_escapes(&contents).as_bytes(),
-    )
+    Ok(catalogue)
+}
+
+pub(crate) fn write_managed_code_servers(bundle: &Path, mcp: &Value) -> Result<(), String> {
+    let entries = mcp["servers"].as_object().ok_or("invalid managed MCP servers")?;
+    let mut servers = BTreeMap::new();
+    for (name, server) in entries {
+        if disabled(mcp, name, server) == Some(true) {
+            continue;
+        }
+        if let Some(remote) = RemoteServer::parse(name, server)? {
+            servers.extend(remote.code().map(|server| (name, server)));
+        } else {
+            servers.insert(name, local_server(name, server)?.into());
+        }
+    }
+    if servers.is_empty() {
+        return Ok(());
+    }
+    let catalogue = code_catalogue(servers, mcp)?;
+    let data = serde_json::to_vec(&catalogue).map_err(|_| "encode managed MCP definitions")?;
+    if data.len() > 1 << 20 {
+        return Err("managed MCP definitions exceed 1 MiB".into());
+    }
+    super::files::write_private(&bundle.join(super::managed::CODE_SERVERS), &data)
 }
 
 pub fn run(args: &[OsString]) -> ExitCode {

@@ -53,6 +53,16 @@ pub(super) fn cache_stamp(cache: &Path, packages: &[Package]) -> Result<String, 
     Ok(provenance::hex(&stamp.finalize()))
 }
 
+pub(super) fn managed_stamp(root: &Path, staged: &str) -> Result<String, Error> {
+    let mut stamp = Sha256::new();
+    stamp.update(staged);
+    #[cfg(unix)]
+    tree_metadata(root, root, &mut stamp).map_err(|error| io_error(root, error))?;
+    #[cfg(windows)]
+    stamp.update(super::digest(&mut super::staging_pm()?, root.as_os_str().as_encoded_bytes())?);
+    Ok(provenance::hex(&stamp.finalize()))
+}
+
 // Go's filepath.WalkDir sorts siblings and omits directories from the hash.
 fn tree_metadata(root: &Path, directory: &Path, hash: &mut Sha256) -> io::Result<()> {
     let mut entries = fs::read_dir(directory)?.collect::<io::Result<Vec<_>>>()?;

@@ -13,6 +13,10 @@ pub mod environment;
 pub(crate) mod cursor;
 pub mod files;
 pub mod global;
+#[cfg(any(unix, windows))]
+pub(crate) mod managed;
+#[cfg(any(unix, windows))]
+pub use managed::{ManagedStaging, prepare_managed};
 pub(crate) mod grok;
 pub(crate) mod omp;
 pub(crate) mod opencode;

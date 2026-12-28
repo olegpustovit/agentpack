@@ -204,6 +204,27 @@ impl Authored {
         if !enabled {
             return Ok(());
         }
+        if target == super::MANAGED {
+            for (component, tree) in &self.trees {
+                if !matches!(*component, "agents" | "commands" | "rules" | "skills") {
+                    continue;
+                }
+                for relative in &tree.files {
+                    let path = Path::new(component).join(relative);
+                    if selection.authored(path.to_str().unwrap()) {
+                        let source = tree.root.join(relative);
+                        let output = bundle.join(path);
+                        let parent = output.parent().unwrap();
+                        fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
+                        let scratch = tempfile::tempdir_in(parent).map_err(|error| io_error(parent, error))?;
+                        let staged = scratch.path().join("artifact");
+                        copy(&source, &mut tree.open(relative)?, &staged)?;
+                        fsops::rename_replace(&staged, &output).map_err(|error| io_error(&output, error))?;
+                    }
+                }
+            }
+            return Ok(());
+        }
         if let Some((_, tree)) = self
             .trees
             .iter()
@@ -388,16 +409,20 @@ fn link(source: &Path, mut input: File, output: &Path, require_links: bool) -> R
             }
         }
         Err(error) if require_links => return Err(io_error(source, error)),
-        Err(_) => {
-            let mut writer = fsops::create_file(&file, fsops::permissions(&info) & 0o777, true)
-                .map_err(|error| io_error(&file, error))?;
-            io::copy(&mut input, &mut writer).map_err(|error| io_error(&file, error))?;
-            #[cfg(windows)]
-            crate::platform::staging::set_executable(&file, fsops::executable(source, &info)
-                .map_err(|error| io_error(source, error))?).map_err(|error| io_error(&file, error))?;
-        }
+        Err(_) => copy(source, &mut input, &file)?,
     }
     fsops::rename_replace(&file, output).map_err(|error| io_error(output, error))?;
+    Ok(())
+}
+
+fn copy(source: &Path, input: &mut File, output: &Path) -> Result<(), Error> {
+    let info = input.metadata().map_err(|error| io_error(source, error))?;
+    let mut writer = fsops::create_file(output, fsops::permissions(&info) & 0o777, true)
+        .map_err(|error| io_error(output, error))?;
+    io::copy(input, &mut writer).map_err(|error| io_error(output, error))?;
+    #[cfg(windows)]
+    crate::platform::staging::set_executable(output, fsops::executable(source, &info)
+        .map_err(|error| io_error(source, error))?).map_err(|error| io_error(output, error))?;
     Ok(())
 }
 

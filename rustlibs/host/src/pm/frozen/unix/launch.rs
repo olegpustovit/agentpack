@@ -1,4 +1,5 @@
 use crate::launch::mcp::take_native_config;
+use crate::launch::managed::TARGET as MANAGED;
 use super::{
     Error, check_pins, decode_manifest, document, fsops, generation::Builder, io_error, launch_state,
     libraries, provenance, publication, rejected,
@@ -18,6 +19,24 @@ pub(crate) struct Prepared {
 }
 
 const BUNDLE: &str = "plugins/agentpack-bundle";
+
+pub(in crate::pm::frozen) fn prepare_managed(
+    project: &Path,
+    workspace: &Path,
+    mode: &str,
+) -> Result<Prepared, Error> {
+    prepare_target(
+        project, workspace, mode, true, MANAGED, MANAGED, &[], &[],
+        |root, _| Ok(root.symlink_metadata().is_ok_and(|info| info.is_dir())),
+        |root, _, pm| {
+            super::sync_with_pm(
+                project, workspace, mode, super::super::Output::LaunchOverlay(root, MANAGED), pm,
+            )?;
+            Ok((root.to_owned(), ()))
+        },
+        |()| Ok(()),
+    )
+}
 
 pub(in crate::pm::frozen) fn prepare(
     project: &Path,
@@ -292,9 +311,9 @@ fn prepare_target<T>(
     let target_component = crate::cli::definition::mode_component(target);
     let record = &format!("launch-sync-{component}.{target_component}.state");
     let cursor = builder.state.join("cursor-overlay.manifest");
-    let active_cursor = match cursor.symlink_metadata() {
-        Ok(info) if !info.is_file() => return Err(rejected("invalid Cursor overlay manifest")),
-        Ok(info) => info.len() != 0,
+    let active_cursor = match (target != MANAGED).then(|| cursor.symlink_metadata()).transpose() {
+        Ok(Some(info)) if !info.is_file() => return Err(rejected("invalid Cursor overlay manifest")),
+        Ok(Some(info)) => info.len() != 0,
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
             return Err(io_error(&cursor, error));
         }
@@ -306,6 +325,14 @@ fn prepare_target<T>(
     super::check_dot_agents(workspace)?;
     let cache = builder.home.join("cache");
     let executable = launch_state::executable_stamp(&executable)?;
+    let launch_stamp = |staged: &str, cache: &str, root: &Path| {
+        let stamp = launch_state::digest(staged, cache, &executable);
+        if target == MANAGED {
+            launch_state::managed_stamp(root, &stamp)
+        } else {
+            Ok(stamp)
+        }
+    };
     let records_for = |root: &Path, stamp: &str| {
         let (staged, digest) = provenance::fingerprints_for(
             &builder.home,
@@ -318,7 +345,7 @@ fn prepare_target<T>(
             inherited,
         )
         .map_err(rejected)?;
-        let stamp = launch_state::digest(&staged, stamp, &executable);
+        let stamp = launch_stamp(&staged, stamp, root)?;
         let launch = launch_state::encode_digest(&stamp, root)?;
         let materialized = serde_json::to_string(&provenance::Materialized { digest })
             .map_err(|error| rejected(error.to_string()))?;
@@ -347,45 +374,46 @@ fn prepare_target<T>(
                     inherited,
                 )
                 .map_err(rejected)?;
-                let stamp = launch_state::digest(&staged, &stamp, &executable);
-                let expected = launch_state::encode_digest(&stamp, &root)?;
-                if (!active_cursor || target == "cursor" || strict_external)
-                    && saved == expected
-                    && document(&project.join("pack.lock"))? == raw_lock
-                    && document(&project.join("agentpack.toml"))? == raw_manifest
-                    && root
-                        .join(".staged.json")
-                        .symlink_metadata()
-                        .is_ok_and(|info| info.is_file())
-                    && required.iter().all(|path| {
-                        root.join(bundle)
-                            .join(path)
+                if let Ok(stamp) = launch_stamp(&staged, &stamp, &root) {
+                    let expected = launch_state::encode_digest(&stamp, &root)?;
+                    if (!active_cursor || target == "cursor" || strict_external)
+                        && saved == expected
+                        && document(&project.join("pack.lock"))? == raw_lock
+                        && document(&project.join("agentpack.toml"))? == raw_manifest
+                        && root
+                            .join(".staged.json")
                             .symlink_metadata()
                             .is_ok_and(|info| info.is_file())
-                    })
-                    && (!(matches!(target, "agy" | "cursor") || active_cursor)
-                        || (super::exists(&builder.pointer())?
-                            && super::generation::read_pointer_file(&builder.pointer(), builder.owner, &component)?
-                                == root.file_name().unwrap().to_string_lossy()))
-                    && verify(&root.join(bundle), &builder.state)?
-                {
-                    if enabled("AGENTPACK_FULL_VERIFY") {
-                        let mut pm = libraries::load_pinned("pm")?.allocate()?;
-                        for entry in packages.packages.iter().filter(|entry| !entry.content_hash.is_empty()) {
-                            super::verify(
-                                &mut pm,
-                                &cache.join(&entry.cache_key),
-                                &entry.content_hash,
-                            )?;
+                        && required.iter().all(|path| {
+                            root.join(bundle)
+                                .join(path)
+                                .symlink_metadata()
+                                .is_ok_and(|info| info.is_file())
+                        })
+                        && (!(matches!(target, "agy" | "cursor") || active_cursor)
+                            || (super::exists(&builder.pointer())?
+                                && super::generation::read_pointer_file(&builder.pointer(), builder.owner, &component)?
+                                    == root.file_name().unwrap().to_string_lossy()))
+                        && verify(&root.join(bundle), &builder.state)?
+                    {
+                        if enabled("AGENTPACK_FULL_VERIFY") {
+                            let mut pm = libraries::load_pinned("pm")?.allocate()?;
+                            for entry in packages.packages.iter().filter(|entry| !entry.content_hash.is_empty()) {
+                                super::verify(
+                                    &mut pm,
+                                    &cache.join(&entry.cache_key),
+                                    &entry.content_hash,
+                                )?;
+                            }
                         }
+                        super::check_unverified(project, &packages, true)?;
+                        return Ok(Prepared {
+                            root,
+                            warm: true,
+                            stamp,
+                            _lease: lease,
+                        });
                     }
-                    super::check_unverified(project, &packages, true)?;
-                    return Ok(Prepared {
-                        root,
-                        warm: true,
-                        stamp,
-                        _lease: lease,
-                    });
                 }
             }
         }
@@ -427,6 +455,8 @@ fn prepare_target<T>(
         let stamp = launch_state::cache_stamp(&cache, &lock.packages)?;
         super::check_unverified(project, &lock, true)?;
         let authored = super::authored::Authored::read(&mut pm, workspace)?;
+        let workspace_guidance = workspace.join("AGENTS.md");
+        let guidance = if target == MANAGED { document(&workspace_guidance)? } else { None };
         let reservation = builder.reserve()?;
         let result = (|| {
             let root = &reservation.root;
@@ -459,10 +489,15 @@ fn prepare_target<T>(
                 None
             };
             let (materialized, launch, stamp) = records_for(root, &stamp)?;
+            if target == MANAGED && document(&workspace_guidance)? != guidance {
+                return Err(rejected("workspace instructions changed during staging"));
+            }
             if native != Collisions::read(workspace, target, &ejected_files).map_err(|error| io_error(workspace, error))? {
                 return Err(rejected("native artifacts changed during staging"));
             }
-            if target == "codex" {
+            if target == MANAGED {
+                publication::publish_managed(&builder, root, record, &launch)?;
+            } else if target == "codex" {
                 finish(staged)?;
                 publication::publish_target(&builder, root, target, record, &materialized, &launch)?;
             } else {

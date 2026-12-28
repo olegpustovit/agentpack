@@ -57,6 +57,28 @@ impl Guidance {
         write_rendered(&root.join(crate::launch::staging::GUIDANCE_INPUT), self.text())
     }
 
+    pub(in crate::pm::frozen::unix) fn write_managed(
+        &self, root: &Path, workspace: Option<&[u8]>, authored: Option<&[u8]>,
+    ) -> Result<(), Error> {
+        use super::super::rejected;
+        let decode = |bytes| std::str::from_utf8(bytes).map_err(|_| rejected("invalid managed instructions encoding"));
+        let workspace = decode(workspace.unwrap_or_default())?;
+        let authored = decode(authored.unwrap_or_default())?;
+        let instructions = [workspace, authored].into_iter().filter(|text| !text.is_empty()).collect::<Vec<_>>().join("\n\n");
+        let rendered = if self.sections.is_empty() {
+            instructions
+        } else {
+            crate::launch::staging::render_guidance(&instructions, &self.text())
+        };
+        if rendered.len() > 8 << 20 {
+            return Err(rejected("managed instructions exceed 8 MiB"));
+        }
+        if !rendered.is_empty() {
+            crate::launch::files::write_private(&root.join("AGENTS.md"), rendered.as_bytes())?;
+        }
+        Ok(())
+    }
+
     pub(in crate::pm::frozen::unix) fn write_claude(
         &self,
         stage: &Path,
@@ -133,7 +155,7 @@ pub(in crate::pm::frozen::unix) fn project_rule(
     if let Some(guidance) = guidance {
         guidance.add(&rule);
     }
-    if matches!(target, "agy" | "cursor" | "omp") {
+    if matches!(target, "agy" | "cursor" | "omp" | super::super::MANAGED) {
         let path = if source.starts_with("rules") {
             source.to_owned()
         } else {

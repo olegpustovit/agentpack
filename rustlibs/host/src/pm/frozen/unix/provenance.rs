@@ -141,8 +141,12 @@ pub(crate) fn fingerprints_for(
         ),
         _ => (staged.clone(), inherited),
     };
-    let ambient = ambient(workspace, target, inherited)
-        .map_err(|_| "cannot fingerprint workspace configuration")?;
+    let ambient = if target == crate::launch::managed::TARGET {
+        hex(&Sha256::digest([]))
+    } else {
+        ambient(workspace, target, inherited)
+            .map_err(|_| "cannot fingerprint workspace configuration")?
+    };
     let materialized = materialization_digest(&portable_staged, &ambient)?;
     let staged = launch_collision_digest(staged, workspace, target)?;
     Ok((launch_overlay_digest(staged), materialized))
@@ -294,6 +298,11 @@ fn staged_base(
             |bytes| format!("sha256:{}", hex(&Sha256::digest(bytes))),
         )
     };
+    if target == crate::launch::managed::TARGET {
+        let guidance = document(&workspace.join("AGENTS.md"))
+            .map_err(|_| "cannot fingerprint workspace instructions")?;
+        context.update(digest(guidance.as_deref()));
+    }
     let dot = dot_agents(&workspace.join(".agents")).map_err(|_| "cannot fingerprint .agents")?;
     let mut staged = Sha256::new();
     staged.update(format!(

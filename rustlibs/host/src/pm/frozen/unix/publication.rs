@@ -307,6 +307,15 @@ pub(super) fn publish_generation(
     replace(&mut Disk::default(), &builder.pointer(), format!("{next}\n").as_bytes(), None)
 }
 
+pub(super) fn publish_managed(
+    builder: &Builder, root: &Path, record: &str, launch: &str,
+) -> Result<(), Error> {
+    let _guard = builder.publication_guard()?;
+    sync_tree(root)?;
+    sync_directory(&builder.modes)?;
+    replace(&mut Disk::default(), &builder.state.join(record), launch.as_bytes(), None)
+}
+
 pub(super) fn referenced(builder: &Builder, root: &Path, record: &str) -> bool {
     if builder.component == "default" && super::exists(&builder.state.join(PUBLICATION_JOURNAL)).unwrap_or(true) {
         return true;
