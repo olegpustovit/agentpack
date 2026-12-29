@@ -1,51 +1,66 @@
-use super::{fs, json, recording, Observation, Path, Replay, Sha256};
-use sha2::Digest;
+use super::Replay;
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use std::{fs, path::Path};
 
-fn replay(name: &str, library: &str, setup: impl Fn(&Path, &Path, &str)) {
-    let mut replay = Replay::new();
-    if replay.pin(library).is_none() {
-        return;
-    }
-    let package = replay.root().join("package");
-    fs::create_dir(&package).unwrap();
-    for expected in recording::<Observation>(name, "commands.json") {
-        setup(&replay.home, &package, &expected.state);
+fn sha256_hex(bytes: impl AsRef<[u8]>) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn check_package(replay: &Replay, package: &Path, digest: &str, changed: &str) {
+    let run = |operation: &str, expected: Option<&str>| {
         let state = replay.home.join("state.db");
         let before = (state.is_dir(), fs::read(&state).ok());
-        let mut command = replay.command();
-        command.args(expected.args.iter().map(|arg| {
-            if arg == "$PACKAGE" {
-                package.as_os_str()
-            } else {
-                arg.as_ref()
-            }
-        }));
-        let stderr = expected.check(name, command);
-        assert_eq!(
-            stderr.is_empty(),
-            expected.exit_code == 0,
-            "{name}: {stderr}"
-        );
-        assert_eq!((state.is_dir(), fs::read(&state).ok()), before, "{name}");
+        let output = replay
+            .command()
+            .args(["pm", operation])
+            .arg(package)
+            .args(expected)
+            .output()
+            .unwrap();
+        assert_eq!((state.is_dir(), fs::read(&state).ok()), before);
+        output
+    };
+    for (operation, expected) in [("digest", None), ("verify", Some(digest))] {
+        let output = run(operation, expected);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(0), "pm {operation}: {stderr}");
+        assert!(stderr.is_empty(), "pm {operation}: {stderr}");
+        assert_eq!(output.stdout, format!("{digest}\n").as_bytes());
     }
-    replay.check_budget(name);
+
+    fs::write(package.join("a.txt"), b"changed").unwrap();
+    let output = run("verify", Some(digest));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(output.stdout.is_empty());
+    assert!(stderr.contains(digest), "{stderr}");
+    assert!(stderr.contains(changed), "{stderr}");
 }
 
 #[test]
 fn recorded_pm() {
-    replay("TestRustPMGoParity", "pm", |_, package, state| {
-        let body = if state == "changed" {
-            "changed"
-        } else {
-            "alpha"
-        };
-        fs::write(package.join("a.txt"), body).unwrap();
-    });
+    let mut replay = Replay::new();
+    if replay.pin("pm").is_none() {
+        return;
+    }
+    let package = replay.root().join("package");
+    fs::create_dir(&package).unwrap();
+    fs::write(package.join("a.txt"), b"alpha").unwrap();
+    check_package(
+        &replay,
+        &package,
+        "sha256-tree-v2:24a2de910c7739b7710600ba1e3e98bb6bf07240a0f2d92ab6a0c10178308419",
+        "sha256-tree-v2:66c2bde26aa3814df448eb3106a19aaa260d145060a99d85c2db2fef059f4ab1",
+    );
+    replay.check_budget("pm digest and verify");
 }
 
 #[test]
 fn recorded_pm_tree_and_pins() {
-    let name = "TestRustPMGoParity";
     let mut replay = Replay::new();
     let Some((library, mut pin)) = replay.pin("pm") else {
         return;
@@ -62,27 +77,18 @@ fn recorded_pm_tree_and_pins() {
         fs::set_permissions(package.join("b/run"), fs::Permissions::from_mode(0o700)).unwrap();
         symlink("../a.txt", package.join("b/link")).unwrap();
     }
-    let file = if cfg!(windows) {
-        "tree-windows.json"
+    let (digest, changed) = if cfg!(windows) {
+        (
+            "sha256-tree-v2:db2c03311e913fc521b3e8a172124bd96e0fb6533a4c9fa8cc4d68c2acbd8847",
+            "sha256-tree-v2:724e2841df7aa6b573d5cc3bbd042d3e8c1e4c0f9cd7116ad97c561f747b8016",
+        )
     } else {
-        "tree-unix.json"
+        (
+            "sha256-tree-v2:d6e83aff772ea1c486e1a8b13cfbac69a00ad500ea9ee6b2ecaa2e657446689d",
+            "sha256-tree-v2:9d023efe3f7d8192ede6917f8fbd48bd7a6b3807f7d4ffbd53cb611afa357adb",
+        )
     };
-    let observations = recording::<Observation>(name, file);
-    for obs in &observations {
-        if obs.state == "changed" {
-            fs::write(package.join("a.txt"), b"changed").unwrap();
-        }
-        let mut command = replay.command();
-        command.args(obs.args.iter().map(|arg| {
-            if arg == "$PACKAGE" {
-                package.as_os_str()
-            } else {
-                arg.as_ref()
-            }
-        }));
-        let stderr = obs.check(name, command);
-        assert_eq!(stderr.is_empty(), obs.exit_code == 0, "{stderr}");
-    }
+    check_package(&replay, &package, digest, changed);
     let bad_digest = replay
         .command()
         .args(["pm", "verify"])
@@ -100,7 +106,6 @@ fn recorded_pm_tree_and_pins() {
             .output()
             .unwrap()
     };
-    let actual_digest = observations.last().unwrap().stderr_contains.last().unwrap();
     let check_digest = || {
         let out = run_digest();
         assert!(
@@ -108,7 +113,7 @@ fn recorded_pm_tree_and_pins() {
             "{}",
             String::from_utf8_lossy(&out.stderr)
         );
-        assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), actual_digest);
+        assert_eq!(out.stdout, format!("{changed}\n").as_bytes());
     };
     let lock = replay.home.join("libs.lock");
     fs::write(&lock, r#"{"abi_major":0,"libraries":[],"pins":{}}"#).unwrap();
@@ -118,10 +123,7 @@ fn recorded_pm_tree_and_pins() {
     assert!(!fail.status.success());
     assert!(String::from_utf8_lossy(&fail.stderr).contains("manifest ABI"));
 
-    let digest = Sha256::digest(fs::read(&library).unwrap())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect::<String>();
+    let digest = sha256_hex(fs::read(&library).unwrap());
     let pinned = replay
         .home
         .join("agentpack-libs/pm/1.2.3")
@@ -131,7 +133,7 @@ fn recorded_pm_tree_and_pins() {
     fs::copy(&library, &pinned).unwrap();
     pin["pins"] = json!({});
     fs::write(&lock, pin.to_string()).unwrap();
-    // The pinned file is a link to the built library.
+    // The adjacent library may be a hard link to the build artifact.
     fs::remove_file(&library).unwrap();
     fs::write(&library, b"changed library").unwrap();
     check_digest();
@@ -139,47 +141,64 @@ fn recorded_pm_tree_and_pins() {
     let fail = run_digest();
     assert!(!fail.status.success());
     assert!(String::from_utf8_lossy(&fail.stderr).contains("SHA-256"));
-    replay.check_budget(name);
+    replay.check_budget("pm tree and library pins");
 }
 
 #[cfg(unix)]
 #[test]
 fn recorded_stage_inventory() {
+    use std::collections::BTreeMap;
     use std::os::unix::fs::{symlink, PermissionsExt};
     use std::time::{Duration, UNIX_EPOCH};
 
-    #[derive(serde::Deserialize)]
-    struct File {
-        text: String,
-        mode: u32,
+    #[derive(serde::Serialize)]
+    struct Entry {
+        kind: &'static str,
+        digest: String,
+        size: usize,
+        mtime: u64,
     }
-    #[derive(serde::Deserialize)]
-    struct Stage {
-        bundle: std::path::PathBuf,
-        inventory: String,
-        drift: String,
-        files: std::collections::BTreeMap<std::path::PathBuf, File>,
-    }
-    let name = "TestRustStageInventoryGoParity";
+
     let replay = Replay::new();
-    let stage: Stage =
-        serde_json::from_slice(&fs::read(super::fixture(name).join("stage.json")).unwrap())
-            .unwrap();
-    let relative = |path: &Path| {
-        assert!(path
-            .components()
-            .all(|part| matches!(part, std::path::Component::Normal(_))));
-    };
-    relative(&stage.bundle);
     let generation = replay.root().join("generation");
-    let bundle = generation.join(stage.bundle);
-    for (name, entry) in stage.files {
-        relative(&name);
-        let destination = bundle.join(name);
-        fs::create_dir_all(destination.parent().unwrap()).unwrap();
-        fs::write(&destination, entry.text).unwrap();
-        fs::set_permissions(destination, fs::Permissions::from_mode(entry.mode)).unwrap();
+    let bundle = generation.join("plugins/agentpack-bundle");
+    let manifest = ".claude-plugin/plugin.json";
+    let skill = "skills/fixture/SKILL.md";
+    let script = "skills/fixture/run<&>.sh";
+    let files = [
+        (
+            manifest,
+            r#"{"name":"agentpack-bundle","version":"1.0.0","description":"Merged pack.lock plugins/skills; optional user settings.json and .claude.json"}"#,
+            0o644,
+            "f",
+        ),
+        (
+            skill,
+            "---\nname: Fixture\ndescription: Tests the record\n---\n\nBody\n",
+            0o644,
+            "f",
+        ),
+        (script, "#!/bin/sh\nexit 0\n", 0o755, "x"),
+    ];
+    let mut entries = BTreeMap::new();
+    for (name, body, mode, kind) in files {
+        let path = bundle.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, body).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+        entries.insert(
+            name,
+            Entry {
+                kind,
+                digest: sha256_hex(body),
+                size: body.len(),
+                mtime: 0,
+            },
+        );
     }
+    let seed = serde_json::to_string(&BTreeMap::from([("claude", entries)]))
+        .unwrap()
+        .replace(script, r"skills/fixture/run\u003c\u0026\u003e.sh");
     let record = generation.join(".staged.json");
     let mtime = regex::Regex::new(r#""mtime":-?[0-9]+"#).unwrap();
     let snapshot = || fs::read_to_string(&record).unwrap();
@@ -196,22 +215,23 @@ fn recorded_stage_inventory() {
             String::from_utf8(out.stderr).unwrap(),
         )
     };
-    fs::write(&record, &stage.inventory).unwrap();
+    fs::write(&record, &seed).unwrap();
     assert_eq!(run("verify"), (0, String::new()));
     let (code, error) = run("write");
     assert_eq!(code, 1);
     assert!(error.contains("File exists"));
-    assert_eq!(snapshot(), stage.inventory);
+    assert_eq!(snapshot(), seed);
     fs::remove_file(&record).unwrap();
     assert_eq!(run("write"), (0, String::new()));
     let expected = snapshot();
+    assert_eq!(mtime.replace_all(&expected, r#""mtime":0"#), seed);
     assert_eq!(
-        mtime.replace_all(&expected, r#""mtime":0"#),
-        stage.inventory
+        fs::metadata(&record).unwrap().permissions().mode() & 0o777,
+        0o644
     );
 
-    let skill = bundle.join("skills/fixture/SKILL.md");
-    let script = bundle.join("skills/fixture/run<&>.sh");
+    let skill = bundle.join(skill);
+    let script = bundle.join(script);
     let times = fs::FileTimes::new().set_modified(UNIX_EPOCH + Duration::from_secs(1_600_000_000));
     let set_time = || fs::File::open(&skill).unwrap().set_times(times).unwrap();
     set_time();
@@ -222,15 +242,17 @@ fn recorded_stage_inventory() {
     edit[offset] = b'Z';
     fs::write(&skill, edit).unwrap();
     set_time();
-    fs::remove_file(script).unwrap();
-    symlink("outside-the-bundle", skill.with_file_name("added.link")).unwrap();
+    fs::remove_file(&script).unwrap();
+    let added = skill.with_file_name("added.link");
+    symlink("outside-the-bundle", &added).unwrap();
     assert_eq!(
         run("verify"),
         (
             1,
-            stage
-                .drift
-                .replace("$GENERATION", generation.to_str().unwrap())
+            format!(
+                "staged tree does not match the last sync\n  added     {}\n  missing   {}\n  modified  {}\n  fix       agentpack sync   (rebuilds staging from the verified cache and reports what it replaced)\n",
+                added.display(), script.display(), skill.display()
+            )
         )
     );
     assert_eq!(snapshot(), expected);
@@ -252,5 +274,5 @@ fn recorded_stage_inventory() {
     assert_eq!(code, 2);
     assert!(error.contains("hard link"));
     assert!(!record.exists());
-    replay.check_budget(name);
+    replay.check_budget("stage inventory");
 }
