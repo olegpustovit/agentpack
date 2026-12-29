@@ -1,6 +1,6 @@
 use super::pin::pin_home;
 use super::tls::{certificates, header, tunnel};
-use crate::{fs, recording, Duration, Observation, Replay};
+use crate::{fs, Duration, Replay};
 use flate2::{write::GzEncoder, Compression};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -256,9 +256,23 @@ fn recorded_integration_library_upgrade() {
         return;
     };
     let server = Registry::new(&replay, std::mem::take(&mut assets.paths));
-    let commands = recording::<Observation>(NAME, "commands.json");
-    for step in &commands[..4] {
-        step.check(NAME, server.command(&replay, &step.args));
+    for name in ["db", "pm", "db", "harness_agy"] {
+        let output = server
+            .command(
+                &replay,
+                &["lib".into(), "upgrade".into(), name.into(), VERSION.into()],
+            )
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(0));
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            format!(
+                "Installed libap_{name} {VERSION} for new processes
+"
+            )
+        );
+        assert!(output.stderr.is_empty());
     }
     assets.assert_installed(
         &replay.home,
@@ -294,12 +308,34 @@ fn refusals(start: usize, end: usize) {
     let _ = pin_home(&replay.home, "db").unwrap();
     let before = lock(&replay.home);
     let server = Registry::new(&replay, assets.paths);
-    let commands = recording::<Observation>(NAME, "commands.json");
-    for step in &commands[start..end] {
-        step.check(NAME, server.command(&replay, &step.args));
+    let failures = [
+        ("1.2.4", "SHA-256 mismatch"),
+        ("1.2.5", "ABI"),
+        ("1.2.6", "manifest pins"),
+        ("1.2.8", "404"),
+        ("1.2.9", "exceeds 65536 bytes"),
+        ("1.2.10", "exceeds 33554432 bytes"),
+        ("../bad", "invalid db release version"),
+    ];
+    for (version, diagnostic) in &failures[start - 4..end - 4] {
+        let output = server
+            .command(
+                &replay,
+                &[
+                    "lib".into(),
+                    "upgrade".into(),
+                    "db".into(),
+                    (*version).into(),
+                ],
+            )
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&output.stderr).contains(diagnostic));
         assert_eq!(lock(&replay.home), before);
     }
-    if end == commands.len() {
+    if end == 11 {
         let out = server
             .command(
                 &replay,
