@@ -1,9 +1,0 @@
-[
-  {
-    "args": [
-      "state-selfcheck"
-    ],
-    "exit_code": 0,
-    "stdout": "ok\n"
-  }
-]

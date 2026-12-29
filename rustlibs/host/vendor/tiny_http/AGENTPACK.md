@@ -11,8 +11,8 @@ The gateway passes its route table's socket-capture predicate to
 finish, keeping its read half open so the gateway can peek for disconnect
 without consuming request bytes. Watched responses send `Connection: close`
 because the watcher closes the socket on exit. On EOF the gateway cancels
-its upstream HTTP client or wakes its local stream. `TestRustEventsGoParity` checks that
-closing the browser stream closes the idle worker request.
+its upstream HTTP client or wakes its local stream. Autocode’s gateway stream tests check that closing the browser stream
+closes the idle worker request.
 Run the duplex regression with `cargo t -p ap-host split_upgrade` in rustlibs.
 
 Source from the crates.io release of tiny_http 0.12.0
