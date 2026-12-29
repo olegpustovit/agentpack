@@ -1,24 +1,14 @@
-use super::{pin::pin_home, recording, Replay};
-use serde::Deserialize;
-use serde_json::Value;
+use super::{Replay, pin::pin_home};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
     path::{Path, PathBuf},
 };
 
-const NAME: &str = "TestRustLaunchGoParity";
+const LAUNCH_ARGS: [&str; 3] = ["fixture arg \", quoted", "", "résumé"];
 const SKILL: &str =
     "---\nname: Fixture\ndescription: Tests Windows staging\n---\nTest the staged fixture.\n";
-
-#[derive(Deserialize)]
-struct Launch {
-    args: Vec<String>,
-    warm: bool,
-    root: bool,
-    skills: Vec<String>,
-    exit: i32,
-}
 
 fn current(stage: &Path, project: &Path) -> PathBuf {
     let project_hash = Sha256::digest(project.as_os_str().as_encoded_bytes());
@@ -59,9 +49,6 @@ fn recorded_integration_windows_launches() {
         ("omp", "OMP_PATH"),
         ("opencode", "OPENCODE_PATH"),
     ] {
-        let want = recording::<Launch>(NAME, &format!("windows/{target}/launch.json"))
-            .pop()
-            .unwrap();
         let replay = Replay::new();
         if pin_home(&replay.home, "pm").is_none()
             || pin_home(&replay.home, &format!("harness_{target}")).is_none()
@@ -111,7 +98,7 @@ fn recorded_integration_windows_launches() {
             child
         };
         let launch = || {
-            let out = child().args(&want.args).output().unwrap();
+            let out = child().args(LAUNCH_ARGS).output().unwrap();
             assert!(
                 out.status.success(),
                 "{target}: {}",
@@ -119,49 +106,46 @@ fn recorded_integration_windows_launches() {
             );
             let stdout = std::str::from_utf8(&out.stdout).unwrap();
             let argv: Vec<_> = stdout.strip_suffix('\0').unwrap().split('\0').collect();
-            assert!(argv.len() > want.args.len(), "{target}: {argv:?}");
+            assert!(argv.len() > LAUNCH_ARGS.len(), "{target}: {argv:?}");
             assert!(
                 argv[0].eq_ignore_ascii_case(project.to_str().unwrap()),
                 "{target}: {argv:?}"
             );
-            assert_eq!(argv[argv.len() - want.args.len()..], want.args, "{target}");
+            assert_eq!(
+                argv[argv.len() - LAUNCH_ARGS.len()..],
+                LAUNCH_ARGS,
+                "{target}"
+            );
             current(&stage, &project)
         };
         let cold = launch();
         let warm = launch();
-        assert_eq!(cold == warm, want.warm, "{target} warm generation");
+        assert_eq!(cold, warm, "{target} warm generation");
         let record: Value =
             serde_json::from_slice(&fs::read(warm.join(".staged.json")).unwrap()).unwrap();
-        assert_eq!(
-            record.get(target).is_some(),
-            want.root,
-            "{target} stage root"
-        );
-        let skills: Vec<_> = record[target]
+        let skills: Vec<_> = record
+            .get(target)
+            .unwrap_or_else(|| panic!("missing {target} stage root"))
             .as_object()
             .unwrap()
             .keys()
             .filter(|path| path.ends_with("/fixture/SKILL.md"))
-            .cloned()
+            .map(String::as_str)
             .collect();
-        assert_eq!(skills, want.skills, "{target} staged fixture skill");
+        if target == "claude" {
+            assert_eq!(skills, ["skills/fixture/SKILL.md"]);
+        } else {
+            assert!(skills.is_empty(), "{target}: {skills:?}");
+        }
         let exit = child().arg("--fixture-exit-37").output().unwrap();
         assert_eq!(
             exit.status.code(),
-            Some(want.exit),
+            Some(37),
             "{target}: {}",
             String::from_utf8_lossy(&exit.stderr)
         );
-        replay.check_budget(NAME);
+        replay.check_budget(target);
     }
-}
-
-#[derive(Deserialize)]
-struct SyncReceipt {
-    lock: String,
-    skill: String,
-    execute: bool,
-    drift: bool,
 }
 
 #[test]
@@ -178,9 +162,6 @@ fn recorded_integration_windows_frozen_sync() {
         }
     }
     let temp = short_temp();
-    let want = recording::<SyncReceipt>("TestRustFrozenSyncGoParity", "windows/sync.json")
-        .pop()
-        .unwrap();
     let source = replay.root().join("source");
     fs::create_dir_all(source.join("bin")).unwrap();
     let project = replay.root().join("project");
@@ -196,9 +177,24 @@ fn recorded_integration_windows_frozen_sync() {
     fs::write(&executable, b"@echo fixture\n").unwrap();
     crate::platform::staging::set_executable(&executable, true).unwrap();
     let source = crate::platform::staging::without_verbatim(source.canonicalize().unwrap());
-    let lock = want.lock.replace(
-        "$SOURCE_URL",
-        url::Url::from_file_path(source).unwrap().as_str(),
+    let url = url::Url::from_file_path(source).unwrap();
+    let lock = format!(
+        "lockfile_version = 3
+
+[meta]
+name = 'fixture'
+version = '0.0.1'
+
+[[packages]]
+module = 'local/fixture'
+kind = 'skill'
+url = '{url}'
+owner = 'path'
+repo = 'fixture'
+commit = '5d4cf8074c3afbdb8e2a70321fac1387e70e2170'
+cache_key = '97132dd6e5046b8f910a3837fae92d52a02735bd75ef30e275d0d6de94cf54d0'
+content_hash = 'sha256-tree-v2:0a2f072a290f4500e6f3c050ce8730b85ac927eb105f384c65c246e0870658dd'
+"
     );
     fs::write(project.join("pack.lock"), &lock).unwrap();
     let run = |args: &[&str]| {
@@ -226,12 +222,11 @@ fn recorded_integration_windows_frozen_sync() {
     let skill = generation.join("plugins/agentpack-bundle/skills/fixture");
     assert_eq!(
         fs::read_to_string(skill.join("SKILL.md")).unwrap(),
-        want.skill
+        SKILL.replace("\n---\n", "\n---\n\n")
     );
-    assert_eq!(
-        crate::platform::staging::executable(&skill.join("bin/fixture.cmd")).unwrap(),
-        want.execute
-    );
+    let staged_executable = skill.join("bin/fixture.cmd");
+    assert!(crate::platform::staging::executable(&staged_executable).unwrap());
+    assert_eq!(fs::read(staged_executable).unwrap(), b"@echo fixture\n");
     let path = project.join("pack.lock");
     assert_eq!(fs::read_to_string(&path).unwrap(), lock);
     fs::create_dir(project.join("source")).unwrap();
@@ -246,10 +241,12 @@ fn recorded_integration_windows_frozen_sync() {
     let rebuilt = fs::read_to_string(&path).unwrap();
     let rebuilt: serde_json::Value = toml_edit::de::from_str(&rebuilt).unwrap();
     assert_eq!(rebuilt["packages"][0]["module"], "fixture");
-    assert!(rebuilt["packages"][0]["content_hash"]
-        .as_str()
-        .unwrap()
-        .starts_with("sha256-tree-v2:"));
+    assert!(
+        rebuilt["packages"][0]["content_hash"]
+            .as_str()
+            .unwrap()
+            .starts_with("sha256-tree-v2:")
+    );
     assert_eq!(current(&stage, &project), generation);
     fs::write(skill.join("SKILL.md"), "modified fixture\n").unwrap();
     let output = replay
@@ -260,19 +257,16 @@ fn recorded_integration_windows_frozen_sync() {
         .args(["sync", "--verify-only"])
         .output()
         .unwrap();
-    let detected = !output.status.success()
-        && String::from_utf8_lossy(&output.stderr)
-            .contains("staged tree does not match the last sync");
-    assert_eq!(
-        detected,
-        want.drift,
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    assert!(
+        stderr.contains("staged tree does not match the last sync"),
+        "{stderr}"
     );
     replay.check_budget("TestRustFrozenSyncGoParity");
 }
 
-fn replay_windows_process(name: &str, path: &str, mode: &str, extra: &[&str], libraries: &[&str]) {
+fn replay_windows_interrupt(event: &str, control: u32, exit: u32) {
     let Some(shim) = std::env::var_os("AGENTPACK_RUST_WINDOWS_LAUNCH_SHIM") else {
         assert!(
             std::env::var_os("AGENTPACK_REQUIRE_PARITY_REPLAY").is_none(),
@@ -281,7 +275,7 @@ fn replay_windows_process(name: &str, path: &str, mode: &str, extra: &[&str], li
         return;
     };
     let mut replay = Replay::new();
-    for library in libraries {
+    for library in ["pm", "harness_opencode"] {
         if replay.pin(library).is_none() {
             return;
         }
@@ -302,40 +296,29 @@ fn replay_windows_process(name: &str, path: &str, mode: &str, extra: &[&str], li
     let output = command
         .current_dir(&project)
         .env("OPENCODE_PATH", &shim)
-        .arg(mode)
+        .arg("--fixture-console")
         .arg(host.get_program())
-        .args(extra)
+        .arg(control.to_string())
         .output()
         .unwrap();
     assert!(
         output.status.success(),
-        "{path}: {}",
+        "{event}: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let expected = recording::<Value>(name, path).pop().unwrap();
     assert_eq!(
         serde_json::from_slice::<Value>(&output.stdout).unwrap(),
-        expected
+        json!({"control": control, "exit": exit})
     );
-    replay.check_budget(path);
-}
-
-fn replay_windows_interrupt(event: &str, code: &str) {
-    replay_windows_process(
-        NAME,
-        &format!("windows/{event}/process.json"),
-        "--fixture-console",
-        &[code],
-        &["pm", "harness_opencode"],
-    );
+    replay.check_budget(event);
 }
 
 #[test]
 fn recorded_integration_windows_ctrl_c() {
-    replay_windows_interrupt("ctrl-c", "0");
+    replay_windows_interrupt("ctrl-c", 0, 40);
 }
 
 #[test]
 fn recorded_integration_windows_ctrl_break() {
-    replay_windows_interrupt("ctrl-break", "1");
+    replay_windows_interrupt("ctrl-break", 1, 41);
 }
