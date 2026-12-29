@@ -39,20 +39,30 @@ struct Selection {
     // Absent higher-priority manifests count too: the first upgrade overrides the bundle.
     manifests: Vec<(PathBuf, Option<Stamp>)>,
     sha256: String,
+    version: String,
 }
 
 /// Selected jcode digest for idle host refresh. Hold shared turn admission across
 /// this lookup and load_pinned, which still verifies the actual library bytes.
 pub fn jcode_pin_sha256() -> Result<String, String> {
-    static LAST: Mutex<Option<Selection>> = Mutex::new(None);
-    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
-    digest(&mut last, agentpack_home(), crate::install_roots)
+    lookup(|selection| &selection.sha256)
 }
 
-fn digest(
+pub fn jcode_pin_version() -> Result<String, String> {
+    lookup(|selection| &selection.version)
+}
+
+fn lookup(field: impl FnOnce(&Selection) -> &String) -> Result<String, String> {
+    static LAST: Mutex<Option<Selection>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    selected(&mut last, agentpack_home(), crate::install_roots, field)
+}
+
+fn selected(
     last: &mut Option<Selection>,
     home: Option<PathBuf>,
     roots: impl FnOnce() -> io::Result<Vec<PathBuf>>,
+    field: impl FnOnce(&Selection) -> &String,
 ) -> Result<String, String> {
     if let Some(cached) = last {
         if cached.home == home
@@ -61,7 +71,7 @@ fn digest(
                 .iter()
                 .all(|(path, old)| stamp(path).is_ok_and(|current| current == *old))
         {
-            return Ok(cached.sha256.clone());
+            return Ok(field(cached).clone());
         }
     }
     let mut manifests = Vec::new();
@@ -74,12 +84,15 @@ fn digest(
         manifests.push((path.to_owned(), before));
         result
     })?;
-    *last = stable.then(|| Selection {
+    let selection = Selection {
         home,
         manifests,
-        sha256: pin.sha256.clone(),
-    });
-    Ok(pin.sha256)
+        sha256: pin.sha256,
+        version: pin.version,
+    };
+    let result = field(&selection).clone();
+    *last = stable.then_some(selection);
+    Ok(result)
 }
 
 #[test]
@@ -90,35 +103,71 @@ fn refreshes_the_selected_digest_on_upgrade_and_rollback() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path();
     let target = release_target(std::env::consts::OS, std::env::consts::ARCH);
-    let manifest = |hash: &str| {
+    let manifest = |hash: &str, version: &str| {
         json!({"abi_major":1, "libraries":[{
-            "name":JCODE, "version":"1.0.0", "sha256":{&target:hash.repeat(64)}
+            "name":JCODE, "version":version, "sha256":{&target:hash.repeat(64)}
         }]})
     };
     let lock = home.join(LIBRARY_LOCK);
-    let publish = |hash: &str| {
+    let publish = |hash: &str, version: &str| {
         let pending = tempfile::NamedTempFile::new_in(home).unwrap();
-        serde_json::to_writer(&pending, &json!({"pins":{JCODE:manifest(hash)}})).unwrap();
+        serde_json::to_writer(&pending, &json!({"pins":{JCODE:manifest(hash, version)}})).unwrap();
         pending.persist(&lock).unwrap();
     };
     let mut last = None;
     let mut lookup = || {
-        digest(&mut last, Some(home.to_owned()), || {
-            Ok(vec![home.to_owned()])
-        })
+        let digest = selected(
+            &mut last,
+            Some(home.to_owned()),
+            || Ok(vec![home.to_owned()]),
+            |s| &s.sha256,
+        );
+        let version = selected(
+            &mut last,
+            Some(home.to_owned()),
+            || panic!("cache miss"),
+            |s| &s.version,
+        );
+        (digest, version)
     };
-    fs::write(home.join(PRODUCT_MANIFEST), manifest("a").to_string()).unwrap();
-    assert_eq!(lookup().unwrap(), "a".repeat(64));
-    publish("b");
-    assert_eq!(lookup().unwrap(), "b".repeat(64));
-    publish("c");
-    assert_eq!(lookup().unwrap(), "c".repeat(64));
+    fs::write(
+        home.join(PRODUCT_MANIFEST),
+        manifest("a", "0.1.1").to_string(),
+    )
+    .unwrap();
+    let (digest, version) = lookup();
+    assert_eq!(digest.unwrap(), "a".repeat(64));
+    assert_eq!(version.unwrap(), "0.1.1");
+    publish("b", "0.1.2");
+    let (digest, version) = lookup();
+    assert_eq!(digest.unwrap(), "b".repeat(64));
+    assert_eq!(version.unwrap(), "0.1.2");
+    publish("c", "0.1.3");
+    let (digest, version) = lookup();
+    assert_eq!(digest.unwrap(), "c".repeat(64));
+    assert_eq!(version.unwrap(), "0.1.3");
     fs::write(&lock, "{").unwrap();
-    assert!(lookup().is_err());
+    drop(lookup);
+    assert!(selected(
+        &mut last,
+        Some(home.to_owned()),
+        || Ok(vec![home.to_owned()]),
+        |s| &s.sha256
+    )
+    .is_err());
     fs::remove_file(lock).unwrap();
-    assert_eq!(lookup().unwrap(), "a".repeat(64));
-    assert_eq!(
-        digest(&mut last, Some(home.to_owned()), || panic!("cache miss")).unwrap(),
-        "a".repeat(64)
+    let digest = selected(
+        &mut last,
+        Some(home.to_owned()),
+        || Ok(vec![home.to_owned()]),
+        |s| &s.sha256,
     );
+    let version = selected(
+        &mut last,
+        Some(home.to_owned()),
+        || panic!("cache miss"),
+        |s| &s.version,
+    );
+    assert_eq!(digest.unwrap(), "a".repeat(64));
+    assert_eq!(version.unwrap(), "0.1.1");
 }

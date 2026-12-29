@@ -2,7 +2,7 @@ pub mod upgrade;
 #[cfg(feature = "autocode")]
 mod jcode_pin;
 #[cfg(feature = "autocode")]
-pub use jcode_pin::jcode_pin_sha256;
+pub use jcode_pin::{jcode_pin_sha256, jcode_pin_version};
 
 mod db_borrowed;
 
