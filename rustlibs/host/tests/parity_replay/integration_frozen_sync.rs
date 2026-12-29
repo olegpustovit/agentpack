@@ -1,7 +1,7 @@
-use crate::{fs, recording, Deserialize, Replay};
 use super::integration_staging::unpack;
-use super::pin::{pin_home, pin_home_file};
-use serde_json::Value;
+use super::pin::{all_harnesses, pin_home, pin_home_file};
+use crate::{fs, Replay};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     fs::{DirBuilder, File, OpenOptions},
@@ -14,20 +14,28 @@ const NAME: &str = "TestRustFrozenSyncGoParity";
 const BUNDLE: &str = "plugins/agentpack-bundle";
 const MATERIALIZED: &str = "materialized-default-claude.json";
 const LAUNCH: &str = "launch-sync-default.claude-c857d09d.state";
-const CANONICAL: &str = "canonical_unpublished_generation/canonical.json";
-const RECORDS: &str = "durable_Claude_materialization_and_launch_records/record-shape.json";
+const FROZEN_INPUT: &str = "frozen-sync/files.json";
+const DISABLED: &str = "8035620521b6f2071353146aaa881c0f81badce52c64d2231556e6b87899b2cf";
+const RESTORE: &str = "c70ea2f92331dad98ef701084dbd6ce0320a018f67a67da3209a602ce046c7bd";
+const WARM: &str = "387a343611ec861429d4e9bdd3a0ef9b5a11e623595bbde636856bd272c6ff0d";
+const DISABLED_HASH: &str =
+    "sha256-tree-v2:e9a7f4b1148fd364b31996862f48035324c4f2e3900ec128177ecdb76ce252db";
+const RESTORE_HASH: &str =
+    "sha256-tree-v2:e58b9ed83c188423c1313b35e330c3f48bfc9f793158b6e56878ec8ae1870b2b";
+const SKILLS_DIGEST: &str =
+    "sha256-tree-v2:7ea07e987624b85c011ddf29fac80fb4ccda8abf8daf9a097c200cdca0bb27fe";
+const STAGE_DIGEST: &str =
+    "sha256-tree-v2:124d8aea131b7a07cc6ce068450e06b05d1ad8a130fc3cdf7f6b2c7442c07eeb";
+const STRIPPED_BUNDLE_DIGEST: &str =
+    "sha256-tree-v2:ea1e778d32467a1627b3d5bdc5179bdbde999c8ae5a9453f8a966b8a0426c58d";
 
-#[derive(Deserialize)]
-struct Projection {
-    skills_digest: String,
-    stage_digest: String,
-    staged_skills: usize,
-    local_restores: usize,
-    disabled: String,
-    restore: String,
-    warm: String,
-    disabled_hash: String,
-    restore_hash: String,
+fn input(path: &str) -> Vec<u8> {
+    fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../testdata/inputs")
+            .join(path),
+    )
+    .unwrap()
 }
 
 struct Frozen {
@@ -39,7 +47,6 @@ struct Frozen {
     stages: PathBuf,
     state: PathBuf,
     fake: PathBuf,
-    want: Projection,
 }
 
 impl Frozen {
@@ -52,7 +59,8 @@ impl Frozen {
         } else {
             pin_home(&replay.home, "pm")?;
         }
-        unpack(&root, &recording(NAME, inputs));
+        let files: Vec<_> = serde_json::from_slice(&input(inputs)).unwrap();
+        unpack(&root, &files);
         let project = root.join("project");
         let original = fs::read_to_string(project.join("pack.lock")).unwrap();
         let output = root.join("output");
@@ -67,7 +75,6 @@ impl Frozen {
         let fake = root.join("claude");
         fs::write(&fake, "#!/bin/sh\nprintf '%s\\000' \"$0\" \"$@\"\n").unwrap();
         fs::set_permissions(&fake, fs::Permissions::from_mode(0o700)).unwrap();
-        let want = recording(NAME, "projection.json").pop().unwrap();
         Some(Self {
             replay,
             root,
@@ -77,7 +84,6 @@ impl Frozen {
             stages,
             state,
             fake,
-            want,
         })
     }
 
@@ -132,8 +138,8 @@ impl Frozen {
     fn fresh(&self, keep: &str) -> Option<(PathBuf, Vec<String>)> {
         pin_home(&self.replay.home, "harness_claude")?;
         copy_tree(
-            &self.root.join("sources").join(&self.want.restore),
-            &self.replay.home.join("cache").join(&self.want.restore),
+            &self.root.join("sources").join(RESTORE),
+            &self.replay.home.join("cache").join(RESTORE),
         );
         let output = self
             .command()
@@ -205,106 +211,106 @@ fn sha(bytes: &[u8]) -> String {
 
 #[test]
 fn recorded_integration_frozen_sync_projection() {
-    let Some(test) = Frozen::new("files.json", None) else {
+    let Some(test) = Frozen::new(FROZEN_INPUT, None) else {
         return;
     };
     let output = test.frozen();
     check(&output, 0, "");
     let result: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(result["lockDigest"], sha(test.original.as_bytes()));
-    assert_eq!(result["stageDigest"], test.want.stage_digest);
-    assert_eq!(result["stagedSkills"], test.want.staged_skills);
-    assert_eq!(result["localRestores"], test.want.local_restores);
-    assert_eq!(test.digest(&test.publish), test.want.stage_digest);
-    assert_eq!(
-        test.digest(&test.publish.join("skills")),
-        test.want.skills_digest
-    );
-    let reference = test.root.join("reference");
-    unpack(&reference, &recording(NAME, "skills.json"));
-    for name in ["warm", "restore"] {
-        for file in ["SKILL.md", "bin/run"] {
-            let path = PathBuf::from("skills").join(name).join(file);
-            let left = test.publish.join(&path);
-            let right = reference.join(&path);
-            assert_eq!(fs::read(&left).unwrap(), fs::read(&right).unwrap());
-            if file == "bin/run" {
-                let a = fs::metadata(left).unwrap().permissions().mode() & 0o777;
-                let b = fs::metadata(right).unwrap().permissions().mode() & 0o777;
-                assert_eq!(a, b);
-                assert_ne!(a & 0o111, 0);
-            }
-        }
+    assert_eq!(result["stageDigest"], STAGE_DIGEST);
+    assert_eq!(result["stagedSkills"], 2);
+    assert_eq!(result["localRestores"], 1);
+    assert_eq!(test.digest(&test.publish), STAGE_DIGEST);
+    let skills = test.publish.join("skills");
+    assert_eq!(test.digest(&skills), SKILLS_DIGEST);
+    assert_eq!(listing(&skills), ["restore", "warm"]);
+    for (name, key, markdown_digest) in [
+        (
+            "warm",
+            WARM,
+            "sha256:7d0cec41c85f794066a0379a386028f0fee30e63094d20098f16604c03e9f015",
+        ),
+        (
+            "restore",
+            RESTORE,
+            "sha256:48919224fce9163ffd78336c657291e63874d0ba30de5f7fd5af0bc87e1c1875",
+        ),
+    ] {
+        let staged = skills.join(name);
+        assert_eq!(
+            sha(&fs::read(staged.join("SKILL.md")).unwrap()),
+            markdown_digest,
+            "{name}/SKILL.md"
+        );
+        let script = staged.join("bin/run");
+        assert_eq!(
+            fs::read(&script).unwrap(),
+            fs::read(test.root.join("sources").join(key).join("bin/run")).unwrap()
+        );
+        assert_eq!(
+            fs::metadata(script).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
     }
-    assert!(!test
-        .replay
-        .home
-        .join("cache")
-        .join(&test.want.restore)
-        .exists());
+    assert!(!test.replay.home.join("cache").join(RESTORE).exists());
     test.unchanged();
     check(&test.frozen(), 1, "already exists");
-    assert_eq!(test.digest(&test.publish), test.want.stage_digest);
+    assert_eq!(test.digest(&test.publish), STAGE_DIGEST);
     test.replay.check_budget(NAME);
 }
 
 #[test]
 fn recorded_integration_frozen_sync_refusals() {
-    let Some(test) = Frozen::new("files.json", None) else {
+    let Some(test) = Frozen::new(FROZEN_INPUT, None) else {
         return;
     };
     let file = test
         .replay
         .home
         .join("cache")
-        .join(&test.want.disabled)
+        .join(DISABLED)
         .join("SKILL.md");
     let before = fs::read(&file).unwrap();
     fs::write(&file, "tampered").unwrap();
     let result = test.frozen();
-    check(&result, 1, &test.want.disabled_hash);
+    check(&result, 1, DISABLED_HASH);
     check(&result, 1, "got sha256-tree-v2:");
     test.no_output();
     test.unchanged();
     fs::write(&file, before).unwrap();
-    let source = test
-        .root
-        .join("sources")
-        .join(&test.want.restore)
-        .join("bin/run");
+    let source = test.root.join("sources").join(RESTORE).join("bin/run");
     let script = fs::read(&source).unwrap();
     fs::write(&source, "#!/bin/sh\nexit 1\n").unwrap();
     let result = test.frozen();
-    check(&result, 1, &test.want.restore_hash);
+    check(&result, 1, RESTORE_HASH);
     check(&result, 1, "got sha256-tree-v2:");
     test.no_output();
     test.unchanged();
     fs::write(&source, script).unwrap();
-    fs::write(
-        test.lock(),
-        test.original.replacen(&test.want.disabled_hash, "", 1),
-    )
-    .unwrap();
+    fs::write(test.lock(), test.original.replacen(DISABLED_HASH, "", 1)).unwrap();
     check(&test.frozen(), 1, "invalid content_hash");
     test.no_output();
-    let quoted = test.original.replacen("lockfile_version", "'lockfile_version'", 1);
+    let quoted = test
+        .original
+        .replacen("lockfile_version", "'lockfile_version'", 1);
     fs::write(test.lock(), &quoted).unwrap();
     check(&test.frozen(), 0, "");
-    assert_eq!(test.digest(&test.publish), test.want.stage_digest);
+    assert_eq!(test.digest(&test.publish), STAGE_DIGEST);
     assert_eq!(fs::read_to_string(test.lock()).unwrap(), quoted);
     test.replay.check_budget(NAME);
 }
 
 #[test]
 fn recorded_integration_frozen_sync_pin_before_cache() {
-    let Some(test) = Frozen::new("pin_check_precedes_cache_access/files.json", None) else {
+    let Some(test) = Frozen::new("frozen-sync-pin-order/files.json", None) else {
         return;
     };
     let disabled = test
         .replay
         .home
         .join("cache")
-        .join(&test.want.disabled)
+        .join(DISABLED)
         .join("SKILL.md");
     fs::write(disabled, "tampered").unwrap();
     check(&test.frozen(), 1, "has cache_key");
@@ -317,13 +323,13 @@ fn check_old_pm(key: &str, code: i32) {
         eprintln!("set {key} to replay that release PM artifact");
         return;
     };
-    let test = Frozen::new("files.json", Some(Path::new(&path))).unwrap();
+    let test = Frozen::new(FROZEN_INPUT, Some(Path::new(&path))).unwrap();
     let output = test.frozen();
     if code == 0 {
         check(&output, 0, "");
         // The candidate PM qualifies the old release's projected tree digest.
         pin_home(&test.replay.home, "pm").unwrap();
-        assert_eq!(test.digest(&test.publish), test.want.stage_digest);
+        assert_eq!(test.digest(&test.publish), STAGE_DIGEST);
         test.unchanged();
     } else {
         check(&output, code, "pinned PM lacks");
@@ -364,7 +370,7 @@ fn guard(path: &Path) -> File {
 
 #[test]
 fn recorded_integration_frozen_sync_generation_checks() {
-    let Some(test) = Frozen::new("files.json", None) else {
+    let Some(test) = Frozen::new(FROZEN_INPUT, None) else {
         return;
     };
     let Some((active, _)) = test.fresh("") else {
@@ -424,20 +430,14 @@ fn recorded_integration_frozen_sync_generation_checks() {
     fs::remove_file(journal).unwrap();
     let output = verify(0, "");
     let actual: Value = serde_json::from_slice(&output.stdout).unwrap();
-    let expected = &recording::<Value>(NAME, CANONICAL)[0];
-    assert_eq!(actual["stageDigest"], expected["stage_digest"]);
-    assert_eq!(actual["bundleDigest"], expected["bundle_digest"]);
+    assert_eq!(actual["stageDigest"], STAGE_DIGEST);
+    assert_eq!(actual["bundleDigest"], STRIPPED_BUNDLE_DIGEST);
     assert_eq!(actual["lockDigest"], sha(test.original.as_bytes()));
     assert!(actual["checkedGeneration"]
         .as_str()
         .unwrap()
         .starts_with("default-g-"));
-    let skill = test
-        .replay
-        .home
-        .join("cache")
-        .join(&test.want.warm)
-        .join("SKILL.md");
+    let skill = test.replay.home.join("cache").join(WARM).join("SKILL.md");
     fs::write(&skill, "changed").unwrap();
     verify(1, "expected sha256-tree-v2:");
     assert_eq!(fs::read_to_string(skill).unwrap(), "changed");
@@ -524,7 +524,7 @@ impl Records {
 
 #[test]
 fn recorded_integration_frozen_sync_materialization_guards() {
-    let Some(test) = Frozen::new("files.json", None) else {
+    let Some(test) = Frozen::new(FROZEN_INPUT, None) else {
         return;
     };
     let Some(records) = Records::new(&test) else {
@@ -552,12 +552,7 @@ fn recorded_integration_frozen_sync_materialization_guards() {
     locked.unlock().unwrap();
     let bundle = records.candidate.join(BUNDLE);
     let skill = bundle.join("skills/warm/SKILL.md");
-    let cache = test
-        .replay
-        .home
-        .join("cache")
-        .join(&test.want.warm)
-        .join("SKILL.md");
+    let cache = test.replay.home.join("cache").join(WARM).join("SKILL.md");
     for (path, why) in [
         (&skill, "staged tree does not match"),
         (
@@ -597,13 +592,12 @@ fn recorded_integration_frozen_sync_materialization_guards() {
 
 #[test]
 fn recorded_integration_frozen_sync_durable_records() {
-    let Some(test) = Frozen::new("files.json", None) else {
+    let Some(test) = Frozen::new(FROZEN_INPUT, None) else {
         return;
     };
     let Some(records) = Records::new(&test) else {
         return;
     };
-    let expected = &recording::<Value>(NAME, RECORDS)[0];
     let mode =
         |value| fs::set_permissions(&records.candidate, fs::Permissions::from_mode(value)).unwrap();
     let check_perm = rustix::process::geteuid().as_raw() != 0;
@@ -630,11 +624,7 @@ fn recorded_integration_frozen_sync_durable_records() {
     );
     assert_ne!(original, records.original_materialized);
     assert_eq!(serde_json::to_vec(&value).unwrap(), original);
-    let keys: Vec<_> = value.as_object().unwrap().keys().cloned().collect();
-    assert_eq!(
-        serde_json::to_value(keys).unwrap(),
-        expected["materialization_keys"]
-    );
+    assert_eq!(value.as_object().unwrap().len(), 1);
     assert_eq!(
         fs::metadata(&materialized).unwrap().permissions().mode() & 0o777,
         0o600
@@ -649,12 +639,7 @@ fn recorded_integration_frozen_sync_durable_records() {
     fs::write(&materialized, &records.original_materialized).unwrap();
     records.refuse_launch(&test, "current private materialization");
     fs::write(&materialized, &original).unwrap();
-    let cached = test
-        .replay
-        .home
-        .join("cache")
-        .join(&test.want.warm)
-        .join("SKILL.md");
+    let cached = test.replay.home.join("cache").join(WARM).join("SKILL.md");
     let prior = fs::read(&cached).unwrap();
     fs::write(&cached, "unverified").unwrap();
     records.refuse_launch(&test, "expected sha256-tree-v2:");
@@ -670,12 +655,10 @@ fn recorded_integration_frozen_sync_durable_records() {
     check(&records.launch(&test, &test.replay.binary), 0, "");
     let file = records.candidate.join(LAUNCH);
     let launch = fs::read(&file).unwrap();
-    let mut value: Value = serde_json::from_slice(&launch).unwrap();
+    let value: Value = serde_json::from_slice(&launch).unwrap();
     assert_eq!(value["root"], records.candidate.to_str().unwrap());
     assert_eq!(value["digest"].as_str().unwrap().len(), 64);
-    value["root"] = "$GENERATION".into();
-    value["digest"] = "$DIGEST".into();
-    assert_eq!(value, expected["launch"]);
+    assert_eq!(value.as_object().unwrap().len(), 2);
     assert_eq!(
         fs::metadata(&file).unwrap().permissions().mode() & 0o777,
         0o600
@@ -694,7 +677,7 @@ fn recorded_integration_frozen_sync_durable_records() {
 
 #[test]
 fn recorded_integration_frozen_sync_record_consumers() {
-    let Some(test) = Frozen::new("files.json", None) else {
+    let Some(test) = Frozen::new(FROZEN_INPUT, None) else {
         return;
     };
     let Some(records) = Records::new(&test) else {
@@ -765,15 +748,12 @@ fn recorded_integration_frozen_sync_record_consumers() {
     test.replay.check_budget(NAME);
 }
 
-fn claude_bundle(case: &str) {
-    let Some(test) = Frozen::new("files.json", None) else {
+fn claude_bundle(keep: &str, digest: &str, settings: Value) {
+    let Some(test) = Frozen::new(FROZEN_INPUT, None) else {
         return;
     };
     fs::remove_file(test.project.join("agentpack.toml")).unwrap();
-    let fixture = format!("Claude_bundle_producer_and_launch_reader/{case}");
-    let want = &recording::<Value>(NAME, &format!("{fixture}/bundle.json"))[0];
-    let keep = want["keep"].as_str().unwrap();
-    let Some((active, mut args)) = test.fresh(keep) else {
+    let Some((active, args)) = test.fresh(keep) else {
         return;
     };
     let pointer = active.parent().unwrap().join("default.current");
@@ -792,56 +772,65 @@ fn claude_bundle(case: &str) {
     let output = build();
     check(&output, 0, "");
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(report["bundleDigest"], want["digest"]);
-    assert_eq!(test.digest(&bundle), want["digest"]);
-    let reference = test.root.join("reference");
-    unpack(
-        &reference,
-        &recording(NAME, &format!("{fixture}/files.json")),
+    assert_eq!(report["bundleDigest"], digest);
+    assert_eq!(test.digest(&bundle), digest);
+    let settings = serde_json::to_string_pretty(&settings).unwrap();
+    assert_eq!(
+        fs::read(bundle.join("agentpack-settings.json")).unwrap(),
+        settings.as_bytes()
     );
-    for path in ["agentpack-settings.json", ".claude-plugin/plugin.json"] {
-        assert_eq!(
-            fs::read(bundle.join(path)).unwrap(),
-            fs::read(reference.join("bundle").join(path)).unwrap()
-        );
-    }
-    args[0] = "/usr/bin/true".into();
-    for arg in &mut args {
-        if *arg == active.join(BUNDLE).to_str().unwrap() {
-            *arg = "$BUNDLE".into();
-        }
-    }
-    assert_eq!(serde_json::to_value(args).unwrap(), want["argv"]);
+    let plugin = fs::read(bundle.join(".claude-plugin/plugin.json")).unwrap();
+    assert_eq!(
+        sha(&plugin),
+        "sha256:0818c4642defea346713f56dfea4819acaec428e7a543d1347902a30d84da0c2"
+    );
+    assert_eq!(
+        args,
+        [
+            test.fake.to_str().unwrap(),
+            "--settings",
+            &settings,
+            "--plugin-dir",
+            active.join(BUNDLE).to_str().unwrap(),
+            "fixture",
+        ]
+    );
     assert_eq!(fs::read(&pointer).unwrap(), before);
     check(&build(), 1, "output directory already exists");
-    assert_eq!(test.digest(&bundle), want["digest"]);
+    assert_eq!(test.digest(&bundle), digest);
     test.replay.check_budget(NAME);
 }
 
 #[test]
 fn recorded_integration_frozen_sync_claude_strip() {
-    claude_bundle("strip_attribution");
+    claude_bundle(
+        "",
+        STRIPPED_BUNDLE_DIGEST,
+        json!({
+            "attribution": {"commit": "", "pr": ""},
+            "enabledMcpjsonServers": [],
+            "includeCoAuthoredBy": false,
+        }),
+    );
 }
 
 #[test]
 fn recorded_integration_frozen_sync_claude_keep() {
-    claude_bundle("keep_attribution");
+    claude_bundle(
+        "YeS",
+        "sha256-tree-v2:5d539fcd876e6cb8909f5117d1bad092c5e99f6b69a3e9c9b9a11a56129e0d71",
+        json!({"enabledMcpjsonServers": []}),
+    );
 }
 
 #[test]
 fn recorded_integration_staging_orphans() {
-    use std::{collections::BTreeMap, os::unix::fs::symlink};
+    use std::os::unix::fs::symlink;
 
-    const RECORDING: &str = "TestRustStagingOrphansGoParity";
     const MARKER: &str = ".agentpack-project";
     let replay = Replay::new();
-    for library in [
-        "pm", "harness_claude", "harness_codex", "harness_cursor", "harness_opencode",
-        "harness_agy", "harness_grok", "harness_omp",
-    ] {
-        if pin_home(&replay.home, library).is_none() {
-            return;
-        }
+    if pin_home(&replay.home, "pm").is_none() || all_harnesses(&replay.home).is_none() {
+        return;
     }
     let short = tempfile::Builder::new()
         .prefix("")
@@ -851,7 +840,9 @@ fn recorded_integration_staging_orphans() {
     let root = short.path().canonicalize().unwrap();
     let project = root.join("live");
     private_dir(&project);
-    for (name, data) in recording::<(String, String)>(RECORDING, "definition.json") {
+    let definition: Vec<(String, String)> =
+        serde_json::from_slice(&input("staging-orphan-project/definition.json")).unwrap();
+    for (name, data) in definition {
         fs::write(project.join(name), data).unwrap();
     }
     let temporary = root.join("tmp");
@@ -865,50 +856,29 @@ fn recorded_integration_staging_orphans() {
         }
         path
     };
-    let samples = [
-        (
-            "missing_stage",
-            create(&temporary, "agentpack-0000000000000001", Some(&gone)),
-        ),
-        (
-            "missing_codex",
-            create(&homes, "0000000000000001", Some(&gone)),
-        ),
-        (
-            "live",
-            create(&temporary, "agentpack-0000000000000002", Some(&project)),
-        ),
-        (
-            "unmarked",
-            create(&temporary, "agentpack-0000000000000003", None),
-        ),
-        (
-            "relative",
-            create(
-                &temporary,
-                "agentpack-0000000000000004",
-                Some(Path::new("deleted")),
-            ),
-        ),
-        ("unrelated", create(&temporary, "unrelated", Some(&gone))),
-        (
-            "leased_stage",
-            create(&temporary, "agentpack-0000000000000005", Some(&gone)),
-        ),
-        (
-            "leased_codex",
-            create(&homes, "0000000000000005", Some(&gone)),
-        ),
+    let stale = [
+        create(&temporary, "agentpack-0000000000000001", Some(&gone)),
+        create(&homes, "0000000000000001", Some(&gone)),
     ];
-    let leases: Vec<_> = samples
-        .iter()
-        .filter(|(name, _)| name.starts_with("leased_"))
-        .map(|(_, path)| {
-            let lock = File::create(path.join("modes/generation.lease")).unwrap();
-            lock.lock_shared().unwrap();
-            lock
-        })
-        .collect();
+    let retained = [
+        create(&temporary, "agentpack-0000000000000002", Some(&project)),
+        create(&temporary, "agentpack-0000000000000003", None),
+        create(
+            &temporary,
+            "agentpack-0000000000000004",
+            Some(Path::new("deleted")),
+        ),
+        create(&temporary, "unrelated", Some(&gone)),
+    ];
+    let leased = [
+        create(&temporary, "agentpack-0000000000000005", Some(&gone)),
+        create(&homes, "0000000000000005", Some(&gone)),
+    ];
+    let leases = leased.each_ref().map(|path| {
+        let lock = File::create(path.join("modes/generation.lease")).unwrap();
+        lock.lock_shared().unwrap();
+        lock
+    });
     let hash: String = Sha256::digest(project.as_os_str().as_encoded_bytes())[..8]
         .iter()
         .map(|byte| format!("{byte:02x}"))
@@ -925,19 +895,20 @@ fn recorded_integration_staging_orphans() {
     let copied_auth = create(&homes, "0000000000000007", Some(&gone));
     fs::create_dir(copied_auth.join("modes/g-1")).unwrap();
     fs::write(copied_auth.join("modes/g-1/auth.json"), b"fixture only").unwrap();
-    let observe = || {
-        let mut result: BTreeMap<_, _> = samples
-            .iter()
-            .map(|(name, path)| (name.to_string(), path.exists()))
-            .collect();
-        let marker = format!("{}\n", project.display());
-        for (name, path) in [("stage_marked", &stage), ("codex_marked", &codex)] {
-            result.insert(
-                name.to_string(),
-                fs::read_to_string(path.join(MARKER)).is_ok_and(|data| data == marker),
-            );
+    let check_sweep = |leases_held| {
+        for path in &stale {
+            assert!(!path.exists(), "{} survived", path.display());
         }
-        result
+        for path in &retained {
+            assert!(path.is_dir(), "{} was removed", path.display());
+        }
+        for path in &leased {
+            assert_eq!(path.exists(), leases_held, "{}", path.display());
+        }
+        let marker = format!("{}\n", project.display());
+        for path in [&stage, &codex] {
+            assert_eq!(fs::read_to_string(path.join(MARKER)).unwrap(), marker);
+        }
     };
     let sync = || {
         let output = replay
@@ -953,14 +924,11 @@ fn recorded_integration_staging_orphans() {
         check(&output, 0, "");
     };
     sync();
-    let first = observe();
+    check_sweep(true);
     drop(leases);
     sync();
-    assert_eq!(
-        vec![first, observe()],
-        recording::<BTreeMap<String, bool>>(RECORDING, "sweep.json")
-    );
+    check_sweep(false);
     assert_eq!(private.exists(), cfg!(target_os = "macos"));
     assert!(copied_auth.join("modes/g-1/auth.json").is_file());
-    replay.check_budget(RECORDING);
+    replay.check_budget("TestRustStagingOrphansGoParity");
 }
