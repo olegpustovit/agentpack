@@ -1,7 +1,7 @@
 use super::fake_server::FakeServer;
-use super::integration_staging::{TreeFile, unpack};
-use crate::{Replay, fs};
-use serde_json::{Value, json};
+use super::integration_staging::{unpack, TreeFile};
+use crate::{fs, Replay};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
@@ -64,7 +64,7 @@ fn success(command: Command, args: &[&str], expected: &str) {
 }
 
 #[test]
-fn recorded_cli_harness_registry() {
+fn cli_harness_registry() {
     let mut replay = Replay::new();
     if replay.pin("pm").is_none() || replay.pin("harness_cursor").is_none() {
         return;
@@ -117,7 +117,7 @@ fn recorded_cli_harness_registry() {
 }
 
 #[test]
-fn recorded_cli_frontend_01() {
+fn cli_frontend_01() {
     let replay = Replay::new();
     let cmd = || command(&replay, replay.root());
     for (args, expected) in [
@@ -240,7 +240,7 @@ fn write(root: &Path, path: &str, body: &str) {
 }
 
 #[test]
-fn recorded_integration_cli_definition_bytes() {
+fn integration_cli_definition_bytes() {
     let Some(test) = Cli::new() else { return };
     write(
         &test.project,
@@ -618,7 +618,7 @@ fn mcp_pin(name: &str, origin: &str) -> String {
 }
 
 #[test]
-fn recorded_integration_cli_eject_remove() {
+fn integration_cli_eject_remove() {
     let Some(test) = Cli::new() else { return };
     let dir = test.root.join("eject");
     for name in [
@@ -667,7 +667,7 @@ fn recorded_integration_cli_eject_remove() {
 }
 
 #[test]
-fn recorded_integration_cli_staged_drift() {
+fn integration_cli_staged_drift() {
     let Some(test) = Cli::new() else { return };
     let project = test.root.join("staged-project");
     write(&project, "agentpack.toml", "name = \"drift\"\n");
@@ -721,7 +721,7 @@ fn recorded_integration_cli_staged_drift() {
 }
 
 #[test]
-fn recorded_integration_cli_portable_environments() {
+fn integration_cli_portable_environments() {
     let Some(mut test) = Cli::new() else { return };
     test.replay.home = test.root.join("portable-home");
     unpack_input(&test.root, "portable-environment/files.json");
@@ -843,7 +843,7 @@ fn recorded_integration_cli_portable_environments() {
 }
 
 #[test]
-fn recorded_integration_cli_reconcile_skills() {
+fn integration_cli_reconcile_skills() {
     let Some(test) = Cli::new() else { return };
     let skill = input_text("reconcile-skills/SKILL.md");
     write(&test.project, "agentpack.toml", "name = \"fixture\"\n");
@@ -872,7 +872,7 @@ fn recorded_integration_cli_reconcile_skills() {
 }
 
 #[test]
-fn recorded_integration_cli_receipt_commands() {
+fn integration_cli_receipt_commands() {
     let Some(test) = Cli::new() else { return };
     for name in ["left.json", "right.json"] {
         fs::copy(
@@ -975,7 +975,7 @@ fn successful_pack_command(cli: &Cli, bin: &Path, checkout: &Path, args: &[&str]
 }
 
 #[test]
-fn recorded_cli_first_git_install() {
+fn cli_first_git_install() {
     use super::git::{git, git_bin};
 
     let Some(cli) = Cli::new() else { return };
@@ -1053,7 +1053,7 @@ fn recorded_cli_first_git_install() {
 }
 
 #[test]
-fn recorded_cli_pack_fold_and_eject() {
+fn cli_pack_fold_and_eject() {
     use super::git::{git, git_bin};
 
     let Some(cli) = Cli::new() else { return };
@@ -1198,7 +1198,7 @@ A	unrelated
 }
 
 #[test]
-fn recorded_cli_preflight_source_identity() {
+fn cli_preflight_source_identity() {
     let Some(mut cli) = Cli::new() else { return };
     if cli.replay.pin("harness_claude").is_none() {
         return;
@@ -1417,7 +1417,7 @@ fn has_finding(report: &Value, id: &str) -> bool {
 }
 
 #[test]
-fn recorded_cli_preflight_input_errors() {
+fn cli_preflight_input_errors() {
     let Some(fixture) = ProbeFixture::new("claude", None) else {
         return;
     };
@@ -1522,7 +1522,7 @@ fn recorded_cli_preflight_input_errors() {
 }
 
 #[test]
-fn recorded_cli_preflight_contract_and_staging_refusal() {
+fn cli_preflight_contract_and_staging_refusal() {
     let Some(fixture) = ProbeFixture::new("claude", None) else {
         return;
     };
@@ -1590,7 +1590,7 @@ fn recorded_cli_preflight_contract_and_staging_refusal() {
 }
 
 #[test]
-fn recorded_cli_preflight_receipt_freshness() {
+fn cli_preflight_receipt_freshness() {
     let Some(fixture) = ProbeFixture::new("claude", None) else {
         return;
     };
@@ -1646,13 +1646,11 @@ fn recorded_cli_preflight_receipt_freshness() {
     assert_ne!(ci["properties"].as_array().map(Vec::len), Some(2));
     fs::write(&evidence, b"edited evidence\n").unwrap();
     let unavailable = fixture.report(&receipt_args);
-    assert!(
-        unavailable["findings"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|f| f["code"] == "OBSERVATION_UNAVAILABLE" && f["severity"] == "error")
-    );
+    assert!(unavailable["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["code"] == "OBSERVATION_UNAVAILABLE" && f["severity"] == "error"));
     assert_eq!(contract_outcomes(&unavailable), ["unknown"; 4]);
     assert_ne!(unavailable["properties"].as_array().map(Vec::len), Some(2));
     fixture.check();
@@ -1689,12 +1687,10 @@ fn assert_properties(receipt: &Value, want: &[Property<'_>]) {
             assert_eq!(&property["method"], method);
             assert_eq!(property["evidence"], "observed");
             let reference = &property["evidence_ref"];
-            assert!(
-                receipt["diagnostic_refs"]
-                    .as_array()
-                    .unwrap()
-                    .contains(reference)
-            );
+            assert!(receipt["diagnostic_refs"]
+                .as_array()
+                .unwrap()
+                .contains(reference));
             let bytes = fs::read(reference.as_str().unwrap()).unwrap();
             assert_eq!(
                 property["evidence_digest"],
@@ -1824,7 +1820,7 @@ fn assert_claude_finding(
 }
 
 #[test]
-fn recorded_cli_claude_native_probe() {
+fn cli_claude_native_probe() {
     let Some(fixture) = ProbeFixture::new("claude", None) else {
         return;
     };
@@ -2193,23 +2189,23 @@ macro_rules! claude_native_cases {
 }
 
 claude_native_cases!(
-    recorded_cli_claude_probe_version_failed: "version_failed",
-    recorded_cli_claude_probe_version_malformed: "version_malformed",
-    recorded_cli_claude_probe_version_unvalidated: "version_unvalidated",
-    recorded_cli_claude_probe_catalog_invalid: "catalog_invalid",
-    recorded_cli_claude_probe_catalog_absent: "catalog_absent",
-    recorded_cli_claude_probe_details_failed: "details_failed",
-    recorded_cli_claude_probe_details_legacy: "details_legacy",
-    recorded_cli_claude_probe_details_invalid_legacy: "details_invalid_legacy",
-    recorded_cli_claude_probe_session_fallback: "session_fallback",
-    recorded_cli_claude_probe_session_order: "session_order",
-    recorded_cli_claude_probe_session_missing_categories: "session_missing_categories",
-    recorded_cli_claude_probe_session_malformed: "session_malformed",
-    recorded_cli_claude_probe_session_duplicate: "session_duplicate",
+    cli_claude_probe_version_failed: "version_failed",
+    cli_claude_probe_version_malformed: "version_malformed",
+    cli_claude_probe_version_unvalidated: "version_unvalidated",
+    cli_claude_probe_catalog_invalid: "catalog_invalid",
+    cli_claude_probe_catalog_absent: "catalog_absent",
+    cli_claude_probe_details_failed: "details_failed",
+    cli_claude_probe_details_legacy: "details_legacy",
+    cli_claude_probe_details_invalid_legacy: "details_invalid_legacy",
+    cli_claude_probe_session_fallback: "session_fallback",
+    cli_claude_probe_session_order: "session_order",
+    cli_claude_probe_session_missing_categories: "session_missing_categories",
+    cli_claude_probe_session_malformed: "session_malformed",
+    cli_claude_probe_session_duplicate: "session_duplicate",
 );
 
 #[test]
-fn recorded_cli_preflight_stale_claude_instructions() {
+fn cli_preflight_stale_claude_instructions() {
     let Some(fixture) = ProbeFixture::new("claude", None) else {
         return;
     };
@@ -2239,7 +2235,7 @@ fn recorded_cli_preflight_stale_claude_instructions() {
 // shortcut: the 60 native samples exceed the macOS replay budget; enable this case there when the probe fits.
 #[cfg(target_os = "linux")]
 #[test]
-fn recorded_cli_opencode_native_probe() {
+fn cli_opencode_native_probe() {
     let Some(fixture) = ProbeFixture::new("opencode", Some("opencode-probe")) else {
         return;
     };
@@ -2278,7 +2274,7 @@ fn recorded_cli_opencode_native_probe() {
 }
 
 #[test]
-fn recorded_cli_codex_native_probe() {
+fn cli_codex_native_probe() {
     let Some(fixture) = ProbeFixture::new("codex", Some("codex-probe")) else {
         return;
     };
@@ -2325,7 +2321,7 @@ fn recorded_cli_codex_native_probe() {
 }
 
 #[test]
-fn recorded_cli_opencode_stale_native_inputs() {
+fn cli_opencode_stale_native_inputs() {
     let Some(fixture) = ProbeFixture::new("opencode", Some("opencode-probe")) else {
         return;
     };
@@ -2774,11 +2770,11 @@ macro_rules! projection_cases {
 }
 
 projection_cases! {
-    recorded_cli_projected_contract_claude => "claude",
-    recorded_cli_projected_contract_codex => "codex",
-    recorded_cli_projected_contract_cursor => "cursor",
-    recorded_cli_projected_contract_agy => "agy",
-    recorded_cli_projected_contract_opencode => "opencode",
-    recorded_cli_projected_contract_omp => "omp",
-    recorded_cli_projected_contract_grok => "grok",
+    cli_projected_contract_claude => "claude",
+    cli_projected_contract_codex => "codex",
+    cli_projected_contract_cursor => "cursor",
+    cli_projected_contract_agy => "agy",
+    cli_projected_contract_opencode => "opencode",
+    cli_projected_contract_omp => "omp",
+    cli_projected_contract_grok => "grok",
 }

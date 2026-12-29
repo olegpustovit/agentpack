@@ -1,5 +1,5 @@
-use super::{Replay, pin::pin_home};
-use serde_json::{Value, json};
+use super::{pin::pin_home, Replay};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
@@ -31,10 +31,10 @@ fn short_temp() -> tempfile::TempDir {
 }
 
 #[test]
-fn recorded_integration_windows_launches() {
+fn integration_windows_launches() {
     let Some(shim) = std::env::var_os("AGENTPACK_RUST_WINDOWS_LAUNCH_SHIM") else {
         assert!(
-            std::env::var_os("AGENTPACK_REQUIRE_PARITY_REPLAY").is_none(),
+            std::env::var_os("AGENTPACK_REQUIRE_NATIVE_LIBS").is_none(),
             "missing Windows launcher fixture"
         );
         return;
@@ -149,7 +149,7 @@ fn recorded_integration_windows_launches() {
 }
 
 #[test]
-fn recorded_integration_windows_frozen_sync() {
+fn integration_windows_frozen_sync() {
     let mut replay = Replay::new();
     if replay.pin("pm").is_none() || replay.pin("db").is_none() {
         return;
@@ -241,12 +241,10 @@ content_hash = 'sha256-tree-v2:0a2f072a290f4500e6f3c050ce8730b85ac927eb105f384c6
     let rebuilt = fs::read_to_string(&path).unwrap();
     let rebuilt: serde_json::Value = toml_edit::de::from_str(&rebuilt).unwrap();
     assert_eq!(rebuilt["packages"][0]["module"], "fixture");
-    assert!(
-        rebuilt["packages"][0]["content_hash"]
-            .as_str()
-            .unwrap()
-            .starts_with("sha256-tree-v2:")
-    );
+    assert!(rebuilt["packages"][0]["content_hash"]
+        .as_str()
+        .unwrap()
+        .starts_with("sha256-tree-v2:"));
     assert_eq!(current(&stage, &project), generation);
     fs::write(skill.join("SKILL.md"), "modified fixture\n").unwrap();
     let output = replay
@@ -263,13 +261,13 @@ content_hash = 'sha256-tree-v2:0a2f072a290f4500e6f3c050ce8730b85ac927eb105f384c6
         stderr.contains("staged tree does not match the last sync"),
         "{stderr}"
     );
-    replay.check_budget("TestRustFrozenSyncGoParity");
+    replay.check_budget("frozen sync");
 }
 
 fn replay_windows_interrupt(event: &str, control: u32, exit: u32) {
     let Some(shim) = std::env::var_os("AGENTPACK_RUST_WINDOWS_LAUNCH_SHIM") else {
         assert!(
-            std::env::var_os("AGENTPACK_REQUIRE_PARITY_REPLAY").is_none(),
+            std::env::var_os("AGENTPACK_REQUIRE_NATIVE_LIBS").is_none(),
             "missing Windows process fixture"
         );
         return;
@@ -314,11 +312,11 @@ fn replay_windows_interrupt(event: &str, control: u32, exit: u32) {
 }
 
 #[test]
-fn recorded_integration_windows_ctrl_c() {
+fn integration_windows_ctrl_c() {
     replay_windows_interrupt("ctrl-c", 0, 40);
 }
 
 #[test]
-fn recorded_integration_windows_ctrl_break() {
+fn integration_windows_ctrl_break() {
     replay_windows_interrupt("ctrl-break", 1, 41);
 }

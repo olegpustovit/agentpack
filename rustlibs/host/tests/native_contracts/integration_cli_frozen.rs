@@ -1,9 +1,9 @@
 use super::{
-    CLI, Cli, assert_artifact, assert_projection, command, dry_run, fixture_package, input,
-    input_text, run, sha256, stderr, stdout, unpack_input, words,
+    assert_artifact, assert_projection, command, dry_run, fixture_package, input, input_text, run,
+    sha256, stderr, stdout, unpack_input, words, Cli, CLI,
 };
 use crate::fs;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::{
     path::{Path, PathBuf},
     process::Command,
@@ -309,7 +309,7 @@ fn assert_inventory(frozen: &Frozen, mode: &str, mcp: bool) {
 }
 
 #[test]
-fn recorded_cli_frozen_sync_inventory() {
+fn cli_frozen_sync_inventory() {
     let Some(frozen) = Frozen::new() else { return };
     let lock = frozen.lock();
     frozen.cli.exact(
@@ -380,7 +380,7 @@ fn cache_path(frozen: &Frozen, lock: &str) -> PathBuf {
 const CORRUPT_CACHE: &[u8] = b"modified cache";
 
 #[test]
-fn recorded_cli_frozen_cache_refusal() {
+fn cli_frozen_cache_refusal() {
     let Some(frozen) = Frozen::new() else { return };
     let lock = frozen.lock();
     let cache = cache_path(&frozen, &lock);
@@ -400,7 +400,7 @@ fn recorded_cli_frozen_cache_refusal() {
 }
 
 #[test]
-fn recorded_cli_frozen_cache_repair() {
+fn cli_frozen_cache_repair() {
     let Some(frozen) = Frozen::new() else { return };
     let lock = frozen.lock();
     let cache = cache_path(&frozen, &lock);
@@ -427,7 +427,7 @@ fn recorded_cli_frozen_cache_repair() {
 }
 
 #[test]
-fn recorded_cli_frozen_cache_restore() {
+fn cli_frozen_cache_restore() {
     let Some(frozen) = Frozen::new() else { return };
     let lock = frozen.lock();
     let cache = cache_path(&frozen, &lock);
@@ -446,7 +446,7 @@ fn recorded_cli_frozen_cache_restore() {
 }
 
 #[test]
-fn recorded_cli_frozen_artifact_plan() {
+fn cli_frozen_artifact_plan() {
     let Some(frozen) = Frozen::new() else { return };
     let contract = frozen.cli.root.join("contract.json");
     fs::write(&contract,r#"{"schema_version":1,"requirements":[{"id":"pack-skill","selector":{"category":"skill","name":"fixture"},"predicate":"present"}]}"#).unwrap();
@@ -540,7 +540,7 @@ fn recorded_cli_frozen_artifact_plan() {
 }
 
 #[test]
-fn recorded_cli_frozen_drift_and_hardlinks() {
+fn cli_frozen_drift_and_hardlinks() {
     let Some(frozen) = Frozen::new() else { return };
     frozen.success("review", &["sync"]);
     assert!(super::stage_findings(&frozen.report(&[])).is_empty());
@@ -575,17 +575,17 @@ fn skill_mode(mode: &str, present: &str, absent: &str) {
 }
 
 #[test]
-fn recorded_cli_frozen_include_skill() {
+fn cli_frozen_include_skill() {
     skill_mode("include-skill", "fixture", "fixture-plugin");
 }
 
 #[test]
-fn recorded_cli_frozen_exclude_skill() {
+fn cli_frozen_exclude_skill() {
     skill_mode("exclude-skill", "fixture-plugin", "fixture");
 }
 
 #[test]
-fn recorded_cli_frozen_select_authored() {
+fn cli_frozen_select_authored() {
     use std::os::unix::fs::MetadataExt;
     let Some(frozen) = Frozen::new() else { return };
     let skill = "skills/authored/SKILL.md";
@@ -607,7 +607,7 @@ fn recorded_cli_frozen_select_authored() {
 }
 
 #[test]
-fn recorded_cli_frozen_mcp_projection() {
+fn cli_frozen_mcp_projection() {
     let Some(frozen) = Frozen::new() else { return };
     frozen.use_inputs("mcp");
     for args in [
@@ -733,17 +733,17 @@ fn frozen_eject_projection(already_ejected: bool) {
 }
 
 #[test]
-fn recorded_cli_frozen_eject_projection() {
+fn cli_frozen_eject_projection() {
     frozen_eject_projection(false);
 }
 
 #[test]
-fn recorded_cli_frozen_repeat_go_eject() {
+fn cli_frozen_repeat_go_eject() {
     frozen_eject_projection(true);
 }
 
 #[test]
-fn recorded_cli_remove_go_frozen_eject() {
+fn cli_remove_go_frozen_eject() {
     let Some(frozen) = Frozen::new() else { return };
     unpack_input(&frozen.cli.root, "frozen-cli/go-eject-tree.json");
     let paths = EJECTED_SKILLS
@@ -779,7 +779,7 @@ fn path_dependency() -> Option<Frozen> {
 }
 
 #[test]
-fn recorded_cli_frozen_manifest_repair() {
+fn cli_frozen_manifest_repair() {
     let Some(frozen) = path_dependency() else {
         return;
     };
@@ -803,7 +803,7 @@ fn recorded_cli_frozen_manifest_repair() {
 }
 
 #[test]
-fn recorded_cli_frozen_verify_refresh() {
+fn cli_frozen_verify_refresh() {
     let Some(frozen) = path_dependency() else {
         return;
     };
@@ -853,14 +853,14 @@ fn recorded_cli_frozen_verify_refresh() {
 }
 
 #[test]
-fn recorded_cli_marketplace_add_all() {
+fn cli_marketplace_add_all() {
     use crate::tls::{header, provider, tunnel};
     use std::{
         io::{BufReader, Write},
         net::TcpStream,
         sync::{
-            Arc,
             atomic::{AtomicBool, Ordering},
+            Arc,
         },
     };
     let Some(cli) = Cli::new() else { return };

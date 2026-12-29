@@ -67,7 +67,7 @@ lint:
 	cd rustlibs && $(CARGO) check --locked -p ap-host --tests
 	cd rustlibs && $(CARGO) run --locked -p ap_gate -- deps
 
-# The test runner isolates home directories and enables package and launcher replays.
+# The test runner isolates home directories and enables native package and launcher tests.
 test:
 	cd rustlibs && bash ../scripts/test-host.sh
 

@@ -22,7 +22,7 @@ struct Inputs {
 }
 
 #[test]
-fn recorded_hook_exec() {
+fn hook_exec() {
     let replay = Replay::new();
     let Inputs { input, files } = serde_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -205,5 +205,5 @@ fn recorded_hook_exec() {
         0,
         json!({}),
     );
-    replay.check_budget("TestRustHookExecGoParity");
+    replay.check_budget("hook execution");
 }

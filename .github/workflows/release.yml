@@ -242,7 +242,7 @@ jobs:
         run: |
           $env:CARGO_HOME = Join-Path $env:USERPROFILE '.cargo'
           $env:RUSTUP_HOME = Join-Path $env:USERPROFILE '.rustup'
-          $env:AGENTPACK_TEST_HOME = Join-Path $env:RUNNER_TEMP 'ap-launch-parity'
+          $env:AGENTPACK_TEST_HOME = Join-Path $env:RUNNER_TEMP 'ap-launch-contracts'
           foreach ($name in 'HOME','USERPROFILE','APPDATA','LOCALAPPDATA','XDG_CONFIG_HOME','XDG_DATA_HOME',
               'XDG_CACHE_HOME','XDG_STATE_HOME','XDG_RUNTIME_DIR','CODEX_HOME','CLAUDE_CONFIG_DIR',
               'GROK_HOME','OPENCODE_DATA_DIR','AGENTPACK_HOME','AGENTPACK_STAGING_ROOT','TEMP','TMP') {
@@ -256,7 +256,7 @@ jobs:
           Remove-Item Env:GH_TOKEN,Env:GITHUB_TOKEN,Env:OPENAI_API_KEY,Env:ANTHROPIC_API_KEY -ErrorAction SilentlyContinue
           $env:AGENTPACK_RUST_WINDOWS_LAUNCH_SHIM = Join-Path $env:AGENTPACK_TEST_HOME 'launcher.exe'
           $compiler = Join-Path $env:SystemRoot 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
-          $source = Join-Path $env:GITHUB_WORKSPACE 'rustlibs\host\tests\parity_replay\windows_launch_shim.cs'
+          $source = Join-Path $env:GITHUB_WORKSPACE 'rustlibs\host\tests\native_contracts\windows_launch_shim.cs'
           & $compiler /nologo /optimize+ /r:System.Web.Extensions.dll ('/out:' + $env:AGENTPACK_RUST_WINDOWS_LAUNCH_SHIM) $source
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $target = Join-Path $env:GITHUB_WORKSPACE 'rustlibs/target/debug'
@@ -274,19 +274,19 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             cargo test --locked -p ap_pm --test warm_caps -- --test-threads=1
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            $build = cargo test --locked -p ap-host --test parity_replay --no-run --message-format=json
+            $build = cargo test --locked -p ap-host --test native_contracts --no-run --message-format=json
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            $replay = ($build | ForEach-Object { ConvertFrom-Json $_ } | Where-Object { $_.target.name -eq 'parity_replay' -and $_.executable }).executable
-            if (!$replay) { throw 'missing parity replay executable' }
+            $contracts = ($build | ForEach-Object { ConvertFrom-Json $_ } | Where-Object { $_.target.name -eq 'native_contracts' -and $_.executable }).executable
+            if (!$contracts) { throw 'missing native contract executable' }
           } finally { Pop-Location }
-          $env:AGENTPACK_REQUIRE_PARITY_REPLAY = '1'
+          $env:AGENTPACK_REQUIRE_NATIVE_LIBS = '1'
           $env:PATH = $env:AGENTPACK_TEST_HOME
-          $cases = & $replay 'recorded_integration_windows_' --list | ForEach-Object {
+          $cases = & $contracts 'integration_windows_' --list | ForEach-Object {
             if ($_ -match '^(.+): test$') { $Matches[1] }
           }
-          if ($cases.Count -ne 4) { throw 'expected four Windows launcher, sync and process replay cases' }
+          if ($cases.Count -ne 4) { throw 'expected four Windows launcher, sync and process cases' }
           foreach ($case in $cases) {
-            & $replay $case --exact --nocapture
+            & $contracts $case --exact --nocapture
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
 

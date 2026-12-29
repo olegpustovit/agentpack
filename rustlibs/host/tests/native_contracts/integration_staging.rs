@@ -59,7 +59,7 @@ fn find(root: &Path, file: &str) -> Option<PathBuf> {
 }
 
 #[test]
-fn recorded_integration_mcp_staging() {
+fn integration_mcp_staging() {
     let mut replay = Replay::new();
     let root = replay.root().canonicalize().unwrap();
     replay.home = root.join("home");
@@ -158,7 +158,7 @@ fn assert_tree_digests(replay: &Replay, published: &Path, digests: &[(&str, &str
 }
 
 #[test]
-fn recorded_integration_frozen_plugin_overlay() {
+fn integration_frozen_plugin_overlay() {
     let mut replay = Replay::new();
     let Some(root) = frozen_inputs(&mut replay) else {
         return;
@@ -290,7 +290,7 @@ fn recorded_integration_frozen_plugin_overlay() {
 }
 
 #[test]
-fn recorded_integration_frozen_plugin_integrity() {
+fn integration_frozen_plugin_integrity() {
     plugin_refusals(
         1,
         [
@@ -307,7 +307,7 @@ fn recorded_integration_frozen_plugin_integrity() {
 }
 
 #[test]
-fn recorded_integration_frozen_plugin_declared_components() {
+fn integration_frozen_plugin_declared_components() {
     replay_frozen_projection(
         "declared_components",
         &[
@@ -328,7 +328,7 @@ fn recorded_integration_frozen_plugin_declared_components() {
 }
 
 #[test]
-fn recorded_integration_frozen_plugin_rule_glob_array() {
+fn integration_frozen_plugin_rule_glob_array() {
     replay_frozen_projection(
         "rule_glob_array",
         &[
@@ -345,7 +345,7 @@ fn recorded_integration_frozen_plugin_rule_glob_array() {
 }
 
 #[test]
-fn recorded_integration_frozen_plugin_linked_package_artifacts() {
+fn integration_frozen_plugin_linked_package_artifacts() {
     replay_frozen_projection(
         "linked_package_artifacts",
         &[(
@@ -356,7 +356,7 @@ fn recorded_integration_frozen_plugin_linked_package_artifacts() {
 }
 
 #[test]
-fn recorded_integration_frozen_plugin_rich_agent() {
+fn integration_frozen_plugin_rich_agent() {
     replay_frozen_projection(
         "rich_agent",
         &[(
@@ -367,7 +367,7 @@ fn recorded_integration_frozen_plugin_rich_agent() {
 }
 
 #[test]
-fn recorded_integration_frozen_plugin_rich_command() {
+fn integration_frozen_plugin_rich_command() {
     replay_frozen_projection(
         "rich_command",
         &[(
@@ -399,7 +399,7 @@ fn replay_frozen_projection(case: &str, digests: &[(&str, &str)]) {
 }
 
 #[test]
-fn recorded_integration_frozen_plugin_conflicts() {
+fn integration_frozen_plugin_conflicts() {
     let cases = [
         "ownership_conflict",
         "command_subtree_ownership_conflict",
@@ -431,7 +431,7 @@ fn plugin_refusals<const N: usize>(code: i32, cases: [(&str, &str); N]) {
 }
 
 #[test]
-fn recorded_integration_frozen_plugin_competing_publishers() {
+fn integration_frozen_plugin_competing_publishers() {
     let mut replay = Replay::new();
     let Some(root) = frozen_inputs(&mut replay) else {
         return;

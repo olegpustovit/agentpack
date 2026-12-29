@@ -77,7 +77,7 @@ working Codex installation and credentials.
 ## Validation
 
 The integration targets OMP 18.14.0. From `rustlibs/` run the launcher replays
-with `cargo t -p ap-host recorded_integration_launch_omp` and the native ABI tests
+with `cargo t -p ap-host integration_launch_omp` and the native ABI tests
 with `cargo t -p ap_harness_omp`. Earlier live validation exercised converted
 skills, slash commands, agents, rules and attribution without inference.
 Hook bridge tests check blocking, input/output changes, context and continuation.

@@ -22,7 +22,7 @@ pub(super) fn pin_home(home: &Path, library: &str) -> Option<PathBuf> {
     let variable = format!("AGENTPACK_RUST_{}", environment_name.to_ascii_uppercase());
     let Some(source) = std::env::var_os(&variable) else {
         assert!(
-            std::env::var_os("AGENTPACK_REQUIRE_PARITY_REPLAY").is_none(),
+            std::env::var_os("AGENTPACK_REQUIRE_NATIVE_LIBS").is_none(),
             "{variable} must point to a native library"
         );
         return None;

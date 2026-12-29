@@ -80,7 +80,7 @@ A slow test is a defect, and a test that repeats another costs every future run.
 
 | Suite | Budget | Enforced by |
 |---|---|---|
-| One Rust host test | fails at 5 s; parity replay under 2 s | `cargo t` and the replay harness |
+| One Rust host test | fails at 5 s; native contract under 2 s | `cargo t` and the native contract harness |
 | One Rust test run | fails at 60 s of test time (compilation excluded) | `cargo t` |
 
 

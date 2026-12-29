@@ -1,7 +1,7 @@
-use super::Replay;
 use super::integration_staging::unpack;
 use super::pin::pin_home;
-use serde_json::{Value, json};
+use super::Replay;
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::fs;
@@ -1262,7 +1262,7 @@ fn staged_hooks(kind: &'static str) {
 }
 
 #[test]
-fn recorded_integration_launch_agy_unowned_overlay() {
+fn integration_launch_agy_unowned_overlay() {
     let Some(test) = Case::new("agy") else { return };
     test.launch(false, &[]);
     let overlay = test.project.join(".agents/plugins/agentpack-bundle");
@@ -1304,7 +1304,7 @@ fn recorded_integration_launch_agy_unowned_overlay() {
 }
 
 #[test]
-fn recorded_integration_launch_grok_disabled_bundle() {
+fn integration_launch_grok_disabled_bundle() {
     let Some(test) = Case::new("grok") else {
         return;
     };
@@ -1379,12 +1379,10 @@ fn claude_rebuild(kind: &'static str) {
     .unwrap();
     let replacement = test.launch(false, &[]);
     assert_ne!(replacement.bundle, stage.bundle);
-    assert!(
-        replacement
-            .bundle
-            .join("skills/replacement/SKILL.md")
-            .is_file()
-    );
+    assert!(replacement
+        .bundle
+        .join("skills/replacement/SKILL.md")
+        .is_file());
     assert_eq!(test.launch(true, &[]).bundle, replacement.bundle);
     test.replay.check_budget(NAME);
 }
@@ -1395,12 +1393,11 @@ fn authored_switch(kind: &'static str) {
     let disabled = test.launch(false, &[("AGENTPACK_DOT_AGENTS", "0")]);
     assert_ne!(disabled.bundle, staged.bundle);
     assert!(!disabled.bundle.join("skills/authored/SKILL.md").exists());
-    assert!(
-        test.launch(false, &[])
-            .bundle
-            .join("skills/authored/SKILL.md")
-            .is_file()
-    );
+    assert!(test
+        .launch(false, &[])
+        .bundle
+        .join("skills/authored/SKILL.md")
+        .is_file());
     test.replay.check_budget(NAME);
 }
 
@@ -1435,7 +1432,7 @@ fn cursor_switch(kind: &'static str) {
 }
 
 #[test]
-fn recorded_integration_launch_claude_hooks_execute() {
+fn integration_launch_claude_hooks_execute() {
     let Some(test) = Case::new("claude-hooks") else {
         return;
     };
@@ -1445,7 +1442,7 @@ fn recorded_integration_launch_claude_hooks_execute() {
 }
 
 #[test]
-fn recorded_integration_launch_claude_worker_state() {
+fn integration_launch_claude_worker_state() {
     let Some(test) = Case::new("claude") else {
         return;
     };
@@ -1508,7 +1505,7 @@ fn recorded_integration_launch_claude_worker_state() {
 }
 
 #[test]
-fn recorded_integration_launch_cursor_failed_publication() {
+fn integration_launch_cursor_failed_publication() {
     let Some(test) = Case::new("cursor-named") else {
         return;
     };
@@ -1524,10 +1521,8 @@ fn recorded_integration_launch_cursor_failed_publication() {
     fs::write(&manifest, format!("{original}\n")).unwrap();
     let output = test.invoke(&[]);
     assert!(!output.status.success());
-    assert!(
-        String::from_utf8_lossy(&output.stderr)
-            .contains("cannot fingerprint workspace configuration")
-    );
+    assert!(String::from_utf8_lossy(&output.stderr)
+        .contains("cannot fingerprint workspace configuration"));
     fs::remove_file(invalid).unwrap();
     fs::write(&manifest, original).unwrap();
     assert_eq!(
@@ -1545,82 +1540,82 @@ macro_rules! launch_cases {
 }
 
 launch_cases!(baseline;
-    recorded_integration_launch_claude: "claude",
-    recorded_integration_launch_claude_named: "claude-named",
-    recorded_integration_launch_claude_direct_mcp: "claude-direct-mcp",
-    recorded_integration_launch_claude_hooks: "claude-hooks",
-    recorded_integration_launch_claude_authored: "claude-authored-skills",
-    recorded_integration_launch_claude_external: "external-definition",
-    recorded_integration_launch_claude_external_authored: "external-authored-skills",
-    recorded_integration_launch_codex: "codex",
-    recorded_integration_launch_codex_mcp: "codex-direct-mcp",
-    recorded_integration_launch_codex_named: "codex-named",
-    recorded_integration_launch_codex_named_mcp: "codex-direct-mcp-named",
-    recorded_integration_launch_cursor: "cursor",
-    recorded_integration_launch_cursor_named: "cursor-named",
-    recorded_integration_launch_cursor_mcp: "cursor-direct-mcp",
-    recorded_integration_launch_opencode: "opencode",
-    recorded_integration_launch_opencode_named: "opencode-named",
-    recorded_integration_launch_opencode_mcp: "opencode-direct-mcp",
-    recorded_integration_launch_grok: "grok",
-    recorded_integration_launch_grok_named: "grok-named",
-    recorded_integration_launch_grok_mcp: "grok-direct-mcp",
-    recorded_integration_launch_omp: "omp",
-    recorded_integration_launch_omp_named: "omp-named",
-    recorded_integration_launch_omp_mcp: "omp-direct-mcp",
-    recorded_integration_launch_agy: "agy",
-    recorded_integration_launch_agy_named: "agy-named",
-    recorded_integration_launch_agy_mcp: "agy-direct-mcp",
+    integration_launch_claude: "claude",
+    integration_launch_claude_named: "claude-named",
+    integration_launch_claude_direct_mcp: "claude-direct-mcp",
+    integration_launch_claude_hooks: "claude-hooks",
+    integration_launch_claude_authored: "claude-authored-skills",
+    integration_launch_claude_external: "external-definition",
+    integration_launch_claude_external_authored: "external-authored-skills",
+    integration_launch_codex: "codex",
+    integration_launch_codex_mcp: "codex-direct-mcp",
+    integration_launch_codex_named: "codex-named",
+    integration_launch_codex_named_mcp: "codex-direct-mcp-named",
+    integration_launch_cursor: "cursor",
+    integration_launch_cursor_named: "cursor-named",
+    integration_launch_cursor_mcp: "cursor-direct-mcp",
+    integration_launch_opencode: "opencode",
+    integration_launch_opencode_named: "opencode-named",
+    integration_launch_opencode_mcp: "opencode-direct-mcp",
+    integration_launch_grok: "grok",
+    integration_launch_grok_named: "grok-named",
+    integration_launch_grok_mcp: "grok-direct-mcp",
+    integration_launch_omp: "omp",
+    integration_launch_omp_named: "omp-named",
+    integration_launch_omp_mcp: "omp-direct-mcp",
+    integration_launch_agy: "agy",
+    integration_launch_agy_named: "agy-named",
+    integration_launch_agy_mcp: "agy-direct-mcp",
 );
 
 launch_cases!(preflight;
-    recorded_integration_launch_preflight_claude: "claude-named",
-    recorded_integration_launch_preflight_claude_authored: "claude-authored-skills",
-    recorded_integration_launch_preflight_codex: "codex-named",
-    recorded_integration_launch_preflight_codex_mcp: "codex-direct-mcp-named",
-    recorded_integration_launch_preflight_cursor: "cursor-named",
-    recorded_integration_launch_preflight_cursor_mcp: "cursor-direct-mcp",
-    recorded_integration_launch_preflight_opencode: "opencode-named",
-    recorded_integration_launch_preflight_opencode_mcp: "opencode-direct-mcp",
-    recorded_integration_launch_preflight_grok: "grok-named",
-    recorded_integration_launch_preflight_grok_mcp: "grok-direct-mcp",
-    recorded_integration_launch_preflight_omp: "omp-named",
-    recorded_integration_launch_preflight_omp_mcp: "omp-direct-mcp",
-    recorded_integration_launch_preflight_agy: "agy-named",
-    recorded_integration_launch_preflight_agy_mcp: "agy-direct-mcp",
+    integration_launch_preflight_claude: "claude-named",
+    integration_launch_preflight_claude_authored: "claude-authored-skills",
+    integration_launch_preflight_codex: "codex-named",
+    integration_launch_preflight_codex_mcp: "codex-direct-mcp-named",
+    integration_launch_preflight_cursor: "cursor-named",
+    integration_launch_preflight_cursor_mcp: "cursor-direct-mcp",
+    integration_launch_preflight_opencode: "opencode-named",
+    integration_launch_preflight_opencode_mcp: "opencode-direct-mcp",
+    integration_launch_preflight_grok: "grok-named",
+    integration_launch_preflight_grok_mcp: "grok-direct-mcp",
+    integration_launch_preflight_omp: "omp-named",
+    integration_launch_preflight_omp_mcp: "omp-direct-mcp",
+    integration_launch_preflight_agy: "agy-named",
+    integration_launch_preflight_agy_mcp: "agy-direct-mcp",
 );
 
 launch_cases!(claude_rebuild;
-    recorded_integration_launch_rebuild_claude: "claude",
-    recorded_integration_launch_rebuild_claude_named: "claude-named",
-    recorded_integration_launch_rebuild_claude_mcp: "claude-direct-mcp",
-    recorded_integration_launch_rebuild_claude_hooks: "claude-hooks",
-    recorded_integration_launch_rebuild_claude_authored: "claude-authored-skills",
-    recorded_integration_launch_rebuild_claude_external: "external-definition",
-    recorded_integration_launch_rebuild_claude_external_authored: "external-authored-skills",
+    integration_launch_rebuild_claude: "claude",
+    integration_launch_rebuild_claude_named: "claude-named",
+    integration_launch_rebuild_claude_mcp: "claude-direct-mcp",
+    integration_launch_rebuild_claude_hooks: "claude-hooks",
+    integration_launch_rebuild_claude_authored: "claude-authored-skills",
+    integration_launch_rebuild_claude_external: "external-definition",
+    integration_launch_rebuild_claude_external_authored: "external-authored-skills",
 );
 
 launch_cases!(authored_switch;
-    recorded_integration_launch_authored_disable: "claude-authored-skills",
-    recorded_integration_launch_external_authored_disable: "external-authored-skills",
+    integration_launch_authored_disable: "claude-authored-skills",
+    integration_launch_external_authored_disable: "external-authored-skills",
 );
 
 launch_cases!(omp_rebuild;
-    recorded_integration_launch_omp_config_change: "omp",
-    recorded_integration_launch_omp_named_config_change: "omp-named",
-    recorded_integration_launch_omp_mcp_config_change: "omp-direct-mcp",
+    integration_launch_omp_config_change: "omp",
+    integration_launch_omp_named_config_change: "omp-named",
+    integration_launch_omp_mcp_config_change: "omp-direct-mcp",
 );
 
 launch_cases!(cursor_switch;
-    recorded_integration_launch_cursor_switch: "cursor",
-    recorded_integration_launch_cursor_named_switch: "cursor-named",
-    recorded_integration_launch_cursor_mcp_switch: "cursor-direct-mcp",
+    integration_launch_cursor_switch: "cursor",
+    integration_launch_cursor_named_switch: "cursor-named",
+    integration_launch_cursor_mcp_switch: "cursor-direct-mcp",
 );
 
 launch_cases!(staged_hooks;
-    recorded_integration_launch_agy_hooks: "agy-hooks",
-    recorded_integration_launch_cursor_hooks: "cursor-hooks",
-    recorded_integration_launch_grok_hooks: "grok-hooks",
-    recorded_integration_launch_omp_hooks: "omp-hooks",
-    recorded_integration_launch_opencode_hooks: "opencode-hooks",
+    integration_launch_agy_hooks: "agy-hooks",
+    integration_launch_cursor_hooks: "cursor-hooks",
+    integration_launch_grok_hooks: "grok-hooks",
+    integration_launch_omp_hooks: "omp-hooks",
+    integration_launch_opencode_hooks: "opencode-hooks",
 );

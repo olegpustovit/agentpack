@@ -12,7 +12,7 @@ use std::sync::{
 use tiny_http::{Method, Response};
 
 #[test]
-fn recorded_integration_mcp_exec() {
+fn integration_mcp_exec() {
     let replay = Replay::new();
     let archive: &[u8] = include_bytes!(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -105,5 +105,5 @@ fn recorded_integration_mcp_exec() {
     }
     assert_eq!(downloads.load(Ordering::SeqCst), 2);
     drop(registry);
-    replay.check_budget("TestRustMCPExecGoParity");
+    replay.check_budget("MCP execution");
 }

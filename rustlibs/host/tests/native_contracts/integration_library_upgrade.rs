@@ -250,7 +250,7 @@ fn serve_release(
 }
 
 #[test]
-fn recorded_integration_library_upgrade() {
+fn integration_library_upgrade() {
     let replay = Replay::new();
     let Some(mut assets) = Assets::new(&replay, true) else {
         return;
@@ -313,7 +313,7 @@ fn refusals(cases: &[(&str, &str)]) {
 }
 
 #[test]
-fn recorded_integration_library_upgrade_verification_failures() {
+fn integration_library_upgrade_verification_failures() {
     refusals(&[
         ("1.2.4", "SHA-256 mismatch"),
         ("1.2.5", "ABI"),
@@ -322,17 +322,17 @@ fn recorded_integration_library_upgrade_verification_failures() {
 }
 
 #[test]
-fn recorded_integration_library_upgrade_download_failures() {
+fn integration_library_upgrade_download_failures() {
     refusals(&[("1.2.8", "404"), ("1.2.9", "exceeds 65536 bytes")]);
 }
 
 #[test]
-fn recorded_integration_library_upgrade_oversize() {
+fn integration_library_upgrade_oversize() {
     refusals(&[("1.2.10", "exceeds 33554432 bytes")]);
 }
 
 #[test]
-fn recorded_integration_library_upgrade_invalid_urls() {
+fn integration_library_upgrade_invalid_urls() {
     refusals(&[
         ("../bad", "invalid db release version"),
         ("1.2.11", "URL contains credentials"),
@@ -340,7 +340,7 @@ fn recorded_integration_library_upgrade_invalid_urls() {
 }
 
 #[test]
-fn recorded_integration_library_upgrade_concurrent() {
+fn integration_library_upgrade_concurrent() {
     let replay = Replay::new();
     let Some(mut assets) = Assets::new(&replay, false) else {
         return;

@@ -42,7 +42,7 @@ fn check_package(replay: &Replay, package: &Path, digest: &str, changed: &str) {
 }
 
 #[test]
-fn recorded_pm() {
+fn pm() {
     let mut replay = Replay::new();
     if replay.pin("pm").is_none() {
         return;
@@ -60,7 +60,7 @@ fn recorded_pm() {
 }
 
 #[test]
-fn recorded_pm_tree_and_pins() {
+fn pm_tree_and_pins() {
     let mut replay = Replay::new();
     let Some((library, mut pin)) = replay.pin("pm") else {
         return;
@@ -146,7 +146,7 @@ fn recorded_pm_tree_and_pins() {
 
 #[cfg(unix)]
 #[test]
-fn recorded_stage_inventory() {
+fn stage_inventory() {
     use std::collections::BTreeMap;
     use std::os::unix::fs::{symlink, PermissionsExt};
     use std::time::{Duration, UNIX_EPOCH};

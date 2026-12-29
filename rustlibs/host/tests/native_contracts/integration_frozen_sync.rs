@@ -10,7 +10,7 @@ use std::{
     process::{Command, Output},
 };
 
-const NAME: &str = "TestRustFrozenSyncGoParity";
+const NAME: &str = "frozen sync";
 const BUNDLE: &str = "plugins/agentpack-bundle";
 const MATERIALIZED: &str = "materialized-default-claude.json";
 const LAUNCH: &str = "launch-sync-default.claude-c857d09d.state";
@@ -210,7 +210,7 @@ fn sha(bytes: &[u8]) -> String {
 }
 
 #[test]
-fn recorded_integration_frozen_sync_projection() {
+fn integration_frozen_sync_projection() {
     let Some(test) = Frozen::new(FROZEN_INPUT, None) else {
         return;
     };
@@ -261,7 +261,7 @@ fn recorded_integration_frozen_sync_projection() {
 }
 
 #[test]
-fn recorded_integration_frozen_sync_refusals() {
+fn integration_frozen_sync_refusals() {
     let Some(test) = Frozen::new(FROZEN_INPUT, None) else {
         return;
     };
@@ -302,7 +302,7 @@ fn recorded_integration_frozen_sync_refusals() {
 }
 
 #[test]
-fn recorded_integration_frozen_sync_pin_before_cache() {
+fn integration_frozen_sync_pin_before_cache() {
     let Some(test) = Frozen::new("frozen-sync-pin-order/files.json", None) else {
         return;
     };
@@ -339,12 +339,12 @@ fn check_old_pm(key: &str, code: i32) {
 }
 
 #[test]
-fn recorded_integration_frozen_sync_pm_012() {
+fn integration_frozen_sync_pm_012() {
     check_old_pm("AGENTPACK_RUST_PM_LEGACY", 2);
 }
 
 #[test]
-fn recorded_integration_frozen_sync_pm_013() {
+fn integration_frozen_sync_pm_013() {
     check_old_pm("AGENTPACK_RUST_PM_013", 0);
 }
 
@@ -369,7 +369,7 @@ fn guard(path: &Path) -> File {
 }
 
 #[test]
-fn recorded_integration_frozen_sync_generation_checks() {
+fn integration_frozen_sync_generation_checks() {
     let Some(test) = Frozen::new(FROZEN_INPUT, None) else {
         return;
     };
@@ -523,7 +523,7 @@ impl Records {
 }
 
 #[test]
-fn recorded_integration_frozen_sync_materialization_guards() {
+fn integration_frozen_sync_materialization_guards() {
     let Some(test) = Frozen::new(FROZEN_INPUT, None) else {
         return;
     };
@@ -591,7 +591,7 @@ fn recorded_integration_frozen_sync_materialization_guards() {
 }
 
 #[test]
-fn recorded_integration_frozen_sync_durable_records() {
+fn integration_frozen_sync_durable_records() {
     let Some(test) = Frozen::new(FROZEN_INPUT, None) else {
         return;
     };
@@ -676,7 +676,7 @@ fn recorded_integration_frozen_sync_durable_records() {
 }
 
 #[test]
-fn recorded_integration_frozen_sync_record_consumers() {
+fn integration_frozen_sync_record_consumers() {
     let Some(test) = Frozen::new(FROZEN_INPUT, None) else {
         return;
     };
@@ -802,7 +802,7 @@ fn claude_bundle(keep: &str, digest: &str, settings: Value) {
 }
 
 #[test]
-fn recorded_integration_frozen_sync_claude_strip() {
+fn integration_frozen_sync_claude_strip() {
     claude_bundle(
         "",
         STRIPPED_BUNDLE_DIGEST,
@@ -815,7 +815,7 @@ fn recorded_integration_frozen_sync_claude_strip() {
 }
 
 #[test]
-fn recorded_integration_frozen_sync_claude_keep() {
+fn integration_frozen_sync_claude_keep() {
     claude_bundle(
         "YeS",
         "sha256-tree-v2:5d539fcd876e6cb8909f5117d1bad092c5e99f6b69a3e9c9b9a11a56129e0d71",
@@ -824,7 +824,7 @@ fn recorded_integration_frozen_sync_claude_keep() {
 }
 
 #[test]
-fn recorded_integration_staging_orphans() {
+fn integration_staging_orphans() {
     use std::os::unix::fs::symlink;
 
     const MARKER: &str = ".agentpack-project";
@@ -930,5 +930,5 @@ fn recorded_integration_staging_orphans() {
     check_sweep(false);
     assert_eq!(private.exists(), cfg!(target_os = "macos"));
     assert!(copied_auth.join("modes/g-1/auth.json").is_file());
-    replay.check_budget("TestRustStagingOrphansGoParity");
+    replay.check_budget("orphan cleanup");
 }

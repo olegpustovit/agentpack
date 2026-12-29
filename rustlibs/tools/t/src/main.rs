@@ -9,8 +9,8 @@ const CASE_LIMIT: Duration = Duration::from_secs(5);
 // The run limit covers the tests only; compiling after an edit can take minutes on a busy host.
 const RUN_LIMIT: Duration = Duration::from_secs(60);
 const BUILD_LIMIT: Duration = Duration::from_secs(30 * 60);
-// Native libraries the ap-host replays pin, by their AGENTPACK_RUST_* suffix.
-const REPLAY_LIBRARIES: [(&str, &str); 9] = [
+// Native libraries the ap-host tests pin, by their AGENTPACK_RUST_* suffix.
+const NATIVE_LIBRARIES: [(&str, &str); 9] = [
     ("DB", "ap_db"),
     ("PM", "ap_pm"),
     ("AGY", "ap_harness_agy"),
@@ -139,14 +139,14 @@ fn json_string(chars: &mut std::str::Chars) -> Option<String> {
     None
 }
 
-// Build the replay libraries from this workspace and point every unset AGENTPACK_RUST_* at them,
-// so a replay runs instead of passing early; AP_T_ALLOW_SKIP=1 keeps the old opt-in behavior.
-fn replay_environment(deadline: Instant) -> Result<Vec<(OsString, OsString)>, String> {
+// Build the native test libraries from this workspace and point every unset AGENTPACK_RUST_* at them,
+// so a native test runs instead of passing early; AP_T_ALLOW_SKIP=1 keeps the old opt-in behavior.
+fn native_environment(deadline: Instant) -> Result<Vec<(OsString, OsString)>, String> {
     if std::env::var("AP_T_ALLOW_SKIP").as_deref() == Ok("1") {
         return Ok(Vec::new());
     }
-    let mut env = vec![("AGENTPACK_REQUIRE_PARITY_REPLAY".into(), "1".into())];
-    let missing: Vec<_> = REPLAY_LIBRARIES
+    let mut env = vec![("AGENTPACK_REQUIRE_NATIVE_LIBS".into(), "1".into())];
+    let missing: Vec<_> = NATIVE_LIBRARIES
         .iter()
         .filter(|(suffix, _)| std::env::var_os(format!("AGENTPACK_RUST_{suffix}")).is_none())
         .collect();
@@ -163,9 +163,9 @@ fn replay_environment(deadline: Instant) -> Result<Vec<(OsString, OsString)>, St
         command.args(["-p", krate]);
     }
     let (status, artifacts) = run_child(&mut command, deadline, true, false)
-        .map_err(|error| format!("building replay libraries: {error}"))?;
+        .map_err(|error| format!("building native test libraries: {error}"))?;
     if !status.success() {
-        return Err(format!("building replay libraries failed ({status})"));
+        return Err(format!("building native test libraries failed ({status})"));
     }
     for (suffix, krate) in missing {
         let file = format!(
@@ -378,8 +378,8 @@ fn run() -> Result<bool, String> {
         return Err(format!("building tests failed ({status})"));
     }
     let home = TestHome::new().map_err(|error| format!("creating the test home: {error}"))?;
-    let replay = match package.as_str() {
-        "ap-host" => replay_environment(build_deadline)?,
+    let native = match package.as_str() {
+        "ap-host" => native_environment(build_deadline)?,
         _ => Vec::new(),
     };
     drop(slot);
@@ -422,7 +422,7 @@ fn run() -> Result<bool, String> {
             let case_deadline = start + CASE_LIMIT;
             let result = run_child(
                 home.isolate(&mut Command::new(&executable))
-                    .envs(replay.iter().map(|(key, value)| (key, value)))
+                    .envs(native.iter().map(|(key, value)| (key, value)))
                     .current_dir(directory)
                     .args(["--exact", "--", name]),
                 deadline.min(case_deadline),
