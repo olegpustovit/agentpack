@@ -1,97 +1,109 @@
-use super::fake_server::FakeServer;
-use crate::{fs, recording, Deserialize, Observation, Replay};
-use base64::{engine::general_purpose::STANDARD, Engine};
+use super::{fake_server::FakeServer, Replay};
 use serde_json::{json, Value};
-use std::os::unix::fs::PermissionsExt;
+use std::fs;
+use std::io::Write;
+use std::os::unix::fs::{symlink, PermissionsExt};
+use std::path::Path;
+use std::process::Stdio;
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
     Arc,
 };
-use tiny_http::Response;
-
-#[derive(Deserialize)]
-struct Tree {
-    spec: String,
-    tarball: String,
-    binary: String,
-    marker: String,
-    argv: Vec<String>,
-    stdin: String,
-    stdout: String,
-}
+use tiny_http::{Method, Response};
 
 #[test]
 fn recorded_integration_mcp_exec() {
-    let name = "TestRustMCPExecGoParity";
     let replay = Replay::new();
-    let want = recording::<Tree>(name, "tree.json").pop().unwrap();
-    let archive = STANDARD.decode(&want.tarball).unwrap();
+    let archive: &[u8] = include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../testdata/inputs/mcp-exec-fixture.tgz"
+    ));
+    let spec_text = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../testdata/inputs/mcp-exec-spec.json"
+    ));
     let downloads = Arc::new(AtomicUsize::new(0));
     let fetched = downloads.clone();
     let (registry, address) = FakeServer::tcp(move |request| {
+        assert_eq!(request.method(), &Method::Get);
         assert_eq!(request.url(), "/fixture.tgz");
         fetched.fetch_add(1, Ordering::SeqCst);
-        request
-            .respond(Response::from_data(archive.clone()))
-            .unwrap();
+        request.respond(Response::from_data(archive)).unwrap();
     });
     let mut spec: Value =
-        serde_json::from_str(&want.spec.replace("$REGISTRY", &format!("http://{address}")))
+        serde_json::from_str(&spec_text.replace("$REGISTRY", &format!("http://{address}")))
             .unwrap();
     let spec_path = replay.root().join("spec.json");
     fs::write(&spec_path, spec.to_string()).unwrap();
-    let home = replay.root().join("recorded-go-tree");
-    let key = spec["tree_digest"]
-        .as_str()
-        .unwrap()
-        .strip_prefix("sha256-npm-tree-v1:")
-        .unwrap();
-    let cache = |root: &std::path::Path| root.join("cache/npm-trees").join(key);
-    let bin = |root: &std::path::Path| cache(root).join("node_modules/@scope/fixture/cli");
-    let marker = |root: &std::path::Path| cache(root).join(".agentpack-tree-complete");
-    fs::create_dir_all(bin(&home).parent().unwrap()).unwrap();
-    fs::write(bin(&home), &want.binary).unwrap();
-    fs::set_permissions(bin(&home), fs::Permissions::from_mode(0o755)).unwrap();
-    fs::write(marker(&home), &want.marker).unwrap();
+
+    let seeded = replay.root().join("seeded-cache");
+    let tree_digest = spec["tree_digest"].as_str().unwrap();
+    let key = tree_digest.strip_prefix("sha256-npm-tree-v1:").unwrap();
+    let cache = |root: &Path| root.join("cache/npm-trees").join(key);
+    let bin = |root: &Path| cache(root).join("node_modules/@scope/fixture/cli");
+    let marker = |root: &Path| cache(root).join(".agentpack-tree-complete");
+    let binary = "#!/bin/sh\nprintf '%s\\n' \"$@\"; cat\n";
+    let marker_text = format!(
+        "{tree_digest}\nfiles-sha256:5240b543867bd25e58b1e921464de43833a11a0b478b3f40c7a0847a20b3a9ac\n"
+    );
+    fs::create_dir_all(bin(&seeded).parent().unwrap()).unwrap();
+    fs::write(bin(&seeded), binary).unwrap();
+    fs::set_permissions(bin(&seeded), fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(marker(&seeded), &marker_text).unwrap();
 
     let tools = replay.root().join("bin");
     fs::create_dir(&tools).unwrap();
-    std::os::unix::fs::symlink("/bin/cat", tools.join("cat")).unwrap();
-    let command = |home: &std::path::Path| {
-        let mut command = replay.command();
-        command
+    symlink("/bin/cat", tools.join("cat")).unwrap();
+    let run = |home: &Path, input: &[u8]| {
+        let mut child = replay
+            .command()
             .env("AGENTPACK_HOME", home)
             .env("PATH", &tools)
             .args(["mcp-exec", "--spec"])
             .arg(&spec_path)
-            .args(&want.argv);
-        command
+            .args(["--", "--arg", "space value"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        if !input.is_empty() {
+            child.stdin.take().unwrap().write_all(input).unwrap();
+        }
+        child.wait_with_output().unwrap()
     };
-    let success = Observation {
-        args: want.argv.clone(),
-        exit_code: 0,
-        stdout: want.stdout,
-        stderr_contains: Vec::new(),
-        state: String::new(),
-        stdin: want.stdin,
-        fold_whitespace: false,
+    let check_execution = |home, count, scenario| {
+        let output = run(home, b"stdin-fixture\n");
+        assert_eq!(output.status.code(), Some(0), "{scenario}: {output:?}");
+        assert_eq!(
+            output.stdout, b"--arg\nspace value\nstdin-fixture\n",
+            "{scenario}"
+        );
+        assert!(output.stderr.is_empty(), "{scenario}: {output:?}");
+        assert_eq!(downloads.load(Ordering::SeqCst), count, "{scenario}");
     };
-    for (home, count) in [(&home, 0), (&replay.home, 1), (&replay.home, 1)] {
-        success.check(name, command(home));
-        assert_eq!(downloads.load(Ordering::SeqCst), count);
-    }
+    check_execution(&seeded, 0, "preseeded tree");
+    check_execution(&replay.home, 1, "cold install");
+    check_execution(&replay.home, 1, "warm cache");
     assert_eq!(
         fs::read_to_string(marker(&replay.home)).unwrap(),
-        want.marker
+        marker_text
     );
     assert!(!cache(&replay.home).join("node_modules/optional").exists());
     fs::write(bin(&replay.home), "changed fixture\n").unwrap();
-    success.check(name, command(&replay.home));
-    assert_eq!(downloads.load(Ordering::SeqCst), 2);
+    check_execution(&replay.home, 2, "repair modified binary");
+    assert_eq!(fs::read_to_string(bin(&replay.home)).unwrap(), binary);
+
     spec["tree"][0]["Version"] = json!("2.0.0");
     fs::write(&spec_path, spec.to_string()).unwrap();
-    recording::<Observation>(name, "invalid.json")[0].check(name, command(&replay.home));
+    let invalid = run(&replay.home, b"");
+    assert_eq!(invalid.status.code(), Some(1), "{invalid:?}");
+    assert!(invalid.stdout.is_empty(), "{invalid:?}");
+    let diagnostic = String::from_utf8(invalid.stderr).unwrap();
+    for fragment in ["locked tree has digest", "nothing was run"] {
+        assert!(diagnostic.contains(fragment), "{diagnostic}");
+    }
     assert_eq!(downloads.load(Ordering::SeqCst), 2);
     drop(registry);
-    replay.check_budget(name);
+    replay.check_budget("TestRustMCPExecGoParity");
 }

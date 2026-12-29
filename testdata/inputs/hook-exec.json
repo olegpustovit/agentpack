@@ -1,0 +1,45 @@
+{
+  "input": "{\"toolCall\":{\"name\":\"run_command\"}}",
+  "files": {
+    "agent.json": {
+      "text": "{\"target\":\"\",\"event\":\"UserPromptSubmit\",\"handler\":{\"Agent\":{\"agent\":\"fixture\",\"prompt\":\"Describe the fixture\"}},\"working_dir\":\"$ROOT\"}",
+      "mode": 384
+    },
+    "command.json": {
+      "text": "{\"target\":\"\",\"event\":\"PreToolUse\",\"handler\":{\"Command\":{\"args\":[\"-c\",\"cat; printf %s \\\"$CURSOR_PLUGIN_ROOT\\\" \\u003e\\u00262; printf %s \\\"$0\\\"; exit 7\",\"${CLAUDE_PLUGIN_ROOT}\"],\"command\":\"/bin/sh\"}},\"working_dir\":\"$ROOT\"}",
+      "mode": 384
+    },
+    "dispatch/a.json": {
+      "text": "{\"target\":\"\",\"event\":\"PreToolUse\",\"handler\":{\"Command\":{\"command\":\"printf '{\\\"decision\\\":\\\"ask\\\",\\\"additional_context\\\":\\\"first\\\"}'\"}},\"working_dir\":\"$ROOT\",\"matcher\":\"Bash\"}",
+      "mode": 384
+    },
+    "dispatch/b.json": {
+      "text": "{\"target\":\"\",\"event\":\"PreToolUse\",\"handler\":{\"Command\":{\"command\":\"printf '{\\\"updated_input\\\":{\\\"ok\\\":true}}'; printf denied \\u003e\\u00262; exit 2\"}},\"working_dir\":\"$ROOT\",\"matcher\":\".*\"}",
+      "mode": 384
+    },
+    "dispatch/bad.json": {
+      "text": "{",
+      "mode": 384
+    },
+    "dispatch/c.json": {
+      "text": "{\"target\":\"\",\"event\":\"PreToolUse\",\"handler\":{\"Command\":{\"command\":\"printf '{\\\"message\\\":\\\"invalid matcher ran\\\"}'\"}},\"working_dir\":\"$ROOT\",\"matcher\":\"(\"}",
+      "mode": 384
+    },
+    "fake-codex": {
+      "text": "#!/bin/sh\nprintf 'heading\\n{\"decision\":\"ask\",\"additional_context\":\"fixture\"}\\n'\n",
+      "mode": 448
+    },
+    "guidance.md": {
+      "text": "Guide & fixtures\n",
+      "mode": 384
+    },
+    "http.json": {
+      "text": "{\"target\":\"\",\"event\":\"PreToolUse\",\"handler\":{\"Http\":{\"headers\":{\"X-Test\":\"fixture\"},\"url\":\"$HOOK_URL\"}},\"working_dir\":\"$ROOT\"}",
+      "mode": 384
+    },
+    "prompt.json": {
+      "text": "{\"target\":\"\",\"event\":\"SessionStart\",\"handler\":{\"Prompt\":{\"model\":\"fixture\",\"prompt\":\"Describe the fixture\"}},\"working_dir\":\"$ROOT\"}",
+      "mode": 384
+    }
+  }
+}
