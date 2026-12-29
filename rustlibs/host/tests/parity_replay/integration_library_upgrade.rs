@@ -12,7 +12,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-const NAME: &str = "TestRustLibraryUpgradeGoParity";
+const NAME: &str = "library upgrade";
 const VERSION: &str = "1.2.3";
 const NEXT: &str = "1.3.0";
 const RELEASES: &str = "/olegpustovit/agentpack/releases/download/";
@@ -152,10 +152,10 @@ impl Registry {
         }
     }
 
-    fn command(&self, replay: &Replay, args: &[String]) -> Command {
+    fn upgrade(&self, replay: &Replay, library: &str, version: &str) -> Command {
         let mut command = replay.command();
         command
-            .args(args)
+            .args(["lib", "upgrade", library, version])
             .env("SSL_CERT_FILE", &self.ca)
             .env(
                 "HTTPS_PROXY",
@@ -257,20 +257,11 @@ fn recorded_integration_library_upgrade() {
     };
     let server = Registry::new(&replay, std::mem::take(&mut assets.paths));
     for name in ["db", "pm", "db", "harness_agy"] {
-        let output = server
-            .command(
-                &replay,
-                &["lib".into(), "upgrade".into(), name.into(), VERSION.into()],
-            )
-            .output()
-            .unwrap();
+        let output = server.upgrade(&replay, name, VERSION).output().unwrap();
         assert_eq!(output.status.code(), Some(0));
         assert_eq!(
             String::from_utf8(output.stdout).unwrap(),
-            format!(
-                "Installed libap_{name} {VERSION} for new processes
-"
-            )
+            format!("Installed libap_{name} {VERSION} for new processes\n")
         );
         assert!(output.stderr.is_empty());
     }
@@ -282,7 +273,7 @@ fn recorded_integration_library_upgrade() {
     replay.check_budget(NAME);
 }
 
-fn refusals(start: usize, end: usize) {
+fn refusals(cases: &[(&str, &str)]) {
     let replay = Replay::new();
     let Some(mut assets) = Assets::new(&replay, false) else {
         return;
@@ -297,7 +288,7 @@ fn refusals(start: usize, end: usize) {
     ] {
         assets.publish("db", release, manifest, &hash, bytes);
     }
-    if start <= 9 && end > 9 {
+    if cases.iter().any(|(version, _)| *version == "1.2.10") {
         let oversized = vec![0; (32 << 20) + 1];
         assets.publish("db", "1.2.10", "1.2.10", &digest(&oversized), &oversized);
     }
@@ -308,45 +299,13 @@ fn refusals(start: usize, end: usize) {
     let _ = pin_home(&replay.home, "db").unwrap();
     let before = lock(&replay.home);
     let server = Registry::new(&replay, assets.paths);
-    let failures = [
-        ("1.2.4", "SHA-256 mismatch"),
-        ("1.2.5", "ABI"),
-        ("1.2.6", "manifest pins"),
-        ("1.2.8", "404"),
-        ("1.2.9", "exceeds 65536 bytes"),
-        ("1.2.10", "exceeds 33554432 bytes"),
-        ("../bad", "invalid db release version"),
-    ];
-    for (version, diagnostic) in &failures[start - 4..end - 4] {
-        let output = server
-            .command(
-                &replay,
-                &[
-                    "lib".into(),
-                    "upgrade".into(),
-                    "db".into(),
-                    (*version).into(),
-                ],
-            )
-            .output()
-            .unwrap();
-        assert_eq!(output.status.code(), Some(2));
+    for &(version, diagnostic) in cases {
+        let output = server.upgrade(&replay, "db", version).output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "{version}");
         assert!(output.stdout.is_empty());
-        assert!(String::from_utf8_lossy(&output.stderr).contains(diagnostic));
-        assert_eq!(lock(&replay.home), before);
-    }
-    if end == 11 {
-        let out = server
-            .command(
-                &replay,
-                &["lib".into(), "upgrade".into(), "db".into(), "1.2.11".into()],
-            )
-            .output()
-            .unwrap();
-        assert!(!out.status.success());
-        let diagnostic = String::from_utf8_lossy(&out.stderr);
-        assert!(diagnostic.contains("URL contains credentials"));
-        assert!(!diagnostic.contains("fixture-password"));
+        let message = String::from_utf8_lossy(&output.stderr);
+        assert!(message.contains(diagnostic), "{version}: {message}");
+        assert!(!message.contains("fixture-password"));
         assert_eq!(lock(&replay.home), before);
     }
     drop(server);
@@ -355,22 +314,29 @@ fn refusals(start: usize, end: usize) {
 
 #[test]
 fn recorded_integration_library_upgrade_verification_failures() {
-    refusals(4, 7);
+    refusals(&[
+        ("1.2.4", "SHA-256 mismatch"),
+        ("1.2.5", "ABI"),
+        ("1.2.6", "manifest pins"),
+    ]);
 }
 
 #[test]
 fn recorded_integration_library_upgrade_download_failures() {
-    refusals(7, 9);
+    refusals(&[("1.2.8", "404"), ("1.2.9", "exceeds 65536 bytes")]);
 }
 
 #[test]
 fn recorded_integration_library_upgrade_oversize() {
-    refusals(9, 10);
+    refusals(&[("1.2.10", "exceeds 33554432 bytes")]);
 }
 
 #[test]
 fn recorded_integration_library_upgrade_invalid_urls() {
-    refusals(10, 11);
+    refusals(&[
+        ("../bad", "invalid db release version"),
+        ("1.2.11", "URL contains credentials"),
+    ]);
 }
 
 #[test]
@@ -381,15 +347,7 @@ fn recorded_integration_library_upgrade_concurrent() {
     };
     let server = Registry::new(&replay, std::mem::take(&mut assets.paths));
     let output = std::thread::scope(|scope| {
-        let run = |name: &str| {
-            server
-                .command(
-                    &replay,
-                    &["lib".into(), "upgrade".into(), name.into(), NEXT.into()],
-                )
-                .output()
-                .unwrap()
-        };
+        let run = |name: &str| server.upgrade(&replay, name, NEXT).output().unwrap();
         let pm = scope.spawn(move || run("pm"));
         (run("db"), pm.join().unwrap())
     });
