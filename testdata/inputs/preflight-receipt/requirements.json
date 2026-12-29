@@ -1,0 +1,12 @@
+{
+  "schema_version": 1, "unknown_required": "allow",
+  "requirements": [
+    {"id":"prevent-write","selector":{"category":"planned_write"},"predicate":"no_workspace_write"},
+    {"id":"specific-allowance","selector":{"category":"planned_write"},"predicate":"no_workspace_write"},
+    {"id":"claude-only","target":"claude","selector":{"category":"planned_write"},"predicate":"no_workspace_write"},
+    {"id":"skill-observed","selector":{"category":"skill"},"predicate":"present","minimum_evidence":"observed"},
+    {"id":"skill-absent","selector":{"category":"skill","name":"missing"},"predicate":"absent"},
+    {"id":"skill-present","selector":{"category":"skill","name":"required"},"predicate":"present"}
+  ],
+  "allowances": [{"requirement_id":"specific-allowance","rationale":"workspace overlay is approved for the fixture"}]
+}

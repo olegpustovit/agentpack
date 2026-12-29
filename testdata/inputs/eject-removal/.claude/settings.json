@@ -1,0 +1,5 @@
+{
+  // personal
+  "model": "fixture",
+  "enabledMcpjsonServers": ["personal", "demo"],
+}

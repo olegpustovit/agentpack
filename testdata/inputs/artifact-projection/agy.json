@@ -1,0 +1,6 @@
+{"schema_version":1,"requirements":[
+					{"id":"command","selector":{"category":"skill","name":"inspect"},"predicate":"present"},
+					{"id":"agent","selector":{"category":"agent","name":"review"},"predicate":"present"},
+					{"id":"rule","selector":{"category":"rule","name":"scoped"},"predicate":"present"},
+					{"id":"native-skill","selector":{"category":"skill","name":"native-skill"},"predicate":"present"}
+					]}

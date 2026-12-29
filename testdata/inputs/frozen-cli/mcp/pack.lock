@@ -1,0 +1,44 @@
+lockfile_version = 3
+
+[meta]
+name = 'full-staging'
+version = '0.0.1'
+
+[[packages]]
+module = 'local/fixture'
+kind = 'skill'
+url = 'file://$ROOT/source'
+owner = 'path'
+repo = 'fixture'
+commit = '590a7e7246b69b6043cdeec81c7fb11279b4691e'
+cache_key = '5bba90b054f15fcbc52e84811b046856c83a84153cbdd929fb12501a23c53611'
+content_hash = 'sha256-tree-v2:029ffe5891798ca9fe5baf44dc6eb52f0cea16e04e8cbf1182ab161a5172bd1b'
+
+[[packages]]
+module = 'local/plugin'
+kind = 'plugin'
+url = 'file://$ROOT/plugin-source'
+owner = 'path'
+repo = 'plugin'
+commit = '4de0b0b4f2b5de6b392efdc6ee70dcfaf2c8eec7'
+cache_key = 'bbfeebf5ca73da815f695eaa335f8c217591a4a09a2713ac995ca3290aa44abe'
+content_hash = 'sha256-tree-v2:c695bd2d27c162155d3d07d962309eed3a13b85b221d4dc66c192880b24ce513'
+
+[[mcp_servers]]
+name = 'fixture'
+source = 'manifest'
+launcher = 'command'
+status = 'unpinnable'
+definition = 'sha256:9a1cc98717c6b00b1ae60295b9b24115f6bc33469667e19f2a95b962f11ce496'
+command = 'tool'
+reason = 'local command: agentpack does not manage what it runs'
+
+[[mcp_servers]]
+name = 'pinned'
+source = 'manifest'
+launcher = 'npm'
+status = 'pinned'
+definition = 'sha256:425ce749043f65e113f3e7fab2dfb08cc7a95149a395fbe9541a4f5f3f59ae92'
+requested = '@fixture/server@latest'
+package = '@fixture/server'
+version = '1.2.3'

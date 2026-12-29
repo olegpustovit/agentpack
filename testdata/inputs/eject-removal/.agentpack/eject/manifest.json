@@ -1,0 +1,1 @@
+{"version":1,"files":[".claude/skills/demo/SKILL.md"],"json_entries":[{"file":".claude/settings.json","path":["enabledMcpjsonServers"],"value":"demo"}],"json_keys":[{"file":".mcp.json","path":["mcpServers","demo"]}],"toml_keys":[{"file":".codex/config.toml","path":["mcp_servers","demo"]}],"blocks":["AGENTS.md"],"created":[".mcp.json"]}

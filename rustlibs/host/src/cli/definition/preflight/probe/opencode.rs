@@ -222,11 +222,20 @@ mod tests {
         let plan =
             json!({"artifacts": [{"kind": "skill", "module": "local/fixture", "name": "fixture"}]});
         let mut samples = 0;
-        observe_with(&mut probe, root, &plan, |probe, args, _| {
-            assert_eq!(probe.config_home.as_ref().unwrap().1, root);
+        observe_with(&mut probe, root, &plan, |probe, args, timeout| {
+            let (variable, directory) = probe.config_home.as_ref().unwrap();
+            assert_eq!(
+                (*variable, directory.as_path()),
+                ("OPENCODE_CONFIG_DIR", root)
+            );
             let stdout = match args {
-                ["--version"] => "1.17.11".into(),
+                ["--version"] => {
+                    assert_eq!(samples, 0);
+                    assert_eq!(timeout, 20);
+                    "1.17.11".into()
+                }
                 ["debug", "skill", "--pure"] => {
+                    assert_eq!(timeout, 60);
                     samples += 1;
                     listing.clone()
                 }
@@ -238,19 +247,66 @@ mod tests {
             })
         })
         .unwrap();
-        assert_eq!(samples, SAMPLES);
-        let observed = probe.receipt["properties"].as_array_mut().unwrap();
-        for property in observed.iter_mut() {
-            let fields = property.as_object_mut().unwrap();
-            fields.remove("evidence_digest");
-            fields.remove("evidence_ref");
+        assert_eq!(samples, 60);
+        assert_eq!(probe.receipt["overall_status"], "ready_with_warnings");
+        assert_eq!(probe.receipt["target"]["native_version"], "1.17.11");
+        assert_eq!(probe.receipt["termination"]["native_exit_code"], 0);
+        assert_eq!(probe.receipt["findings"], json!([]));
+        let properties = probe.receipt["properties"].as_array().unwrap();
+        assert_eq!(properties.len(), 3);
+        for (property, category, artifact, key, value, method, file) in [
+            (
+                &properties[0],
+                "runtime",
+                None,
+                "native_version",
+                json!("1.17.11"),
+                "opencode --version",
+                "version.json",
+            ),
+            (
+                &properties[1],
+                "skill",
+                Some("skills/fixture"),
+                "presence",
+                json!(true),
+                "native_catalog",
+                "debug-skill-runs.json",
+            ),
+            (
+                &properties[2],
+                "skill",
+                Some("skills/fixture"),
+                "winner",
+                json!("package"),
+                "native_catalog",
+                "debug-skill-runs.json",
+            ),
+        ] {
+            assert_eq!(property["scope"], "workspace_session");
+            assert_eq!(property["category"], category);
+            assert_eq!(property["artifact_id"].as_str(), artifact);
+            assert_eq!(property["property"], key);
+            assert_eq!(property["value"], value);
+            assert_eq!(property["evidence"], "observed");
+            assert_eq!(property["method"], method);
+            let evidence = root.join("evidence").join(file);
+            assert_eq!(property["evidence_ref"], evidence.to_str().unwrap());
+            use sha2::{Digest, Sha256};
+            let digest: String = Sha256::digest(fs::read(evidence).unwrap())
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
+            assert_eq!(property["evidence_digest"], format!("sha256:{digest}"));
         }
-        let want: Vec<Value> = serde_json::from_str(include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../testdata/parity/TestRustCLIGoParity/opencode_native_inputs/native_probe/properties.json",
-        )))
-        .unwrap();
-        assert_eq!(*observed, want);
+        let evidence: Value =
+            serde_json::from_slice(&fs::read(root.join("evidence/debug-skill-runs.json")).unwrap())
+                .unwrap();
+        let runs: Vec<_> = evidence["Stdout"].as_str().unwrap().lines().collect();
+        assert_eq!(runs.len(), 60);
+        for (i, run) in runs.into_iter().enumerate() {
+            assert_eq!(run, format!("{i}\tfixture\t{}", skill.display()));
+        }
         assert!(started.elapsed() < Duration::from_secs(2));
     }
 }

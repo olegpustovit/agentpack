@@ -1,0 +1,5 @@
+# personal
+model = "fixture"
+
+[mcp_servers.demo]
+command = "cat"

@@ -1,0 +1,50 @@
+name = "staging"
+[modes.review]
+base = "all"
+[modes.legacy-content]
+base = 'all'
+[modes.include-skill]
+base = 'none'
+enable = ['package:local/fixture']
+[modes.exclude-skill]
+base = 'all'
+disable = ['package:local/fixture']
+[modes.package-path-enable]
+base = 'none'
+enable = ['package-path:local/fixture:SKILL.md']
+disable = ['package:local/fixture']
+[modes.package-path-tied]
+base = 'all'
+enable = ['package-path:local/fixture:SKILL.md']
+disable = ['package-path:local/fixture:SKILL.md']
+[modes.include-authored]
+base = 'none'
+enable = ['.agents: ./skills//authored/SKILL.md']
+[modes.exclude-authored]
+base = 'all'
+disable = ['.agents:skills/authored/SKILL.md']
+[modes.missing-input]
+base = 'none'
+enable = ['.agents:skills/missing/SKILL.md']
+
+[modes.mcp-review]
+base = 'all'
+enable = ['mcp:ignored']
+disable = ['mcp:ignored']
+[mcp.servers.fixture]
+command = 'tool'
+args = ['<value>']
+env = { EXAMPLE = '<fixture>' }
+cwd = '/fixture'
+[mcp.servers.pinned]
+command = 'npx'
+args = ['--yes', '@fixture/server@latest', '--stdio']
+[mcp.servers.ignored]
+command = 'unselected-tool'
+[mcp.servers.remote]
+url = 'http://127.0.0.1:1/sse'
+type = 'sse'
+headers = { 'X-Fixture' = '<fixture>' }
+[mcp.servers.oauth]
+url = 'http://127.0.0.1:1/mcp'
+oauth = { client_id = 'fixture-client', scopes = ['read', 'write'], callback_port = 1222 }
