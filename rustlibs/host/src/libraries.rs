@@ -219,6 +219,10 @@ fn manifest_pins(manifest: &Value) -> io::Result<Vec<Pin>> {
     let mut seen = BTreeSet::new();
     let mut pins = Vec::new();
     for entry in libraries {
+        // Manifests written before Oh My Pi support was removed still pin its library.
+        if entry["name"] == "harness_omp" {
+            continue;
+        }
         let name = entry["name"]
             .as_str()
             .filter(|name| {
@@ -229,7 +233,6 @@ fn manifest_pins(manifest: &Value) -> io::Result<Vec<Pin>> {
                             | "secrets"
                             | "codemode"
                             | "harness_agy"
-                            | "harness_omp"
                             | "harness_grok"
                             | "harness_cursor"
                             | "harness_claude"

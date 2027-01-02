@@ -58,7 +58,7 @@ fn run_upgrade<G>(
         JCODE if probe.is_some() => "harness/jcode".to_owned(),
         #[cfg(feature = "autocode")]
         JCODE => return Err("jcode upgrade requires an Autocode engine probe".into()),
-        "harness_agy" | "harness_omp" | "harness_grok" | "harness_cursor" | "harness_claude"
+        "harness_agy" | "harness_grok" | "harness_cursor" | "harness_claude"
         | "harness_opencode" | "harness_codex" => {
             format!("harness/{}", &name[8..])
         }

@@ -74,11 +74,11 @@ function Read-Pins($Path, [switch]$Legacy) {
         throw "invalid release manifest: $Path"
     }
     $Pins = [ordered]@{}
-    $Names = '^(pm|db|harness_(agy|claude|codex|cursor|grok|omp|opencode))\z'
+    $Names = '^(pm|db|harness_(agy|claude|codex|cursor|grok|opencode))\z'
     foreach ($Pin in $Manifest.libraries) {
         $Name = $Pin.name
         if ($Name -isnot [string] -or ($Name -cnotmatch $Names -and
-            -not ($Legacy -and $Name -cmatch '^(secrets|codemode)\z')) -or $Pins.Contains($Name)) {
+            -not ($Legacy -and $Name -cmatch '^(secrets|codemode|harness_omp)\z')) -or $Pins.Contains($Name)) {
             throw "invalid or duplicate library name in $Path"
         }
         if ($Pin.version -isnot [string] -or $Pin.version -cnotmatch '^[0-9][0-9A-Za-z.+-]*\z' -or
@@ -91,8 +91,8 @@ function Read-Pins($Path, [switch]$Legacy) {
         }
         $Pins[$Name] = @{ Version = $Pin.version; Hash = $Hash; Relative = "agentpack-libs/$Name/$($Pin.version)/libap_$Name.dll" }
     }
-    if (($Pins.Count -ne 9 -or $Pins.Contains('secrets') -or $Pins.Contains('codemode')) -and
-        -not ($Legacy -and $Pins.Count -eq 11)) {
+    if (($Pins.Count -ne 8 -or $Pins.Contains('secrets') -or $Pins.Contains('codemode')) -and
+        -not ($Legacy -and ($Pins.Count -eq 11 -or ($Pins.Count -eq 9 -and $Pins.Contains('harness_omp'))))) {
         throw "incorrect library set in $Path"
     }
     return $Pins

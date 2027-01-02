@@ -1,5 +1,5 @@
 use super::{Error, Handle, digest, io_error};
-use crate::{cli::definition::{document::decode_toml, mcp::Entry}, launch::{agy, claude, codex, cursor, grok, mcp::omission_warning, omp, opencode}, libraries};
+use crate::{cli::definition::{document::decode_toml, mcp::Entry}, launch::{agy, claude, codex, cursor, grok, mcp::omission_warning, opencode}, libraries};
 use serde_json::{Value, json, value::RawValue};
 use sha2::{Digest, Sha256};
 use std::{collections::{BTreeMap, BTreeSet}, fs, path::Path};
@@ -172,22 +172,12 @@ fn target_artifacts(
         merge_order.insert(0, profile.mcp_seed_order());
         (profile.config_file, "mcp", projection.config)
     } else {
-        let (agent, file) = if target == "agy" {
-            merge_order.push("Antigravity target projection");
-            ("Antigravity", "mcp_config.json")
-        } else {
-            ("OMP", ".mcp.json")
-        };
-        let omit = |name, fields: &[&'static str]| {
-            omissions.insert(name, (fields.to_vec(), omission_warning(agent, name, fields)));
-        };
-        let projection = if target == "agy" {
-            agy::project_mcp(&mut library, config, omit)?
-        } else {
-            omp::project_mcp(&mut library, config, omit)?
-        };
+        merge_order.push("Antigravity target projection");
+        let projection = agy::project_mcp(&mut library, config, |name, fields| {
+            omissions.insert(name, (fields.to_vec(), omission_warning("Antigravity", name, fields)));
+        })?;
         let projection = projection.ok_or_else(|| super::super::rejected("missing JSON MCP projection"))?;
-        (file, "mcpServers", projection.config)
+        ("mcp_config.json", "mcpServers", projection.config)
     };
     for (name, entry) in entries {
         let mut properties = json!({"target": target, "source": entry.source});

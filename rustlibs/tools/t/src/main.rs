@@ -10,7 +10,7 @@ const CASE_LIMIT: Duration = Duration::from_secs(5);
 const RUN_LIMIT: Duration = Duration::from_secs(60);
 const BUILD_LIMIT: Duration = Duration::from_secs(30 * 60);
 // Native libraries the ap-host tests pin, by their AGENTPACK_RUST_* suffix.
-const NATIVE_LIBRARIES: [(&str, &str); 9] = [
+const NATIVE_LIBRARIES: [(&str, &str); 8] = [
     ("DB", "ap_db"),
     ("PM", "ap_pm"),
     ("AGY", "ap_harness_agy"),
@@ -18,7 +18,6 @@ const NATIVE_LIBRARIES: [(&str, &str); 9] = [
     ("CODEX", "ap_harness_codex"),
     ("CURSOR", "ap_harness_cursor"),
     ("GROK", "ap_harness_grok"),
-    ("OMP", "ap_harness_omp"),
     ("OPENCODE", "ap_harness_opencode"),
 ];
 
@@ -207,7 +206,7 @@ fn cargo_command() -> Command {
 }
 
 // Variables that relocate an agent's sign-in or configuration away from the user's home.
-const AGENT_HOME_VARIABLES: [&str; 16] = [
+const AGENT_HOME_VARIABLES: [&str; 12] = [
     "CODEX_HOME",
     "CLAUDE_CONFIG_DIR",
     "CLAUDE_SECURESTORAGE_CONFIG_DIR",
@@ -215,10 +214,6 @@ const AGENT_HOME_VARIABLES: [&str; 16] = [
     "OPENCODE_CONFIG",
     "OPENCODE_CONFIG_DIR",
     "OPENCODE_DATA_DIR",
-    "PI_CODING_AGENT_DIR",
-    "PI_CONFIG_DIR",
-    "PI_PROFILE",
-    "OMP_PROFILE",
     "CURSOR_DATA_DIR",
     "XDG_CONFIG_HOME",
     "XDG_DATA_HOME",

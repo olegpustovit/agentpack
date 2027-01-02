@@ -76,7 +76,7 @@ impl Source {
                     && segments.last().is_some_and(|s| s == "plugin.json")
                     && matches!(
                         segments[segments.len() - 2].as_str(),
-                        ".claude-plugin" | ".cursor-plugin" | ".codex-plugin" | ".omp-plugin"
+                        ".claude-plugin" | ".cursor-plugin" | ".codex-plugin"
                     )
                 {
                     segments.truncate(segments.len() - 2);
@@ -993,7 +993,7 @@ impl<'a> Client<'a> {
                 ".claude-plugin/plugin.json",
                 ".cursor-plugin/plugin.json",
                 ".codex-plugin/plugin.json",
-                ".omp-plugin/plugin.json",
+                
             ]
             .iter()
             .any(|path| {

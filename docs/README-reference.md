@@ -56,7 +56,6 @@ disable = ["mcp:filesystem"]
 | `opencode` | Sync + launch OpenCode with `OPENCODE_CONFIG_DIR` |
 | `codex` | Sync + launch Codex with `CODEX_HOME` |
 | `grok` | Sync + launch Grok with `GROK_HOME` |
-| `omp` | Sync + launch Oh My Pi with `--plugin-dir` |
 | `agy` | Sync + launch Antigravity with the project as a workspace dir |
 | `completion <shell>` | Generate Bash, Zsh, Fish, or PowerShell completions |
 

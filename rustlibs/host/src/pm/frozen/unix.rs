@@ -599,7 +599,7 @@ fn render_packages(
             let path = stage.join("hooks.json");
             crate::launch::codex::merge_seeded_hooks(harnesses.load("codex")?, &path, &seed, path.is_file())?;
         }
-        if matches!(target, Some("claude" | "codex" | "opencode" | "grok" | "omp" | MANAGED)) || matches!(output, Output::ModeOverlay(..)) {
+        if matches!(target, Some("claude" | "codex" | "opencode" | "grok" | MANAGED)) || matches!(output, Output::ModeOverlay(..)) {
             let initial;
             let empty = std::collections::BTreeSet::new();
             let (authored, ejected) = match authored_inputs {
@@ -624,13 +624,11 @@ fn render_packages(
                         let source = if target == "codex" { authored_agents } else { None };
                         guidance.write_markdown(&stage.join(MODE_ARTIFACTS).join(target), source)?;
                     }
-                    for target in ["grok", "omp"] {
-                        guidance.write_input(&stage.join(MODE_ARTIFACTS).join(target))?;
-                    }
+                    guidance.write_input(&stage.join(MODE_ARTIFACTS).join("grok"))?;
                 }
                 Output::CodexLaunch(..) => guidance.write_markdown(&stage, authored_agents)?,
                 Output::LaunchOverlay(_, "opencode") => guidance.write_markdown(&stage, None)?,
-                Output::LaunchOverlay(_, "grok" | "omp") => guidance.write_input(&stage)?,
+                Output::LaunchOverlay(_, "grok") => guidance.write_input(&stage)?,
                 Output::LaunchOverlay(_, MANAGED) => {
                     let workspace_agents = document(&workspace.join("AGENTS.md"))?;
                     guidance.write_managed(&stage, workspace_agents.as_deref(), authored_agents)?;

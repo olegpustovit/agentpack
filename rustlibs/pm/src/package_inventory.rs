@@ -48,7 +48,7 @@ pub(crate) fn under_component(relative: &[u8]) -> bool {
     let mut part = parts.next();
     if matches!(
         part,
-        Some(b".claude" | b".cursor" | b".opencode" | b".agents" | b".grok" | b".omp")
+        Some(b".claude" | b".cursor" | b".opencode" | b".agents" | b".grok")
     ) {
         part = parts.next();
     }

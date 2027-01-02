@@ -45,7 +45,7 @@ def isolated_env(root):
                 'XDG_STATE_HOME', 'XDG_RUNTIME_DIR', 'CODEX_HOME', 'CLAUDE_CONFIG_DIR', 'GROK_HOME',
                 'OPENCODE_DATA_DIR', 'OPENCODE_CONFIG_DIR', 'OPENCODE_STATE_DIR', 'OPENCODE_HOME',
                 'CLAUDE_SECURESTORAGE_CONFIG_DIR', 'CURSOR_HOME', 'CURSOR_DATA_DIR', 'CURSOR_CONFIG_DIR',
-                'PI_CODING_AGENT_DIR', 'OMP_HOME', 'AGY_HOME', 'ANTIGRAVITY_HOME', 'GH_CONFIG_DIR'):
+                'AGY_HOME', 'ANTIGRAVITY_HOME', 'GH_CONFIG_DIR'):
         directory = root / key
         directory.mkdir(mode=0o700, parents=True)
         env[key] = str(directory)

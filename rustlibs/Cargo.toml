@@ -7,7 +7,6 @@ members = [
   "pm",
   "db",
   "harness_agy",
-  "harness_omp",
   "harness_grok",
   "harness_cursor",
   "harness_claude",

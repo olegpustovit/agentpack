@@ -20,11 +20,10 @@ pub(crate) use std::fs::symlink_metadata;
 pub(crate) use windows_fs::symlink_metadata;
 
 const VENDOR_DIRS: [&str; 3] = [".claude-plugin", ".cursor-plugin", ".codex-plugin"];
-const MARKETPLACES: [&str; 4] = [
+const MARKETPLACES: [&str; 3] = [
     ".claude-plugin/marketplace.json",
     ".cursor-plugin/marketplace.json",
     ".agents/plugins/marketplace.json",
-    ".omp-plugin/marketplace.json",
 ];
 
 #[derive(Default)]
@@ -224,10 +223,6 @@ fn normalize_layout(
             crate::output::VARIABLE.with(|slot| slot.recycle(stubs));
         }
         result?;
-        Ok(PreparedKind::Plugin)
-    } else if metadata(join(probe, root, ".omp-plugin"), true)?.is_some()
-        && metadata(join(probe, root, ".omp-plugin/plugin.json"), false)?.is_some()
-    {
         Ok(PreparedKind::Plugin)
     } else if metadata(join(probe, root, "SKILL.md"), false)?.is_some() {
         Ok(PreparedKind::Skill)

@@ -204,7 +204,6 @@ pub(super) static COMMANDS: &[Command] = &[
     command!("mode enable", "enable NAME [SELECTOR...]", "Enable capabilities in a mode", run = true),
     command!("mode list", "list", "List modes", run = true),
     command!("mode show", "show NAME", "Show a mode definition", run = true),
-    command!("omp", "omp [ARGS...]", "Launch Oh My Pi with staged plugins", raw = true, run = true),
     command!("opencode", "opencode [ARGS...]", "Launch OpenCode with staged configuration", raw = true, run = true),
     command!("pack", "pack", "Show the current project pack location", run = true),
     command!("pack eject", "eject", "Stage the pack files in this checkout", run = true),

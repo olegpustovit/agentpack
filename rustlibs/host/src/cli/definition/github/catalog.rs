@@ -4,11 +4,10 @@ use std::{
     path::Path,
 };
 
-const PATHS: [&str; 4] = [
+const PATHS: [&str; 3] = [
     ".claude-plugin/marketplace.json",
     ".cursor-plugin/marketplace.json",
     ".agents/plugins/marketplace.json",
-    ".omp-plugin/marketplace.json",
 ];
 
 pub(super) fn select(reader: impl Read, source: &Source, name: &str) -> Result<Source, String> {

@@ -59,7 +59,6 @@ agentpack agent      # Cursor Agent (alias: cursor-agent)
 agentpack opencode   # OpenCode
 agentpack codex      # Codex
 agentpack grok       # Grok
-agentpack omp        # Oh My Pi
 agentpack agy        # Antigravity
 ```
 

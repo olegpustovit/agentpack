@@ -90,39 +90,6 @@ fn claude_bundle_only(bundle: &Path) -> bool {
     read().unwrap_or(false)
 }
 
-pub(in crate::pm::frozen) fn prepare_omp(
-    project: &Path,
-    workspace: &Path,
-    mode: &str,
-    strict_external: bool,
-    inherited: &[PathBuf],
-    mut render: impl FnMut(&Path, Option<&serde_json::Value>) -> Result<(), String>,
-) -> Result<Prepared, Error> {
-    prepare_target(
-        project,
-        workspace,
-        mode,
-        strict_external,
-        "omp",
-        "omp",
-        inherited,
-        &[".claude-plugin/plugin.json", ".omp-plugin/plugin.json"],
-        |_, _| Ok(true),
-        |root, _, pm| {
-            super::sync_with_pm(
-                project,
-                workspace,
-                mode,
-                super::super::Output::LaunchOverlay(root, "omp"),
-                pm,
-            )?;
-            render(root, take_native_config(root)?.as_ref())?;
-            Ok((root.to_owned(), ()))
-        },
-        |()| Ok(()),
-    )
-}
-
 pub(in crate::pm::frozen) fn prepare_agy<T>(
     project: &Path,
     workspace: &Path,

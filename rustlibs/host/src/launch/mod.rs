@@ -18,7 +18,6 @@ pub(crate) mod managed;
 #[cfg(any(unix, windows))]
 pub use managed::{ManagedStaging, prepare_managed};
 pub(crate) mod grok;
-pub(crate) mod omp;
 pub(crate) mod opencode;
 mod presence;
 mod process;
@@ -135,11 +134,6 @@ pub fn prepare_for_worker(
             harness_home = Some(home);
             (prepared, path)
         }
-        "omp" => {
-            let prepared = omp::prepare(&mut library, &definition, &workspace, mode, strict)?;
-            let path = prepared.root.join("omp");
-            (prepared, path)
-        }
         "opencode" => {
             let command =
                 process::command("OpenCode", "OPENCODE_PATH", "opencode", &workspace)?;
@@ -195,17 +189,16 @@ fn worker_stamp(
     mode: &str,
     target: &str,
 ) -> Result<String, String> {
-    let inherited = config_inputs(workspace, target)?;
+    let inherited = config_inputs(target)?;
     crate::pm::frozen::launch_stamp(definition, workspace, mode, target, &inherited)
 }
 
-pub(crate) fn config_inputs(workspace: &Path, target: &str) -> Result<Vec<PathBuf>, String> {
+pub(crate) fn config_inputs(target: &str) -> Result<Vec<PathBuf>, String> {
     match target {
         "agy" => Ok(agy::config_inputs(&user_home()?).to_vec()),
         "codex" => Ok(codex::config_inputs(&user_home()?.join(".codex")).to_vec()),
         "cursor" => Ok(cursor::config_inputs(&user_home()?)),
         "grok" => Ok(grok::config_inputs(&user_home()?)),
-        "omp" => omp::config_inputs(workspace),
         _ => Ok(Vec::new()),
     }
 }
@@ -325,7 +318,7 @@ pub fn dispatch(launch: Invocation) -> Option<ExitCode> {
     let target = launch.target;
     if !matches!(
         target,
-        "agent" | "agy" | "claude" | "codex" | "grok" | "omp" | "opencode"
+        "agent" | "agy" | "claude" | "codex" | "grok" | "opencode"
     ) {
         return None;
     }
@@ -336,7 +329,6 @@ pub fn dispatch(launch: Invocation) -> Option<ExitCode> {
         "claude" => claude::run(launch),
         "codex" => codex::run(launch),
         "grok" => grok::run(launch),
-        "omp" => omp::run(launch),
         "opencode" => opencode::run(launch),
         _ => unreachable!("unknown launcher"),
     };

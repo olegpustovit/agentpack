@@ -183,8 +183,8 @@ read_pins() {
         state == "pin" && $0 == "{" { state = "name"; next }
         state == "name" && $2 == "name" && $3 == ": " && $5 == "," && NF == 5 {
             name = $4
-            if (name !~ /^(pm|db|harness_(agy|claude|codex|cursor|grok|omp|opencode))$/ &&
-                !(legacy && name ~ /^(secrets|codemode)$/)) exit 1
+            if (name !~ /^(pm|db|harness_(agy|claude|codex|cursor|grok|opencode))$/ &&
+                !(legacy && name ~ /^(secrets|codemode|harness_omp)$/)) exit 1
             if (seen[name]++) exit 1
             count++; state = "version"; next
         }
@@ -212,8 +212,8 @@ read_pins() {
         state == "endlist" && $0 == "]" { state = "end"; next }
         state == "end" && $0 == "}" { state = "done"; next }
         { exit 1 }
-        END { if (state != "done" || !(count == 9 || (legacy && count == 11)) ||
-                  (count == 9 && (seen["secrets"] || seen["codemode"]))) exit 1 }
+        END { if (state != "done" || !(count == 8 || (legacy && (count == 9 || count == 11))) ||
+                  (count != 11 && (seen["secrets"] || seen["codemode"]))) exit 1 }
     ' "$1"
 }
 

@@ -33,7 +33,6 @@ const DIRECTORIES: &[&str] = &[
 const FILES: &[&str] = &[
     ".lsp.json",
     ".claude-plugin/plugin.json",
-    ".omp-plugin/plugin.json",
     ".mcp.json",
     "mcp.json",
     "mcp-code-servers.json",

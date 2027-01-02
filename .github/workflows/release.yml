@@ -264,7 +264,7 @@ jobs:
           $env:AGENTPACK_RUST_PM = Join-Path $target 'ap_pm.dll'
           $env:AGENTPACK_RUST_DB = Join-Path $target 'ap_db.dll'
           $packages = @('-p', 'ap-host', '-p', 'ap_pm', '-p', 'ap_db')
-          foreach ($harness in 'agy', 'claude', 'codex', 'cursor', 'grok', 'omp', 'opencode') {
+          foreach ($harness in 'agy', 'claude', 'codex', 'cursor', 'grok', 'opencode') {
             Set-Item ('Env:AGENTPACK_RUST_' + $harness.ToUpperInvariant()) (Join-Path $target "ap_harness_$harness.dll")
             $packages += @('-p', "ap_harness_$harness")
           }

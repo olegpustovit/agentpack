@@ -42,7 +42,6 @@ agentpack mode disable
 agentpack mode enable
 agentpack mode list
 agentpack mode show
-agentpack omp
 agentpack opencode
 agentpack pack
 agentpack pack eject

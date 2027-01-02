@@ -330,7 +330,6 @@ pub(crate) fn plugin_entries(output: &mut BTreeMap<String, Entry>, root: &Path, 
         }
     }
     for leaf in [
-        ".omp-plugin/plugin.json",
         ".codex-plugin/plugin.json",
         ".cursor-plugin/plugin.json",
         ".claude-plugin/plugin.json",

@@ -151,18 +151,6 @@ pub(crate) fn prepare_claude(
 }
 
 #[cfg(any(unix, windows))]
-pub(crate) fn prepare_omp(
-    project: &Path,
-    workspace: &Path,
-    mode: &str,
-    strict_external: bool,
-    inherited: &[std::path::PathBuf],
-    render: impl FnMut(&Path, Option<&serde_json::Value>) -> Result<(), String>,
-) -> Result<unix::launch::Prepared, String> {
-    unix::launch::prepare_omp(project, workspace, mode, strict_external, inherited, render).map_err(launch_error)
-}
-
-#[cfg(any(unix, windows))]
 pub(crate) fn prepare_agy<T>(
     project: &Path,
     workspace: &Path,

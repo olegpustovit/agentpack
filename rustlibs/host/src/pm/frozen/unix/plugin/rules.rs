@@ -155,7 +155,7 @@ pub(in crate::pm::frozen::unix) fn project_rule(
     if let Some(guidance) = guidance {
         guidance.add(&rule);
     }
-    if matches!(target, "agy" | "cursor" | "omp" | super::super::MANAGED) {
+    if matches!(target, "agy" | "cursor" | super::super::MANAGED) {
         let path = if source.starts_with("rules") {
             source.to_owned()
         } else {

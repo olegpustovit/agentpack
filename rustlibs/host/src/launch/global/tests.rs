@@ -503,7 +503,6 @@ fn staged(root: &Path) {
         "harness_codex",
         "harness_cursor",
         "harness_grok",
-        "harness_omp",
         "harness_opencode",
     ] {
         let suffix = name.trim_start_matches("harness_").to_ascii_uppercase();
@@ -629,7 +628,7 @@ fn staged(root: &Path) {
     let servers = json!({"one": published('f', "SERVER-ONE"), "two": published('0', "SERVER-TWO")});
     fs::write(&record, json!({"set": "s", "servers": servers}).to_string()).unwrap();
     for target in [
-        "agy", "claude", "codex", "cursor", "grok", "omp", "opencode",
+        "agy", "claude", "codex", "cursor", "grok", "opencode",
     ] {
         let prepared = prepare_for_worker(&plain, &plain, "default", target)
             .unwrap_or_else(|error| panic!("{target}: {error}"));

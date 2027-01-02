@@ -5,6 +5,12 @@ All notable changes to `agentpack` are documented here. The format is based on
 "Pre-release" note in `AGENTS.md` — breaking changes may land between versions without a migration
 window.
 
+## [Unreleased]
+
+### Removed
+
+- Oh My Pi (`omp`) support: the launcher, its native library, `--plugin-dir` staging, hook and MCP rendering, and the `.omp-plugin` package format and `.omp/` source folders. A package that only has an `.omp-plugin` manifest no longer resolves. Your `~/.omp` files are not touched. Release manifests that still pin `harness_omp` load without it.
+
 ## [0.13.0] - 2026-11-04
 
 ### Added

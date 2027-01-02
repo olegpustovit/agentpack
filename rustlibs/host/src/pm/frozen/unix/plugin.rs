@@ -15,11 +15,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub(super) const MANIFESTS: [&str; 4] = [
+pub(super) const MANIFESTS: [&str; 3] = [
     ".claude-plugin/plugin.json",
     ".cursor-plugin/plugin.json",
     ".codex-plugin/plugin.json",
-    ".omp-plugin/plugin.json",
 ];
 
 pub(super) enum Layout<'a> {
@@ -63,7 +62,7 @@ pub(super) fn stage(
                     members.insert(PathBuf::from(first).join(member));
                 }
             }
-            (".claude" | ".cursor" | ".opencode" | ".agents" | ".grok" | ".omp", Some("rules" | "agents" | "commands"))
+            (".claude" | ".cursor" | ".opencode" | ".agents" | ".grok", Some("rules" | "agents" | "commands"))
                 if parts.next().is_some() => projected_files.push(path),
             (
                 category @ ("core" | "examples" | "utils" | "matchers"
@@ -86,7 +85,7 @@ pub(super) fn stage(
             ("hooks", Some(_))
             | ("hooks.json" | ".mcp.json" | "mcp.json" | ".lsp.json", None)
             | (
-                ".claude" | ".cursor" | ".opencode" | ".agents" | ".grok" | ".omp",
+                ".claude" | ".cursor" | ".opencode" | ".agents" | ".grok",
                 Some("skills" | "commands" | "agents" | "rules"),
             ) => {
                 return Err(unsupported(format!(
@@ -178,7 +177,6 @@ fn raw_support(target: &str, category: &str) -> bool {
     match target {
         "claude" | "grok" => claude,
         "cursor" => cursor,
-        "omp" => claude || cursor || category == "tools",
         _ => false,
     }
 }

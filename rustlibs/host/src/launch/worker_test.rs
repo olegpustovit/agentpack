@@ -57,7 +57,7 @@ fn prepared_workers_keep_staging_leased_and_read_inputs_without_publishing() {
     let staging = isolated("AGENTPACK_STAGING_ROOT");
     assert!(app.read_dir().unwrap().next().is_none());
     let pins = [
-        "agy", "claude", "codex", "cursor", "grok", "omp", "opencode",
+        "agy", "claude", "codex", "cursor", "grok", "opencode",
     ];
     let mut manifest = pin(&app, "pm", "PM");
     for target in pins {

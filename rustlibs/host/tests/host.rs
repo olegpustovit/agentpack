@@ -309,7 +309,6 @@ fn directory_probe_reports_all_standalone_libraries() {
             "libap_harness_codex",
             "libap_harness_cursor",
             "libap_harness_grok",
-            "libap_harness_omp",
             "libap_harness_opencode",
         ])
     );

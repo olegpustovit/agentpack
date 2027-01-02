@@ -14,7 +14,9 @@ import unittest
 
 SCRIPT = Path(__file__).with_name('agentpack-installer.sh').resolve()
 NAMES = ('db', 'harness_agy', 'harness_claude', 'harness_codex', 'harness_cursor',
-         'harness_grok', 'harness_omp', 'harness_opencode', 'pm')
+         'harness_grok', 'harness_opencode', 'pm')
+# Installed releases that still shipped Oh My Pi must upgrade.
+COMBINED = (*NAMES, 'harness_omp', 'secrets', 'codemode')
 OS = platform.system().lower()
 ARCH = {'aarch64': 'arm64', 'arm64': 'arm64', 'x86_64': 'amd64'}.get(platform.machine())
 SUFFIX = {'darwin': 'dylib', 'linux': 'so'}.get(OS)
@@ -78,7 +80,7 @@ class ShellInstallerTest(unittest.TestCase):
         self.assertEqual(snapshot(self.install), before)
 
     def test_upgrades_combined_release_with_different_binary_versions(self):
-        fixture(self.install, 'old', (*NAMES, 'secrets', 'codemode'))
+        fixture(self.install, 'old', COMBINED)
         executable(self.install / 'agentpack', 'agentpack 0.3.12')
         executable(self.install / 'ap', 'agentpack 0.4.0-dev')
         result = self.run_installer()
@@ -91,6 +93,13 @@ class ShellInstallerTest(unittest.TestCase):
             self.assertEqual(installed[path], value)
         for name in ('secrets', 'codemode'):
             self.assertEqual((self.install / library_path(name)).read_text(), f'old {name}')
+
+    def test_upgrades_standalone_release_with_oh_my_pi(self):
+        fixture(self.install, 'old', (*NAMES, 'harness_omp'))
+        executable(self.install / 'agentpack', 'agentpack 0.3.12')
+        executable(self.install / 'ap', 'agentpack 0.4.0')
+        result = self.run_installer()
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_fresh_install_and_keeps_canonical_relative_alias(self):
         result = self.run_installer()
@@ -154,7 +163,7 @@ class ShellInstallerTest(unittest.TestCase):
         self.assert_rejected('invalid release manifest')
 
     def test_rolls_back_publication_failure(self):
-        fixture(self.install, 'old', (*NAMES, 'secrets', 'codemode'))
+        fixture(self.install, 'old', COMBINED)
         executable(self.install / 'agentpack', 'agentpack 0.3.12')
         executable(self.install / 'ap', 'agentpack 0.4.0')
         tools = self.root / 'tools'

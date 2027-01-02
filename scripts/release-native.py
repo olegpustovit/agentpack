@@ -22,7 +22,7 @@ MANIFEST = "release-manifest.json"
 
 LIBRARIES = {
     "pm", "db", "harness_agy", "harness_claude", "harness_codex", "harness_cursor",
-    "harness_grok", "harness_omp", "harness_opencode",
+    "harness_grok", "harness_opencode",
 }
 
 

@@ -338,9 +338,6 @@ typedef struct {
    Op 13 takes the isolated login home. Their output is the NUL-delimited
    tag plan, one (op 12) or two (op 13) environment entries, then argv.
    Ops 1–5 remain available. Ops 6–9 return unsupported for Go fallback.
-   OMP ABI 1.1 op 6 takes a method and four true/false presence flags:
-   prompt, steering text, metadata text, metadata message. It returns
-   steering-prompt, steering-text, prompt-text, prompt-message, or unchanged.
    Codex ABI 1.6 op 13 takes the agent name, description and instructions and
    returns agent, a NUL separator, and canonical custom-agent TOML.
    Cursor ABI 1.3 op 10 takes the staged bundle name and returns the marketplace

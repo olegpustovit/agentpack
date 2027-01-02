@@ -74,7 +74,7 @@ pub(super) fn pin_home_file(home: &Path, library: &str, source: &Path) -> PathBu
 #[cfg(unix)]
 pub(super) fn all_harnesses(home: &Path) -> Option<()> {
     for name in [
-        "claude", "codex", "cursor", "opencode", "omp", "grok", "agy",
+        "claude", "codex", "cursor", "opencode", "grok", "agy",
     ] {
         pin_home(home, &format!("harness_{name}"))?;
     }

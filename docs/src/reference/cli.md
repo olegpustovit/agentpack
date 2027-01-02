@@ -19,7 +19,7 @@
 | `-h`, `--help` | Print help |
 | `-V`, `--version` | Print the agentpack version |
 
-Global options may appear before or after a command. `--yolo` is agentpack's wherever it appears. After a launcher (`claude`, `codex`, `opencode`, `agent`, `grok`, `agy`, `omp`), `--debug` belongs to the harness; put it before the launcher name to mean agentpack's. Everything after `--` always goes to the harness unchanged.
+Global options may appear before or after a command. `--yolo` is agentpack's wherever it appears. After a launcher (`claude`, `codex`, `opencode`, `agent`, `grok`, `agy`), `--debug` belongs to the harness; put it before the launcher name to mean agentpack's. Everything after `--` always goes to the harness unchanged.
 
 When `--env`, `--definition-root`, or an `env use`/`env bind` binding is set, lock/manifest operations use the definition root while `.agents` and overlays use the workspace. See [Portable Environments](../concepts/environments.md).
 
@@ -168,7 +168,6 @@ Each launcher runs a fast pre-sync, stages for its harness, and execs the binary
 | `agentpack opencode` | OpenCode | native config + `OPENCODE_CONFIG_CONTENT` |
 | `agentpack codex` | Codex | `CODEX_HOME` |
 | `agentpack grok` | Grok | `GROK_HOME` (+ injected `--cwd`) |
-| `agentpack omp` | Oh My Pi | Additive `--plugin-dir`; native settings and profile |
 | `agentpack agy` | Antigravity | injected `--add-dir` |
 
 ```sh

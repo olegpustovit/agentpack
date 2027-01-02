@@ -161,26 +161,21 @@ pub(crate) fn full_materialization(
     mode: &str,
 ) -> Result<String, &'static str> {
     let base = staged_base(home, state, definition, workspace, stage, mode, "__none__")?;
-    let inputs = |target| crate::launch::config_inputs(workspace, target)
+    let inputs = |target| crate::launch::config_inputs(target)
         .map_err(|_| "cannot fingerprint harness configuration");
     let cursor = inputs("cursor")?;
     let codex = inputs("codex")?;
-    let omp = inputs("omp")?;
     let (opencode_digest, opencode_paths) = crate::launch::opencode::inputs::fingerprint(workspace)
         .map_err(|_| "cannot fingerprint OpenCode configuration")?;
     let cursor_digest = fingerprint_files(&cursor[2..3])
         .map_err(|_| "cannot fingerprint Cursor configuration")?;
-    let omp_digest = fingerprint_files(&omp)
-        .map_err(|_| "cannot fingerprint OMP configuration")?;
     let base = with_target_input(base, "cursor", &cursor_digest);
-    let base = with_target_input(base, "omp", &omp_digest);
     let staged = hex(&with_target_input(base, "opencode", &opencode_digest).finalize());
     let mut inherited = cursor[..3].to_vec();
     inherited.extend_from_slice(&codex[..2]);
     inherited.extend(opencode_paths);
     inherited.extend(inputs("grok")?);
     inherited.extend(inputs("agy")?);
-    inherited.extend(omp);
     let ambient = ambient(workspace, "", &inherited)
         .map_err(|_| "cannot fingerprint workspace configuration")?;
     materialization_digest(&staged, &ambient)
@@ -238,7 +233,7 @@ fn launch_overlay_digest(staged: String) -> String {
 }
 
 fn launch_digest(base: Sha256, target: &str, inherited: &[PathBuf]) -> Result<String, &'static str> {
-    if matches!(target, "omp" | "codex" | "cursor" | "grok") {
+    if matches!(target, "codex" | "cursor" | "grok") {
         target_digest(base, target, inherited)
     } else {
         Ok(hex(&base.finalize()))
@@ -448,7 +443,7 @@ pub(crate) fn preflight_inherited(workspace: &Path, target: &str) -> Result<Vec<
         }
         "opencode" => crate::launch::opencode::inputs::fingerprint(workspace)?.1,
         _ => {
-            let mut paths = crate::launch::config_inputs(workspace, target)?;
+            let mut paths = crate::launch::config_inputs(target)?;
             match target {
                 "codex" => paths.truncate(2),
                 "cursor" => paths.truncate(3),

@@ -102,7 +102,6 @@ fn cli_harness_registry() {
             "codex": "external-home: uses CODEX_HOME; native project instructions may still apply",
             "cursor": "workspace-write: writes .cursor/agents when agent artifacts exist",
             "grok": "external-home: uses GROK_HOME; also reads real ~/.claude and ~/.grok",
-            "omp": "external: uses --plugin-dir; native profile, settings and credentials remain in place",
             "opencode": "external: uses OPENCODE_CONFIG_DIR; no workspace overlay",
         })
     );
@@ -2526,7 +2525,7 @@ fn projected_contract(target: &str) {
             "rules/review.md",
             "f2ce75e5cec775543686a014b48f80a80707579a8224e6c23738b4ee7c7e7edd",
         ),
-        "cursor" | "omp" => (
+        "cursor" => (
             "rule",
             "rules/review.mdc",
             "2d858ee860d7cd4eed23bbde773af13f26c0366e81c29f4b65fc06447f9b7d8f",
@@ -2623,7 +2622,7 @@ fn projected_contract(target: &str) {
             "38be9808fec2b8cf3a9a2eaed6f2a9352692d1246cf01aae20adb0a43d6a42d3",
             json!({"dropped_fields": ["fixture-only", "license"]}),
         ),
-        "cursor" | "omp" => (
+        "cursor" => (
             "rule",
             "rules/scoped.mdc",
             "a8cb1298e87c79a70583a0b27abbe69837b7e5c79542b9cc453a99d6f01f1641",
@@ -2775,6 +2774,5 @@ projection_cases! {
     cli_projected_contract_cursor => "cursor",
     cli_projected_contract_agy => "agy",
     cli_projected_contract_opencode => "opencode",
-    cli_projected_contract_omp => "omp",
     cli_projected_contract_grok => "grok",
 }

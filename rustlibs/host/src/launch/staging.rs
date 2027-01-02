@@ -113,7 +113,7 @@ impl ModeStage<'_> {
             fs::create_dir_all(&root)
                 .map_err(|error| format!("create staging directory {}: {error}", root.display()))?;
             let raw = entries.iter()
-                .filter(|entry| *entry != "hooks" || matches!(target, "claude" | "cursor" | "omp" | "grok"))
+                .filter(|entry| *entry != "hooks" || matches!(target, "claude" | "cursor" | "grok"))
                 .cloned().collect::<Vec<_>>();
             if !raw.is_empty() {
                 super::copy_staged_packages(pm, overlay, &root, &raw)?;
@@ -200,13 +200,6 @@ impl ModeStage<'_> {
                     super::agy::write_companions(library, &root)?;
                     if let Some(mcp) = mcp {
                         super::agy::stage_mcp(library, &root, mcp)?;
-                    }
-                    root
-                }
-                "omp" => {
-                    super::omp::write_companions(library, &root)?;
-                    if let Some(mcp) = mcp {
-                        super::omp::write_mcp(library, &root, mcp)?;
                     }
                     root
                 }

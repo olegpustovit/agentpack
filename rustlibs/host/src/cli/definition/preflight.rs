@@ -488,7 +488,7 @@ fn inspect(roots: &Roots, options: Options<'_>) -> Result<(Value, bool), Failure
                                 &home, &state, root, workspace, &stage.generation, mode,
                             ).map_err(str::to_owned)
                         } else {
-                            crate::launch::config_inputs(workspace, record_target)
+                            crate::launch::config_inputs(record_target)
                                 .and_then(|inputs| crate::pm::frozen::provenance::fingerprints_for(
                                     &home, &state, root, workspace, &stage.generation, mode, record_target, &inputs,
                                 ).map(|(_, current)| current).map_err(str::to_owned))

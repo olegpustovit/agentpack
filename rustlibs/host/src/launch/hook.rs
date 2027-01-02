@@ -42,7 +42,7 @@ fn execute(args: &[OsString]) -> Result<u8, (u8, String)> {
     let target = required("target")?;
     if !matches!(
         target,
-        "agy" | "claude" | "codex" | "cursor" | "grok" | "omp" | "opencode"
+        "agy" | "claude" | "codex" | "cursor" | "grok" | "opencode"
     ) {
         return Err(usage(format!("unknown harness target {target:?}")));
     }

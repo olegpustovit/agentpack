@@ -62,7 +62,6 @@ impl Case {
             "codex" => ("CODEX_PATH", " \"$CODEX_HOME\""),
             "cursor" => ("CURSOR_AGENT_PATH", " \"$HOME\""),
             "grok" => ("GROK_PATH", " \"$GROK_HOME\""),
-            "omp" => ("OMP_PATH", ""),
             "opencode" => (
                 "OPENCODE_PATH",
                 " \"$OPENCODE_CONFIG_DIR\" \"$OPENCODE_CONFIG_CONTENT\"",
@@ -120,12 +119,6 @@ impl Case {
             file.write_all(b"fixture").unwrap();
             file.set_len(32 << 20).unwrap();
         }
-        if target == "omp" {
-            let directory = replay.home.join("omp");
-            fs::create_dir_all(&directory).unwrap();
-            fs::write(directory.join("settings.yml"), "theme: fixture\n").unwrap();
-        }
-        fs::create_dir_all(root.join("omp-agent")).unwrap();
         let stage = root.join("staging");
         fs::create_dir(&stage).unwrap();
         Some(Self {
@@ -154,7 +147,6 @@ impl Case {
             .env("CLAUDE_CONFIG_DIR", self.root.join("HOME/.claude"))
             .env("GROK_HOME", self.root.join("HOME/.grok"))
             .env("CURSOR_CONFIG_DIR", self.root.join("HOME/.cursor"))
-            .env("PI_CODING_AGENT_DIR", self.root.join("omp-agent"))
             .env("AGENTPACK_STAGING_ROOT", &self.stage)
             .env("AGENTPACK_KEEP_ATTRIBUTION", "")
             .env("PATH", &self.bin);
@@ -218,7 +210,6 @@ impl Case {
                 .unwrap()
                 .join("cursor/agentpack-bundle"),
             "grok" => fs::read_link(native_stage.join("plugins/agentpack-bundle")).unwrap(),
-            "omp" => PathBuf::from(argv[2]),
             "agy" => PathBuf::from(
                 fs::read_to_string(
                     self.project
@@ -230,7 +221,7 @@ impl Case {
         };
         let generation = match self.target {
             "codex" => selected_generation(&self.stage, self.mode).unwrap(),
-            "omp" | "opencode" => bundle.parent().unwrap().to_owned(),
+            "opencode" => bundle.parent().unwrap().to_owned(),
             _ => bundle.parent().unwrap().parent().unwrap().to_owned(),
         };
         assert!(bundle.is_absolute(), "{}: no bundle", self.kind);
@@ -248,7 +239,6 @@ impl Case {
         let bundle_path = bundle.to_str().unwrap();
         let native_path = native_stage.to_str().unwrap();
         let project_path = self.project.to_str().unwrap();
-        let omp_settings = self.replay.home.join("omp/settings.yml");
         let prefix: &[&str] = match self.target {
             "agy" => &["--dangerously-skip-permissions", "--add-dir", project_path],
             "claude" => &[
@@ -265,13 +255,6 @@ impl Case {
             ],
             "cursor" => &[native_path, "--force", "--workspace", project_path],
             "grok" => &[native_path, "--always-approve", "--cwd", project_path],
-            "omp" => &[
-                "--plugin-dir",
-                bundle_path,
-                "--config",
-                omp_settings.to_str().unwrap(),
-                "--yolo",
-            ],
             "opencode" => &[bundle_path, r#"{"permission":"allow"}"#],
             _ => unreachable!(),
         };
@@ -314,11 +297,6 @@ impl Case {
             "codex" => CODEX_STAGED,
             "cursor" => &["agents/fixture.md"],
             "grok" => &[],
-            "omp" => &[
-                ".claude-plugin/plugin.json",
-                ".omp-plugin/plugin.json",
-                "rules/agentpack-guidance.md",
-            ],
             "opencode" => &["agentpack-no-attribution.md", "opencode.json"],
             _ => unreachable!(),
         };
@@ -328,7 +306,6 @@ impl Case {
                 "agy" => &["mcp_config.json"],
                 "claude" => &[".mcp.json", "mcp-code-servers.json"],
                 "cursor" => &["mcp.json"],
-                "omp" => &[".mcp.json"],
                 _ => &[],
             };
             paths.extend(configs.iter().map(|name| (*name).to_owned()));
@@ -487,27 +464,15 @@ impl Case {
                 (GROK_HOOK_PACKAGE, "hooks/check.sh", "hooks/check.sh"),
                 (GROK_HOOK_PACKAGE, "hooks/hooks.json", "hooks/hooks.json"),
             ],
-            "omp" | "opencode" => {
+            "opencode" => {
                 let mut assets = shared_assets.to_vec();
                 assets.extend([
                     ".lsp.json",
                     "agents/fixture-review.md",
                     "commands/fixture-check.md",
                 ]);
-                let key = if self.target == "omp" {
-                    OMP_HOOK_PACKAGE
-                } else {
-                    OPENCODE_HOOK_PACKAGE
-                };
-                package(key, &assets, &["000", "001"]);
-                if self.target == "omp" {
-                    &[
-                        (OMP_HOOK_PACKAGE, "hooks/check.sh", "hooks/check.sh"),
-                        (OMP_HOOK_PACKAGE, "hooks/hooks.json", "hooks/hooks.json"),
-                    ]
-                } else {
-                    &[]
-                }
+                package(OPENCODE_HOOK_PACKAGE, &assets, &["000", "001"]);
+                &[]
             }
             _ => unreachable!(),
         };
@@ -556,36 +521,6 @@ impl Case {
                 ),
             ],
             "grok" => &[],
-            "omp" => &[
-                (
-                    ".claude-plugin/plugin.json",
-                    "d059984d2687b8a0b752be747830709affbb4486aac775dc90315adeec3de10a",
-                ),
-                (
-                    ".omp-plugin/plugin.json",
-                    "d059984d2687b8a0b752be747830709affbb4486aac775dc90315adeec3de10a",
-                ),
-                (
-                    ".lsp.json",
-                    "f991860c43ad8edad6c99e22d5dee11290fba609aa58e1012a91ec23db18da6c",
-                ),
-                (
-                    "agents/fixture-review.md",
-                    "42121e8ed9d6e8b07a04cc9cede549f4195e9ef822430f8509fb35bed948f74e",
-                ),
-                (
-                    "commands/fixture-check.md",
-                    "b91aea9194bc554fbf3897aa02b553ae19f303217626aa9a7aabb15af0739c13",
-                ),
-                (
-                    "hooks/pre/agentpack.js",
-                    "2534e817c895225b689aa73c13ac164bc766447eb01c837ca92823e79e7d7805",
-                ),
-                (
-                    "rules/agentpack-guidance.md",
-                    "eb969a17d78cf8b78cb36d419f0cc7418410bc5a5b1a40546f864596aa0bcc78",
-                ),
-            ],
             "opencode" => &[
                 (
                     "agentpack-hooks/index.js",
@@ -616,7 +551,6 @@ impl Case {
         }
         let dynamic: &[&str] = match self.target {
             "claude" | "cursor" => &["hooks/hooks.json"],
-            "omp" => &["hooks/pre/agentpack.json"],
             "opencode" => &["agentpack-hooks/config.json"],
             _ => &[],
         };
@@ -651,10 +585,6 @@ impl Case {
             "grok" | "grok-named" | "grok-direct-mcp" => {
                 "f7332c72712d3129eb84499796934bce1d283fa100aaf2e47f17e7c3193c49aa"
             }
-            "omp" | "omp-named" => {
-                "9a6c64413dc0e54e8a3720c575527aa3633f55792db7bfaaff8611ba9889dfc4"
-            }
-            "omp-direct-mcp" => "1aee22061fc657a617c30a4cb0f7ee56b8ffee16645cf825f5baa2b4895e32a5",
             "opencode" | "opencode-named" => {
                 "1c639f3d768791bd8c6644702094024159c3e17a85bdddd761000274b6a3d7b5"
             }
@@ -725,7 +655,6 @@ impl Case {
             "codex" => "c40dc8982df584962361bf7d4ebf5e0879362731c6e54300bc5d8d23caa24cf7",
             "cursor" => "e91239dd0abb6bf53d3c54923cf3f439a52d80961ce066094f6e08f6b271b272",
             "grok" => "aa2a7a3b54efc52ea20e07d411321a9f0cf729446aed0c8e4c8be525e2d1245b",
-            "omp" => "8b8e935b69b6eadfa85e415db2e5ed82b59954f65f255d340ab96b2761be5552",
             "opencode" => "5a42db1cfd2b86485bd679964a39548c97a0c00df024c807f7da44a6ee3ac248",
             _ => unreachable!(),
         };
@@ -765,10 +694,6 @@ impl Case {
             "cursor" => (
                 staged.native_stage.join(".cursor/mcp.json"),
                 "d1033141f9df89daebd7998850c043701f0370d2a0eb953eaf3ace6d7f755d8a",
-            ),
-            "omp" => (
-                staged.bundle.join(".mcp.json"),
-                "eab8f79437a4c6c59dffa2f7e6db57140a894f8c4d060248585ac54db04b4c68",
             ),
             "opencode" => (
                 staged.bundle.join("opencode.json"),
@@ -1049,7 +974,6 @@ const BARE_HOOK_PACKAGE: &str = "360bca130cef08a4030d8c71a0dde0ec175f072a671bdc0
 const CURSOR_HOOK_PACKAGE: &str =
     "af4924248378cbfd52bdbdaf897d2ab5fef36341f062e853b32ed7e01aa0de68";
 const GROK_HOOK_PACKAGE: &str = "1a6b94ff112809bc50fb43a24e111ac2adce63c2697a915d204f1f8b96ac91b9";
-const OMP_HOOK_PACKAGE: &str = "8bf04e75dfc596f28f445f33dfaa93dd9cfb6c96f96c6b498eaa21f654e3e6f5";
 const OPENCODE_HOOK_PACKAGE: &str =
     "b465470bf4d754a577e5737e9fe0e32e01fee88c19a5668e676362c055a583cf";
 
@@ -1401,14 +1325,6 @@ fn authored_switch(kind: &'static str) {
     test.replay.check_budget(NAME);
 }
 
-fn omp_rebuild(kind: &'static str) {
-    let Some(test) = Case::new(kind) else { return };
-    let staged = test.launch(false, &[]);
-    fs::write(test.root.join("omp-agent/config.yml"), "theme: changed\n").unwrap();
-    assert_ne!(test.launch(false, &[]).bundle, staged.bundle);
-    test.replay.check_budget(NAME);
-}
-
 fn cursor_switch(kind: &'static str) {
     let Some(test) = Case::new(kind) else { return };
     let staged = test.launch(false, &[]);
@@ -1560,9 +1476,6 @@ launch_cases!(baseline;
     integration_launch_grok: "grok",
     integration_launch_grok_named: "grok-named",
     integration_launch_grok_mcp: "grok-direct-mcp",
-    integration_launch_omp: "omp",
-    integration_launch_omp_named: "omp-named",
-    integration_launch_omp_mcp: "omp-direct-mcp",
     integration_launch_agy: "agy",
     integration_launch_agy_named: "agy-named",
     integration_launch_agy_mcp: "agy-direct-mcp",
@@ -1579,8 +1492,6 @@ launch_cases!(preflight;
     integration_launch_preflight_opencode_mcp: "opencode-direct-mcp",
     integration_launch_preflight_grok: "grok-named",
     integration_launch_preflight_grok_mcp: "grok-direct-mcp",
-    integration_launch_preflight_omp: "omp-named",
-    integration_launch_preflight_omp_mcp: "omp-direct-mcp",
     integration_launch_preflight_agy: "agy-named",
     integration_launch_preflight_agy_mcp: "agy-direct-mcp",
 );
@@ -1600,12 +1511,6 @@ launch_cases!(authored_switch;
     integration_launch_external_authored_disable: "external-authored-skills",
 );
 
-launch_cases!(omp_rebuild;
-    integration_launch_omp_config_change: "omp",
-    integration_launch_omp_named_config_change: "omp-named",
-    integration_launch_omp_mcp_config_change: "omp-direct-mcp",
-);
-
 launch_cases!(cursor_switch;
     integration_launch_cursor_switch: "cursor",
     integration_launch_cursor_named_switch: "cursor-named",
@@ -1616,6 +1521,5 @@ launch_cases!(staged_hooks;
     integration_launch_agy_hooks: "agy-hooks",
     integration_launch_cursor_hooks: "cursor-hooks",
     integration_launch_grok_hooks: "grok-hooks",
-    integration_launch_omp_hooks: "omp-hooks",
     integration_launch_opencode_hooks: "opencode-hooks",
 );

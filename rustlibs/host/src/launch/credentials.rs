@@ -62,7 +62,6 @@ impl HarnessKind {
             }
             Self::Grok => Some(agentpack_home.join("shared/grok/auth.json")),
             Self::Agy => Some(user_home.join(".gemini/antigravity-cli/antigravity-oauth-token")),
-            Self::Omp => None,
         }
     }
 
@@ -143,7 +142,6 @@ impl HarnessKind {
             Self::OpenCode | Self::Agy => {
                 !data.is_empty() && serde_json::from_slice::<Value>(data).is_ok()
             }
-            Self::Omp => false,
         }
     }
 
@@ -200,7 +198,7 @@ impl HarnessKind {
                 }
                 latest
             }
-            Self::OpenCode | Self::Agy | Self::Omp => None,
+            Self::OpenCode | Self::Agy => None,
         }
     }
 

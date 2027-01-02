@@ -246,7 +246,7 @@ fn plugin_support(path: &[u8]) -> Option<&[u8]> {
     let separator = path.iter().position(|&byte| byte == b'/')?;
     let (head, tail) = (&path[..separator], &path[separator + 1..]);
     let path = match head {
-        b".claude" | b".cursor" | b".opencode" | b".agents" | b".grok" | b".omp" => tail,
+        b".claude" | b".cursor" | b".opencode" | b".agents" | b".grok" => tail,
         _ => path,
     };
     let tail = path.strip_prefix(b"skills/")?;

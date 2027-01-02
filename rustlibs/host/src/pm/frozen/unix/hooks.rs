@@ -1009,21 +1009,15 @@ impl Hooks {
                 }
                 continue;
             }
-            if matches!(self.target, "omp" | "opencode") {
+            if self.target == "opencode" {
                 let filename = format!("{event_index:03}-{group_index:03}-{hook_index:03}.json");
                 let path = published_assets.join("specs").join(&filename);
                 let entry = self.extension(event, &handler, matcher.as_deref(), &path)?;
-                match (self.target, entry.is_some(), event, kind) {
-                    ("omp", false, "PreCompact" | "SessionEnd", _) if matcher.as_deref().is_some_and(|pattern| pattern != "*") => note(self, Omitted, "OMP does not expose the source/reason required by this lifecycle matcher"),
-                    ("omp", false, _, _) => note(self, Omitted, "OMP has no equivalent cancellable lifecycle hook"),
-                    ("omp", true, "PermissionRequest", _) => note(self, Degraded, "OMP runs the permission hook before every tool call; allow preserves OMP's native approval policy and ask blocks the call"),
-                    ("omp", true, "PreCompact", _) => note(self, Degraded, "OMP compaction hooks add summary context; decisions cannot cancel compaction"),
-                    ("omp", true, "SessionStart" | "SessionEnd", _) => note(self, Degraded, "OMP session lifecycle hooks are notifications; decisions cannot cancel startup or shutdown"),
-                    ("omp", true, _, _) => note(self, Emulated, "executed through an OMP extension"),
-                    (_, false, _, _) => note(self, Omitted, "OpenCode has no equivalent lifecycle hook"),
-                    (_, true, "UserPromptSubmit", _) => note(self, Degraded, "OpenCode exposes chat.message after receipt rather than Claude's submit hook"),
-                    (_, true, _, "command") => note(self, Native, "rendered into generated OpenCode plugin"),
-                    (_, true, _, _) => note(self, Emulated, "wrapped into generated OpenCode plugin"),
+                match (entry.is_some(), event, kind) {
+                    (false, _, _) => note(self, Omitted, "OpenCode has no equivalent lifecycle hook"),
+                    (true, "UserPromptSubmit", _) => note(self, Degraded, "OpenCode exposes chat.message after receipt rather than Claude's submit hook"),
+                    (true, _, "command") => note(self, Native, "rendered into generated OpenCode plugin"),
+                    (true, _, _) => note(self, Emulated, "wrapped into generated OpenCode plugin"),
                 }
                 if let Some(entry) = entry {
                     let spec = self.spec(event, payload, matcher.as_deref(), published_assets);
@@ -1192,7 +1186,6 @@ impl Hooks {
         matcher: Option<&str>,
         path: &Path,
     ) -> Result<Option<Value>, Error> {
-        let omp = self.target == "omp";
         let (status, [data]) = self.library()?.invoke(13, &[event.as_bytes()], 128)?;
         let native = std::str::from_utf8(&data)
             .ok()
@@ -1200,20 +1193,11 @@ impl Hooks {
             .ok_or_else(|| {
                 rejected(format!("pinned {} library cannot stage hooks", self.target))
             })?;
-        if native.is_empty()
-            || omp
-                && matches!(event, "PreCompact" | "SessionEnd")
-                && matcher.is_some_and(|pattern| pattern != "*")
-        {
+        if native.is_empty() {
             return Ok(None);
         }
         let kind = &handler["type"];
-        Ok(Some(if omp {
-            let timeout = payload_timeout(handler).unwrap_or(25).min(25) * 1000;
-            json!({"timeoutMs":timeout,"event":native,"canonicalEvent":event,"kind":kind,"specPath":path,"matcher":matcher.unwrap_or_default()})
-        } else {
-            json!({"event":native,"kind":kind,"specPath":path,"matcher":matcher,"strict":matches!(event,"PreToolUse"|"PermissionRequest")})
-        }))
+        Ok(Some(json!({"event":native,"kind":kind,"specPath":path,"matcher":matcher,"strict":matches!(event,"PreToolUse"|"PermissionRequest")})))
     }
 
     fn hook_plan(&mut self, path: &Path, fields: &[&[u8]]) -> Result<String, Error> {
@@ -1330,21 +1314,9 @@ impl Hooks {
         if self.events.is_empty() {
             return Ok(());
         }
-        let omp = self.target == "omp";
-        let ((subdir, script, config), (op, argument)) = if omp {
-            (
-                ("hooks/pre", "agentpack.js", "agentpack.json"),
-                (13, b"script".as_slice()),
-            )
-        } else {
-            (
-                ("agentpack-hooks", "index.js", "config.json"),
-                (10, b"plugin".as_slice()),
-            )
-        };
-        let root = stage.join(subdir);
-        let (status, [data]) = self.library()?.invoke(op, &[argument], 1 << 20)?;
-        let script = root.join(script);
+        let root = stage.join("agentpack-hooks");
+        let (status, [data]) = self.library()?.invoke(10, &[b"plugin"], 1 << 20)?;
+        let script = root.join("index.js");
         let data = String::from_utf8(data)
             .ok()
             .filter(|data| status == ap_abi::ERR_OK && !data.is_empty())
@@ -1364,7 +1336,7 @@ impl Hooks {
             .map(|(_, entry)| entry)
             .collect::<Vec<_>>();
         let contents = pretty(&json!({"agentpack":executable,"hooks":entries}));
-        emit(&root.join(config), contents)
+        emit(&root.join("config.json"), contents)
     }
 
     pub(super) fn write(self, stage: &Path) -> Result<(), Error> {
@@ -1391,7 +1363,7 @@ impl Hooks {
             }
             return emit(&stage.join(crate::launch::managed::HOOKS), data);
         }
-        if matches!(self.target, "omp" | "opencode") {
+        if self.target == "opencode" {
             return self.write_extension(stage, emit);
         }
         if self.target == "agy" {
@@ -1542,7 +1514,6 @@ pub(super) fn package_sources(
         });
     }
     for (vendor, dialect) in [
-        ("omp", Dialect::Claude),
         ("codex", Dialect::Codex),
         ("cursor", Dialect::Cursor),
         ("claude", Dialect::Claude),

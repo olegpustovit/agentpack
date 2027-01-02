@@ -437,7 +437,7 @@ fn lsp_artifacts(
             "reason": warning, "evidence": "generated",
         }));
     }
-    if !matches!(target, "" | "claude" | "grok" | "omp" | "opencode") {
+    if !matches!(target, "" | "claude" | "grok" | "opencode") {
         return Ok(());
     }
     let contents = servers.render(definition, stage, None)?;
@@ -476,9 +476,6 @@ fn lsp_artifacts(
     }
     if matches!(target, "" | "grok") {
         settings::append_grok_lsp(plan, &contents, seeds.grok.as_deref())?;
-    }
-    if matches!(target, "" | "omp") {
-        record(plan, "omp", ".lsp.json", &contents);
     }
     Ok(())
 }

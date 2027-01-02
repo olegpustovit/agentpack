@@ -283,7 +283,7 @@ fn project(
 
 pub(in crate::pm::frozen::unix) fn component_path(path: &Path) -> &Path {
     match path.iter().next().and_then(|part| part.to_str()) {
-        Some(first @ (".agents" | ".claude" | ".cursor" | ".opencode" | ".grok" | ".omp")) => {
+        Some(first @ (".agents" | ".claude" | ".cursor" | ".opencode" | ".grok")) => {
             path.strip_prefix(first).unwrap()
         }
         _ => path,

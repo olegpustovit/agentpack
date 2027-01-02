@@ -188,7 +188,7 @@ impl LanguageServers {
         let mut destinations = Vec::new();
         for (target, path) in targets {
             let file = match *target {
-                "claude" | "omp" => ".lsp.json",
+                "claude" => ".lsp.json",
                 "grok" | "opencode" => crate::launch::LSP_INPUT,
                 _ => {
                     eprintln!("warning: skipping language server(s) {names} for {target}: it has no language server setting");

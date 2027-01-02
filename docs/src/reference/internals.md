@@ -217,7 +217,7 @@ For Cursor specifically, **`$STAGING/cursor-home/.cursor/cli-config.json`** is m
 - **`mcp remove <name>`** — remove an MCP server from **`[mcp.servers]`**; staging is lazy, as for **`add`**.
 - **`mcp list`** — show all MCP servers (from manifest, plugins, **`.agents/mcp.json`** and global packages) with provenance.
 - **`extra sync-claude [--dry-run]`** — reconcile a project's **`.claude/skills`** and **`.agents/skills`** directories so a *local* skill authored under either one reaches both. Claude Code only discovers project-local skills under **`.claude/skills`**, while the dot-agents convention shares project-local content across every harness under **`.agents/skills`**; this command is unrelated to fetched pack content or **`$STAGING`**. A skill present on only one side is copied to the other; a skill present on both sides with differing content is reconciled toward whichever copy has the newer file modification time. **`--dry-run`** reports what would change without touching the filesystem.
-- **`claude`**, **`opencode`**, **`codex`**, **`grok`**, **`agent`**, **`agy`**, **`omp`** — refresh staging via **`sync`** (fast path when nothing changed) then exec with the staged harness roots (see Launchers).
+- **`claude`**, **`opencode`**, **`codex`**, **`grok`**, **`agent`**, **`agy`** — refresh staging via **`sync`** (fast path when nothing changed) then exec with the staged harness roots (see Launchers).
 
 ### `agentpack.toml` sketch
 

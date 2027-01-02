@@ -33,7 +33,7 @@ pub(super) fn run(inv: &Invocation, args: &[&str], roots: &Roots) -> Result<(), 
             arg
         };
         if !TARGETS.contains(&target) {
-            return Err(if matches!(target, "grok" | "omp" | "opencode") {
+            return Err(if matches!(target, "grok" | "opencode") {
                 format!("eject does not write for {target}, which runs in a terminal: start it with \x60agentpack {target}\x60")
             } else {
                 format!("unknown harness target {target:?}")

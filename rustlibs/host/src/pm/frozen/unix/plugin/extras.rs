@@ -1,4 +1,4 @@
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value};
 
 pub(super) const SKILL: &[&str] = &[
     "allowed-tools",
@@ -102,22 +102,6 @@ pub(super) fn project(
             )
         }
         ("opencode", false) => (AGENT, opencode(fields)),
-        ("omp", false) => (
-            &[
-                "tools",
-                "model",
-                "spawns",
-                "output",
-                "thinkingLevel",
-                "autoloadSkills",
-                "readSummarize",
-                "blocking",
-                "structured",
-                "prewalk",
-                "advisor",
-            ],
-            omp(fields),
-        ),
         _ => (AGENT, false),
     }
 }
@@ -254,107 +238,5 @@ fn opencode(fields: &mut Map<String, Value>) -> bool {
         }
     }
     fields.insert("tools".into(), Value::Object(mapped));
-    warning
-}
-
-const OMP: &[&str] = &[
-    "read",
-    "bash",
-    "edit",
-    "ast_grep",
-    "ast_edit",
-    "ask",
-    "debug",
-    "ida",
-    "eval",
-    "github",
-    "glob",
-    "grep",
-    "find",
-    "lsp",
-    "checkpoint",
-    "rewind",
-    "context_notes",
-    "new_context",
-    "security_scan",
-    "task",
-    "wait",
-    "todo",
-    "web_search",
-    "write",
-    "memory_edit",
-    "retain",
-    "recall",
-    "reflect",
-    "learn",
-    "manage_skill",
-];
-
-fn omp_name(name: &str) -> &str {
-    let lower = name.to_ascii_lowercase();
-    match lower.as_str() {
-        "websearch" => "web_search",
-        "webfetch" => "read",
-        "todowrite" | "todoread" => "todo",
-        "multiedit" | "notebookedit" => "edit",
-        "ls" | "list" => "glob",
-        "agent" => "task",
-        "search" => "grep",
-        lower => OMP
-            .iter()
-            .copied()
-            .find(|tool| *tool == lower)
-            .unwrap_or(name),
-    }
-}
-
-fn omp(fields: &mut Map<String, Value>) -> bool {
-    if fields.get("model").and_then(Value::as_str) == Some("inherit") {
-        fields.remove("model");
-    }
-    let allow_value = fields.get("tools").unwrap_or(&Value::Null);
-    let deny_value = fields.get("disallowedTools");
-    let allowed = tools(allow_value);
-    let denied = deny_value.and_then(tools).unwrap_or_default();
-    if deny_value.is_some_and(|value| {
-        tools(value).is_none()
-            || value
-                .as_array()
-                .is_some_and(|items| items.iter().any(|item| !item.is_string()))
-    }) || !allow_value.is_null() && allowed.is_none()
-    {
-        fields.remove("spawns");
-        fields.insert("tools".into(), json!([]));
-        return true;
-    }
-    if denied.is_empty() && allowed.is_none() {
-        return false;
-    }
-    let mut warning = allowed.is_none() && !denied.is_empty();
-    let allowed = allowed
-        .as_deref()
-        .filter(|items| !items.contains(&"*"))
-        .unwrap_or(OMP);
-    let mut selected = Vec::new();
-    for name in allowed.iter().map(|name| omp_name(name)) {
-        if !denied
-            .iter()
-            .any(|deny| *deny == "*" || omp_name(deny) == name)
-            && !selected.contains(&name)
-        {
-            selected.push(name);
-        }
-    }
-    if allow_value.to_string().contains('(') {
-        selected.clear();
-        warning = true;
-    }
-    let allows_task = selected.contains(&"task");
-    let selected = json!(selected);
-    if !allows_task && fields.get("spawns").is_some_and(|value| !value.is_null()) {
-        fields.remove("spawns");
-        warning = true;
-    }
-    fields.insert("tools".into(), selected);
     warning
 }

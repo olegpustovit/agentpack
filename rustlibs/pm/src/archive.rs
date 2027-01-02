@@ -143,11 +143,9 @@ pub(crate) fn package_root(directories: &[u8], entries: &[u8]) -> Option<usize> 
         b".claude-plugin/plugin.json",
         b".cursor-plugin/plugin.json",
         b".codex-plugin/plugin.json",
-        b".omp-plugin/plugin.json",
         b".claude-plugin/marketplace.json",
         b".cursor-plugin/marketplace.json",
         b".agents/plugins/marketplace.json",
-        b".omp-plugin/marketplace.json",
     ];
     for entry in entries.strip_suffix(b"\0")?.split(|&b| b == 0) {
         let directory = MARKERS.iter().find_map(|&marker| {

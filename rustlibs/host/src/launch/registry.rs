@@ -6,17 +6,15 @@ pub enum HarnessKind {
     OpenCode,
     Grok,
     Agy,
-    Omp,
 }
 
-pub const ALL_HARNESSES: [HarnessKind; 7] = [
+pub const ALL_HARNESSES: [HarnessKind; 6] = [
     HarnessKind::Claude,
     HarnessKind::Cursor,
     HarnessKind::Codex,
     HarnessKind::OpenCode,
     HarnessKind::Grok,
     HarnessKind::Agy,
-    HarnessKind::Omp,
 ];
 
 impl HarnessKind {
@@ -28,7 +26,6 @@ impl HarnessKind {
             "opencode" => Some(Self::OpenCode),
             "grok" => Some(Self::Grok),
             "agy" => Some(Self::Agy),
-            "omp" => Some(Self::Omp),
             _ => None,
         }
     }
@@ -41,7 +38,6 @@ impl HarnessKind {
             Self::OpenCode => "opencode",
             Self::Grok => "grok",
             Self::Agy => "agy",
-            Self::Omp => "omp",
         }
     }
 
@@ -53,7 +49,6 @@ impl HarnessKind {
             Self::OpenCode => "harness_opencode",
             Self::Grok => "harness_grok",
             Self::Agy => "harness_agy",
-            Self::Omp => "harness_omp",
         }
     }
 
@@ -65,7 +60,6 @@ impl HarnessKind {
             Self::OpenCode => &["opencode"],
             Self::Grok => &["grok"],
             Self::Agy => &["agy"],
-            Self::Omp => &["omp"],
         }
     }
 }
@@ -94,7 +88,7 @@ impl Harness {
     }
 }
 
-pub static HARNESSES: [Harness; 7] = [
+pub static HARNESSES: [Harness; 6] = [
     Harness {
         kind: HarnessKind::Claude,
         bundle: "plugins/agentpack-bundle",
@@ -148,15 +142,6 @@ pub static HARNESSES: [Harness; 7] = [
         overlay: Some(".agents/plugins/agentpack-bundle"),
         probe_revision: None,
         override_var: "AGY_PATH",
-    },
-    Harness {
-        kind: HarnessKind::Omp,
-        bundle: "omp",
-        capability: "external: uses --plugin-dir; native profile, settings and credentials remain in place",
-        inheritance: "OMP uses an additive --plugin-dir and keeps native profile settings, credentials, sessions and project discovery",
-        overlay: None,
-        probe_revision: None,
-        override_var: "OMP_PATH",
     },
 ];
 

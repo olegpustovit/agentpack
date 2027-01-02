@@ -856,7 +856,7 @@ pub(super) fn prepare(
         || !matches!(data[0], 1 | 2)
     {
         return Err(format!(
-            "invalid cache layout: {} is not a package: it has no SKILL.md, plugin manifest (.claude-plugin, .cursor-plugin, .codex-plugin or .omp-plugin), agentpack.toml or marketplace manifest",
+            "invalid cache layout: {} is not a package: it has no SKILL.md, plugin manifest (.claude-plugin, .cursor-plugin or .codex-plugin), agentpack.toml or marketplace manifest",
             path.display()
         ));
     }
@@ -931,9 +931,9 @@ pub(super) fn check_cache_integrity(pm: &mut Handle, home: &Path, lock: &Lock) -
             return Err(format!("invalid cache key for {}", package.module));
         }
         let root = home.join("cache").join(&package.cache_key);
-        let ready = [".claude-plugin", ".cursor-plugin", ".codex-plugin", ".omp-plugin"].into_iter()
+        let ready = [".claude-plugin", ".cursor-plugin", ".codex-plugin"].into_iter()
             .any(|vendor| root.join(vendor).join("plugin.json").is_file());
-        let ready = ready || package.kind != "plugin" && ["SKILL.md", "agentpack.toml", ".claude-plugin/marketplace.json", ".cursor-plugin/marketplace.json", ".agents/plugins/marketplace.json", ".omp-plugin/marketplace.json"]
+        let ready = ready || package.kind != "plugin" && ["SKILL.md", "agentpack.toml", ".claude-plugin/marketplace.json", ".cursor-plugin/marketplace.json", ".agents/plugins/marketplace.json"]
             .into_iter().any(|marker| root.join(marker).is_file());
         if !ready {
             let kind = if package.kind == "plugin" { "plugin" } else { "skill" };
@@ -1128,13 +1128,12 @@ fn verify_staging(
     ))
 }
 
-const STAGED_ROOTS: [(&str, &str); 7] = [
+const STAGED_ROOTS: [(&str, &str); 6] = [
     ("agy", "agy/agentpack-bundle"),
     ("claude", "plugins/agentpack-bundle"),
     ("codex", "codex-home"),
     ("cursor", "cursor/agentpack-bundle"),
     ("grok", "grok/agentpack-bundle"),
-    ("omp", "omp"),
     ("opencode", "opencode"),
 ];
 

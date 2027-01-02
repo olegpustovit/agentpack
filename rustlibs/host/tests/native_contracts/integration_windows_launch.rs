@@ -46,7 +46,6 @@ fn integration_windows_launches() {
         ("codex", "CODEX_PATH"),
         ("cursor", "CURSOR_AGENT_PATH"),
         ("grok", "GROK_PATH"),
-        ("omp", "OMP_PATH"),
         ("opencode", "OPENCODE_PATH"),
     ] {
         let replay = Replay::new();
@@ -87,7 +86,6 @@ fn integration_windows_launches() {
                 .current_dir(&project)
                 .env("USERPROFILE", replay.root().join("home"))
                 .env("CODEX_HOME", &native)
-                .env("PI_CONFIG_DIR", ".omp")
                 .env("TMP", temp.path())
                 .env("TEMP", temp.path())
                 .env(key, &shim)
@@ -155,7 +153,7 @@ fn integration_windows_frozen_sync() {
         return;
     }
     for target in [
-        "agy", "claude", "codex", "cursor", "grok", "omp", "opencode",
+        "agy", "claude", "codex", "cursor", "grok", "opencode",
     ] {
         if replay.pin(&format!("harness_{target}")).is_none() {
             return;
@@ -201,7 +199,6 @@ content_hash = 'sha256-tree-v2:0a2f072a290f4500e6f3c050ce8730b85ac927eb105f384c6
         let output = replay
             .command()
             .current_dir(&project)
-            .env("PI_CONFIG_DIR", ".omp")
             .env("TMP", temp.path())
             .env("TEMP", temp.path())
             .arg("--workspace")

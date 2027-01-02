@@ -9,8 +9,8 @@ use std::{
     process::Command,
 };
 
-const HARNESSES: [&str; 7] = [
-    "agy", "claude", "codex", "cursor", "grok", "omp", "opencode",
+const HARNESSES: [&str; 6] = [
+    "agy", "claude", "codex", "cursor", "grok", "opencode",
 ];
 const RULE_RENAME: &str = "warning: local/plugin: codex stages rules as skills and the skill name shared is taken; rule shared is staged as skill shared-rule";
 const COMMIT: &str = "590a7e7246b69b6043cdeec81c7fb11279b4691e";
@@ -158,7 +158,7 @@ fn assert_inventory(frozen: &Frozen, mode: &str, mcp: bool) {
             "9bb41b979d1b8182228d618181508c66384963c892bd0ffb74270601b180146b",
         );
     }
-    for harness in ["agy", "claude", "cursor", "grok", "omp"] {
+    for harness in ["agy", "claude", "cursor", "grok"] {
         entry(
             harness,
             "agents/team/shared.md",
@@ -177,7 +177,7 @@ fn assert_inventory(frozen: &Frozen, mode: &str, mcp: bool) {
             "a01c29db157685eb6e071285e01aae05c2bfb2c62ac87fe117d29c59655bf765",
         );
     }
-    for harness in ["cursor", "omp"] {
+    for harness in ["cursor"] {
         entry(
             harness,
             "rules/shared.mdc",
@@ -224,24 +224,6 @@ fn assert_inventory(frozen: &Frozen, mode: &str, mcp: bool) {
             "0cb814f05afca5aed714487e81f12e43f5fd0b325d89f652a2e5bb62c62ba873",
         ),
         (
-            "omp",
-            ".claude-plugin/plugin.json",
-            27,
-            "d059984d2687b8a0b752be747830709affbb4486aac775dc90315adeec3de10a",
-        ),
-        (
-            "omp",
-            ".omp-plugin/plugin.json",
-            27,
-            "d059984d2687b8a0b752be747830709affbb4486aac775dc90315adeec3de10a",
-        ),
-        (
-            "omp",
-            "rules/agentpack-guidance.md",
-            515,
-            "eb969a17d78cf8b78cb36d419f0cc7418410bc5a5b1a40546f864596aa0bcc78",
-        ),
-        (
             "opencode",
             "agentpack-no-attribution.md",
             422,
@@ -267,20 +249,14 @@ fn assert_inventory(frozen: &Frozen, mode: &str, mcp: bool) {
             (
                 "claude",
                 "mcp-code-servers.json",
-                2115,
-                "7f5a66fcb65db3be2768a3ebe99c7a41601cfcab44289a38ebbbabe4bb6ab5bf",
+                1815,
+                "a47c72da986406ad63dd11dad85a00b555cc3dc3c773b28dbf0ceedf4ea82224",
             ),
             (
                 "cursor",
                 "mcp.json",
                 672,
                 "fb45cc332c1ec5ad39d2d810ed008b87bee3fa463ac2609b0f601e3b5d0eb045",
-            ),
-            (
-                "omp",
-                ".mcp.json",
-                713,
-                "d0fc58b9158f10ba56cb82de7a30a95d69b811a1e7c8c498d5e735619f4b3e1c",
             ),
             (
                 "opencode",
@@ -566,7 +542,7 @@ fn skill_mode(mode: &str, present: &str, absent: &str) {
     frozen.success(mode, &["sync"]);
     let inventory = frozen.inventory(mode);
     let suite = inventory.as_object().unwrap();
-    assert_eq!(suite.len(), 7);
+    assert_eq!(suite.len(), 6);
     for files in suite.values() {
         assert!(!files[&format!("skills/{present}/SKILL.md")].is_null());
         assert!(files[&format!("skills/{absent}/SKILL.md")].is_null());
@@ -624,7 +600,7 @@ fn cli_frozen_mcp_projection() {
     let bytes = fs::read(&file).unwrap();
     assert_eq!(
         sha256(&bytes),
-        "7f5a66fcb65db3be2768a3ebe99c7a41601cfcab44289a38ebbbabe4bb6ab5bf"
+        "a47c72da986406ad63dd11dad85a00b555cc3dc3c773b28dbf0ceedf4ea82224"
     );
     let servers: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(servers.as_object().unwrap().len(), HARNESSES.len());

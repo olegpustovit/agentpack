@@ -22,7 +22,7 @@ pub struct Projection {
 }
 
 pub(super) fn raw_tree(target: &str, component: &str) -> bool {
-    matches!(target, "claude" | "cursor" | "grok" | "omp" | super::super::MANAGED)
+    matches!(target, "claude" | "cursor" | "grok" | super::super::MANAGED)
         || target == "agy" && component == "agents"
 }
 
@@ -183,7 +183,7 @@ impl<'a> Markdown<'a> {
         if command && !skill {
             match target {
                 "claude" | "grok" => fields.extend([description, name]),
-                "opencode" | "omp" => fields.push(description),
+                "opencode" => fields.push(description),
                 _ => fields.extend([name, description]),
             }
         } else {
@@ -233,9 +233,5 @@ mod tests {
         let code = std::str::from_utf8(&code.files[0].bytes).unwrap();
         assert!(code.contains("  bash: true\n"));
         assert!(!code.contains("model:"));
-        let omp = render("omp", source, input, false, true, None, None).unwrap();
-        assert!(omp.warning);
-        let omp = std::str::from_utf8(&omp.files[0].bytes).unwrap();
-        assert!(omp.contains("tools: []\n"));
     }
 }
